@@ -39,7 +39,7 @@ public static class ParcelPower {
 function Get-CompetingWork {
     Get-Process | Where-Object {
         $_.ProcessName -match '^(cargo|cargo-clippy|rustc|rustdoc|clippy-driver|rust-lld|MSBuild|cl|ninja|ctest|vstest.console)$' -or
-        ($_.Path -and $_.Path -match '\\target\\(debug|release)\\deps\\[^\\]+-[0-9a-f]+\.exe$')
+        ($_.ProcessName -match '-[0-9a-f]{16}$' -and $_.Path -match '\\target\\(debug|release)\\deps\\')
     } | Select-Object -ExpandProperty ProcessName -Unique
 }
 function Get-SleepEvents([datetime]$begin, [datetime]$end) {
@@ -103,6 +103,7 @@ try {
         $child.StartInfo.EnvironmentVariables['IKORE_SKY_PROGRESS_FILE'] = Join-Path $directory.FullName "$Phase-progress.json"
         $peak = 0L
         $wentOffline = $false
+        $interrupted = $false
         $nextCheck = [datetime]::MinValue
         try {
             [void]$child.Start()
@@ -113,19 +114,26 @@ try {
                 if ((Get-Date) -ge $nextCheck) {
                     $wentOffline = $wentOffline -or ![ParcelPower]::OnAC()
                     $competition = @(($competition + @(Get-CompetingWork)) | Sort-Object -Unique)
+                    if (($wentOffline -or $competition.Count) -and !$child.HasExited) {
+                        $interrupted = $true
+                        $child.Kill()
+                        $child.WaitForExit()
+                        break
+                    }
                     $nextCheck = (Get-Date).AddSeconds(2)
                 }
             } until ($child.WaitForExit(25))
             $log = $diagnostics.GetAwaiter().GetResult()
             [IO.File]::WriteAllText((Join-Path $directory.FullName "$Phase.log"), $log, $utf8)
-            if ($child.ExitCode -ne 0) { throw "$Phase exited with code $($child.ExitCode). $log" }
+            $exitCode = $child.ExitCode
+            if ($exitCode -ne 0 -and !$interrupted) { throw "$Phase exited with code $exitCode. $log" }
         } finally {
             $child.Dispose()
         }
         $end = Get-Date
         $events = @(Get-SleepEvents $begin $end)
         $endAC = [ParcelPower]::OnAC()
-        $record = [ordered]@{ phase=$Phase; cargo_profile=$Profile; ikore_commit=$commit; start_utc=$begin.ToUniversalTime().ToString('o'); end_utc=$end.ToUniversalTime().ToString('o'); ac_start=$startAC; ac_end=$endAC; ac_continuous=(!$wentOffline -and $endAC); system_sleep_inhibited=$true; sleep_resume_events=$events; competing_processes=$competition; ollama=$warmup; peak_working_set_bytes=$peak; exit_code=0 }
+        $record = [ordered]@{ phase=$Phase; cargo_profile=$Profile; ikore_commit=$commit; start_utc=$begin.ToUniversalTime().ToString('o'); end_utc=$end.ToUniversalTime().ToString('o'); ac_start=$startAC; ac_end=$endAC; ac_continuous=(!$wentOffline -and $endAC); system_sleep_inhibited=$true; sleep_resume_events=$events; competing_processes=$competition; ollama=$warmup; peak_working_set_bytes=$peak; exit_code=$exitCode }
         $invalid = ($events.Count -gt 0 -or !$record.ac_continuous -or $competition.Count -gt 0)
         if ($invalid) {
             $rejected += $record
