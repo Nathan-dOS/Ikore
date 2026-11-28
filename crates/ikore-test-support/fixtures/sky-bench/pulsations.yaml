@@ -1,50 +1,86 @@
 [
   {
     "feature": "intake",
-    "description": "Document the boundary checks for shipment requests at the arrival."
+    "description": "Document the admit next workflow for intake and cover the boundary demonstrated by cancelled reservation can be reissued at the back.",
+    "contract": "A counter reservation is usable strictly before its expiry minute. The receptionist discards expired entries while walking the queue and admits the first remaining customer in the original arrival order.",
+    "test_name": "cancelled_reservation_can_be_reissued_at_the_back",
+    "source": "src/intake.rs"
   },
   {
     "feature": "weighing",
-    "description": "Document the boundary checks for scale readings at the weighbridge."
+    "description": "Document the certify workflow for weighing and cover the boundary demonstrated by median certificate ignores one vibrating sample.",
+    "contract": "Certification sorts an odd window of three to thirty-one platform readings and takes the middle observation. More than half must be within five grams of it before the job can issue a confirmed slip.",
+    "test_name": "median_certificate_ignores_one_vibrating_sample",
+    "source": "src/weighing.rs"
   },
   {
     "feature": "sorting",
-    "description": "Document the boundary checks for sort assignments at the chute."
+    "description": "Document the divert workflow for sorting and cover the boundary demonstrated by fastest chute can be unavailable to a heavy parcel.",
+    "contract": "The diverter searches the directed belt network by cumulative travel time, recording a predecessor for each cheaper exit. It rebuilds a route only when the target is removed from the priority queue at its current best time.",
+    "test_name": "fastest_chute_can_be_unavailable_to_a_heavy_parcel",
+    "source": "src/sorting.rs"
   },
   {
     "feature": "packing",
-    "description": "Document the boundary checks for carton allocations at the carton."
+    "description": "Document the nest workflow for packing and cover the boundary demonstrated by best fit shares a carton only when mass and volume fit.",
+    "contract": "The carton maker processes pieces from greatest volume to least, breaking equal-volume ties by reference. Among cartons satisfying both limits it chooses the one with least spare space, then the lowest carton number.",
+    "test_name": "best_fit_shares_a_carton_only_when_mass_and_volume_fit",
+    "source": "src/packing.rs"
   },
   {
     "feature": "dispatch",
-    "description": "Document the boundary checks for trailer departures at the dock."
+    "description": "Document the book workflow for dispatch and cover the boundary demonstrated by gate reopens exactly a quarter hour later.",
+    "contract": "Departures on one gate must be at least fifteen minutes apart. The occupied interval excludes the exact boundary so a second trailer may use the same marked position exactly a quarter hour later.",
+    "test_name": "gate_reopens_exactly_a_quarter_hour_later",
+    "source": "src/dispatch.rs"
   },
   {
     "feature": "tracking",
-    "description": "Document the boundary checks for scan receipts at the scanner."
+    "description": "Document the status as of workflow for tracking and cover the boundary demonstrated by replay preserves time order and signature precedence.",
+    "contract": "A historical status query selects the last event no later than the requested minute for a single label. At equal times the signed handover sorts after a missed visit and therefore takes precedence.",
+    "test_name": "replay_preserves_time_order_and_signature_precedence",
+    "source": "src/tracking.rs"
   },
   {
     "feature": "customs",
-    "description": "Document the boundary checks for clearance entries at the border."
+    "description": "Document the clear workflow for customs and cover the boundary demonstrated by longest prefix applies after one shared allowance.",
+    "contract": "Tariff lookup uses the longest matching numeric commodity prefix. A more specific classification overrides its parent while a line with no registered match prevents the whole declaration from clearing.",
+    "test_name": "longest_prefix_applies_after_one_shared_allowance",
+    "source": "src/customs.rs"
   },
   {
     "feature": "delivery",
-    "description": "Document the boundary checks for doorstep attempts at the courier."
+    "description": "Document the knock workflow for delivery and cover the boundary demonstrated by signature closes a stop after an unsuccessful visit.",
+    "contract": "A nonblank signature permanently removes the matching package from the courier's load. Whitespace is trimmed before the handover event is issued, and a repeated visit after a successful signature produces no second event.",
+    "test_name": "signature_closes_a_stop_after_an_unsuccessful_visit",
+    "source": "src/delivery.rs"
   },
   {
     "feature": "returns",
-    "description": "Document the boundary checks for reverse shipments at the return desk."
+    "description": "Document the inspect workflow for returns and cover the boundary demonstrated by reverse desk requires a recorded signature.",
+    "contract": "Parcel inspection derives its eligibility clock from the first recorded signature and accepts a request through the thirtieth following day. A label without a signed journey has no eligible inspection outcome.",
+    "test_name": "reverse_desk_requires_a_recorded_signature",
+    "source": "src/returns.rs"
   },
   {
     "feature": "claims",
-    "description": "Document the boundary checks for damage notices at the adjuster."
+    "description": "Document the adjudicate workflow for claims and cover the boundary demonstrated by closing a docket locks its evidence set.",
+    "contract": "An adjuster uses the first signed handover hour as the incident clock and accepts evidence notices for forty-eight hours including the deadline. Successful adjudication closes the docket against further exhibits.",
+    "test_name": "closing_a_docket_locks_its_evidence_set",
+    "source": "src/claims.rs"
   },
   {
     "feature": "billing",
-    "description": "Document the boundary checks for invoice entries at the cashier."
+    "description": "Document the issue workflow for billing and cover the boundary demonstrated by invoice uses dimensional mass and keeps duty out of fuel.",
+    "contract": "Invoicing reads the chargeable mass from the certificate and charges one unit for each started five hundred grams. A clearance with a different shipment reference prevents pricing even when both totals are individually valid.",
+    "test_name": "invoice_uses_dimensional_mass_and_keeps_duty_out_of_fuel",
+    "source": "src/billing.rs"
   },
   {
     "feature": "remittance",
-    "description": "Document the boundary checks for payout records at the treasury."
+    "description": "Document the accept workflow for remittance and cover the boundary demonstrated by settlement rejects cross account replay of an invoice.",
+    "contract": "A settlement batch accepts an invoice reference only once across all beneficiary accounts. It checks the prospective cleared balance before recording either the reference or the new balance.",
+    "test_name": "settlement_rejects_cross_account_replay_of_an_invoice",
+    "source": "src/remittance.rs"
   }
 ]

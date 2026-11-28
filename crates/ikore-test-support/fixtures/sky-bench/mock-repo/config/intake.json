@@ -1,3 +1,4 @@
 {
-  "capacity": 37
+  "opened_minute": 600,
+  "hold_minutes": 20
 }

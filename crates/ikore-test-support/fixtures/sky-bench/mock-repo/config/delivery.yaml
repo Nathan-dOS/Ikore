@@ -1,1 +1,3 @@
-capacity: 86
+slot_start: 600
+grace_minutes: 15
+travel_minutes: 30

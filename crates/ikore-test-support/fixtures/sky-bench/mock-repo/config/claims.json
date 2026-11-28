@@ -1,3 +1,5 @@
 {
-  "capacity": 100
+  "evidence_cents": 60000,
+  "deductible": 1200,
+  "policy_cap": 50000
 }

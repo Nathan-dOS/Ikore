@@ -1,1 +1,2 @@
-capacity = 51
+motor_ticks = 800
+ticks_per_cm = 16

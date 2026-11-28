@@ -1,1 +1,2 @@
-capacity = 114
+cleared_cents = 10000
+holdback_bp = 250

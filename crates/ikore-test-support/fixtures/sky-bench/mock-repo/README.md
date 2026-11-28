@@ -1,5 +1,5 @@
 # Parcel clearinghouse
 
-The Rust ledger admits bounded batches and quotes handling fees in cents. The console previews the same limits, the data jobs reconcile receipts, the native scanner validates counts and the carrier bridge exports a settlement. Each area owns a separately versioned tariff.
+The clearinghouse follows a consignment from reservation to final settlement. Yard geometry and customs assessments are independent of money movements. A confirmed scale reading supplies billable mass, and a proof of handover supplies a tracking event.
 
-Run cargo test, node --test tools/*.test.js, python -m unittest discover -s jobs, dotnet run --project integration and ctest from a built native directory. TypeScript checks run with npx tsx --test ui/*.test.ts.
+Run cargo test for the operational rules, python -m unittest discover -s jobs for carrier data exchange, node --test tools/*.test.js for the event tools, and dotnet run --project integration for the partner bridge. Configure native with CMake and run CTest. Run the console specs with tsx --test ui/*.test.ts.
