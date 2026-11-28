@@ -126,9 +126,9 @@ pub(super) fn materialize_with_history(root: &Path, history: bool) -> Result<()>
                 "{}: {}",
                 lanes[(i - 1) / 3],
                 [
-                    "set admission and pricing policy",
-                    "connect scanner, console and carrier bridge",
-                    "check admission and settlement boundaries"
+                    "establish operational rules and desk presets",
+                    "connect the regional carrier interface",
+                    "exercise workflow and operand boundaries"
                 ][(i - 1) % 3]
             )
         };

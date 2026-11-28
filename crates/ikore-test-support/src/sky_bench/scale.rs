@@ -93,6 +93,7 @@ impl Scale {
                     },
                     code: None,
                     relations,
+                    confusable_with: vec![],
                 });
             }
             if n == 0 || n == self.notes / 2 || n == self.notes - 1 {
@@ -108,6 +109,7 @@ impl Scale {
                     required_facts: vec![format!("S{n:05}-0")],
                     expected_location: None,
                     chain: vec![],
+                    names_feature: true,
                 });
             }
         }

@@ -2,6 +2,7 @@ use super::metrics::RetrievalSystem;
 use super::*;
 use std::{collections::BTreeMap, fs};
 use tempfile::tempdir;
+mod diversity;
 
 #[test]
 fn frozen_corpus_survives_both_encodings_and_the_real_vault_parser() {

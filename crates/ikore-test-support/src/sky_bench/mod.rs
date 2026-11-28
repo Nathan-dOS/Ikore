@@ -72,6 +72,8 @@ pub struct Fact {
     pub constellation: Note,
     pub code: Option<Code>,
     pub relations: Vec<Relation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confusable_with: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Location {
@@ -88,6 +90,7 @@ pub struct Question {
     pub stage: String,
     pub category: String,
     pub chain: Vec<serde_json::Value>,
+    pub names_feature: bool,
 }
 pub struct Corpus {
     pub facts: Vec<Fact>,
