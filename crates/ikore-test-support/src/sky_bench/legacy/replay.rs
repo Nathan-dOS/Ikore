@@ -22,6 +22,9 @@ pub fn file_hits(corpus: &Corpus, input: &Path, output: &Path) -> Result<()> {
         .ok_or("missing samples")?;
     let mut cache = BTreeMap::new();
     for row in samples.iter_mut() {
+        if row["mode"] == "adaptive_on" {
+            continue;
+        }
         let q = questions
             .get(row["question"].as_str().ok_or("missing question")?)
             .ok_or("unknown question")?;
@@ -69,16 +72,7 @@ pub fn file_hits(corpus: &Corpus, input: &Path, output: &Path) -> Result<()> {
         row["metrics"]["file_hit"] =
             serde_json::to_value(q.expected_location.as_ref().map(|_| hit))?;
     }
-    let mut summary = serde_json::json!({});
-    for mode in ["native", "question"] {
-        let rows: Vec<_> = samples
-            .iter()
-            .filter(|r| r["mode"] == mode)
-            .cloned()
-            .collect();
-        summary[mode] = metrics::summarize(&rows);
-    }
-    raw["results"]["summary"] = summary;
+    raw["results"]["summary"] = super::summarize_samples(samples);
     fs::write(output, serde_json::to_vec(&raw)?)?;
     Ok(())
 }

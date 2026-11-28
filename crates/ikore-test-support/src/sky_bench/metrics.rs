@@ -43,12 +43,14 @@ pub struct Delivery {
     pub items: Vec<Item>,
     pub latency_ms: f64,
     pub strategy: String,
+    pub trace: Value,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Native,
     Question,
+    AdaptiveOn,
 }
 pub trait RetrievalSystem {
     fn retrieve(&mut self, question: &Question, mode: Mode) -> Result<Delivery>;
@@ -221,6 +223,7 @@ pub(super) fn check_examples() {
     let d = Delivery {
         latency_ms: 1.,
         strategy: "fixture".into(),
+        trace: Value::Null,
         items: vec![Item {
             path: "a".into(),
             text: format!("{} {}", f.text, f.text),
@@ -234,6 +237,7 @@ pub(super) fn check_examples() {
     let mut reference_only = Delivery {
         latency_ms: 0.,
         strategy: "fixture".into(),
+        trace: Value::Null,
         items: Vec::new(),
     };
     let expected = &q.expected_location.as_ref().unwrap().path;

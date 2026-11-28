@@ -7,9 +7,11 @@ use crate::{
 };
 use ikore_core::{
     AppCore, AppCoreDependencies, AppPaths,
-    agent_runtime::{self, AgentRuntimeConfig, ContextRetrievalTrace, StageExecutionInput},
+    agent_runtime::{
+        self, AdaptiveContextMode, AgentRuntimeConfig, ContextRetrievalTrace, StageExecutionInput,
+    },
     document_cache::SharedDocumentCache,
-    embedding_service::OllamaEmbeddingGateway,
+    embedding_service::{EmbeddingFuture, EmbeddingGateway, OllamaEmbeddingGateway},
     llm::{
         ConnectionId, GatewayFuture, LlmError, LlmErrorKind, LlmGateway, LlmRequest, LlmResponse,
         LlmUsage, ProviderId, RouteId,
@@ -320,6 +322,60 @@ fn items(prompt: &str, trace: &ContextRetrievalTrace) -> Result<Vec<Item>> {
     }
     Ok(items)
 }
+// Observe only the query call at the gateway boundary. The production gateway, timeout,
+// request and returned vector are unchanged. An unfinished future was dropped by the worker.
+struct QueryProbe<'a> {
+    gateway: &'a OllamaEmbeddingGateway,
+    state: std::sync::Mutex<&'static str>,
+}
+impl EmbeddingGateway for QueryProbe<'_> {
+    fn embed<'a>(&'a self, model: &'a str, prompt: &'a str) -> EmbeddingFuture<'a> {
+        *self.state.lock().unwrap() = "in_flight";
+        Box::pin(async move {
+            let result = self.gateway.embed(model, prompt).await;
+            *self.state.lock().unwrap() = match &result {
+                Ok(v) if !v.is_empty() => "vector",
+                Ok(_) => "empty",
+                Err(_) => "error",
+            };
+            result
+        })
+    }
+}
+
+fn fallback_reason(strategy: &str, query: &str, stop: &Value) -> Option<&'static str> {
+    if strategy == "yaml_graph_rag" {
+        return None;
+    }
+    Some(match (strategy, query) {
+        ("yaml_graph", "in_flight" | "not_invoked") => "timeout",
+        ("yaml_graph", "empty" | "error") => "no_embedding",
+        ("yaml_graph", "vector") => "no_similarity",
+        _ if stop == "timeout" => "timeout",
+        _ => "unclassified",
+    })
+}
+
+#[test]
+fn graph_fallback_distinguishes_missing_vectors_from_missing_matches() {
+    assert_eq!(
+        fallback_reason("yaml_graph_rag", "vector", &Value::Null),
+        None
+    );
+    assert_eq!(
+        fallback_reason("yaml_graph", "not_invoked", &Value::Null),
+        Some("timeout")
+    );
+    assert_eq!(
+        fallback_reason("yaml_graph", "error", &Value::Null),
+        Some("no_embedding")
+    );
+    assert_eq!(
+        fallback_reason("yaml_graph", "vector", &Value::Null),
+        Some("no_similarity")
+    );
+}
+
 impl RetrievalSystem for LegacyRag {
     fn retrieve(&mut self, q: &Question, mode: Mode) -> Result<Delivery> {
         let input = StageExecutionInput {
@@ -346,23 +402,44 @@ impl RetrievalSystem for LegacyRag {
             agent_run_id: None,
         };
         let token = CancellationToken::new();
+        let probe = QueryProbe {
+            gateway: &self.embeddings,
+            state: std::sync::Mutex::new("not_invoked"),
+        };
+        let mut config = self.config.clone();
+        if matches!(mode, Mode::AdaptiveOn) {
+            config.adaptive_context_mode = AdaptiveContextMode::On;
+        }
         let future = agent_runtime::execute_stage(
-            &self.embeddings,
+            &probe,
             &self.boundary,
             &self.cache,
-            &self.config,
+            &config,
             &input,
             &token,
         );
         let result = match mode {
-            Mode::Native => self.runtime.block_on(future),
+            Mode::Native | Mode::AdaptiveOn => self.runtime.block_on(future),
             Mode::Question => self
                 .runtime
                 .block_on(agent_runtime::bench_with_query(q.text.clone(), future)),
         }
         .map_err(|e| format!("stage worker failed: {}", e.error))?;
         let prompt = self.received.recv_timeout(Duration::from_secs(2))?;
+        let adaptive = result
+            .tool_trace
+            .as_array()
+            .and_then(|trace| trace.iter().find(|e| e["tool"] == "context_candidates"))
+            .map(|e| e["output"]["adaptive"].clone())
+            .unwrap_or(Value::Null);
+        let observation = *probe.state.lock().unwrap();
+        let reason = fallback_reason(
+            &result.context_trace.strategy_used,
+            observation,
+            &adaptive["stoppedReason"],
+        );
         Ok(Delivery {
+            trace: json!({"adaptive":adaptive,"query_gateway":observation,"fallback_reason":reason}),
             items: items(&prompt, &result.context_trace)?,
             latency_ms: result.context_trace.duration_ms as f64,
             strategy: result.context_trace.strategy_used,
@@ -379,9 +456,13 @@ pub fn run(corpus: &Corpus, scale: Option<usize>) -> Result<Value> {
         );
         let overlap = metrics::overlap(q, &corpus.facts)?;
         for repetition in 0..=5 {
-            let mut modes = [Mode::Native, Mode::Question];
+            let mut modes = vec![Mode::Native, Mode::Question];
             if (index + repetition) % 2 == 1 {
                 modes.reverse();
+            }
+            if scale.is_none() {
+                // Rotate the third condition without changing the relative order of the shadow pair.
+                modes.insert((index + repetition) % 3, Mode::AdaptiveOn);
             }
             for mode in modes {
                 let start = Instant::now();
@@ -398,21 +479,71 @@ pub fn run(corpus: &Corpus, scale: Option<usize>) -> Result<Value> {
                     Err(error) => return Err(error),
                 };
                 if repetition > 0 {
-                    rows.push(json!({"question":q.id,"category":q.category,"mode":mode,"repetition":repetition,"max_target_jaccard":overlap,"strategy":d.strategy,
-                        "metrics":metrics::score(q,&corpus.facts,&d),"delivered":d.items.iter().map(|i|json!({"path":i.path,"sha256":hash(i.text.as_bytes()),"characters":i.text.chars().count(),"similarity":i.similarity,"code_files":metrics::file_references(&i.text),"snippets":i.snippets})).collect::<Vec<_>>()}));
+                    let mut scored = metrics::score(q, &corpus.facts, &d);
+                    if matches!(mode, Mode::AdaptiveOn) {
+                        scored = json!({"line_hit":scored["line_hit"],"context_precision":scored["context_precision"]});
+                    }
+                    let targets: Vec<_> = corpus
+                        .facts
+                        .iter()
+                        .filter(|f| q.required_facts.contains(&f.id))
+                        .collect();
+                    rows.push(json!({"question":q.id,"feature_seed":q.feature,"stage_seed":q.stage,"names_feature":q.names_feature,
+                        "cross_feature":targets.iter().any(|f|f.feature!=q.feature),"confusable":targets.iter().any(|f|!f.confusable_with.is_empty()),
+                        "trace":d.trace,"category":q.category,"mode":mode,"repetition":repetition,"max_target_jaccard":overlap,"strategy":d.strategy,
+                        "metrics":scored,"delivered":d.items.iter().map(|i|json!({"path":i.path,"sha256":hash(i.text.as_bytes()),"characters":i.text.chars().count(),"similarity":i.similarity,"code_files":metrics::file_references(&i.text),"snippets":i.snippets})).collect::<Vec<_>>()}));
                 }
             }
         }
     }
-    let mut summary = json!({});
-    for mode in ["native", "question"] {
-        let samples: Vec<_> = rows.iter().filter(|r| r["mode"] == mode).cloned().collect();
-        summary[mode] = metrics::summarize(&samples);
-    }
+    let summary = summarize_samples(&rows);
     let result = json!({"notes":scale,"model":MODEL,"adaptive_mode":legacy.config.adaptive_context_mode.as_str(),"indexed_notes":legacy.indexed_notes,"index_problem":legacy.index_problem,"index_ms":legacy.index_ms,"db_bytes":legacy.db_bytes,"summary":summary,"samples":rows,"failed_attempts":failures});
     legacy.runtime.block_on(legacy.core.shutdown());
     Ok(result)
 }
+pub(super) fn summarize_samples(rows: &[Value]) -> Value {
+    let mut out = json!({});
+    for mode in ["native", "question", "adaptive_on"] {
+        let all: Vec<_> = rows.iter().filter(|r| r["mode"] == mode).cloned().collect();
+        if all.is_empty() {
+            continue;
+        }
+        if mode == "adaptive_on" {
+            let metrics = metrics::summarize(&all);
+            out[mode] = json!({"samples":all.len(),"line_hit":metrics["line_hit"],"context_precision":metrics["context_precision"]});
+            continue;
+        }
+        for (slice, flag) in [
+            ("all", None),
+            ("unnamed", Some(("names_feature", false))),
+            ("cross_feature", Some(("cross_feature", true))),
+            ("confusable", Some(("confusable", true))),
+        ] {
+            let samples: Vec<_> = all
+                .iter()
+                .filter(|r| flag.is_none_or(|(key, value)| r[key] == value))
+                .cloned()
+                .collect();
+            let mut by = std::collections::BTreeMap::<String, Vec<Value>>::new();
+            let mut reasons = std::collections::BTreeMap::<String, usize>::new();
+            for sample in &samples {
+                by.entry(sample["strategy"].as_str().unwrap().to_owned())
+                    .or_default()
+                    .push(sample.clone());
+                if let Some(reason) = sample["trace"]["fallback_reason"].as_str() {
+                    *reasons.entry(reason.into()).or_default() += 1;
+                }
+            }
+            let mut strata = json!({});
+            for (strategy, group) in by {
+                strata[strategy] = json!({"samples":group.len(),"fraction":group.len() as f64/samples.len() as f64,"metrics":metrics::summarize(&group)});
+            }
+            out[mode][slice] = json!({"samples":samples.len(),"metrics":metrics::summarize(&samples),"by_strategy":strata,"fallback_reasons":reasons});
+        }
+    }
+    out
+}
+
 pub fn mutations(corpus: &Corpus) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     materialize(dir.path())?;
