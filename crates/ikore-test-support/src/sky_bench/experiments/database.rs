@@ -26,8 +26,10 @@ thread_local! {
     static WAIT_US:Cell<u64>=const{Cell::new(0)};
     static TIMEOUTS:Cell<usize>=const{Cell::new(0)};
     static CONTENTIONS:Cell<usize>=const{Cell::new(0)};
+    static CALLBACKS:Cell<usize>=const{Cell::new(0)};
 }
 fn busy(retries: i32) -> bool {
+    CALLBACKS.with(|n| n.set(n.get() + 1));
     if retries == 0 {
         CONTENTIONS.with(|n| n.set(n.get() + 1));
     }
@@ -46,15 +48,17 @@ fn open(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 fn reset_wait() {
+    CALLBACKS.with(|n| n.set(0));
     CONTENTIONS.with(|n| n.set(0));
     WAIT_US.with(|c| c.set(0));
     TIMEOUTS.with(|c| c.set(0));
 }
-fn stats() -> (u64, usize, usize) {
+fn stats() -> (u64, usize, usize, usize) {
     (
         WAIT_US.with(Cell::get),
         TIMEOUTS.with(Cell::get),
         CONTENTIONS.with(Cell::get),
+        CALLBACKS.with(Cell::get),
     )
 }
 fn is_busy(e: &rusqlite::Error) -> bool {
@@ -151,7 +155,7 @@ fn writer(db: &mut Connection, n: usize, round: usize, count: usize) -> rusqlite
     }
     tx.commit()
 }
-fn sample(n: usize, mode: &str) -> Result<Value> {
+fn sample(n: usize, mode: &str, repetition: usize) -> Result<Value> {
     let directory = tempfile::tempdir()?;
     let sky = directory.path().join("sky");
     fs::create_dir(&sky)?;
@@ -179,7 +183,7 @@ fn sample(n: usize, mode: &str) -> Result<Value> {
                     (reader + counter) % 3,
                 );
                 match result {
-                    Ok(()) => latency.push(time(clock)),
+                    Ok(()) => latency.push(clock.elapsed().as_nanos() as u64),
                     Err(e) if is_busy(&e) => (),
                     Err(e) => return Err(e.into()),
                 }
@@ -192,19 +196,24 @@ fn sample(n: usize, mode: &str) -> Result<Value> {
     reset_wait();
     start.wait();
     let begin = Instant::now();
-    let mut admitted = Vec::new();
+    let mut batches = Vec::new();
+    let mut publications = Vec::new();
+    let mut schedule = Vec::new();
     let writes = (|| -> Result<()> {
-        for round in 0..12 {
+        for round in 0..300 {
             thread::sleep(
                 (begin + Duration::from_millis(200 * (round as u64 + 1)))
                     .saturating_duration_since(Instant::now()),
             );
-            for &count in if round % 4 == 3 {
+            for &count in if (round + 1) % 25 == 0 {
                 &[256, 2000][..]
             } else {
                 &[256][..]
             } {
                 let clock = Instant::now();
+                schedule.push(
+                    json!({"rows":count,"scheduled_ms":200*(round+1),"started_ms":time(begin)}),
+                );
                 loop {
                     match writer(&mut db, n, round, count) {
                         Ok(()) => break,
@@ -214,56 +223,158 @@ fn sample(n: usize, mode: &str) -> Result<Value> {
                         Err(e) => return Err(e.into()),
                     }
                 }
-                admitted.push(time(clock));
+                if count == 256 {
+                    batches.push(time(clock));
+                } else {
+                    publications.push(time(clock));
+                }
             }
         }
         Ok(())
     })();
+    let elapsed = begin.elapsed();
     finished.store(true, Ordering::Release);
-    let (mut waits, mut timeouts, mut contentions) = stats();
+    let (mut waits, mut timeouts, mut contentions, mut callbacks) = stats();
     let mut raw = Vec::new();
     for handle in readers {
-        let (xs, (w, b, c)) = handle.join().map_err(|_| "reader panicked")??;
+        let (xs, (w, b, c, calls)) = handle.join().map_err(|_| "reader panicked")??;
+        callbacks += calls;
         contentions += c;
         raw.extend(xs);
         waits += w;
         timeouts += b;
     }
     writes?;
-    Ok(
-        json!({"stars":n,"journal":mode,"read_count":raw.len(),"read_p50_ms":percentile(&raw,50),"read_p95_ms":percentile(&raw,95),"read_p99_ms":percentile(&raw,99),
-        "busy_handler_activations":contentions,"writer_p95_ms":percentile(&admitted,95),"busy_timeout_expirations":timeouts,"lock_wait_ms":waits as f64/1000.,"writer_ms":admitted,"read_ms":raw}),
-    )
-}
-pub fn run() -> Result<Value> {
-    let mut rows = Vec::new();
-    let mut decisions = Vec::new();
-    for (n, modes) in [(5000, ["DELETE", "WAL"]), (50000, ["WAL", "DELETE"])] {
-        let a = sample(n, modes[0])?;
-        let b = sample(n, modes[1])?;
-        let (wal, delete) = if modes[0] == "WAL" {
-            (&a, &b)
-        } else {
-            (&b, &a)
-        };
-        let num = |v: &Value, k: &str| v[k].as_f64().unwrap();
-        let improved = ["read_p95_ms", "lock_wait_ms"]
-            .iter()
-            .any(|k| num(delete, k) > 0. && num(wal, k) <= num(delete, k) * 0.8);
-        let regression = [
-            "read_p50_ms",
-            "read_p95_ms",
-            "read_p99_ms",
-            "lock_wait_ms",
-            "busy_timeout_expirations",
-            "writer_p95_ms",
-        ]
-        .iter()
-        .any(|k| num(wal, k) > num(delete, k));
-        decisions.push(json!({"stars":n,"wal_qualifies":improved&&!regression}));
-        rows.extend([a, b]);
+    let count = raw.len();
+    raw.sort_unstable();
+    let read_ms = |p: usize| {
+        raw.get((count * p).div_ceil(100).saturating_sub(1))
+            .map(|ns| *ns as f64 / 1_000_000.)
+    };
+    let mut frequencies = std::collections::BTreeMap::new();
+    for ns in &raw {
+        *frequencies.entry(ns).or_insert(0_usize) += 1;
     }
+    let mut row = json!({"stars":n,"journal":mode,"round":repetition,"duration_s":elapsed.as_secs_f64(),
+        "read_count":count,"read_per_second":count as f64/elapsed.as_secs_f64(),
+        "read_p50_ms":read_ms(50),"read_p95_ms":read_ms(95),"read_p99_ms":read_ms(99),
+        "busy_handler_activations":callbacks,"contention_episodes":contentions,"busy_timeout_expirations":timeouts,"lock_wait_ms":waits as f64/1000.,
+        "write_schedule":schedule,
+        "read_latency_ns_histogram":frequencies});
+    for (family, measurements) in [("batch", batches), ("publication", publications)] {
+        for p in [50, 95, 99] {
+            row[format!("{family}_p{p}_ms")] = json!(percentile(&measurements, p));
+        }
+        row[format!("{family}_count")] = json!(measurements.len());
+        row[format!("{family}_ms")] = json!(measurements);
+    }
+    Ok(row)
+}
+
+const MEASURES: &[&str] = &[
+    "read_p50_ms",
+    "read_p95_ms",
+    "read_p99_ms",
+    "batch_p50_ms",
+    "batch_p95_ms",
+    "batch_p99_ms",
+    "publication_p50_ms",
+    "publication_p95_ms",
+    "publication_p99_ms",
+    "lock_wait_ms",
+    "busy_handler_activations",
+    "contention_episodes",
+    "busy_timeout_expirations",
+    "read_per_second",
+];
+
+fn distribution(rounds: &[Value], name: &str) -> Value {
+    let mut values: Vec<_> = rounds
+        .iter()
+        .map(|row| row[name].as_f64().expect("numeric round metric"))
+        .collect();
+    values.sort_by(f64::total_cmp);
+    json!({"min":values[0],"median":values[1],"max":values[2]})
+}
+
+fn regression(delta: f64, delete: f64, spread: f64) -> (bool, bool) {
+    (delta > 0., delta > delete * 0.1 && delta > spread)
+}
+
+#[test]
+fn journal_noise_must_exceed_both_thresholds() {
+    assert_eq!(regression(10., 100., 0.), (true, false));
+    assert_eq!(regression(12., 100., 12.), (true, false));
+    assert_eq!(regression(12., 100., 11.), (true, true));
+    assert_eq!(regression(1., 0., 0.), (true, true));
+}
+
+pub fn run() -> Result<Value> {
+    let mut runs = Vec::new();
+    let mut comparisons = Vec::new();
+    for (size_index, stars) in [5000, 50000].into_iter().enumerate() {
+        let mut groups = [Vec::new(), Vec::new()];
+        for round in 0..3 {
+            for slot in 0..2 {
+                let journal = (size_index + round + slot) % 2;
+                let mode = ["DELETE", "WAL"][journal];
+                let result = sample(stars, mode, round + 1)?;
+                groups[journal].push(result);
+            }
+        }
+        let mut metrics = json!({});
+        let mut literal = Vec::new();
+        let mut tolerant = Vec::new();
+        let mut benefit = false;
+        for &name in MEASURES.iter().chain(&[
+            "read_count",
+            "batch_count",
+            "publication_count",
+            "duration_s",
+        ]) {
+            let delete = distribution(&groups[0], name);
+            let wal = distribution(&groups[1], name);
+            let number = |v: &Value, key: &str| v[key].as_f64().unwrap();
+            let d = number(&delete, "median");
+            let w = number(&wal, "median");
+            let spread = (number(&delete, "max") - number(&delete, "min"))
+                .max(number(&wal, "max") - number(&wal, "min"));
+            if matches!(name, "read_p95_ms" | "lock_wait_ms") && d > 0. && w <= 0.8 * d {
+                benefit = true;
+            }
+            if MEASURES.contains(&name) {
+                let delta = if name == "read_per_second" {
+                    d - w
+                } else {
+                    w - d
+                };
+                let (any, beyond_noise) = regression(delta, d, spread);
+                if any {
+                    literal.push(name);
+                }
+                if beyond_noise {
+                    tolerant.push(name);
+                }
+            }
+            metrics[name] = json!({"DELETE":delete,"WAL":wal,"within_journal_spread":spread});
+        }
+        comparisons.push(
+            json!({"stars":stars,"metrics":metrics,"benefit_at_least_20_percent":benefit,
+            "wal_literal":benefit&&literal.is_empty(),"wal_tolerant":benefit&&tolerant.is_empty(),
+            "literal_regressions":literal,"tolerant_regressions":tolerant}),
+        );
+        for group in groups {
+            runs.extend(group);
+        }
+    }
+    let choice = |key: &str| {
+        if comparisons.iter().all(|r| r[key] == true) {
+            "WAL"
+        } else {
+            "DELETE"
+        }
+    };
     Ok(
-        json!({"preliminary":if decisions.iter().all(|r|r["wal_qualifies"]==true){"WAL"}else{"DELETE"},"decisions":decisions,"runs":rows,"final_slice":"4e"}),
+        json!({"literal":choice("wal_literal"),"tolerant":choice("wal_tolerant"),"comparisons":comparisons,"runs":runs,"final_slice":"4e"}),
     )
 }
