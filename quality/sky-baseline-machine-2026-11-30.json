@@ -1,0 +1,284 @@
+{
+  "cpu": "Intel(R) Core(TM) Ultra 7 258V",
+  "physical_cores": 8,
+  "logical_cores": 8,
+  "ram_bytes": 33804750848,
+  "windows": "Microsoft Windows 11 Home",
+  "windows_build": "26300",
+  "power_plan": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+  "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+  "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
+  "target": "x86_64-pc-windows-msvc",
+  "ollama": "0.34.0",
+  "model": "nomic-embed-text:137m-v1.5-fp16",
+  "model_manifest_sha256": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+  "dimensions": 768,
+  "ollama_server_keep_alive": "5m0s",
+  "date": "2026-11-30",
+  "cargo_profile": "release",
+  "lto": true,
+  "codegen_units": 1,
+  "fixture_freeze": "f79baee55539c6e2b2b42d1852f36c798ced8662",
+  "fixture_manifest_sha256": "c73f27de75a24a22c2b43f5dfcc0bdda95bbd1d1c44688c36774328bf4c5a4c8",
+  "phase_windows": {
+    "mutations": {
+      "phase": "mutations",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T09:47:00.4726722Z",
+      "end_utc": "2026-11-30T09:47:10.4259316Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": null,
+      "peak_working_set_bytes": 26836992,
+      "exit_code": 0
+    },
+    "retrieval": {
+      "phase": "retrieval",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T11:06:23.8846414Z",
+      "end_utc": "2026-11-30T11:56:18.5545498Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T08:16:23.9468751-03:00"
+      },
+      "peak_working_set_bytes": 107040768,
+      "exit_code": 0
+    },
+    "scale-100": {
+      "phase": "scale-100",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T10:44:32.4941712Z",
+      "end_utc": "2026-11-30T10:46:39.1788052Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T07:54:32.8536474-03:00"
+      },
+      "peak_working_set_bytes": 30863360,
+      "exit_code": 0
+    },
+    "scale-1000": {
+      "phase": "scale-1000",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T11:56:18.8479404Z",
+      "end_utc": "2026-11-30T12:09:50.6472517Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T09:06:20.6464342-03:00"
+      },
+      "peak_working_set_bytes": 49942528,
+      "exit_code": 0
+    },
+    "scale-10000": {
+      "phase": "scale-10000",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T14:51:39.7356675Z",
+      "end_utc": "2026-11-30T19:05:36.0536049Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T12:01:39.7926522-03:00"
+      },
+      "peak_working_set_bytes": 132263936,
+      "exit_code": 0
+    },
+    "sqlite": {
+      "phase": "sqlite",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T10:31:51.5828555Z",
+      "end_utc": "2026-11-30T10:44:32.0544533Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": null,
+      "peak_working_set_bytes": 74805248,
+      "exit_code": 0
+    },
+    "e7": {
+      "phase": "e7",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T12:09:50.9075335Z",
+      "end_utc": "2026-11-30T12:16:00.4088528Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "10m; explicit unload with 0 for cold trials",
+        "warmup_expires_at": "2026-11-30T09:19:50.9431729-03:00"
+      },
+      "peak_working_set_bytes": 29048832,
+      "exit_code": 0
+    },
+    "pulsations": {
+      "phase": "pulsations",
+      "cargo_profile": "release",
+      "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+      "start_utc": "2026-11-30T10:46:39.4510139Z",
+      "end_utc": "2026-11-30T11:06:23.4121187Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T07:56:39.4903545-03:00"
+      },
+      "peak_working_set_bytes": 48193536,
+      "exit_code": 0
+    }
+  },
+  "binary_sha256": {
+    "sky_baseline.exe": "fc2b77ddfcd86e47bdf1f1c70c37962f2d7b2ca40d47c4dbb2f62147e2b7c823",
+    "cli_fixture.exe": "1f35bd9fc524d8e157e95d7d026e57668dec8777d5f524c36c674615172849d2"
+  },
+  "build_command": "cargo build --release --locked -p ikore-test-support --features sky-baseline --example sky_baseline --bin cli_fixture",
+  "discarded_attempts": {
+    "retrieval": [
+      {
+        "phase": "retrieval",
+        "cargo_profile": "release",
+        "ikore_commit": "5cc395f88fa49564eae2b0e4f6fc35d60b1ae309",
+        "start_utc": "2026-11-30T09:47:10.9497635Z",
+        "end_utc": "2026-11-30T10:30:41.4203300Z",
+        "ac_start": true,
+        "ac_end": false,
+        "ac_continuous": false,
+        "system_sleep_inhibited": true,
+        "sleep_resume_events": [],
+        "competing_processes": [],
+        "ollama": {
+          "model": "nomic-embed-text:137m-v1.5-fp16",
+          "discarded": true,
+          "dimensions": 768,
+          "warmup_keep_alive": "10m",
+          "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+          "warmup_expires_at": "2026-11-30T06:57:13.065384-03:00"
+        },
+        "peak_working_set_bytes": 71557120,
+        "exit_code": -1
+      }
+    ],
+    "scale-10000": [
+      {
+        "phase": "scale-10000",
+        "cargo_profile": "release",
+        "start_utc": "2026-11-30T12:16:00.8314330Z",
+        "end_utc": "2026-11-30T14:51:08.4035512Z",
+        "interval_source": "child process lifetime, excluding the discarded warmup",
+        "reason": "Windows recorded suspend/resume during this run",
+        "progress_at_rejection": {
+          "index_problem": "legacy index stopped at 1919/10000; jobs=[]; scanner=[\"no scan error\"]",
+          "indexed_notes": 1919,
+          "ordinal": 2,
+          "phase": "retrieval",
+          "question": "L5000",
+          "questions": 3
+        },
+        "sleep_resume_events": [
+          {
+            "id": 507,
+            "provider": "Microsoft-Windows-Kernel-Power",
+            "time_utc": "2026-11-30T13:23:12.9550122Z",
+            "message": "The system is exiting Modern Standby \r\n\r\nReason: Lid."
+          },
+          {
+            "id": 506,
+            "provider": "Microsoft-Windows-Kernel-Power",
+            "time_utc": "2026-11-30T12:39:14.8861418Z",
+            "message": "The system is entering Modern Standby \r\n\r\nReason: 16777220."
+          },
+          {
+            "id": 507,
+            "provider": "Microsoft-Windows-Kernel-Power",
+            "time_utc": "2026-11-30T12:39:14.8849485Z",
+            "message": "The system is exiting Modern Standby \r\n\r\nReason: 16777220."
+          },
+          {
+            "id": 506,
+            "provider": "Microsoft-Windows-Kernel-Power",
+            "time_utc": "2026-11-30T12:37:14.2284975Z",
+            "message": "The system is entering Modern Standby \r\n\r\nReason: 16777220."
+          },
+          {
+            "id": 507,
+            "provider": "Microsoft-Windows-Kernel-Power",
+            "time_utc": "2026-11-30T12:37:14.2269616Z",
+            "message": "The system is exiting Modern Standby \r\n\r\nReason: 16777220."
+          },
+          {
+            "id": 506,
+            "provider": "Microsoft-Windows-Kernel-Power",
+            "time_utc": "2026-11-30T12:37:12.7386491Z",
+            "message": "The system is entering Modern Standby \r\n\r\nReason: Lid."
+          }
+        ]
+      }
+    ]
+  },
+  "peak_scope": "PeakWorkingSet64 of the phase executable; external Ollama and child CLI processes excluded."
+}

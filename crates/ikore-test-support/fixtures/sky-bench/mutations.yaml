@@ -1,0 +1,857 @@
+[
+  {
+    "id": "M001",
+    "language": "Python",
+    "operation": "insert",
+    "patch": "--- a/jobs/intake.py\n+++ b/jobs/intake.py\n@@ -26,6 +26,8 @@\n \n @audited\n def appointments(text):\n+\n+\n     def minute(value):\n         hours, minutes = value.split(\":\")\n         if len(hours) != 2 or len(minutes) != 2 or not hours.isdigit() or not minutes.isdigit():\n",
+    "expected": {
+      "state": "verified",
+      "line": 38,
+      "resolved_symbol": "jobs.intake.appointments.minute"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0018",
+    "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F"
+  },
+  {
+    "id": "M002",
+    "language": "Python",
+    "operation": "remove",
+    "patch": "--- a/jobs/intake.py\n+++ b/jobs/intake.py\n@@ -4,7 +4,6 @@\n from dataclasses import dataclass\n from functools import wraps\n from io import StringIO\n-\n @dataclass(frozen=True)\n class Arrival:\n     reference: str\n",
+    "expected": {
+      "state": "verified",
+      "line": 35,
+      "resolved_symbol": "jobs.intake.appointments.minute"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0018",
+    "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F"
+  },
+  {
+    "id": "M003",
+    "language": "Python",
+    "operation": "rename",
+    "patch": "--- a/jobs/intake.py\n+++ b/jobs/intake.py\n@@ -26,7 +26,7 @@\n \n @audited\n def appointments(text):\n-    def minute(value):\n+    def minuteRevised(value):\n         hours, minutes = value.split(\":\")\n         if len(hours) != 2 or len(minutes) != 2 or not hours.isdigit() or not minutes.isdigit():\n             raise ValueError(\"invalid clock\")\n@@ -39,8 +39,8 @@\n         raise ValueError(\"appointment header\")\n     result = []\n     for row in rows:\n-        begin = minute(row[\"from\"])\n-        end = minute(row[\"until\"])\n+        begin = minuteRevised(row[\"from\"])\n+        end = minuteRevised(row[\"until\"])\n         priority = int(row[\"priority\"])\n         if not row[\"reference\"].strip() or not row[\"counter\"].strip():\n             raise ValueError(\"missing reservation key\")\n",
+    "expected": {
+      "state": "verified",
+      "line": 36,
+      "resolved_symbol": "jobs.intake.appointments.minuteRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0018",
+    "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F"
+  },
+  {
+    "id": "M004",
+    "language": "Python",
+    "operation": "move",
+    "patch": "--- a/jobs/intake.py\n+++ b/jobs/intake.py\n@@ -26,14 +26,6 @@\n \n @audited\n def appointments(text):\n-    def minute(value):\n-        hours, minutes = value.split(\":\")\n-        if len(hours) != 2 or len(minutes) != 2 or not hours.isdigit() or not minutes.isdigit():\n-            raise ValueError(\"invalid clock\")\n-        h, m = int(hours), int(minutes)\n-        if h > 23 or m > 59:\n-            raise ValueError(\"outside business day\")\n-        return h * 60 + m\n     rows = csv.DictReader(StringIO(text))\n     if rows.fieldnames != [\"reference\", \"counter\", \"from\", \"until\", \"priority\"]:\n         raise ValueError(\"appointment header\")\n--- /dev/null\n+++ b/jobs/intake_moved.py\n@@ -0,0 +1,8 @@\n+    def minute(value):\n+        hours, minutes = value.split(\":\")\n+        if len(hours) != 2 or len(minutes) != 2 or not hours.isdigit() or not minutes.isdigit():\n+            raise ValueError(\"invalid clock\")\n+        h, m = int(hours), int(minutes)\n+        if h > 23 or m > 59:\n+            raise ValueError(\"outside business day\")\n+        return h * 60 + m\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0018",
+    "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F"
+  },
+  {
+    "id": "M005",
+    "language": "Python",
+    "operation": "duplicate",
+    "patch": "--- a/jobs/intake.py\n+++ b/jobs/intake.py\n@@ -33,6 +33,7 @@\n         h, m = int(hours), int(minutes)\n         if h > 23 or m > 59:\n             raise ValueError(\"outside business day\")\n+        return h * 60 + m\n         return h * 60 + m\n     rows = csv.DictReader(StringIO(text))\n     if rows.fieldnames != [\"reference\", \"counter\", \"from\", \"until\", \"priority\"]:\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0018",
+    "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F"
+  },
+  {
+    "id": "M006",
+    "language": "C",
+    "operation": "insert",
+    "patch": "--- a/native/weighing.c\n+++ b/native/weighing.c\n@@ -2,6 +2,8 @@\n #include <stddef.h>\n \n /* The serial head sends two big-endian grams bytes and their XOR parity. */\n+\n+\n static int in_range(int grams) {\n     return grams >= 20 && grams <= 60000;\n }\n",
+    "expected": {
+      "state": "verified",
+      "line": 8,
+      "resolved_symbol": "native/weighing.c::in_range"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0042",
+    "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR"
+  },
+  {
+    "id": "M007",
+    "language": "C",
+    "operation": "remove",
+    "patch": "--- a/native/weighing.c\n+++ b/native/weighing.c\n@@ -1,6 +1,5 @@\n #include <stdint.h>\n #include <stddef.h>\n-\n /* The serial head sends two big-endian grams bytes and their XOR parity. */\n static int in_range(int grams) {\n     return grams >= 20 && grams <= 60000;\n",
+    "expected": {
+      "state": "verified",
+      "line": 5,
+      "resolved_symbol": "native/weighing.c::in_range"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0042",
+    "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR"
+  },
+  {
+    "id": "M008",
+    "language": "C",
+    "operation": "rename",
+    "patch": "--- a/native/weighing.c\n+++ b/native/weighing.c\n@@ -2,7 +2,7 @@\n #include <stddef.h>\n \n /* The serial head sends two big-endian grams bytes and their XOR parity. */\n-static int in_range(int grams) {\n+static int in_rangeRevised(int grams) {\n     return grams >= 20 && grams <= 60000;\n }\n \n@@ -10,7 +10,7 @@\n     if (size != 3 || packet == NULL || grams == NULL) return 0;\n     if ((packet[0] ^ packet[1]) != packet[2]) return 0;\n     int value = ((int)packet[0] << 8) | packet[1];\n-    if (!in_range(value)) return 0;\n+    if (!in_rangeRevised(value)) return 0;\n     *grams = value;\n     return 1;\n }\n@@ -24,7 +24,7 @@\n         int valid = 1;\n         for (size_t i = first; i < first + required; ++i) {\n             int value = samples[i];\n-            if (!in_range(value)) { valid = 0; break; }\n+            if (!in_rangeRevised(value)) { valid = 0; break; }\n             if (value < low) low = value;\n             if (value > high) high = value;\n             if (high - low > tolerance) { valid = 0; break; }\n",
+    "expected": {
+      "state": "verified",
+      "line": 6,
+      "resolved_symbol": "native/weighing.c::in_rangeRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0042",
+    "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR"
+  },
+  {
+    "id": "M009",
+    "language": "C",
+    "operation": "move",
+    "patch": "--- a/native/weighing.c\n+++ b/native/weighing.c\n@@ -2,9 +2,6 @@\n #include <stddef.h>\n \n /* The serial head sends two big-endian grams bytes and their XOR parity. */\n-static int in_range(int grams) {\n-    return grams >= 20 && grams <= 60000;\n-}\n \n int decode_mass(const unsigned char *packet, size_t size, int *grams) {\n     if (size != 3 || packet == NULL || grams == NULL) return 0;\n--- /dev/null\n+++ b/native/weighing_moved.c\n@@ -0,0 +1,3 @@\n+static int in_range(int grams) {\n+    return grams >= 20 && grams <= 60000;\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0042",
+    "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR"
+  },
+  {
+    "id": "M010",
+    "language": "C",
+    "operation": "duplicate",
+    "patch": "--- a/native/weighing.c\n+++ b/native/weighing.c\n@@ -3,6 +3,7 @@\n \n /* The serial head sends two big-endian grams bytes and their XOR parity. */\n static int in_range(int grams) {\n+    return grams >= 20 && grams <= 60000;\n     return grams >= 20 && grams <= 60000;\n }\n \n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0042",
+    "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR"
+  },
+  {
+    "id": "M011",
+    "language": "C",
+    "operation": "insert",
+    "patch": "--- a/native/sorting.c\n+++ b/native/sorting.c\n@@ -1,6 +1,8 @@\n #include <stddef.h>\n \n /* The divert controller numbers physical outputs from one through forty-eight. */\n+\n+\n static int in_range(int chute) {\n     return chute > 0 && chute <= 48;\n }\n",
+    "expected": {
+      "state": "verified",
+      "line": 7,
+      "resolved_symbol": "native/sorting.c::in_range"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0066",
+    "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN"
+  },
+  {
+    "id": "M012",
+    "language": "C",
+    "operation": "remove",
+    "patch": "--- a/native/sorting.c\n+++ b/native/sorting.c\n@@ -1,5 +1,4 @@\n #include <stddef.h>\n-\n /* The divert controller numbers physical outputs from one through forty-eight. */\n static int in_range(int chute) {\n     return chute > 0 && chute <= 48;\n",
+    "expected": {
+      "state": "verified",
+      "line": 4,
+      "resolved_symbol": "native/sorting.c::in_range"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0066",
+    "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN"
+  },
+  {
+    "id": "M013",
+    "language": "C",
+    "operation": "rename",
+    "patch": "--- a/native/sorting.c\n+++ b/native/sorting.c\n@@ -1,12 +1,12 @@\n #include <stddef.h>\n \n /* The divert controller numbers physical outputs from one through forty-eight. */\n-static int in_range(int chute) {\n+static int in_rangeRevised(int chute) {\n     return chute > 0 && chute <= 48;\n }\n \n int first_available(int preferred, const unsigned char *blocked, size_t size) {\n-    if (!in_range(preferred) || !blocked || size != 6) return -1;\n+    if (!in_rangeRevised(preferred) || !blocked || size != 6) return -1;\n     for (unsigned int step = 0; step < 48; ++step) {\n         unsigned int index = ((unsigned int)preferred - 1 + step) % 48;\n         unsigned int mask = 1u << (index % 8);\n@@ -16,7 +16,7 @@\n }\n \n int mark_exit(unsigned char *blocked, size_t size, int chute, int jammed) {\n-    if (!blocked || size != 6 || !in_range(chute)) return 0;\n+    if (!blocked || size != 6 || !in_rangeRevised(chute)) return 0;\n     unsigned int offset = (unsigned int)chute - 1;\n     unsigned char mask = (unsigned char)(1u << (offset % 8));\n     if (jammed) {\n",
+    "expected": {
+      "state": "verified",
+      "line": 5,
+      "resolved_symbol": "native/sorting.c::in_rangeRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0066",
+    "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN"
+  },
+  {
+    "id": "M014",
+    "language": "C",
+    "operation": "move",
+    "patch": "--- a/native/sorting.c\n+++ b/native/sorting.c\n@@ -1,9 +1,6 @@\n #include <stddef.h>\n \n /* The divert controller numbers physical outputs from one through forty-eight. */\n-static int in_range(int chute) {\n-    return chute > 0 && chute <= 48;\n-}\n \n int first_available(int preferred, const unsigned char *blocked, size_t size) {\n     if (!in_range(preferred) || !blocked || size != 6) return -1;\n--- /dev/null\n+++ b/native/sorting_moved.c\n@@ -0,0 +1,3 @@\n+static int in_range(int chute) {\n+    return chute > 0 && chute <= 48;\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0066",
+    "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN"
+  },
+  {
+    "id": "M015",
+    "language": "C",
+    "operation": "duplicate",
+    "patch": "--- a/native/sorting.c\n+++ b/native/sorting.c\n@@ -2,6 +2,7 @@\n \n /* The divert controller numbers physical outputs from one through forty-eight. */\n static int in_range(int chute) {\n+    return chute > 0 && chute <= 48;\n     return chute > 0 && chute <= 48;\n }\n \n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0066",
+    "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN"
+  },
+  {
+    "id": "M016",
+    "language": "TypeScript",
+    "operation": "insert",
+    "patch": "--- a/ui/packing.tsx\n+++ b/ui/packing.tsx\n@@ -1,4 +1,6 @@\n export type Panel = { left: number, top: number, width: number, height: number };\n+\n+\n \n export function cut(sheet: Panel, width: number, height: number): Panel[] {\n     if (![width, height, sheet.width, sheet.height].every(Number.isSafeInteger)) throw new RangeError(\"millimetres\");\n",
+    "expected": {
+      "state": "verified",
+      "line": 12,
+      "resolved_symbol": "ui/packing.tsx#cut"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0090",
+    "star": "star_6928QD32CJAZP9A5094AZAE15Y"
+  },
+  {
+    "id": "M017",
+    "language": "TypeScript",
+    "operation": "remove",
+    "patch": "--- a/ui/packing.tsx\n+++ b/ui/packing.tsx\n@@ -1,5 +1,4 @@\n export type Panel = { left: number, top: number, width: number, height: number };\n-\n export function cut(sheet: Panel, width: number, height: number): Panel[] {\n     if (![width, height, sheet.width, sheet.height].every(Number.isSafeInteger)) throw new RangeError(\"millimetres\");\n     if (width <= 0 || height <= 0 || sheet.width < width || sheet.height < height) throw new RangeError(\"outside sheet\");\n",
+    "expected": {
+      "state": "verified",
+      "line": 9,
+      "resolved_symbol": "ui/packing.tsx#cut"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0090",
+    "star": "star_6928QD32CJAZP9A5094AZAE15Y"
+  },
+  {
+    "id": "M018",
+    "language": "TypeScript",
+    "operation": "rename",
+    "patch": "--- a/ui/packing.tsx\n+++ b/ui/packing.tsx\n@@ -1,6 +1,6 @@\n export type Panel = { left: number, top: number, width: number, height: number };\n \n-export function cut(sheet: Panel, width: number, height: number): Panel[] {\n+export function cutRevised(sheet: Panel, width: number, height: number): Panel[] {\n     if (![width, height, sheet.width, sheet.height].every(Number.isSafeInteger)) throw new RangeError(\"millimetres\");\n     if (width <= 0 || height <= 0 || sheet.width < width || sheet.height < height) throw new RangeError(\"outside sheet\");\n     const remainder = [];\n@@ -19,7 +19,7 @@\n         const index = available.findIndex(p => width <= p.width && height <= p.height);\n         if (index < 0) return null;\n         const [chosen] = available.splice(index, 1);\n-        available.push(...cut(chosen, width, height));\n+        available.push(...cutRevised(chosen, width, height));\n     }\n     return available;\n }\n",
+    "expected": {
+      "state": "verified",
+      "line": 10,
+      "resolved_symbol": "ui/packing.tsx#cutRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0090",
+    "star": "star_6928QD32CJAZP9A5094AZAE15Y"
+  },
+  {
+    "id": "M019",
+    "language": "TypeScript",
+    "operation": "move",
+    "patch": "--- a/ui/packing.tsx\n+++ b/ui/packing.tsx\n@@ -1,17 +1,5 @@\n export type Panel = { left: number, top: number, width: number, height: number };\n \n-export function cut(sheet: Panel, width: number, height: number): Panel[] {\n-    if (![width, height, sheet.width, sheet.height].every(Number.isSafeInteger)) throw new RangeError(\"millimetres\");\n-    if (width <= 0 || height <= 0 || sheet.width < width || sheet.height < height) throw new RangeError(\"outside sheet\");\n-    const remainder = [];\n-    if (sheet.width > width) {\n-        remainder.push({ left: sheet.left + width, top: sheet.top, width: sheet.width - width, height });\n-    }\n-    if (sheet.height > height) {\n-        remainder.push({ left: sheet.left, top: sheet.top + height, width: sheet.width, height: sheet.height - height });\n-    }\n-    return remainder;\n-}\n \n export function offcuts(sheet: Panel, requests: ReadonlyArray<[number, number]>): Panel[] | null {\n     const available = [sheet];\n--- /dev/null\n+++ b/ui/packing_moved.tsx\n@@ -0,0 +1,12 @@\n+export function cut(sheet: Panel, width: number, height: number): Panel[] {\n+    if (![width, height, sheet.width, sheet.height].every(Number.isSafeInteger)) throw new RangeError(\"millimetres\");\n+    if (width <= 0 || height <= 0 || sheet.width < width || sheet.height < height) throw new RangeError(\"outside sheet\");\n+    const remainder = [];\n+    if (sheet.width > width) {\n+        remainder.push({ left: sheet.left + width, top: sheet.top, width: sheet.width - width, height });\n+    }\n+    if (sheet.height > height) {\n+        remainder.push({ left: sheet.left, top: sheet.top + height, width: sheet.width, height: sheet.height - height });\n+    }\n+    return remainder;\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0090",
+    "star": "star_6928QD32CJAZP9A5094AZAE15Y"
+  },
+  {
+    "id": "M020",
+    "language": "TypeScript",
+    "operation": "duplicate",
+    "patch": "--- a/ui/packing.tsx\n+++ b/ui/packing.tsx\n@@ -7,6 +7,7 @@\n     if (sheet.width > width) {\n         remainder.push({ left: sheet.left + width, top: sheet.top, width: sheet.width - width, height });\n     }\n+    if (sheet.height > height) {\n     if (sheet.height > height) {\n         remainder.push({ left: sheet.left, top: sheet.top + height, width: sheet.width, height: sheet.height - height });\n     }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0090",
+    "star": "star_6928QD32CJAZP9A5094AZAE15Y"
+  },
+  {
+    "id": "M021",
+    "language": "JavaScript",
+    "operation": "insert",
+    "patch": "--- a/tools/dispatch.js\n+++ b/tools/dispatch.js\n@@ -1,4 +1,6 @@\n // Regional carrier exchange operations.\n+\n+\n \n export function occupancy(bookings) {\n     const points = [];\n",
+    "expected": {
+      "state": "verified",
+      "line": 11,
+      "resolved_symbol": "tools/dispatch.js#occupancy"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0114",
+    "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K"
+  },
+  {
+    "id": "M022",
+    "language": "JavaScript",
+    "operation": "remove",
+    "patch": "--- a/tools/dispatch.js\n+++ b/tools/dispatch.js\n@@ -1,5 +1,4 @@\n // Regional carrier exchange operations.\n-\n export function occupancy(bookings) {\n     const points = [];\n     for (const { from, until, trailer } of bookings) {\n",
+    "expected": {
+      "state": "verified",
+      "line": 8,
+      "resolved_symbol": "tools/dispatch.js#occupancy"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0114",
+    "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K"
+  },
+  {
+    "id": "M023",
+    "language": "JavaScript",
+    "operation": "rename",
+    "patch": "--- a/tools/dispatch.js\n+++ b/tools/dispatch.js\n@@ -1,6 +1,6 @@\n // Regional carrier exchange operations.\n \n-export function occupancy(bookings) {\n+export function occupancyRevised(bookings) {\n     const points = [];\n     for (const { from, until, trailer } of bookings) {\n         if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || until <= from) throw new RangeError(\"dock interval\");\n@@ -23,5 +23,5 @@\n }\n \n export default function overloaded(bookings, gates) {\n-    return occupancy(bookings).filter(window => window.trailers.length > gates);\n+    return occupancyRevised(bookings).filter(window => window.trailers.length > gates);\n }\n",
+    "expected": {
+      "state": "verified",
+      "line": 9,
+      "resolved_symbol": "tools/dispatch.js#occupancyRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0114",
+    "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K"
+  },
+  {
+    "id": "M024",
+    "language": "JavaScript",
+    "operation": "move",
+    "patch": "--- a/tools/dispatch.js\n+++ b/tools/dispatch.js\n@@ -1,26 +1,5 @@\n // Regional carrier exchange operations.\n \n-export function occupancy(bookings) {\n-    const points = [];\n-    for (const { from, until, trailer } of bookings) {\n-        if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || until <= from) throw new RangeError(\"dock interval\");\n-        points.push([from, 1, trailer], [until, -1, trailer]);\n-    }\n-    points.sort((a,b) => a[0] - b[0] || a[1] - b[1]);\n-    const present = new Set();\n-    const windows = [];\n-    let previous;\n-    for (const [minute, change, trailer] of points) {\n-        if (previous !== undefined && previous < minute && present.size) {\n-            windows.push({ from: previous, until: minute, trailers: [...present].sort() });\n-        }\n-        if (change < 0) present.delete(trailer);\n-        else if (present.has(trailer)) throw new Error(\"duplicate trailer slot\");\n-        else present.add(trailer);\n-        previous = minute;\n-    }\n-    return windows;\n-}\n \n export default function overloaded(bookings, gates) {\n     return occupancy(bookings).filter(window => window.trailers.length > gates);\n--- /dev/null\n+++ b/tools/dispatch_moved.js\n@@ -0,0 +1,21 @@\n+export function occupancy(bookings) {\n+    const points = [];\n+    for (const { from, until, trailer } of bookings) {\n+        if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || until <= from) throw new RangeError(\"dock interval\");\n+        points.push([from, 1, trailer], [until, -1, trailer]);\n+    }\n+    points.sort((a,b) => a[0] - b[0] || a[1] - b[1]);\n+    const present = new Set();\n+    const windows = [];\n+    let previous;\n+    for (const [minute, change, trailer] of points) {\n+        if (previous !== undefined && previous < minute && present.size) {\n+            windows.push({ from: previous, until: minute, trailers: [...present].sort() });\n+        }\n+        if (change < 0) present.delete(trailer);\n+        else if (present.has(trailer)) throw new Error(\"duplicate trailer slot\");\n+        else present.add(trailer);\n+        previous = minute;\n+    }\n+    return windows;\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0114",
+    "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K"
+  },
+  {
+    "id": "M025",
+    "language": "JavaScript",
+    "operation": "duplicate",
+    "patch": "--- a/tools/dispatch.js\n+++ b/tools/dispatch.js\n@@ -6,6 +6,7 @@\n         if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || until <= from) throw new RangeError(\"dock interval\");\n         points.push([from, 1, trailer], [until, -1, trailer]);\n     }\n+    points.sort((a,b) => a[0] - b[0] || a[1] - b[1]);\n     points.sort((a,b) => a[0] - b[0] || a[1] - b[1]);\n     const present = new Set();\n     const windows = [];\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0114",
+    "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K"
+  },
+  {
+    "id": "M026",
+    "language": "JavaScript",
+    "operation": "insert",
+    "patch": "--- a/tools/tracking.js\n+++ b/tools/tracking.js\n@@ -23,6 +23,8 @@\n     }\n }\n \n+\n+\n export default function lastCheckpoint(streams, reference) {\n     let checkpoint = null;\n     for (const scan of mergeChronicles(streams)) {\n",
+    "expected": {
+      "state": "verified",
+      "line": 31,
+      "resolved_symbol": "tools/tracking.js#default"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0138",
+    "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615"
+  },
+  {
+    "id": "M027",
+    "language": "JavaScript",
+    "operation": "remove",
+    "patch": "--- a/tools/tracking.js\n+++ b/tools/tracking.js\n@@ -22,7 +22,6 @@\n         advance(earliest);\n     }\n }\n-\n export default function lastCheckpoint(streams, reference) {\n     let checkpoint = null;\n     for (const scan of mergeChronicles(streams)) {\n",
+    "expected": {
+      "state": "verified",
+      "line": 28,
+      "resolved_symbol": "tools/tracking.js#default"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0138",
+    "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615"
+  },
+  {
+    "id": "M028",
+    "language": "JavaScript",
+    "operation": "rename",
+    "patch": "--- a/tools/tracking.js\n+++ b/tools/tracking.js\n@@ -23,7 +23,7 @@\n     }\n }\n \n-export default function lastCheckpoint(streams, reference) {\n+export default function lastCheckpointRevised(streams, reference) {\n     let checkpoint = null;\n     for (const scan of mergeChronicles(streams)) {\n         if (scan.reference === reference) checkpoint = scan.id;\n",
+    "expected": {
+      "state": "verified",
+      "line": 29,
+      "resolved_symbol": "tools/tracking.js#default"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0138",
+    "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615"
+  },
+  {
+    "id": "M029",
+    "language": "JavaScript",
+    "operation": "move",
+    "patch": "--- a/tools/tracking.js\n+++ b/tools/tracking.js\n@@ -23,10 +23,3 @@\n     }\n }\n \n-export default function lastCheckpoint(streams, reference) {\n-    let checkpoint = null;\n-    for (const scan of mergeChronicles(streams)) {\n-        if (scan.reference === reference) checkpoint = scan.id;\n-    }\n-    return checkpoint;\n-}\n--- /dev/null\n+++ b/tools/tracking_moved.js\n@@ -0,0 +1,7 @@\n+export default function lastCheckpoint(streams, reference) {\n+    let checkpoint = null;\n+    for (const scan of mergeChronicles(streams)) {\n+        if (scan.reference === reference) checkpoint = scan.id;\n+    }\n+    return checkpoint;\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0138",
+    "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615"
+  },
+  {
+    "id": "M030",
+    "language": "JavaScript",
+    "operation": "duplicate",
+    "patch": "--- a/tools/tracking.js\n+++ b/tools/tracking.js\n@@ -27,6 +27,7 @@\n     let checkpoint = null;\n     for (const scan of mergeChronicles(streams)) {\n         if (scan.reference === reference) checkpoint = scan.id;\n+        if (scan.reference === reference) checkpoint = scan.id;\n     }\n     return checkpoint;\n }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0138",
+    "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615"
+  },
+  {
+    "id": "M031",
+    "language": "C#",
+    "operation": "insert",
+    "patch": "--- a/integration/CustomsWriter.cs\n+++ b/integration/CustomsWriter.cs\n@@ -4,6 +4,8 @@\n \n public partial class BorderGateway\n {\n+\n+\n     public string Write(Declaration filing)\n     {\n         var items = filing.Lines.Select((line, index) =>\n",
+    "expected": {
+      "state": "verified",
+      "line": 18,
+      "resolved_symbol": "Parcel.BorderGateway.Write(Declaration)"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0292",
+    "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K"
+  },
+  {
+    "id": "M032",
+    "language": "C#",
+    "operation": "remove",
+    "patch": "--- a/integration/CustomsWriter.cs\n+++ b/integration/CustomsWriter.cs\n@@ -1,7 +1,6 @@\n using System.Globalization;\n using System.Xml.Linq;\n namespace Parcel;\n-\n public partial class BorderGateway\n {\n     public string Write(Declaration filing)\n",
+    "expected": {
+      "state": "verified",
+      "line": 15,
+      "resolved_symbol": "Parcel.BorderGateway.Write(Declaration)"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0292",
+    "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K"
+  },
+  {
+    "id": "M033",
+    "language": "C#",
+    "operation": "rename",
+    "patch": "--- a/integration/CustomsWriter.cs\n+++ b/integration/CustomsWriter.cs\n@@ -4,7 +4,7 @@\n \n public partial class BorderGateway\n {\n-    public string Write(Declaration filing)\n+    public string WriteRevised(Declaration filing)\n     {\n         var items = filing.Lines.Select((line, index) =>\n             new XElement(\"item\",\n",
+    "expected": {
+      "state": "verified",
+      "line": 16,
+      "resolved_symbol": "Parcel.BorderGateway.WriteRevised(Declaration)"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0292",
+    "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K"
+  },
+  {
+    "id": "M034",
+    "language": "C#",
+    "operation": "move",
+    "patch": "--- a/integration/CustomsWriter.cs\n+++ b/integration/CustomsWriter.cs\n@@ -4,15 +4,4 @@\n \n public partial class BorderGateway\n {\n-    public string Write(Declaration filing)\n-    {\n-        var items = filing.Lines.Select((line, index) =>\n-            new XElement(\"item\",\n-                new XAttribute(\"line\", index + 1),\n-                new XAttribute(\"code\", line.Code),\n-                new XAttribute(\"origin\", line.Country),\n-                (line.Cents / 100m).ToString(\"F2\", CultureInfo.InvariantCulture)));\n-        var document = new XElement(\"declaration\", new XAttribute(\"reference\", filing.Reference), items);\n-        return document.ToString(SaveOptions.DisableFormatting);\n-    }\n }\n--- /dev/null\n+++ b/integration/CustomsWriter_moved.cs\n@@ -0,0 +1,11 @@\n+    public string Write(Declaration filing)\n+    {\n+        var items = filing.Lines.Select((line, index) =>\n+            new XElement(\"item\",\n+                new XAttribute(\"line\", index + 1),\n+                new XAttribute(\"code\", line.Code),\n+                new XAttribute(\"origin\", line.Country),\n+                (line.Cents / 100m).ToString(\"F2\", CultureInfo.InvariantCulture)));\n+        var document = new XElement(\"declaration\", new XAttribute(\"reference\", filing.Reference), items);\n+        return document.ToString(SaveOptions.DisableFormatting);\n+    }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0292",
+    "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K"
+  },
+  {
+    "id": "M035",
+    "language": "C#",
+    "operation": "duplicate",
+    "patch": "--- a/integration/CustomsWriter.cs\n+++ b/integration/CustomsWriter.cs\n@@ -14,5 +14,6 @@\n                 (line.Cents / 100m).ToString(\"F2\", CultureInfo.InvariantCulture)));\n         var document = new XElement(\"declaration\", new XAttribute(\"reference\", filing.Reference), items);\n         return document.ToString(SaveOptions.DisableFormatting);\n+        return document.ToString(SaveOptions.DisableFormatting);\n     }\n }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0292",
+    "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K"
+  },
+  {
+    "id": "M036",
+    "language": "TypeScript",
+    "operation": "insert",
+    "patch": "--- a/ui/delivery.ts\n+++ b/ui/delivery.ts\n@@ -1,5 +1,7 @@\n export interface Stop { id: string, opens: number, closes: number, service: number }\n export interface Visit { id: string, arrival: number, finished: number }\n+\n+\n \n export function itinerary(stops: Stop[], minutes: number[][], start: number): Visit[] | null {\n     if (minutes.length !== stops.length + 1 || minutes.some(r => r.length !== minutes.length)) throw new Error(\"travel matrix\");\n",
+    "expected": {
+      "state": "verified",
+      "line": 18,
+      "resolved_symbol": "ui/delivery.ts#itinerary"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0186",
+    "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6"
+  },
+  {
+    "id": "M037",
+    "language": "TypeScript",
+    "operation": "remove",
+    "patch": "--- a/ui/delivery.ts\n+++ b/ui/delivery.ts\n@@ -1,6 +1,5 @@\n export interface Stop { id: string, opens: number, closes: number, service: number }\n export interface Visit { id: string, arrival: number, finished: number }\n-\n export function itinerary(stops: Stop[], minutes: number[][], start: number): Visit[] | null {\n     if (minutes.length !== stops.length + 1 || minutes.some(r => r.length !== minutes.length)) throw new Error(\"travel matrix\");\n     if (minutes.some(r => r.some(t => !Number.isSafeInteger(t) || t < 0))) throw new Error(\"negative or fractional travel\");\n",
+    "expected": {
+      "state": "verified",
+      "line": 15,
+      "resolved_symbol": "ui/delivery.ts#itinerary"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0186",
+    "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6"
+  },
+  {
+    "id": "M038",
+    "language": "TypeScript",
+    "operation": "rename",
+    "patch": "--- a/ui/delivery.ts\n+++ b/ui/delivery.ts\n@@ -1,7 +1,7 @@\n export interface Stop { id: string, opens: number, closes: number, service: number }\n export interface Visit { id: string, arrival: number, finished: number }\n \n-export function itinerary(stops: Stop[], minutes: number[][], start: number): Visit[] | null {\n+export function itineraryRevised(stops: Stop[], minutes: number[][], start: number): Visit[] | null {\n     if (minutes.length !== stops.length + 1 || minutes.some(r => r.length !== minutes.length)) throw new Error(\"travel matrix\");\n     if (minutes.some(r => r.some(t => !Number.isSafeInteger(t) || t < 0))) throw new Error(\"negative or fractional travel\");\n     const pending = new Set(stops.map((_, i) => i));\n",
+    "expected": {
+      "state": "verified",
+      "line": 16,
+      "resolved_symbol": "ui/delivery.ts#itineraryRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0186",
+    "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6"
+  },
+  {
+    "id": "M039",
+    "language": "TypeScript",
+    "operation": "move",
+    "patch": "--- a/ui/delivery.ts\n+++ b/ui/delivery.ts\n@@ -1,30 +1,3 @@\n export interface Stop { id: string, opens: number, closes: number, service: number }\n export interface Visit { id: string, arrival: number, finished: number }\n \n-export function itinerary(stops: Stop[], minutes: number[][], start: number): Visit[] | null {\n-    if (minutes.length !== stops.length + 1 || minutes.some(r => r.length !== minutes.length)) throw new Error(\"travel matrix\");\n-    if (minutes.some(r => r.some(t => !Number.isSafeInteger(t) || t < 0))) throw new Error(\"negative or fractional travel\");\n-    const pending = new Set(stops.map((_, i) => i));\n-    const visits: Visit[] = [];\n-    let current = 0;\n-    let clock = start;\n-    while (pending.size) {\n-        let best: { index: number, arrival: number, slack: number } | null = null;\n-        for (const index of pending) {\n-            const stop = stops[index];\n-            const arrival = Math.max(stop.opens, clock + minutes[current][index+1]);\n-            const slack = stop.closes - arrival - stop.service;\n-            if (slack < 0) continue;\n-            if (!best || slack < best.slack || (slack === best.slack && index < best.index)) {\n-                best = { index, arrival, slack };\n-            }\n-        }\n-        if (!best) return null;\n-        const chosen = stops[best.index];\n-        clock = best.arrival + chosen.service;\n-        visits.push({ id:chosen.id, arrival:best.arrival, finished:clock });\n-        current = best.index + 1;\n-        pending.delete(best.index);\n-    }\n-    return visits;\n-}\n--- /dev/null\n+++ b/ui/delivery_moved.ts\n@@ -0,0 +1,27 @@\n+export function itinerary(stops: Stop[], minutes: number[][], start: number): Visit[] | null {\n+    if (minutes.length !== stops.length + 1 || minutes.some(r => r.length !== minutes.length)) throw new Error(\"travel matrix\");\n+    if (minutes.some(r => r.some(t => !Number.isSafeInteger(t) || t < 0))) throw new Error(\"negative or fractional travel\");\n+    const pending = new Set(stops.map((_, i) => i));\n+    const visits: Visit[] = [];\n+    let current = 0;\n+    let clock = start;\n+    while (pending.size) {\n+        let best: { index: number, arrival: number, slack: number } | null = null;\n+        for (const index of pending) {\n+            const stop = stops[index];\n+            const arrival = Math.max(stop.opens, clock + minutes[current][index+1]);\n+            const slack = stop.closes - arrival - stop.service;\n+            if (slack < 0) continue;\n+            if (!best || slack < best.slack || (slack === best.slack && index < best.index)) {\n+                best = { index, arrival, slack };\n+            }\n+        }\n+        if (!best) return null;\n+        const chosen = stops[best.index];\n+        clock = best.arrival + chosen.service;\n+        visits.push({ id:chosen.id, arrival:best.arrival, finished:clock });\n+        current = best.index + 1;\n+        pending.delete(best.index);\n+    }\n+    return visits;\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0186",
+    "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6"
+  },
+  {
+    "id": "M040",
+    "language": "TypeScript",
+    "operation": "duplicate",
+    "patch": "--- a/ui/delivery.ts\n+++ b/ui/delivery.ts\n@@ -14,6 +14,7 @@\n             const stop = stops[index];\n             const arrival = Math.max(stop.opens, clock + minutes[current][index+1]);\n             const slack = stop.closes - arrival - stop.service;\n+            const slack = stop.closes - arrival - stop.service;\n             if (slack < 0) continue;\n             if (!best || slack < best.slack || (slack === best.slack && index < best.index)) {\n                 best = { index, arrival, slack };\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0186",
+    "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6"
+  },
+  {
+    "id": "M041",
+    "language": "Python",
+    "operation": "insert",
+    "patch": "--- a/jobs/returns.py\n+++ b/jobs/returns.py\n@@ -17,6 +17,8 @@\n             raise ValueError(\"serial sold twice\")\n         else:\n             serials[item.serial] = item.sku\n+\n+\n     def consume(item):\n         if item.serial is not None:\n             if serials.get(item.serial) != item.sku:\n",
+    "expected": {
+      "state": "verified",
+      "line": 24,
+      "resolved_symbol": "jobs.returns.allocate.consume"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0210",
+    "star": "star_63QD9W6SECV9MXJM4644WH7Q2X"
+  },
+  {
+    "id": "M042",
+    "language": "Python",
+    "operation": "remove",
+    "patch": "--- a/jobs/returns.py\n+++ b/jobs/returns.py\n@@ -1,7 +1,6 @@\n \"\"\"Match serialised goods against a sale and previously accepted returns.\"\"\"\n from collections import Counter, defaultdict\n from dataclasses import dataclass\n-\n @dataclass(frozen=True)\n class Article:\n     sku: str\n",
+    "expected": {
+      "state": "verified",
+      "line": 21,
+      "resolved_symbol": "jobs.returns.allocate.consume"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0210",
+    "star": "star_63QD9W6SECV9MXJM4644WH7Q2X"
+  },
+  {
+    "id": "M043",
+    "language": "Python",
+    "operation": "rename",
+    "patch": "--- a/jobs/returns.py\n+++ b/jobs/returns.py\n@@ -17,7 +17,7 @@\n             raise ValueError(\"serial sold twice\")\n         else:\n             serials[item.serial] = item.sku\n-    def consume(item):\n+    def consumeRevised(item):\n         if item.serial is not None:\n             if serials.get(item.serial) != item.sku:\n                 return False\n@@ -28,11 +28,11 @@\n             fungible[item.sku] -= 1\n         return True\n     for old in previously:\n-        if not consume(old):\n+        if not consumeRevised(old):\n             raise ValueError(\"return history exceeds sale\")\n     accepted, excluded = [], []\n     for request in requests:\n-        (accepted if consume(request) else excluded).append(request)\n+        (accepted if consumeRevised(request) else excluded).append(request)\n     return accepted, excluded\n \n def consolidate(authorisations):\n",
+    "expected": {
+      "state": "verified",
+      "line": 22,
+      "resolved_symbol": "jobs.returns.allocate.consumeRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0210",
+    "star": "star_63QD9W6SECV9MXJM4644WH7Q2X"
+  },
+  {
+    "id": "M044",
+    "language": "Python",
+    "operation": "move",
+    "patch": "--- a/jobs/returns.py\n+++ b/jobs/returns.py\n@@ -17,16 +17,6 @@\n             raise ValueError(\"serial sold twice\")\n         else:\n             serials[item.serial] = item.sku\n-    def consume(item):\n-        if item.serial is not None:\n-            if serials.get(item.serial) != item.sku:\n-                return False\n-            del serials[item.serial]\n-        else:\n-            if fungible[item.sku] < 1:\n-                return False\n-            fungible[item.sku] -= 1\n-        return True\n     for old in previously:\n         if not consume(old):\n             raise ValueError(\"return history exceeds sale\")\n--- /dev/null\n+++ b/jobs/returns_moved.py\n@@ -0,0 +1,10 @@\n+    def consume(item):\n+        if item.serial is not None:\n+            if serials.get(item.serial) != item.sku:\n+                return False\n+            del serials[item.serial]\n+        else:\n+            if fungible[item.sku] < 1:\n+                return False\n+            fungible[item.sku] -= 1\n+        return True\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0210",
+    "star": "star_63QD9W6SECV9MXJM4644WH7Q2X"
+  },
+  {
+    "id": "M045",
+    "language": "Python",
+    "operation": "duplicate",
+    "patch": "--- a/jobs/returns.py\n+++ b/jobs/returns.py\n@@ -19,6 +19,7 @@\n             serials[item.serial] = item.sku\n     def consume(item):\n         if item.serial is not None:\n+            if serials.get(item.serial) != item.sku:\n             if serials.get(item.serial) != item.sku:\n                 return False\n             del serials[item.serial]\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0210",
+    "star": "star_63QD9W6SECV9MXJM4644WH7Q2X"
+  },
+  {
+    "id": "M046",
+    "language": "Python",
+    "operation": "insert",
+    "patch": "--- a/jobs/claims.py\n+++ b/jobs/claims.py\n@@ -1,6 +1,8 @@\n \"\"\"Determine the review order for dependency-linked evidence packets.\"\"\"\n from collections import defaultdict\n from heapq import heapify, heappop, heappush\n+\n+\n \n def release_order(packets):\n     outstanding = {}\n",
+    "expected": {
+      "state": "verified",
+      "line": 30,
+      "resolved_symbol": "jobs.claims.release_order"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0234",
+    "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ"
+  },
+  {
+    "id": "M047",
+    "language": "Python",
+    "operation": "remove",
+    "patch": "--- a/jobs/claims.py\n+++ b/jobs/claims.py\n@@ -1,7 +1,6 @@\n \"\"\"Determine the review order for dependency-linked evidence packets.\"\"\"\n from collections import defaultdict\n from heapq import heapify, heappop, heappush\n-\n def release_order(packets):\n     outstanding = {}\n     followers = defaultdict(set)\n",
+    "expected": {
+      "state": "verified",
+      "line": 27,
+      "resolved_symbol": "jobs.claims.release_order"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0234",
+    "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ"
+  },
+  {
+    "id": "M048",
+    "language": "Python",
+    "operation": "rename",
+    "patch": "--- a/jobs/claims.py\n+++ b/jobs/claims.py\n@@ -2,7 +2,7 @@\n from collections import defaultdict\n from heapq import heapify, heappop, heappush\n \n-def release_order(packets):\n+def release_orderRevised(packets):\n     outstanding = {}\n     followers = defaultdict(set)\n     risks = {}\n",
+    "expected": {
+      "state": "verified",
+      "line": 28,
+      "resolved_symbol": "jobs.claims.release_orderRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0234",
+    "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ"
+  },
+  {
+    "id": "M049",
+    "language": "Python",
+    "operation": "move",
+    "patch": "--- a/jobs/claims.py\n+++ b/jobs/claims.py\n@@ -2,33 +2,6 @@\n from collections import defaultdict\n from heapq import heapify, heappop, heappush\n \n-def release_order(packets):\n-    outstanding = {}\n-    followers = defaultdict(set)\n-    risks = {}\n-    for identity, risk, needs in packets:\n-        if identity in outstanding or identity in needs:\n-            raise ValueError(\"invalid evidence key\")\n-        outstanding[identity] = set(needs)\n-        risks[identity] = risk\n-        for parent in needs:\n-            followers[parent].add(identity)\n-    missing = set(followers) - set(outstanding)\n-    if missing:\n-        raise ValueError(\"unknown prerequisite \" + min(missing))\n-    ready = [(-risks[k], k) for k, needs in outstanding.items() if not needs]\n-    heapify(ready)\n-    released = []\n-    while ready:\n-        _, identity = heappop(ready)\n-        released.append(identity)\n-        for dependent in sorted(followers[identity]):\n-            outstanding[dependent].remove(identity)\n-            if not outstanding[dependent]:\n-                heappush(ready,(-risks[dependent],dependent))\n-    if len(released) != len(outstanding):\n-        raise ValueError(\"evidence dependency cycle\")\n-    return released\n \n def distribute_recovery(amount, eligible):\n     if amount < 0 or any(v < 0 for v in eligible.values()):\n--- /dev/null\n+++ b/jobs/claims_moved.py\n@@ -0,0 +1,27 @@\n+def release_order(packets):\n+    outstanding = {}\n+    followers = defaultdict(set)\n+    risks = {}\n+    for identity, risk, needs in packets:\n+        if identity in outstanding or identity in needs:\n+            raise ValueError(\"invalid evidence key\")\n+        outstanding[identity] = set(needs)\n+        risks[identity] = risk\n+        for parent in needs:\n+            followers[parent].add(identity)\n+    missing = set(followers) - set(outstanding)\n+    if missing:\n+        raise ValueError(\"unknown prerequisite \" + min(missing))\n+    ready = [(-risks[k], k) for k, needs in outstanding.items() if not needs]\n+    heapify(ready)\n+    released = []\n+    while ready:\n+        _, identity = heappop(ready)\n+        released.append(identity)\n+        for dependent in sorted(followers[identity]):\n+            outstanding[dependent].remove(identity)\n+            if not outstanding[dependent]:\n+                heappush(ready,(-risks[dependent],dependent))\n+    if len(released) != len(outstanding):\n+        raise ValueError(\"evidence dependency cycle\")\n+    return released\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0234",
+    "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ"
+  },
+  {
+    "id": "M050",
+    "language": "Python",
+    "operation": "duplicate",
+    "patch": "--- a/jobs/claims.py\n+++ b/jobs/claims.py\n@@ -26,6 +26,7 @@\n             outstanding[dependent].remove(identity)\n             if not outstanding[dependent]:\n                 heappush(ready,(-risks[dependent],dependent))\n+                heappush(ready,(-risks[dependent],dependent))\n     if len(released) != len(outstanding):\n         raise ValueError(\"evidence dependency cycle\")\n     return released\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0234",
+    "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ"
+  },
+  {
+    "id": "M051",
+    "language": "Rust",
+    "operation": "insert",
+    "patch": "--- a/src/billing.rs\n+++ b/src/billing.rs\n@@ -164,6 +164,8 @@\n }\n \n impl Invoice {\n+\n+\n     pub fn issue(\n         slip: &MassSlip,\n         clearance: &Clearance,\n",
+    "expected": {
+      "state": "verified",
+      "line": 179,
+      "resolved_symbol": "crate::billing::Invoice::issue"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0256",
+    "star": "star_3JY4YY64PHM3D871NPBY6YEBET"
+  },
+  {
+    "id": "M052",
+    "language": "Rust",
+    "operation": "remove",
+    "patch": "--- a/src/billing.rs\n+++ b/src/billing.rs\n@@ -1,7 +1,6 @@\n fn ceil_div(numerator: i64, denominator: i64) -> i64 {\n     numerator / denominator + i64::from(numerator % denominator != 0)\n }\n-\n /// The invoice charges whole shipping units using the confirmed billable mass and rounds a partly occupied unit upward.\n #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n pub struct BillableUnits {\n",
+    "expected": {
+      "state": "verified",
+      "line": 176,
+      "resolved_symbol": "crate::billing::Invoice::issue"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0256",
+    "star": "star_3JY4YY64PHM3D871NPBY6YEBET"
+  },
+  {
+    "id": "M053",
+    "language": "Rust",
+    "operation": "rename",
+    "patch": "--- a/src/billing.rs\n+++ b/src/billing.rs\n@@ -164,7 +164,7 @@\n }\n \n impl Invoice {\n-    pub fn issue(\n+    pub fn issueRevised(\n         slip: &MassSlip,\n         clearance: &Clearance,\n         unit_price: i64,\n@@ -212,9 +212,9 @@\n         duty_cents: 450,\n     };\n     assert_eq!(\n-        Invoice::issue(&slip, &entry, 100, 1000).unwrap().total(),\n+        Invoice::issueRevised(&slip, &entry, 100, 1000).unwrap().total(),\n         780\n     );\n     entry.reference = \"Q\".into();\n-    assert!(Invoice::issue(&slip, &entry, 100, 1000).is_none());\n-}\n+    assert!(Invoice::issueRevised(&slip, &entry, 100, 1000).is_none());\n+}\n",
+    "expected": {
+      "state": "verified",
+      "line": 177,
+      "resolved_symbol": "crate::billing::Invoice::issueRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0256",
+    "star": "star_3JY4YY64PHM3D871NPBY6YEBET"
+  },
+  {
+    "id": "M054",
+    "language": "Rust",
+    "operation": "move",
+    "patch": "--- a/src/billing.rs\n+++ b/src/billing.rs\n@@ -164,35 +164,6 @@\n }\n \n impl Invoice {\n-    pub fn issue(\n-        slip: &MassSlip,\n-        clearance: &Clearance,\n-        unit_price: i64,\n-        levy: i64,\n-    ) -> Option<Self> {\n-        if slip.reference != clearance.reference || !(0..=100000).contains(&unit_price) {\n-            return None;\n-        }\n-        let units = BillableUnits {\n-            mass_grams: slip.chargeable_grams,\n-            unit_grams: 500,\n-        }\n-        .evaluate()\n-        .ok()?;\n-        let base = units.checked_mul(unit_price)?;\n-        let surcharge = FuelCharge {\n-            freight_cents: base,\n-            levy_bp: levy,\n-        }\n-        .evaluate()\n-        .ok()?;\n-        Some(Self {\n-            reference: slip.reference.clone(),\n-            base,\n-            surcharge,\n-            duty: clearance.duty_cents,\n-        })\n-    }\n \n     pub fn total(&self) -> i64 {\n         self.base + self.surcharge + self.duty\n--- /dev/null\n+++ b/src/billing_moved.rs\n@@ -0,0 +1,29 @@\n+    pub fn issue(\n+        slip: &MassSlip,\n+        clearance: &Clearance,\n+        unit_price: i64,\n+        levy: i64,\n+    ) -> Option<Self> {\n+        if slip.reference != clearance.reference || !(0..=100000).contains(&unit_price) {\n+            return None;\n+        }\n+        let units = BillableUnits {\n+            mass_grams: slip.chargeable_grams,\n+            unit_grams: 500,\n+        }\n+        .evaluate()\n+        .ok()?;\n+        let base = units.checked_mul(unit_price)?;\n+        let surcharge = FuelCharge {\n+            freight_cents: base,\n+            levy_bp: levy,\n+        }\n+        .evaluate()\n+        .ok()?;\n+        Some(Self {\n+            reference: slip.reference.clone(),\n+            base,\n+            surcharge,\n+            duty: clearance.duty_cents,\n+        })\n+    }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0256",
+    "star": "star_3JY4YY64PHM3D871NPBY6YEBET"
+  },
+  {
+    "id": "M055",
+    "language": "Rust",
+    "operation": "duplicate",
+    "patch": "--- a/src/billing.rs\n+++ b/src/billing.rs\n@@ -174,6 +174,7 @@\n             return None;\n         }\n         let units = BillableUnits {\n+            mass_grams: slip.chargeable_grams,\n             mass_grams: slip.chargeable_grams,\n             unit_grams: 500,\n         }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0256",
+    "star": "star_3JY4YY64PHM3D871NPBY6YEBET"
+  },
+  {
+    "id": "M056",
+    "language": "JavaScript",
+    "operation": "insert",
+    "patch": "--- a/tools/remittance.js\n+++ b/tools/remittance.js\n@@ -1,4 +1,6 @@\n // Regional carrier exchange operations.\n+\n+\n \n export function reconcile(statement, instructions) {\n     const byReference = new Map();\n",
+    "expected": {
+      "state": "verified",
+      "line": 28,
+      "resolved_symbol": "tools/remittance.js#reconcile"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0282",
+    "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC"
+  },
+  {
+    "id": "M057",
+    "language": "JavaScript",
+    "operation": "remove",
+    "patch": "--- a/tools/remittance.js\n+++ b/tools/remittance.js\n@@ -1,5 +1,4 @@\n // Regional carrier exchange operations.\n-\n export function reconcile(statement, instructions) {\n     const byReference = new Map();\n     for (const order of instructions) {\n",
+    "expected": {
+      "state": "verified",
+      "line": 25,
+      "resolved_symbol": "tools/remittance.js#reconcile"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0282",
+    "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC"
+  },
+  {
+    "id": "M058",
+    "language": "JavaScript",
+    "operation": "rename",
+    "patch": "--- a/tools/remittance.js\n+++ b/tools/remittance.js\n@@ -1,6 +1,6 @@\n // Regional carrier exchange operations.\n \n-export function reconcile(statement, instructions) {\n+export function reconcileRevised(statement, instructions) {\n     const byReference = new Map();\n     for (const order of instructions) {\n         if (byReference.has(order.id)) throw new Error(\"duplicate transfer order\");\n",
+    "expected": {
+      "state": "verified",
+      "line": 26,
+      "resolved_symbol": "tools/remittance.js#reconcileRevised"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0282",
+    "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC"
+  },
+  {
+    "id": "M059",
+    "language": "JavaScript",
+    "operation": "move",
+    "patch": "--- a/tools/remittance.js\n+++ b/tools/remittance.js\n@@ -1,29 +1,2 @@\n // Regional carrier exchange operations.\n \n-export function reconcile(statement, instructions) {\n-    const byReference = new Map();\n-    for (const order of instructions) {\n-        if (byReference.has(order.id)) throw new Error(\"duplicate transfer order\");\n-        byReference.set(order.id, order);\n-    }\n-    const booked = new Set();\n-    const exceptions = [];\n-    let cleared = 0n;\n-    for (const row of statement) {\n-        if (booked.has(row.bankId)) throw new Error(\"repeated bank entry\");\n-        booked.add(row.bankId);\n-        const expected = byReference.get(row.reference);\n-        if (!expected) {\n-            exceptions.push({ bankId:row.bankId, reason:\"unmatched\" });\n-            continue;\n-        }\n-        const amount = BigInt(row.cents);\n-        if (BigInt(expected.cents) !== amount || expected.currency !== row.currency) {\n-            exceptions.push({ bankId:row.bankId, reason:\"amount or currency\" });\n-            continue;\n-        }\n-        cleared += amount;\n-        byReference.delete(row.reference);\n-    }\n-    return { cleared, waiting:[...byReference.keys()].sort(), exceptions };\n-}\n--- /dev/null\n+++ b/tools/remittance_moved.js\n@@ -0,0 +1,27 @@\n+export function reconcile(statement, instructions) {\n+    const byReference = new Map();\n+    for (const order of instructions) {\n+        if (byReference.has(order.id)) throw new Error(\"duplicate transfer order\");\n+        byReference.set(order.id, order);\n+    }\n+    const booked = new Set();\n+    const exceptions = [];\n+    let cleared = 0n;\n+    for (const row of statement) {\n+        if (booked.has(row.bankId)) throw new Error(\"repeated bank entry\");\n+        booked.add(row.bankId);\n+        const expected = byReference.get(row.reference);\n+        if (!expected) {\n+            exceptions.push({ bankId:row.bankId, reason:\"unmatched\" });\n+            continue;\n+        }\n+        const amount = BigInt(row.cents);\n+        if (BigInt(expected.cents) !== amount || expected.currency !== row.currency) {\n+            exceptions.push({ bankId:row.bankId, reason:\"amount or currency\" });\n+            continue;\n+        }\n+        cleared += amount;\n+        byReference.delete(row.reference);\n+    }\n+    return { cleared, waiting:[...byReference.keys()].sort(), exceptions };\n+}\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": false,
+    "fact": "F0282",
+    "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC"
+  },
+  {
+    "id": "M060",
+    "language": "JavaScript",
+    "operation": "duplicate",
+    "patch": "--- a/tools/remittance.js\n+++ b/tools/remittance.js\n@@ -24,6 +24,7 @@\n         }\n         cleared += amount;\n         byReference.delete(row.reference);\n+        byReference.delete(row.reference);\n     }\n     return { cleared, waiting:[...byReference.keys()].sort(), exceptions };\n }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": null
+    },
+    "legacy_file_correct": true,
+    "fact": "F0282",
+    "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC"
+  },
+  {
+    "id": "M061",
+    "language": "Rust",
+    "operation": "rename",
+    "patch": "--- a/src/weighing.rs\n+++ b/src/weighing.rs\n@@ -153,7 +153,7 @@\n     }\n }\n \n-macro_rules! near_median {\n+macro_rules! near_centre {\n     ($sample:expr, $middle:expr) => {\n         $sample.abs_diff($middle) <= 5\n     };\n@@ -180,7 +180,7 @@\n     let mut platform = samples.to_owned();\n     platform.sort_unstable();\n     let middle = platform[platform.len() / 2];\n-    let stable = platform.iter().filter(|r| near_median!(r, middle)).count();\n+    let stable = platform.iter().filter(|r| near_centre!(r, middle)).count();\n     if stable <= platform.len() / 2 {\n         return None;\n     }\n",
+    "expected": {
+      "state": "stale",
+      "line": null,
+      "resolved_symbol": "crate::weighing::certify",
+      "suggested_fp": "let stable = platform.iter().filter(|r| near_centre!(r, middle)).count();"
+    },
+    "legacy_file_correct": true,
+    "fact": "F0298",
+    "star": "star_2B4MVADVW7PQHPRQQHT289AEWK"
+  }
+]
