@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('retrieval','scale-100','scale-1000','scale-10000','mutations','pulsations','live','e7','sqlite')][string]$Phase,
+    [Parameter(Mandatory=$true)][ValidateSet('retrieval','retrieval-ablation','legacy-graph-cost','scale-100','scale-1000','scale-10000','scale-100-off','scale-1000-off','mutations','pulsations','live','e7','sqlite')][string]$Phase,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [ValidateSet('debug','release')][string]$Profile = 'release'
 )
@@ -58,6 +58,27 @@ function Get-SleepEvents([datetime]$begin, [datetime]$end) {
             if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
         }
     }
+}
+function Get-DefenderStatus {
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+        return [ordered]@{
+            real_time_protection_enabled = [bool]$mp.RealTimeProtectionEnabled
+            on_access_protection_enabled = [bool]$mp.OnAccessProtectionEnabled
+            behavior_monitor_enabled = [bool]$mp.BehaviorMonitorEnabled
+            antivirus_enabled = [bool]$mp.AntivirusEnabled
+            am_service_enabled = [bool]$mp.AMServiceEnabled
+            tamper_protected = [bool]$mp.IsTamperProtected
+        }
+    } catch {
+        return [ordered]@{ error = 'Get-MpComputerStatus unavailable' }
+    }
+}
+function Get-IsolatedTempRoot {
+    $temp = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')
+    $local = if ($env:LOCALAPPDATA) { [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Temp')).TrimEnd('\') } else { '' }
+    if ($local -and $temp -ieq $local) { return '%LOCALAPPDATA%\Temp\.tmp*' }
+    return '%TEMP%\.tmp*'
 }
 function Save-Record([string]$name, $record) {
     [IO.File]::WriteAllText((Join-Path $directory.FullName $name), (ConvertTo-Json -InputObject $record -Depth 8), $utf8)
@@ -133,7 +154,9 @@ try {
         $end = Get-Date
         $events = @(Get-SleepEvents $begin $end)
         $endAC = [ParcelPower]::OnAC()
-        $record = [ordered]@{ phase=$Phase; cargo_profile=$Profile; ikore_commit=$commit; start_utc=$begin.ToUniversalTime().ToString('o'); end_utc=$end.ToUniversalTime().ToString('o'); ac_start=$startAC; ac_end=$endAC; ac_continuous=(!$wentOffline -and $endAC); system_sleep_inhibited=$true; sleep_resume_events=$events; competing_processes=$competition; ollama=$warmup; peak_working_set_bytes=$peak; exit_code=$exitCode }
+        $defender = Get-DefenderStatus
+        $tempRoot = Get-IsolatedTempRoot
+        $record = [ordered]@{ phase=$Phase; cargo_profile=$Profile; ikore_commit=$commit; start_utc=$begin.ToUniversalTime().ToString('o'); end_utc=$end.ToUniversalTime().ToString('o'); ac_start=$startAC; ac_end=$endAC; ac_continuous=(!$wentOffline -and $endAC); system_sleep_inhibited=$true; sleep_resume_events=$events; competing_processes=$competition; defender=$defender; isolated_temp_root=$tempRoot; ollama=$warmup; peak_working_set_bytes=$peak; exit_code=$exitCode }
         $invalid = ($events.Count -gt 0 -or !$record.ac_continuous -or $competition.Count -gt 0)
         if ($invalid) {
             $rejected += $record

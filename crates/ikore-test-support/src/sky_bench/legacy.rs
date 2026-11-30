@@ -1,15 +1,15 @@
 //! Legacy benchmark drives the same stage worker and graph/index paths as the app.
 use super::{
-    Corpus, MODEL, Question, Result, data, experiments, fixtures, hash, materialize, metrics, scale,
+    Corpus, MODEL, Question, Result, data,
+    diagnosis::{RetrievalCondition, apply_condition, should_run_shadow_5s, stage_name_for_worker},
+    experiments, fixtures, hash, materialize, metrics, scale,
 };
 use crate::{
     IsolatedTestEnvironment, MemoryCredentialStore, ScriptedHttpServer, pulsation_benchmark,
 };
 use ikore_core::{
     AppCore, AppCoreDependencies, AppPaths,
-    agent_runtime::{
-        self, AdaptiveContextMode, AgentRuntimeConfig, ContextRetrievalTrace, StageExecutionInput,
-    },
+    agent_runtime::{self, AgentRuntimeConfig, ContextRetrievalTrace, StageExecutionInput},
     document_cache::SharedDocumentCache,
     embedding_service::{EmbeddingFuture, EmbeddingGateway, OllamaEmbeddingGateway},
     llm::{
@@ -376,19 +376,68 @@ fn graph_fallback_distinguishes_missing_vectors_from_missing_matches() {
     );
 }
 
-impl RetrievalSystem for LegacyRag {
-    fn retrieve(&mut self, q: &Question, mode: Mode) -> Result<Delivery> {
+fn condition_for_default_mode(mode: Mode) -> RetrievalCondition {
+    match mode {
+        Mode::Native | Mode::Question => RetrievalCondition::DefaultShadow,
+        Mode::AdaptiveOn => RetrievalCondition::AdaptiveOn,
+    }
+}
+
+fn vector_share_from_summary(summary: &Value, mode: &str) -> f64 {
+    let total = summary[mode]["all"]["samples"].as_u64().unwrap_or(0);
+    if total == 0 {
+        return 0.0;
+    }
+    let vector = summary[mode]["all"]["by_strategy"]["yaml_graph_rag"]["samples"]
+        .as_u64()
+        .unwrap_or(0);
+    vector as f64 / total as f64
+}
+
+#[test]
+fn default_modes_keep_shadow_baseline_and_extract_vector_share() {
+    assert_eq!(
+        condition_for_default_mode(Mode::Native),
+        RetrievalCondition::DefaultShadow
+    );
+    assert_eq!(
+        condition_for_default_mode(Mode::Question),
+        RetrievalCondition::DefaultShadow
+    );
+    assert_eq!(
+        condition_for_default_mode(Mode::AdaptiveOn),
+        RetrievalCondition::AdaptiveOn
+    );
+    let summary = json!({
+        "native": {
+            "all": {
+                "samples": 420,
+                "by_strategy": {
+                    "yaml_graph": { "samples": 20 },
+                    "yaml_graph_rag": { "samples": 400 }
+                }
+            }
+        }
+    });
+    let share = vector_share_from_summary(&summary, "native");
+    assert!((share - (400.0 / 420.0)).abs() < 1e-12);
+    assert!(!should_run_shadow_5s(share, 0.96));
+}
+
+impl LegacyRag {
+    fn retrieve_with_condition(
+        &mut self,
+        q: &Question,
+        mode: Mode,
+        condition: RetrievalCondition,
+    ) -> Result<Delivery> {
         let input = StageExecutionInput {
             anticipatory: false,
             job_id: q.id.clone(),
             pulsation_id: "parcel-benchmark".into(),
             project_id: self.project.clone(),
             feature_name: q.feature.clone(),
-            stage_name: if q.stage == "Specification" {
-                "SPECIFICATION".into()
-            } else {
-                q.stage.clone()
-            },
+            stage_name: stage_name_for_worker(&q.stage),
             workspace_path: self.workspace.to_string_lossy().into(),
             runtime_db_path: self
                 .core
@@ -406,10 +455,7 @@ impl RetrievalSystem for LegacyRag {
             gateway: &self.embeddings,
             state: std::sync::Mutex::new("not_invoked"),
         };
-        let mut config = self.config.clone();
-        if matches!(mode, Mode::AdaptiveOn) {
-            config.adaptive_context_mode = AdaptiveContextMode::On;
-        }
+        let config = apply_condition(&self.config, condition);
         let future = agent_runtime::execute_stage(
             &probe,
             &self.boundary,
@@ -445,6 +491,199 @@ impl RetrievalSystem for LegacyRag {
             strategy: result.context_trace.strategy_used,
         })
     }
+}
+
+impl RetrievalSystem for LegacyRag {
+    fn retrieve(&mut self, q: &Question, mode: Mode) -> Result<Delivery> {
+        self.retrieve_with_condition(q, mode, condition_for_default_mode(mode))
+    }
+}
+
+fn measure_condition(
+    legacy: &mut LegacyRag,
+    corpus: &Corpus,
+    scale: Option<usize>,
+    condition: RetrievalCondition,
+    progress_phase: &str,
+) -> Result<(Vec<Value>, Vec<Value>, Value)> {
+    let mut rows = Vec::new();
+    let mut failures = Vec::new();
+    for (index, q) in corpus.questions.iter().enumerate() {
+        progress(json!({
+            "phase": progress_phase,
+            "condition": condition.as_str(),
+            "question": q.id,
+            "ordinal": index + 1,
+            "questions": corpus.questions.len(),
+            "indexed_notes": legacy.indexed_notes,
+            "index_problem": legacy.index_problem,
+        }));
+        let overlap = metrics::overlap(q, &corpus.facts)?;
+        for repetition in 0..=5 {
+            let mut modes = vec![Mode::Native, Mode::Question];
+            if (index + repetition) % 2 == 1 {
+                modes.reverse();
+            }
+            for mode in modes {
+                let start = Instant::now();
+                let d = match legacy.retrieve_with_condition(q, mode, condition) {
+                    Ok(delivery) => delivery,
+                    Err(error) if scale.is_some() => {
+                        let reason = error
+                            .to_string()
+                            .replace(legacy.workspace.to_string_lossy().as_ref(), "<repo>");
+                        failures.push(json!({
+                            "question": q.id,
+                            "mode": mode,
+                            "repetition": repetition,
+                            "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+                            "reason": reason,
+                        }));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if repetition > 0 {
+                    let scored = metrics::score(q, &corpus.facts, &d);
+                    let targets: Vec<_> = corpus
+                        .facts
+                        .iter()
+                        .filter(|f| q.required_facts.contains(&f.id))
+                        .collect();
+                    rows.push(json!({
+                        "question": q.id,
+                        "condition": condition.as_str(),
+                        "feature_seed": q.feature,
+                        "stage_seed": q.stage,
+                        "names_feature": q.names_feature,
+                        "cross_feature": targets.iter().any(|f| f.feature != q.feature),
+                        "confusable": targets.iter().any(|f| !f.confusable_with.is_empty()),
+                        "trace": d.trace,
+                        "category": q.category,
+                        "mode": mode,
+                        "repetition": repetition,
+                        "max_target_jaccard": overlap,
+                        "strategy": d.strategy,
+                        "metrics": scored,
+                        "delivered": d.items.iter().map(|i| json!({
+                            "path": i.path,
+                            "sha256": hash(i.text.as_bytes()),
+                            "characters": i.text.chars().count(),
+                            "similarity": i.similarity,
+                            "code_files": metrics::file_references(&i.text),
+                            "snippets": i.snippets,
+                        })).collect::<Vec<_>>(),
+                    }));
+                }
+            }
+        }
+    }
+    let summary = summarize_samples(&rows);
+    Ok((rows, failures, summary))
+}
+
+pub fn run_ablation(corpus: &Corpus) -> Result<Value> {
+    let mut legacy = LegacyRag::open(corpus)?;
+    let off_cfg = apply_condition(&legacy.config, RetrievalCondition::Off);
+    let (off_rows, off_failures, off_summary) = measure_condition(
+        &mut legacy,
+        corpus,
+        None,
+        RetrievalCondition::Off,
+        "retrieval-ablation",
+    )?;
+    let off_native_share = vector_share_from_summary(&off_summary, "native");
+    let off_question_share = vector_share_from_summary(&off_summary, "question");
+    let run_shadow_5s = should_run_shadow_5s(off_native_share, off_question_share);
+
+    let off_block = json!({
+        "condition": RetrievalCondition::Off.as_str(),
+        "off_default_ablation": true,
+        "adaptive_mode": off_cfg.adaptive_context_mode.as_str(),
+        "timeout_ms": off_cfg.dynamic_context_policy.timeout_ms,
+        "max_context_files": off_cfg.max_context_files,
+        "summary": off_summary,
+        "samples": off_rows,
+        "failed_attempts": off_failures,
+    });
+
+    let shadow_5s_block = if run_shadow_5s {
+        let s5_cfg = apply_condition(&legacy.config, RetrievalCondition::Shadow5s);
+        let (s5_rows, s5_failures, s5_summary) = measure_condition(
+            &mut legacy,
+            corpus,
+            None,
+            RetrievalCondition::Shadow5s,
+            "retrieval-ablation",
+        )?;
+        Some(json!({
+            "condition": RetrievalCondition::Shadow5s.as_str(),
+            "off_default_ablation": true,
+            "adaptive_mode": s5_cfg.adaptive_context_mode.as_str(),
+            "timeout_ms": s5_cfg.dynamic_context_policy.timeout_ms,
+            "max_context_files": s5_cfg.max_context_files,
+            "summary": s5_summary,
+            "samples": s5_rows,
+            "failed_attempts": s5_failures,
+        }))
+    } else {
+        None
+    };
+
+    let result = json!({
+        "model": MODEL,
+        "indexed_notes": legacy.indexed_notes,
+        "index_problem": legacy.index_problem,
+        "index_ms": legacy.index_ms,
+        "db_bytes": legacy.db_bytes,
+        "shadow_5s_rule": {
+            "threshold": 0.95,
+            "off_native_vector_share": off_native_share,
+            "off_question_vector_share": off_question_share,
+            "triggered": run_shadow_5s,
+            "reason": if run_shadow_5s {
+                "off vector share fell below 95% in at least one query mode; ran shadow-5s"
+            } else {
+                "off achieved at least 95% vector share in both query modes; skipped shadow-5s per rule"
+            },
+        },
+        "conditions": {
+            "off": off_block,
+            "shadow_5s": shadow_5s_block,
+        },
+    });
+    legacy.runtime.block_on(legacy.core.shutdown());
+    Ok(result)
+}
+
+pub fn run_scale_off(corpus: &Corpus, scale: usize) -> Result<Value> {
+    let mut legacy = LegacyRag::open(corpus)?;
+    let off_cfg = apply_condition(&legacy.config, RetrievalCondition::Off);
+    let label = format!("scale-{scale}-off");
+    let (rows, failures, summary) = measure_condition(
+        &mut legacy,
+        corpus,
+        Some(scale),
+        RetrievalCondition::Off,
+        &label,
+    )?;
+    let result = json!({
+        "notes": scale,
+        "condition": RetrievalCondition::Off.as_str(),
+        "off_default_ablation": true,
+        "model": MODEL,
+        "adaptive_mode": off_cfg.adaptive_context_mode.as_str(),
+        "timeout_ms": off_cfg.dynamic_context_policy.timeout_ms,
+        "indexed_notes": legacy.indexed_notes,
+        "index_problem": legacy.index_problem,
+        "index_ms": legacy.index_ms,
+        "db_bytes": legacy.db_bytes,
+        "summary": summary,
+        "samples": rows,
+        "failed_attempts": failures,
+    });
+    legacy.runtime.block_on(legacy.core.shutdown());
+    Ok(result)
 }
 pub fn run(corpus: &Corpus, scale: Option<usize>) -> Result<Value> {
     let mut legacy = LegacyRag::open(corpus)?;
