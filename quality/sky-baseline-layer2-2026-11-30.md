@@ -21,12 +21,12 @@ Both shadow modes receive the correct **feature and stage from the question labe
 | Metric | Native · labelled feature/stage | Question · labelled feature/stage | Native adaptive On · off-default ablation | Sky |
 | --- | --- | --- | --- | --- |
 | Vector share | 5/420 (1.19%) | 4/420 (0.95%) | — | Pending 4d / 5 |
-| Recall@5 | 1.39% | 1.39% | — | Pending 4d / 5 |
+| Recall@5 *(not comparable without caveat)* | 1.39% | 1.39% | — | Pending 4d / 5 |
 | Recall@10 | 55.09% | 55.09% | — | Pending 4d / 5 |
 | Recall@all | 73.80% | 72.69% | — | Pending 4d / 5 |
 | Context precision | 2.86% | 2.82% | 2.67% | Pending 4d / 5 |
-| MRR | 0.116 | 0.116 | — | Pending 4d / 5 |
-| nDCG@10 | 0.206 | 0.206 | — | Pending 4d / 5 |
+| MRR *(not comparable without caveat)* | 0.116 | 0.116 | — | Pending 4d / 5 |
+| nDCG@10 *(not comparable without caveat)* | 0.206 | 0.206 | — | Pending 4d / 5 |
 | Tokens | 1,560.836 | 1,561.855 | — | Pending 4d / 5 |
 | Tokens per relevant hit | 1,428.040 | 1,432.289 | — | Pending 4d / 5 |
 | File hit | 88.89% | 88.89% | — | Pending 4d / 5 |
@@ -43,12 +43,12 @@ Both shadow modes receive the correct **feature and stage from the question labe
 | Metric | Native · yaml_graph | Native · yaml_graph_rag | Question · yaml_graph | Question · yaml_graph_rag |
 | --- | --- | --- | --- | --- |
 | Samples / share | 415 / 98.81% | 5 / 1.19% | 416 / 99.05% | 4 / 0.95% |
-| Recall@5 | 1.41% | 0.00% | 1.40% | 0.00% |
+| Recall@5 *(not comparable without caveat)* | 1.41% | 0.00% | 1.40% | 0.00% |
 | Recall@10 | 55.59% | 20.00% | 55.43% | 25.00% |
 | Recall@all | 73.43% | 100.00% | 73.22% | 25.00% |
 | Context precision | 2.85% | 3.90% | 2.84% | 0.73% |
-| MRR | 0.117 | 0.087 | 0.116 | 0.042 |
-| nDCG@10 | 0.208 | 0.071 | 0.207 | 0.089 |
+| MRR *(not comparable without caveat)* | 0.117 | 0.087 | 0.116 | 0.042 |
+| nDCG@10 *(not comparable without caveat)* | 0.208 | 0.071 | 0.207 | 0.089 |
 | Tokens | 1,564.723 | 1,238.200 | 1,565.721 | 1,159.750 |
 | Tokens per relevant hit | 1,431.382 | 1,238.200 | 1,431.382 | 1,690.000 |
 | File hit | 88.73% | 100.00% | 88.76% | 100.00% |
@@ -65,7 +65,7 @@ Percentages use successful samples within the mode. Recall, ranks and file/line 
 
 ### Reference subsets
 
-| Mode | Subset | Samples | Vector share | R@5 | R@10 | R@all | MRR | Precision | p50 / p95 ms |
+| Mode | Subset | Samples | Vector share | R@5 | R@10 | R@all | MRR *(not comparable without caveat)* | Precision | p50 / p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Native | Confusable targets | 95 | 0/95 (0.00%) | 5.26% | 78.95% | 80.70% | 0.202 | 5.11% | 1,931.0 / 2,090.0 |
 | Native | Across features | 60 | 0/60 (0.00%) | 0.00% | 55.56% | 61.11% | 0.143 | 6.32% | 1,943.0 / 2,087.0 |
@@ -220,3 +220,160 @@ Two independent exports reproduced 567 byte-identical files and the same Git HEA
 The first full-suite run failed in the core's adaptive On expansion test. It expected three documents and received one. The core-only suite passed, as did all three isolated repetitions with the original deadline. The gate table reflects the subsequent full-suite result. The raw report preserves the earlier exit status.
 
 Sky relocation awaits 4b. Retrieval, ablations and index scale await 4d and the comparison in Layer 5. Pulsation transport and full concurrent S15 await 4e. Layer 5 must reuse this manifest or repeat the baseline. Candidate relation labels remain in facts.yaml, and both vaults represent the additional destinations with the permitted link type.
+
+## Legacy deadline diagnosis
+
+Phase `legacy-graph-cost` (commit `1307b23`, release build with LTO, no Ollama or embedding index) directly timed `ikore_core::workspace_service::get_context_candidates` and `get_context_candidates_with_expansion` using a dedicated `VaultIndexCache::default()` and the exact feature, stage, scope, candidate-limit (24 legacy, 48 adaptive) and expansion (depths 1–3, beam width 8) requests built by `retrieve_context_candidates`. Each checkout ran 1 discarded warmup followed by 24 measured repetitions on `retrieval` (97 Markdown files read: 96 corpus notes plus `README.md`), 20 on `scale-100` (100 notes) and `scale-1000` (1,000 notes), and 5 on `scale-10000` (10,000 notes).
+
+| Checkout | Notes read | Reps | Cold refresh p50 / p95 ms (mean/note) | Warm legacy p50 / p95 ms (mean/note) | Warm depth 1 p50 / p95 ms | Warm depth 2 p50 / p95 ms | Warm depth 3 p50 / p95 ms | Shadow 4-call sum p50 / p95 ms (mean/note) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| retrieval | 97 | 24 | 258.05 / 317.54 (2.724/n) | 231.95 / 252.62 (2.380/n) | 228.98 / 259.75 | 232.48 / 253.58 | 230.71 / 252.68 | 921.99 / 1,019.17 (9.599/n) |
+| scale-100 | 100 | 20 | 269.79 / 280.53 (2.775/n) | 240.85 / 256.27 (2.462/n) | 242.16 / 265.52 | 241.68 / 264.39 | 245.07 / 265.94 | 973.78 / 1,034.84 (9.850/n) |
+| scale-1000 | 1000 | 20 | 4,007.58 / 4,383.07 (4.110/n) | 3,770.94 / 4,321.03 (3.900/n) | 3,754.88 / 4,646.34 | 3,758.86 / 4,192.66 | 3,765.36 / 4,333.70 | 14,970.48 / 17,475.30 (15.681/n) |
+| scale-10000 | 10000 | 5 | 282,787.13 / 288,625.84 (28.363/n) | 276,205.64 / 281,960.19 (27.220/n) | 275,618.93 / 288,331.00 | 272,621.73 / 298,826.29 | 272,071.94 / 282,490.70 | 1,091,380.14 / 1,151,608.17 (109.460/n) |
+
+In `retrieve_context_candidates` (`agent_runtime.rs:1518–1546`), the loop over depths 1–3 breaks immediately once `started.elapsed() >= 1,500 ms`. On `retrieval` and `scale-100`, all four calls execute; on `scale-1000` and `scale-10000`, the baseline shadow traces recorded `stoppedReason: "legacy"` on 15/15 samples in both modes because the first (`warm_legacy`) call alone exceeded 1,500 ms, skipping depths 1–3. The comparison below evaluates the isolated timing of the calls actually executed under the 1,500 ms guard against the baseline `elapsedMs` traces:
+
+| Checkout | Shadow calls before 1.5 s break | Isolated p50 (ms) | Baseline elapsedMs p50 native / question (ms) | Explained % native / question | Gap native / question (ms) | 80% rule verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| retrieval | 4 calls | 921.99 | 1,908.0 / 1,920.0 | 48.32% / 48.02% | 986.0 / 998.0 | Below 80% (partial) |
+| scale-100 | 4 calls | 973.78 | 1,582.0 / 1,594.0 | 61.55% / 61.09% | 608.2 / 620.2 | Below 80% (partial) |
+| scale-1000 | 1 call | 3,770.94 | 6,997.0 / 7,028.0 | 53.89% / 53.66% | 3,226.1 / 3,257.1 | Below 80% (partial) |
+| scale-10000 | 1 call | 276,205.64 | 240,925.0 / 238,525.0 | 114.64% / 115.80% | -35,280.6 / -37,680.6 | Confirmed (≥80%) |
+
+- **80% confirmation verdict:** **Not fully confirmed against the morning baseline at `N ≤ 1,000`**, and **confirmed at `N = 10,000`**. On `retrieval`, the 4-call isolated sum (921.99 ms p50) explains **48.3% / 48.0%** of the baseline `elapsedMs` p50 (1,908 / 1,920 ms), leaving **986.0 / 998.0 ms** unexplained. On `scale-100`, the 4-call sum (973.78 ms) explains **61.6% / 61.1%** of baseline `elapsedMs` (1,582 / 1,594 ms; gap 608.2 / 620.2 ms). On `scale-1000`, the single executed call (3,770.94 ms) explains **53.9% / 53.7%** of morning baseline `elapsedMs` (6,997 / 7,028 ms; gap 3,226.1 / 3,257.1 ms), although it explains **96.0% / 94.9%** of same-evening `scale-1000-off` `elapsedMs` (3,927 / 3,972 ms, also 1 call with zero Ollama calls). On `scale-10000`, the single executed call (276,205.64 ms; 4-call sum 1,091,380.14 ms) is **114.6% / 115.8%** of baseline `elapsedMs` (240,925 / 238,525 ms), confirming the cause at `N = 10,000`.
+- **What is confirmed versus what remains unexplained:** Direct measurement confirms that `VaultIndexCache` skips only YAML reparsing — warm refreshes still re-read every Markdown file (~2.38 ms/note at 97 notes, ~2.46 ms/note at 100, ~3.90 ms/note at 1,000, ~27.22 ms/note at 10,000), almost matching cold refreshes (~2.72–28.36 ms/note). Repeating that refresh 4× in `shadow` consumes >920 ms even in isolation, and eliminating the 3 extra refreshes (`AdaptiveContextMode::Off` in Part B) immediately restored **100.00%** vector usage on `retrieval` and `scale-100`. However, the remaining gap against the morning baseline at `N ≤ 1,000` is not explained by isolated `get_context_candidates*` timings alone. Two observable host/runtime factors were present without being isolated further: (1) a ~1.78× run-to-run shift on the exact same single-call `scale-1000` worker path between the morning shadow window (6,997 ms) and the evening `off` window (3,927 ms), and (2) ~105–201 ms per call of additional worker/runtime overhead (`spawn_blocking`, `WorkspaceWatcher`, and Ollama/SQLite work when vectors run). No single unmeasured root cause is assumed for that residual gap.
+- **Host security and temp path (read-only):** `Get-MpComputerStatus` recorded Windows Defender `RealTimeProtectionEnabled: true`, `OnAccessProtectionEnabled: true`, `BehaviorMonitorEnabled: true`, `AntivirusEnabled: true`, `AMServiceEnabled: true`, and `IsTamperProtected: true`. `IsolatedTestEnvironment` creates its temporary checkouts under `%LOCALAPPDATA%\Temp\.tmp*` (local system NTFS volume). All four new phase windows ran on continuous AC power with sleep inhibited, zero Windows suspend/resume events, and zero competing builds (`sky-baseline-machine-2026-11-30.json`).
+- **Flaky test check (`agent_runtime::m4_context_tests::adaptive_on_expands_structurally_when_embedding_provider_is_unavailable`):** Code inspection (`crates/ikore-core/src/agent_runtime.rs:3031–3098`) confirms the test inherits the default `DynamicContextPolicy::timeout_ms = 1,500` ms (`..Default::default()`) with `max_context_files = 1` and `AdaptiveContextMode::On` (`max_k = 2`). If its three sequential refreshes exceed 1,500 ms under host contention, `retrieve_context_candidates` stops on `timeout` and falls back to the legacy 1-file limit — producing the exact `1` vs. `3` documents assertion seen in the first `cargo test-all` run. Empirically (without modifying the test), the compiled test passed **5/5** isolated (116.5–129.0 ms), **12/12** under 6 concurrent `m4_context_tests` workers (137.7–207.4 ms), **15/15** under 4 concurrent full `ikore_core` test-suite processes (113.2–136.8 ms), and passed both `cargo test --locked -p ikore-core --lib` and `cargo test-all`. Reproducing the earlier failure therefore requires an unusually severe >1.5 s I/O stall rather than ordinary parallel test execution.
+- **Observation (no production change):** Avoiding full-workspace re-reads on warm `VaultIndexCache` hits would prevent the legacy 1,500 ms timeout at `N ≤ 100`, but the legacy RAG is scheduled for removal in slice 4i and production code in `crates/ikore-core` was left untouched.
+
+## Off-default ablations
+
+The default `shadow` configuration above remains the **product baseline**. To measure the Section 2.4 native-versus-question ablation when legacy vector reranking actually runs, phase `retrieval-ablation` drove the real worker and deterministic provider boundary with `AdaptiveContextMode::Off` and all other product defaults unchanged (including the 1,500 ms deadline, `max_context_files = 4`, and labelled feature/stage seeds), using 1 discarded warmup and 5 counterbalanced repetitions per question.
+
+- **Conditional `shadow-5s` rule:** Condition 2 (`shadow` with `dynamic_context_policy.timeout_ms = 5000`, the maximum accepted by `sanitized()`) was configured to run only if `off` delivered vectors on fewer than 95% of samples in either query mode. Because `off` delivered **420/420 (100.00%)** vector samples (`yaml_graph_rag`) in both Native and Question modes with zero fallbacks, `shadow-5s` was skipped per rule.
+- **Native versus Question with vectors active:** With 100% vector reranking, Native achieved higher Recall@10 (**60.65%** vs. **56.94%**) and Recall@all (**87.50%** vs. **84.72%**) than Question (both well above the `shadow` graph-fallback baseline of 55.09% / 73.80%–72.69%), while Question achieved slightly higher context precision (**3.70%** vs. **3.59%**), higher file hit (**86.11%** vs. **83.33%**), higher cross-feature Recall@all (**41.67%** vs. **33.33%**), and lower similarity on unanswered questions (mean maximum **0.610** vs. **0.704**). Latency dropped by ~4.3× from ~1,931–1,943 ms to **448.0 / 518.0 ms** (Native) and **429.0 / 494.0 ms** (Question).
+
+### Off-default ablation versus product shadow baseline
+
+| Metric | Shadow baseline · Native | Shadow baseline · Question | Off ablation · Native | Off ablation · Question |
+| --- | --- | --- | --- | --- |
+| Vector share | 5/420 (1.19%) | 4/420 (0.95%) | 420/420 (100.00%) | 420/420 (100.00%) |
+| Recall@5 *(not comparable without caveat)* | 1.39% | 1.39% | 1.39% | 1.39% |
+| Recall@10 | 55.09% | 55.09% | 60.65% | 56.94% |
+| Recall@all | 73.80% | 72.69% | 87.50% | 84.72% |
+| Context precision | 2.86% | 2.82% | 3.59% | 3.70% |
+| MRR *(not comparable without caveat)* | 0.116 | 0.116 | 0.136 | 0.129 |
+| nDCG@10 *(not comparable without caveat)* | 0.206 | 0.206 | 0.219 | 0.208 |
+| Tokens | 1,560.836 | 1,561.855 | 1,287.881 | 1,265.190 |
+| Tokens per relevant hit | 1,428.040 | 1,432.289 | 1,307.282 | 1,255.169 |
+| File hit | 88.89% | 88.89% | 83.33% | 86.11% |
+| Line hit | 0.00% | 0.00% | 0.00% | 0.00% |
+| Correct refusal | 0.00% | 0.00% | 0.00% | 0.00% |
+| Tokens on unanswered questions | 1,569.667 | 1,569.667 | 1,170.750 | 1,222.083 |
+| Mean maximum unanswered similarity | — | — | 0.704 | 0.610 |
+| Maximum unanswered similarity | — | — | 0.748 | 0.730 |
+| Latency p50 / p95 (ms) | 1,931.0 / 2,052.0 | 1,943.0 / 2,116.0 | 448.0 / 518.0 | 429.0 / 494.0 |
+| Peak MiB (phase process) | 102.08 | 102.08 | 72.47 | 72.47 |
+
+### Strategy breakdown (shadow baseline versus off ablation)
+
+| Condition | Mode | Strategy | Samples | Share | R@10 | R@all | Precision | p50 / p95 ms | Fallbacks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Shadow baseline | Native | aggregate | 420 | 100.00% | 55.09% | 73.80% | 2.86% | 1,931.0 / 2,052.0 | — |
+| Shadow baseline | Native | yaml_graph | 415 | 98.81% | 55.59% | 73.43% | 2.85% | 1,932.0 / 2,073.0 | timeout 415 |
+| Shadow baseline | Native | yaml_graph_rag | 5 | 1.19% | 20.00% | 100.00% | 3.90% | 1,173.0 / 1,339.0 | — |
+| Shadow baseline | Question | aggregate | 420 | 100.00% | 55.09% | 72.69% | 2.82% | 1,943.0 / 2,116.0 | — |
+| Shadow baseline | Question | yaml_graph | 416 | 99.05% | 55.43% | 73.22% | 2.84% | 1,943.0 / 2,117.0 | timeout 416 |
+| Shadow baseline | Question | yaml_graph_rag | 4 | 0.95% | 25.00% | 25.00% | 0.73% | 1,164.0 / 1,285.0 | — |
+| Off ablation | Native | aggregate | 420 | 100.00% | 60.65% | 87.50% | 3.59% | 448.0 / 518.0 | — |
+| Off ablation | Native | yaml_graph | 0 | 0.00% | — | — | — | — / — | — |
+| Off ablation | Native | yaml_graph_rag | 420 | 100.00% | 60.65% | 87.50% | 3.59% | 448.0 / 518.0 | — |
+| Off ablation | Question | aggregate | 420 | 100.00% | 56.94% | 84.72% | 3.70% | 429.0 / 494.0 | — |
+| Off ablation | Question | yaml_graph | 0 | 0.00% | — | — | — | — / — | — |
+| Off ablation | Question | yaml_graph_rag | 420 | 100.00% | 56.94% | 84.72% | 3.70% | 429.0 / 494.0 | — |
+
+### Reference subsets under `off` (off-default ablation)
+
+| Mode | Subset | Samples | Vector share | R@5* | R@10 | R@all | MRR* | Precision | p50 / p95 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Native | Confusable targets | 95 | 95/95 (100.00%) | 5.26% | 64.91% | 64.91% | 0.202 | 3.88% | 452.0 / 514.0 |
+| Native | Across features | 60 | 60/60 (100.00%) | 0.00% | 30.56% | 33.33% | 0.146 | 3.89% | 440.0 / 504.0 |
+| Native | No feature hint | 120 | 120/120 (100.00%) | 4.17% | 70.83% | 100.00% | 0.163 | 4.73% | 455.0 / 523.0 |
+| Question | Confusable targets | 95 | 95/95 (100.00%) | 5.26% | 61.40% | 70.18% | 0.194 | 5.17% | 436.0 / 508.0 |
+| Question | Across features | 60 | 60/60 (100.00%) | 0.00% | 33.33% | 41.67% | 0.138 | 5.49% | 437.0 / 485.0 |
+| Question | No feature hint | 120 | 120/120 (100.00%) | 4.17% | 66.67% | 95.83% | 0.153 | 4.43% | 429.0 / 508.0 |
+
+*`R@5*` and `MRR*` are not directly comparable with Sky without caveat (see Rank metrics caveat below).*
+
+### Scale under `off` (`N = 100` and `N = 1,000`)
+
+| N | Mode | Shadow vector share | Shadow p50 / p95 ms | Shadow Peak MiB | Off vector share | Off p50 / p95 ms | Off Peak MiB | Off fallbacks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | Native | 0/15 (0.00%) | 1,602.0 / 1,764.0 | 29.43 | 15/15 (100.00%) | 452.0 / 535.0 | 29.34 | — |
+| 100 | Question | 0/15 (0.00%) | 1,615.0 / 2,220.0 | 29.43 | 15/15 (100.00%) | 419.0 / 488.0 | 29.34 | — |
+| 1000 | Native | 0/15 (0.00%) | 7,020.0 / 7,573.0 | 47.63 | 0/15 (0.00%) | 3,942.0 / 4,808.0 | 37.14 | timeout 15 |
+| 1000 | Question | 0/15 (0.00%) | 7,058.0 / 7,202.0 | 47.63 | 0/15 (0.00%) | 3,992.0 / 4,174.0 | 37.14 | timeout 15 |
+
+- At `N = 100`, removing the three extra shadow refreshes restored vector usage from 0/15 to **15/15 (100.00%)** in both modes (p50 **452.0 ms** Native, **419.0 ms** Question; index time 55.61 s, SQLite 3.61 MiB).
+- At `N = 1,000`, even a single refresh exceeded the 1,500 ms deadline (`3,770.94 ms` isolated in Part A; `3,942.0 ms` Native / `3,992.0 ms` Question in `scale-1000-off`; index time 573.14 s, SQLite 13.89 MiB), yielding **0/15 (0.00%)** vector samples (15/15 `timeout` in both modes).
+- **`N = 10,000` was not run under `off`:** Part A directly measured a single warm `get_context_candidates` refresh at `N = 10,000` as **276,205.64 ms** p50 (p95 **281,960.19 ms**), roughly **184×** the 1,500 ms deadline. Because `off` still executes that single refresh before invoking Ollama, it is structurally guaranteed to produce 0/15 vector samples and ~4+ minutes per query.
+
+Raw outputs for Parts A, B, and C, the flaky-test runs, and the 10 validation gates are preserved in [sky-baseline-layer2-ablation-2026-11-30.json](sky-baseline-layer2-ablation-2026-11-30.json).
+
+### Second-correction validation gates (10/10 passed)
+
+| Command | Exit | Seconds |
+| --- | --- | --- |
+| cargo fmt --all -- --check | 0 | 8.2 |
+| cargo clippy --workspace --all-targets --locked -- -D warnings | 0 | 84.9 |
+| cargo clippy -p ikore-core --features bench-hooks --all-targets --locked -- -D warnings | 0 | 2.8 |
+| cargo clippy -p ikore-test-support --features sky-baseline --all-targets --locked -- -D warnings | 0 | 0.8 |
+| cargo test --locked -p ikore-test-support --lib sky_bench -- --test-threads=2 | 0 | 7.3 |
+| cargo test --locked -p ikore-test-support --features sky-baseline --lib sky_bench -- --test-threads=2 | 0 | 6.0 |
+| cargo test --locked -p ikore-core --features bench-hooks --lib benchmark_query_is_scoped_to_the_wrapped_stage | 0 | 1.6 |
+| cargo test-support | 0 | 2,354.3 |
+| cargo test --locked -p ikore-core --lib | 0 | 2,893.9 |
+| cargo test-all | 0 | 4,685.3 |
+
+## Rank metrics caveat
+
+**Legacy `Recall@5`, `MRR`, and `nDCG@10` are not directly comparable with Sky without caveat.** The legacy system delivers whole feature notes pinned first, so fact positions 1–5 are fixed by the renderer's note layout rather than ranked per fact, whereas Sky ranks individual Stars directly; by construction, rank-sensitive metrics favor Sky. `Recall@10`, `Recall@all`, context precision, tokens, file/line hit, and correct refusal remain valid comparison metrics.
+
+- **Corpus coverage:** The 72 answerable questions require **61 distinct facts** out of **298** (**20.47%**) across **96** requirement slots.
+- **Kind skew:** `flow` (30/96 = 31.25%) and `data-model` (28/96 = 29.17%) account for **58/96 (60.42%)** of all requirement slots even though those two kinds represent only **24/298 (8.05%)** of the corpus (every single `flow` and `data-model` fact is required, whereas `config`, `decision`, `glossary`, `gotcha`, and `invariant` have zero requirements).
+- **Fact reuse:** The most reused fact is **`F0041`** (**6 questions**), followed by `F0184` (5), `F0256` (4), and `F0040` (4).
+- **Layout lock-in in positions 1–5:** Across **all four** `(condition, mode)` combinations — including `off` with 100% vector reranking — positions 1–5 are occupied exclusively by the same **60 distinct opening facts** (the first five facts of the 12 feature notes). Only **1 of the 61** required facts (`F0001`, asked in `Q001`, 5/480 slots) falls in positions 1–5, capping `Recall@5` at **1.39%** regardless of whether vectors run, while the majority of first relevant hits land at positions **6–8** (210/360 = **58.33%** in both shadow modes; 235/360 = **65.28%** in `off` Native; 225/360 = **62.50%** in `off` Question).
+
+### Requirement distribution by fact kind
+
+| Kind | Corpus facts (n=298) | Corpus share | Distinct required (n=61) | Requirement slots (n=96) | Requirement share |
+| --- | --- | --- | --- | --- | --- |
+| behavior | 80 | 26.85% | 13 | 14 | 14.58% |
+| config | 12 | 4.03% | 0 | 0 | 0.00% |
+| contract | 60 | 20.13% | 12 | 12 | 12.50% |
+| data-model | 12 | 4.03% | 12 | 28 | 29.17% |
+| decision | 24 | 8.05% | 0 | 0 | 0.00% |
+| flow | 12 | 4.03% | 12 | 30 | 31.25% |
+| glossary | 12 | 4.03% | 0 | 0 | 0.00% |
+| gotcha | 12 | 4.03% | 0 | 0 | 0.00% |
+| invariant | 1 | 0.34% | 0 | 0 | 0.00% |
+| test | 73 | 24.50% | 12 | 12 | 12.50% |
+
+### Required facts in top 5 and first-relevant-fact position (n = 360 answerable samples)
+
+| Condition & mode | Distinct facts in pos 1–5 | Required facts in pos 1–5 | Required slots in pos 1–5 | First hit @1 | First hit @6–8 | First hit @9–10 | First hit @11+ | Not delivered |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Shadow baseline · Native | 60 | 1/61 (F0001) | 5/480 | 5 (1.39%) | 210 (58.33%) | 5 (1.39%) | 69 (19.17%) | 71 (19.72%) |
+| Shadow baseline · Question | 60 | 1/61 (F0001) | 5/480 | 5 (1.39%) | 210 (58.33%) | 5 (1.39%) | 65 (18.06%) | 75 (20.83%) |
+| Off ablation · Native | 60 | 1/61 (F0001) | 5/480 | 5 (1.39%) | 235 (65.28%) | 15 (4.17%) | 100 (27.78%) | 5 (1.39%) |
+| Off ablation · Question | 60 | 1/61 (F0001) | 5/480 | 5 (1.39%) | 225 (62.50%) | 10 (2.78%) | 100 (27.78%) | 20 (5.56%) |
+
+Full first-relevant-fact rank counts across the 360 answerable samples:
+
+- **Shadow Native:** #1: 5, #6: 105, #7: 55, #8: 50, #10: 5, #11: 15, #13: 10, #14: 15, #15: 9, #16: 5, #22: 10, #23: 5, miss: 71
+- **Shadow Question:** #1: 5, #6: 105, #7: 55, #8: 50, #10: 5, #11: 15, #13: 10, #14: 15, #15: 5, #16: 5, #22: 10, #23: 5, miss: 75
+- **Off Native:** #1: 5, #6: 105, #7: 65, #8: 65, #9: 5, #10: 10, #11: 25, #12: 25, #13: 10, #15: 25, #16: 5, #20: 10, miss: 5
+- **Off Question:** #1: 5, #6: 105, #7: 25, #8: 95, #9: 10, #12: 40, #13: 15, #14: 20, #15: 5, #17: 5, #18: 5, #19: 10, miss: 20
+
+Option analysis for handling this in Layer 5 (including the verified list of phases that read `questions.yaml`: `retrieval`, `retrieval-ablation`, `e7`, and the `retrieval` checkout of `legacy-graph-cost`) is recorded under open question **2-Q7** in the Layer 2 plan record.

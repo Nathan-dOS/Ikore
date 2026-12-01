@@ -190,6 +190,127 @@
       },
       "peak_working_set_bytes": 48193536,
       "exit_code": 0
+    },
+    "legacy-graph-cost": {
+      "phase": "legacy-graph-cost",
+      "cargo_profile": "release",
+      "ikore_commit": "1307b23ceb4c7564bf80d1125848c39c0437a620",
+      "start_utc": "2026-11-30T21:24:02.0825155Z",
+      "end_utc": "2026-11-30T23:51:15.5087352Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": null,
+      "peak_working_set_bytes": 106815488,
+      "exit_code": 0
+    },
+    "retrieval-ablation": {
+      "phase": "retrieval-ablation",
+      "cargo_profile": "release",
+      "ikore_commit": "1307b23ceb4c7564bf80d1125848c39c0437a620",
+      "start_utc": "2026-11-30T21:00:30.9830638Z",
+      "end_utc": "2026-11-30T21:09:15.3404926Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T18:10:32.9430484-03:00"
+      },
+      "peak_working_set_bytes": 75993088,
+      "exit_code": 0
+    },
+    "scale-100-off": {
+      "phase": "scale-100-off",
+      "cargo_profile": "release",
+      "ikore_commit": "1307b23ceb4c7564bf80d1125848c39c0437a620",
+      "start_utc": "2026-11-30T21:09:50.1422410Z",
+      "end_utc": "2026-11-30T21:11:04.6148430Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T18:19:50.2255998-03:00"
+      },
+      "peak_working_set_bytes": 30760960,
+      "exit_code": 0
+    },
+    "scale-1000-off": {
+      "phase": "scale-1000-off",
+      "cargo_profile": "release",
+      "ikore_commit": "1307b23ceb4c7564bf80d1125848c39c0437a620",
+      "start_utc": "2026-11-30T21:11:29.6632781Z",
+      "end_utc": "2026-11-30T21:23:31.6069356Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-11-30T18:21:29.7475733-03:00"
+      },
+      "peak_working_set_bytes": 38944768,
+      "exit_code": 0
     }
   },
   "binary_sha256": {
@@ -280,5 +401,19 @@
       }
     ]
   },
-  "peak_scope": "PeakWorkingSet64 of the phase executable; external Ollama and child CLI processes excluded."
+  "peak_scope": "PeakWorkingSet64 of the phase executable; external Ollama and child CLI processes excluded.",
+  "defender": {
+    "real_time_protection_enabled": true,
+    "on_access_protection_enabled": true,
+    "behavior_monitor_enabled": true,
+    "antivirus_enabled": true,
+    "am_service_enabled": true,
+    "tamper_protected": true
+  },
+  "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+  "second_correction_harness_commit": "1307b23ceb4c7564bf80d1125848c39c0437a620",
+  "second_correction_binary_sha256": {
+    "sky_baseline.exe": "11b2706cc3cc8ad1769b8702d5a17bd3a1eeab8fc877721ae6918ed90311fcf6",
+    "cli_fixture.exe": "97d728b13c2c31e4bff104b223c11bc0b451858bd8b1c1149d9ca919491cb44c"
+  }
 }
