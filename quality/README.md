@@ -8,7 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
-| Sky Layer 2, corrected release baseline, retrieval strategies and repeated SQLite journals | [2026-11-30 baseline](sky-baseline-layer2-2026-11-30.md) |
+| Sky Layer 2, corrected release baseline, legacy deadline diagnosis, off-default ablations, rank metrics caveat and repeated SQLite journals | [2026-11-30 baseline](sky-baseline-layer2-2026-11-30.md), [ablation & diagnosis data](sky-baseline-layer2-ablation-2026-11-30.json) |
 | Architecture and design | [Overview](../docs/architecture.md), [design summaries](../docs/adr/README.md) |
 | Test commands and isolation | [Testing guide](../docs/testing.md) |
 | Latest integrated baseline | [2026-10-17 merge](main-merge-validation-2026-10-17.md) |

@@ -30,8 +30,19 @@ fn main() -> Result<()> {
         "sqlite" => experiments::database::run()?,
         "e7" => tokio::runtime::Runtime::new()?.block_on(experiments::e7(&corpus))?,
         "retrieval" => legacy::run(&corpus, None)?,
+        "legacy-graph-cost" => bench::diagnosis::run_legacy_graph_cost(&corpus)?,
+        "retrieval-ablation" => legacy::run_ablation(&corpus)?,
         "mutations" => legacy::mutations(&corpus)?,
         "pulsations" | "live" => legacy::pulsations(&corpus, phase == "live")?,
+        scale_off if scale_off.starts_with("scale-") && scale_off.ends_with("-off") => {
+            let n: usize = scale_off["scale-".len()..scale_off.len() - "-off".len()].parse()?;
+            let configs: Vec<bench::scale::Scale> = bench::data("scale.yaml")?;
+            let config = configs
+                .iter()
+                .find(|c| c.notes == n)
+                .ok_or("unknown scale")?;
+            legacy::run_scale_off(&config.generate()?, n)?
+        }
         scale if scale.starts_with("scale-") => {
             let n: usize = scale[6..].parse()?;
             let configs: Vec<bench::scale::Scale> = bench::data("scale.yaml")?;
