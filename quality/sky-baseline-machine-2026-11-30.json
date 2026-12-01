@@ -311,6 +311,102 @@
       },
       "peak_working_set_bytes": 38944768,
       "exit_code": 0
+    },
+    "e7-v2": {
+      "phase": "e7",
+      "cargo_profile": "release",
+      "ikore_commit": "63a596efb85cc3b1e25e15e293912d4c2c7c92cd",
+      "start_utc": "2026-12-01T07:17:32.2906625Z",
+      "end_utc": "2026-12-01T07:24:58.1523077Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "10m; explicit unload with 0 for cold trials",
+        "warmup_expires_at": "2026-12-01T04:27:34.3330546-03:00"
+      },
+      "peak_working_set_bytes": 44990464,
+      "exit_code": 0
+    },
+    "retrieval-ablation-v2": {
+      "phase": "retrieval-ablation",
+      "cargo_profile": "release",
+      "ikore_commit": "63a596efb85cc3b1e25e15e293912d4c2c7c92cd",
+      "start_utc": "2026-12-01T07:26:09.8803009Z",
+      "end_utc": "2026-12-01T07:44:40.4256000Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-12-01T04:36:09.9772918-03:00"
+      },
+      "peak_working_set_bytes": 109989888,
+      "exit_code": 0
+    },
+    "retrieval-v2": {
+      "phase": "retrieval",
+      "cargo_profile": "release",
+      "ikore_commit": "63a596efb85cc3b1e25e15e293912d4c2c7c92cd",
+      "start_utc": "2026-12-01T07:45:32.7604370Z",
+      "end_utc": "2026-12-01T09:01:16.8958677Z",
+      "ac_start": true,
+      "ac_end": true,
+      "ac_continuous": true,
+      "system_sleep_inhibited": true,
+      "sleep_resume_events": [],
+      "competing_processes": [],
+      "defender": {
+        "real_time_protection_enabled": true,
+        "on_access_protection_enabled": true,
+        "behavior_monitor_enabled": true,
+        "antivirus_enabled": true,
+        "am_service_enabled": true,
+        "tamper_protected": true
+      },
+      "isolated_temp_root": "%LOCALAPPDATA%\\Temp\\.tmp*",
+      "ollama": {
+        "model": "nomic-embed-text:137m-v1.5-fp16",
+        "discarded": true,
+        "dimensions": 768,
+        "warmup_keep_alive": "10m",
+        "measured_keep_alive": "Ollama server default (legacy omits keep_alive)",
+        "warmup_expires_at": "2026-12-01T04:55:32.8573512-03:00"
+      },
+      "peak_working_set_bytes": 143454208,
+      "exit_code": 0
     }
   },
   "binary_sha256": {
@@ -415,5 +511,13 @@
   "second_correction_binary_sha256": {
     "sky_baseline.exe": "11b2706cc3cc8ad1769b8702d5a17bd3a1eeab8fc877721ae6918ed90311fcf6",
     "cli_fixture.exe": "97d728b13c2c31e4bff104b223c11bc0b451858bd8b1c1149d9ca919491cb44c"
-  }
+  },
+  "v2_freeze_commit": "fafc109400b436277e9a6fbc10daf294ca2111a3",
+  "v2_manifest_sha256": "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+  "third_correction_harness_commit": "63a596efb85cc3b1e25e15e293912d4c2c7c92cd",
+  "third_correction_binary_sha256": {
+    "sky_baseline.exe": "11b2706cc3cc8ad1769b8702d5a17bd3a1eeab8fc877721ae6918ed90311fcf6",
+    "cli_fixture.exe": "97d728b13c2c31e4bff104b223c11bc0b451858bd8b1c1149d9ca919491cb44c"
+  },
+  "discarded_attempts_v2": {}
 }

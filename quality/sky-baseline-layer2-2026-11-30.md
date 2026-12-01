@@ -377,3 +377,150 @@ Full first-relevant-fact rank counts across the 360 answerable samples:
 - **Off Question:** #1: 5, #6: 105, #7: 25, #8: 95, #9: 10, #12: 40, #13: 15, #14: 20, #15: 5, #17: 5, #18: 5, #19: 10, miss: 20
 
 Option analysis for handling this in Layer 5 (including the verified list of phases that read `questions.yaml`: `retrieval`, `retrieval-ablation`, `e7`, and the `retrieval` checkout of `legacy-graph-cost`) is recorded under open question **2-Q7** in the Layer 2 plan record.
+
+## Rebalanced question set (v2)
+
+Following decision **2-Q7 (option b)**, `crates/ikore-test-support/fixtures/sky-bench/questions.yaml` was rewritten over the unchanged frozen parcel clearinghouse corpus (`facts.yaml`, `mock-repo/`, `mutations.yaml`, `pulsations.yaml`, `s15-scenario.yaml`, and `scale.yaml` are byte-identical) and frozen in data-only commit `fafc109` (`fafc109400b436277e9a6fbc10daf294ca2111a3`) before any measurement. The v1 question set (`c73f27de…`) remains historical in the earlier sections; **the Layer 5 comparison uses v2**.
+
+- **How v2 was generated:** All **144** questions (`V2-Q001`–`V2-Q144`: **120** answerable and **24** unanswered, preserving the 5:1 ratio, 12 questions per feature across all 7 categories) were **hand-authored** in natural English against `facts.yaml` and verified by deterministic Rust self-checks in `crates/ikore-test-support/src/sky_bench/tests/diversity.rs` (commit `63a596e`). All **144/144** grammatical skeletons are unique (maximum frequency **1** vs. limit `≤ 2`), **87/144 (60.42%)** have `max_target_jaccard < 0.2` (maximum `0.355`, zero 5-word contiguous copies), and zero questions copy from v1 (maximum Jaccard against any v1 question is `0.280` between `V2-Q022` and `Q019`). Reference subsets preserve v1 proportions: **40/120 (33.33%)** without a feature hint (`names_feature: false`), **20/120 (16.67%)** cross-feature, and **31/120 (25.83%)** with a confusable target.
+- **Manifest v2 alongside v1:** Manifest v1 is `c73f27de75a24a22c2b43f5dfcc0bdda95bbd1d1c44688c36774328bf4c5a4c8` (freeze `f79baee`); **manifest v2 is `7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca`** (freeze `fafc109`). Only the single `questions.yaml` line changed; all other **82** lines of `MANIFEST.sha256` are byte-identical:
+
+```diff
+diff --git a/crates/ikore-test-support/fixtures/sky-bench/MANIFEST.sha256 b/crates/ikore-test-support/fixtures/sky-bench/MANIFEST.sha256
+index af50518..13b20c9 100644
+--- a/crates/ikore-test-support/fixtures/sky-bench/MANIFEST.sha256
++++ b/crates/ikore-test-support/fixtures/sky-bench/MANIFEST.sha256
+@@ -78,6 +78,6 @@ a510ce750ef8ecf31d05e24a38f361d1b40d7030624cef81cba05493b6103887  mock-repo/ui/d
+ 7c814df52fbcdc3b52bdf1d82d0b040ec6fefd477629fbf249b3623cc7d06784  mock-repo/ui/packing.tsx
+ 6a4cc9f97bbe9e0e21e3e3b8ea28de39439cc553e33a8b841dd05e23f6415e49  mutations.yaml
+ 1d2b4e028a175d774c3e29b6d17584c957048782d76a2c5b62a947e70bbc8536  pulsations.yaml
+-4ea4b02c386a1e8b6cda7acc50eebad54f9554d8e4cb3b750137abd10e18ec1b  questions.yaml
++067542dc44086810731a9c49f853d2118a9eb61d26ffbad8d0c45bcc8156cbc6  questions.yaml
+ c14864c228e9c962caab05734203f1be09fe1d4c18ba79e013f92d0c7f9183d7  s15-scenario.yaml
+ 772743e3076c5e96686bb0549e74892a0da5d2d84b837f9f68e2715b64c7fec4  scale.yaml
+```
+
+- **Phases re-run versus kept unchanged:** Only the three phases that read `questions.yaml` and depend on its content were re-run in release LTO (`e7`, `retrieval-ablation`, and `retrieval`; all three completed on continuous AC power with sleep inhibited, zero Windows suspend/resume events, zero competing builds, and zero discarded attempts). **`legacy-graph-cost` was not re-run** because the question only selects feature and stage for the graph request and vault refresh / graph traversal cost does not depend on the question text or target balance. `scale-100`, `scale-1000`, `scale-10000`, `scale-100-off`, `scale-1000-off`, `sqlite`, `mutations`, and `pulsations` do not read `questions.yaml` and remain unchanged.
+
+### Coverage and balance comparison (v1 versus v2)
+
+v2 expands coverage from **61/298 (20.47%)** to **189/298 (63.42%)** distinct facts across **192** requirement slots, lowering maximum fact reuse from **6** (`F0041`) to **2** (`F0178`, `F0241`, `F0244`). Every multi-fact kind sits within **±1.55 pp** of its corpus share (vs. the ±5.00 pp limit) with at least **7** slots (vs. ≥ 4), `invariant` (`F0298`) appears **1** time (within 1–3), and opening-position facts (positions 1–5 of `features/*.md`, 60/298 = 20.13%) rise from **1/96 (1.04%)** to **38/192 (19.79%, −0.34 pp)**.
+
+| Fact kind / stratum | Corpus facts (n=298) | Corpus share | v1 distinct (n=61) | v1 slots (n=96) | v1 share | v2 distinct (n=189) | v2 slots (n=192) | v2 share | v2 delta vs corpus |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| behavior | 80 | 26.85% | 13 | 14 | 14.58% | 49 | 52 | 27.08% | +0.24 pp |
+| config | 12 | 4.03% | 0 | 0 | 0.00% | 7 | 7 | 3.65% | -0.38 pp |
+| contract | 60 | 20.13% | 12 | 12 | 12.50% | 40 | 40 | 20.83% | +0.70 pp |
+| data-model | 12 | 4.03% | 12 | 28 | 29.17% | 7 | 7 | 3.65% | -0.38 pp |
+| decision | 24 | 8.05% | 0 | 0 | 0.00% | 14 | 14 | 7.29% | -0.76 pp |
+| flow | 12 | 4.03% | 12 | 30 | 31.25% | 7 | 7 | 3.65% | -0.38 pp |
+| glossary | 12 | 4.03% | 0 | 0 | 0.00% | 7 | 7 | 3.65% | -0.38 pp |
+| gotcha | 12 | 4.03% | 0 | 0 | 0.00% | 7 | 7 | 3.65% | -0.38 pp |
+| invariant | 1 | 0.34% | 0 | 0 | 0.00% | 1 | 1 | 0.52% | +0.19 pp *(exempt)* |
+| test | 73 | 24.50% | 12 | 12 | 12.50% | 50 | 50 | 26.04% | +1.55 pp |
+| **Opening pos 1–5 (`features/*.md`)** | **60** | **20.13%** | **1** | **1** | **1.04%** | **35** | **38** | **19.79%** | **-0.34 pp** |
+
+### Opening-position share and first-hit ranks per condition on v2 (n = 600 answerable samples, 960 evaluated requirement slots)
+
+| Condition & mode | Distinct facts in pos 1–5 | Required facts in pos 1–5 | Required slots in pos 1–5 (share) | R@10 hits from opening | First hit @1–5 | First hit @6–8 | First hit @9–10 | First hit @11+ | Not delivered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shadow baseline · Native | 60 | 27/189 | 140/960 (14.58%) | 140/240 (58.33%) | 140 (23.33%) | 71 (11.83%) | 14 (2.33%) | 115 (19.17%) | 260 (43.33%) |
+| Shadow baseline · Question | 60 | 27/189 | 140/960 (14.58%) | 140/240 (58.33%) | 140 (23.33%) | 70 (11.67%) | 15 (2.50%) | 115 (19.17%) | 260 (43.33%) |
+| Off ablation · Native | 60 | 27/189 | 140/960 (14.58%) | 140/395 (35.44%) | 140 (23.33%) | 105 (17.50%) | 85 (14.17%) | 205 (34.17%) | 65 (10.83%) |
+| Off ablation · Question | 60 | 27/189 | 140/960 (14.58%) | 140/575 (24.35%) | 140 (23.33%) | 240 (40.00%) | 90 (15.00%) | 100 (16.67%) | 30 (5.00%) |
+
+Across all four `(condition, mode)` combinations on v2, positions 1–5 still contain the same **60** feature-note opening facts, now covering **27/189** distinct required facts (**140/960 = 14.58%** of evaluated slots, matching the 28 same-feature opening slots × 5 repetitions whose owning feature note is pinned first by the question's feature seed; the remaining 10 opening slots are second targets of cross-feature contrast questions whose owning feature note ranks below the seeded feature note). Per **D-L2-3**, `Recall@5`, `MRR`, and `nDCG@10` are **comparable with caveat only on v2** (because legacy whole-note layout still fixes ranks 1–5 inside the pinned feature note) and remain **not comparable on v1**.
+
+### v2 retrieval: product shadow baseline versus `off` ablation
+
+In `retrieval-ablation` on v2, `AdaptiveContextMode::Off` achieved **720/720 (100.00%)** vector samples (`yaml_graph_rag`) in both Native and Question modes, so `shadow-5s` was skipped under the 95% trigger rule. Under default `shadow`, **718/720 (99.72%)** Native and **719/720 (99.86%)** Question samples fell back to `yaml_graph` by timeout. In `adaptive_on` (Native, 720 samples), line hit was **7.92%** (`n = 505`) and context precision was **1.75%**.
+
+| Metric | v2 Shadow · Native | v2 Shadow · Question | v2 Off · Native | v2 Off · Question |
+| --- | ---: | ---: | ---: | ---: |
+| Vector share | 2/720 (0.28%) | 1/720 (0.14%) | 720/720 (100.00%) | 720/720 (100.00%) |
+| Recall@5 *(D-L2-3: comparable with caveat on v2)* | 13.06% | 13.06% | 13.06% | 13.06% |
+| Recall@10 | 25.56% | 25.56% | 43.33% | 65.00% |
+| Recall@all | 46.53% | 46.53% | 78.75% | 85.14% |
+| Context precision | 2.09% | 2.09% | 4.07% | 4.09% |
+| MRR *(D-L2-3: comparable with caveat on v2)* | 0.158 | 0.158 | 0.192 | 0.210 |
+| nDCG@10 *(D-L2-3: comparable with caveat on v2)* | 0.141 | 0.141 | 0.200 | 0.277 |
+| Tokens | 1,569.368 | 1,569.253 | 1,329.868 | 1,398.160 |
+| Tokens per relevant hit | 1,416.556 | 1,417.189 | 1,136.089 | 1,206.316 |
+| File hit *(n = 505 coded samples)* | 75.25% | 75.25% | 86.14% | 94.06% |
+| Line hit *(n = 505 coded samples)* | 0.00% | 0.00% | 0.00% | 0.00% |
+| Correct refusal *(n = 120 unanswered)* | 0.00% | 0.00% | 0.00% | 0.00% |
+| Tokens on unanswered questions | 1,569.667 | 1,569.667 | 1,198.250 | 1,166.708 |
+| Mean maximum unanswered similarity | — | — | 0.709 | 0.571 |
+| Maximum unanswered similarity | — | — | 0.755 | 0.640 |
+| Latency p50 / p95 (ms) | 1,697.0 / 1,916.0 | 1,698.0 / 1,936.0 | 603.0 / 692.0 | 577.0 / 672.0 |
+| Peak MiB (phase process) | 136.81 | 136.81 | 104.89 | 104.89 |
+
+### v2 strategy breakdown (`shadow` and `off`)
+
+| Condition | Mode | Strategy | Samples | Share | R@5* | R@10 | R@all | Precision | p50 / p95 ms | Fallbacks |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Shadow baseline | Native | aggregate | 720 | 100.00% | 13.06% | 25.56% | 46.53% | 2.09% | 1,697.0 / 1,916.0 | — |
+| Shadow baseline | Native | yaml_graph | 718 | 99.72% | 13.02% | 25.47% | 46.52% | 2.09% | 1,697.0 / 1,919.0 | timeout 718 |
+| Shadow baseline | Native | yaml_graph_rag | 2 | 0.28% | 25.00% | 50.00% | 50.00% | 3.65% | 1,597.0 / 1,647.0 | — |
+| Shadow baseline | Question | aggregate | 720 | 100.00% | 13.06% | 25.56% | 46.53% | 2.09% | 1,698.0 / 1,936.0 | — |
+| Shadow baseline | Question | yaml_graph | 719 | 99.86% | 13.08% | 25.60% | 46.61% | 2.09% | 1,699.0 / 1,937.0 | timeout 719 |
+| Shadow baseline | Question | yaml_graph_rag | 1 | 0.14% | 0.00% | 0.00% | 0.00% | 0.00% | 1,609.0 / 1,609.0 | — |
+| Off ablation | Native | aggregate | 720 | 100.00% | 13.06% | 43.33% | 78.75% | 4.07% | 603.0 / 692.0 | — |
+| Off ablation | Native | yaml_graph | 0 | 0.00% | — | — | — | — | — / — | — |
+| Off ablation | Native | yaml_graph_rag | 720 | 100.00% | 13.06% | 43.33% | 78.75% | 4.07% | 603.0 / 692.0 | — |
+| Off ablation | Question | aggregate | 720 | 100.00% | 13.06% | 65.00% | 85.14% | 4.09% | 577.0 / 672.0 | — |
+| Off ablation | Question | yaml_graph | 0 | 0.00% | — | — | — | — | — / — | — |
+| Off ablation | Question | yaml_graph_rag | 720 | 100.00% | 13.06% | 65.00% | 85.14% | 4.09% | 577.0 / 672.0 | — |
+
+### v2 reference subsets (`shadow` and `off`)
+
+| Condition | Mode | Subset | Samples | Vector share | R@5* | R@10 | R@all | MRR* | nDCG@10* | Precision | p50 / p95 ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shadow baseline | Native | Confusable targets | 155 | 2/155 (1.29%) | 46.24% | 60.22% | 67.74% | 0.415 | 0.384 | 4.04% | 1,691.0 / 1,889.0 |
+| Shadow baseline | Native | Across features | 100 | 2/100 (2.00%) | 25.00% | 40.00% | 47.50% | 0.265 | 0.235 | 2.94% | 1,686.0 / 1,813.0 |
+| Shadow baseline | Native | No feature hint | 200 | 1/200 (0.50%) | 27.50% | 32.50% | 40.00% | 0.204 | 0.205 | 1.70% | 1,691.0 / 1,910.0 |
+| Shadow baseline | Question | Confusable targets | 155 | 0/155 (0.00%) | 46.24% | 60.22% | 67.74% | 0.415 | 0.383 | 4.03% | 1,707.0 / 1,938.0 |
+| Shadow baseline | Question | Across features | 100 | 0/100 (0.00%) | 25.00% | 40.00% | 47.50% | 0.264 | 0.235 | 2.93% | 1,708.0 / 1,866.0 |
+| Shadow baseline | Question | No feature hint | 200 | 1/200 (0.50%) | 27.50% | 32.50% | 40.00% | 0.204 | 0.205 | 1.70% | 1,694.0 / 1,937.0 |
+| Off ablation | Native | Confusable targets | 155 | 155/155 (100.00%) | 46.24% | 64.52% | 68.82% | 0.416 | 0.403 | 5.00% | 594.0 / 692.0 |
+| Off ablation | Native | Across features | 100 | 100/100 (100.00%) | 25.00% | 40.00% | 47.50% | 0.265 | 0.236 | 3.58% | 598.0 / 689.0 |
+| Off ablation | Native | No feature hint | 200 | 200/200 (100.00%) | 27.50% | 41.25% | 72.50% | 0.234 | 0.234 | 3.89% | 601.0 / 690.0 |
+| Off ablation | Question | Confusable targets | 155 | 155/155 (100.00%) | 46.24% | 65.59% | 73.12% | 0.414 | 0.406 | 5.02% | 585.0 / 668.0 |
+| Off ablation | Question | Across features | 100 | 100/100 (100.00%) | 25.00% | 40.00% | 50.00% | 0.269 | 0.235 | 3.78% | 588.0 / 665.0 |
+| Off ablation | Question | No feature hint | 200 | 200/200 (100.00%) | 27.50% | 66.25% | 80.00% | 0.259 | 0.323 | 3.90% | 572.0 / 668.0 |
+
+*Per **D-L2-3**, `R@5*`, `MRR*`, and `nDCG@10*` are comparable with caveat on v2 only (the legacy whole-note layout caveat still applies) and remain not comparable on v1.*
+
+### Side-by-side comparison: v1 versus v2
+
+| Condition & mode | v1 Vec % | v1 R@5† | v1 R@10 | v1 R@all | v1 MRR† | v1 nDCG@10† | v1 p50 ms | v2 Vec % | v2 R@5* | v2 R@10 | v2 R@all | v2 MRR* | v2 nDCG@10* | v2 p50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shadow · Native | 1.19% | 1.39% | 55.09% | 73.80% | 0.116 | 0.206 | 1,931.0 | 0.28% | 13.06% | 25.56% | 46.53% | 0.158 | 0.141 | 1,697.0 |
+| Shadow · Question | 0.95% | 1.39% | 55.09% | 72.69% | 0.116 | 0.206 | 1,943.0 | 0.14% | 13.06% | 25.56% | 46.53% | 0.158 | 0.141 | 1,698.0 |
+| Off · Native | 100.00% | 1.39% | 60.65% | 87.50% | 0.136 | 0.219 | 448.0 | 100.00% | 13.06% | 43.33% | 78.75% | 0.192 | 0.200 | 603.0 |
+| Off · Question | 100.00% | 1.39% | 56.94% | 84.72% | 0.129 | 0.208 | 429.0 | 100.00% | 13.06% | 65.00% | 85.14% | 0.210 | 0.277 | 577.0 |
+
+†v1 rank metrics (`R@5`, `MRR`, `nDCG@10`) are **not comparable** with Sky (D-L2-3). *v2 rank metrics are **comparable with caveat** (D-L2-3). Rebalancing exposes two effects hidden by v1's 60.42% `flow`+`data-model` skew: (1) default `shadow` graph fallback drops from 55.09% to **25.56%** Recall@10 (46.53% Recall@all) once questions span all 10 fact kinds, and (2) with 100% vector reranking under `off`, querying with the actual **Question** outperforms the generic **Native** seed by **+21.67 pp** in Recall@10 (**65.00%** vs. **43.33%**, and **+25.00 pp** on unnamed questions: **66.25%** vs. **41.25%**), establishing **`off` Question** as the strongest legacy quality baseline under **D-L2-2**.
+
+### E7 on v2 (`n = 144` questions, `2,000` stars)
+
+Across all 144 v2 questions and 2,000 synthetic stars with the ratified prefixes `search_query: ` and `search_document: ` (2-Q2), batch-vs-individual equivalence passed at batch sizes 15 and 32 with minimum cosine **0.9999999999999998** (model digest `0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`). Measured p50 latencies (5 rounds after 1 discarded warmup): `warm` **67.2 ms**, `cold` **375.9 ms**, `batch_15` **871.8 ms**, `parallel_15` **914.6 ms**, `reindex_16` **4,896.4 ms**, and `reindex_32` **4,834.3 ms**.
+
+Raw v2 outputs, per-condition opening-fact audits, coverage checks, and validation gate results are preserved in [sky-baseline-layer2-questions-v2-2026-12-01.json](sky-baseline-layer2-questions-v2-2026-12-01.json). Under decision 2-Q7, **the Layer 5 comparison uses v2**.
+
+### Third-correction validation gates (10/10 passed on `63a596e`)
+
+| Command | Exit | Seconds |
+| --- | ---: | ---: |
+| cargo fmt --all -- --check | 0 | 9.3 |
+| cargo clippy --workspace --all-targets --locked -- -D warnings | 0 | 4.9 |
+| cargo clippy -p ikore-core --features bench-hooks --all-targets --locked -- -D warnings | 0 | 2.4 |
+| cargo clippy -p ikore-test-support --features sky-baseline --all-targets --locked -- -D warnings | 0 | 2.1 |
+| cargo test --locked -p ikore-test-support --lib sky_bench -- --test-threads=2 | 0 | 6.6 |
+| cargo test --locked -p ikore-test-support --features sky-baseline --lib sky_bench -- --test-threads=2 | 0 | 7.1 |
+| cargo test --locked -p ikore-core --features bench-hooks --lib benchmark_query_is_scoped_to_the_wrapped_stage | 0 | 0.8 |
+| cargo test-support | 0 | 2,240.6 |
+| cargo test --locked -p ikore-core --lib | 0 | 2,543.7 |
+| cargo test-all | 0 | 3,721.7 |
+
+Both `sky_bench` generator/self-check suites (including `rebalanced_v2_question_set_satisfies_coverage_and_balance_invariants`) finished well below the 30 s budget (**6.6 s** and **7.1 s**). Earlier gate attempts encountered three transient host-contention failures in untouched crates (neither `crates/ikore-ui` nor `crates/ikore-core` was modified from `main`), all recorded in the raw JSON: (1) `ikore-ui` `settings::tests::automatic_selection_hydrates_forms_and_refresh_preserves_same_selection_drafts` (`crates/ikore-ui/src/settings.rs:2077`, 1 s poll expired under parallel UI load; passed isolated in 3.44 s and in the clean `cargo test-support` rerun); (2) `ikore-core` `qualified_cargo_executes_a_real_offline_workspace_and_rejects_missing_preparation` (`runner.rs:1208`) and `host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_git_operation` (`custom_pipelines/tests.rs:1367`) under default unconstrained thread parallelism (passed isolated in 9.06 s and 19.92 s); and (3) `ikore-core` `git_tool::tests::commit_plan_groups_tasks_merges_shared_file_preserves_dirty_worktree_and_builds_report` (`git_tool/tests.rs:595`, Windows `ResumeThread returned suspend count 2, expected 1` under unconstrained threads; passed isolated in 22.08 s). Every one of the 10 exact commands then passed with exit code `0` on commit `63a596e` (including `cargo test --locked -p ikore-core --lib`: 1,329 passed, 0 failed, 8 ignored; and `cargo test-all`: full workspace and doctests green).
