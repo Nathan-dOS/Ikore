@@ -51,7 +51,7 @@ foreach ($scanRoot in $scanRoots) {
         $rel = $file.FullName.Substring($repoRoot.Length + 1).Replace('\', '/')
         $lines = [IO.File]::ReadAllLines($file.FullName)
         for ($i = 0; $i -lt $lines.Length; $i++) {
-            if ($lines[$i] -match '#\[ignore\s*=\s*"sky-red:([^"]+)"\]') {
+            if ($lines[$i] -match '^\s*#\[ignore\s*=\s*"sky-red:([^"]+)"\]') {
                 $payload = $Matches[1]
                 $parts = $payload.Split(':')
                 if ($parts.Length -ne 2) {
@@ -101,8 +101,9 @@ if ($unmatchedFilter.Count -gt 0) {
     throw "Every sky-red test must match the 'sky_red' filter (in fn name or module): $names"
 }
 
-# 2. Execute all sky-red ignored tests across ikore-sky and ikore-core.
-$cargoArgs = 'test --locked -p ikore-sky -p ikore-core sky_red -- --ignored --test-threads=2'
+# 2. Execute all sky-red ignored tests across ikore-sky and ikore-core (--no-fail-fast
+# ensures every test binary runs even though every sky-red test is expected to fail).
+$cargoArgs = 'test --no-fail-fast --locked -p ikore-sky -p ikore-core sky_red -- --ignored --test-threads=2'
 Write-Output "Running: cargo $cargoArgs"
 $run = Invoke-ProcessCaptured -FileName 'cargo' -Arguments $cargoArgs -WorkingDirectory $repoRoot
 
@@ -209,9 +210,10 @@ foreach ($item in $discovered) {
     $block = if ($failureBlocks.ContainsKey($execKey)) { $failureBlocks[$execKey] } else { '' }
     $expectedTodo = "not yet implemented: sky:$($item.slice)"
     $isExpectedTodo = $block.Contains($expectedTodo)
+    $expectedAssertTag = "assertion failed (sky:$($item.slice)):"
     $isBehavioralAssert = (
         $item.crate -eq 'ikore-core' -and
-        ($block -match 'assertion (`?left [!=]= right`? )?failed') -and
+        ($block.Contains($expectedAssertTag) -or ($block -match 'assertion (`?left [!=]= right`? )?failed')) -and
         ($block -notmatch 'called `Result::unwrap\(\)`|called `Option::unwrap\(\)`|No such file|The system cannot find')
     )
 
