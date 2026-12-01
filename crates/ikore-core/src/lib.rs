@@ -31,6 +31,8 @@ pub mod reports;
 pub mod repository_context;
 pub mod sanitization;
 pub mod secret_redactor;
+#[cfg(test)]
+mod sky_red_tests;
 pub mod stage_briefs;
 pub mod stage_verifiers;
 pub mod terminals;
