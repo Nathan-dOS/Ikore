@@ -1,7 +1,7 @@
 [
   {
-    "id": "Q001",
-    "text": "Someone arrived at ten and received twenty minutes of grace. At what time would their temporary place expire?",
+    "id": "V2-Q001",
+    "text": "A customer checks in at minute 600 with a twenty-minute grace allowance; when does their temporary counter hold lapse?",
     "category": "behavior",
     "stage": "Specification",
     "feature": "intake",
@@ -16,44 +16,140 @@
     "chain": []
   },
   {
-    "id": "Q002",
-    "text": "Which intake regression shows that cancelling a reference and obtaining it again sends its holder behind another customer?",
+    "id": "V2-Q002",
+    "text": "Contrast how spare sticker stock rounds up to whole paper rolls against how leftover bank transfers still demand an extra control record.",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "intake",
+    "names_feature": false,
+    "required_facts": [
+      "F0004",
+      "F0271"
+    ],
+    "expected_location": {
+      "path": "src/intake.rs",
+      "line": 50
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q003",
+    "text": "Under the intake reservation expiry contract, what inclusive minute bounds govern hold duration, and what happens if a terminal submits 91?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "intake",
+    "names_feature": true,
+    "required_facts": [
+      "F0002"
+    ],
+    "expected_location": {
+      "path": "src/intake.rs",
+      "line": 28
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q004",
+    "text": "Does the intake boundary suite include a case passing 1201 shipments into label-roll sizing while leaving other operands at worked-example values?",
     "category": "test",
     "stage": "Test",
     "feature": "intake",
     "names_feature": true,
     "required_facts": [
-      "F0019"
+      "F0006"
     ],
     "expected_location": {
-      "path": "src/intake.rs",
-      "line": 230
+      "path": "tests/intake_rules.rs",
+      "line": 139
     },
     "chain": []
   },
   {
-    "id": "Q003",
-    "text": "What range of roll sizes can I order paper against, and how much spare stock may I include?",
-    "category": "contract",
+    "id": "V2-Q005",
+    "text": "Trace intake staffing from slot weights per shift through its input contract to the upper-bound walk-in regression.",
+    "category": "multi-hop",
     "stage": "Contract",
     "feature": "intake",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
-      "F0005"
+      "F0007",
+      "F0008",
+      "F0009"
     ],
     "expected_location": {
-      "path": "src/intake.rs",
-      "line": 63
+      "path": "tests/intake_rules.rs",
+      "line": 283
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0007",
+        "type": "contracts",
+        "target": "F0008"
+      },
+      {
+        "source": "F0008",
+        "type": "tested-by",
+        "target": "F0009"
+      }
+    ]
   },
   {
-    "id": "Q004",
-    "text": "I'm debugging an intake spreadsheet that accepts 1:30 as a time. Which routine should I inspect?",
-    "category": "location",
+    "id": "V2-Q006",
+    "text": "Inside crate::intake::OpenPlaces::evaluate, which exact ranges apply to bay quota, booked slots, and reserved places?",
+    "category": "symbol",
     "stage": "Code",
     "feature": "intake",
     "names_feature": true,
+    "required_facts": [
+      "F0011"
+    ],
+    "expected_location": {
+      "path": "src/intake.rs",
+      "line": 127
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q007",
+    "text": "Which vendor cleans the intake reception lobby carpets after night shifts?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "intake",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q008",
+    "text": "Once intake emits a confirmed booking, how does downstream customs tariff lookup resolve commodity prefixes for that shipment?",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "intake",
+    "names_feature": true,
+    "required_facts": [
+      "F0017",
+      "F0160"
+    ],
+    "expected_location": {
+      "path": "src/customs.rs",
+      "line": 209
+    },
+    "chain": [
+      {
+        "source": "F0017",
+        "type": "emits",
+        "target": "F0160"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q009",
+    "text": "Where in the Python batch tools do we reject malformed clock strings like 24:00 or single-digit hours during appointment loading?",
+    "category": "location",
+    "stage": "Code",
+    "feature": "intake",
+    "names_feature": false,
     "required_facts": [
       "F0018"
     ],
@@ -64,53 +160,39 @@
     "chain": []
   },
   {
-    "id": "Q005",
-    "text": "Follow the booking into the weighing certificate and then into billing. Which identifier and which weight survive those handoffs?",
-    "category": "multi-hop",
-    "stage": "Contract",
+    "id": "V2-Q010",
+    "text": "Name the two intake overflow regressions that push bay quota to 121 and business day to 367.",
+    "category": "test",
+    "stage": "Test",
     "feature": "intake",
     "names_feature": true,
     "required_facts": [
-      "F0017",
-      "F0041",
-      "F0256"
+      "F0012",
+      "F0015"
     ],
     "expected_location": {
-      "path": "src/billing.rs",
-      "line": 177
-    },
-    "chain": [
-      {
-        "source": "F0017",
-        "type": "link",
-        "target": "F0041"
-      },
-      {
-        "source": "F0041",
-        "type": "emits",
-        "target": "F0256"
-      }
-    ]
-  },
-  {
-    "id": "Q006",
-    "text": "What happens inside CollectionDesk::admit_next when the head of the queue has just expired?",
-    "category": "symbol",
-    "stage": "Code",
-    "feature": "intake",
-    "names_feature": true,
-    "required_facts": [
-      "F0016"
-    ],
-    "expected_location": {
-      "path": "src/intake.rs",
-      "line": 215
+      "path": "tests/intake_rules.rs",
+      "line": 518
     },
     "chain": []
   },
   {
-    "id": "Q007",
-    "text": "Who supplies the depot's intake label printer cartridges?",
+    "id": "V2-Q011",
+    "text": "Why did intake stop letting cancelled patrons retain their earlier queue position and insist on fresh desk-issued sequence numbers?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "intake",
+    "names_feature": true,
+    "required_facts": [
+      "F0021",
+      "F0024"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q012",
+    "text": "How many parking permits are allotted to intake clerks at the north gate?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "intake",
@@ -120,40 +202,83 @@
     "chain": []
   },
   {
-    "id": "Q008",
-    "text": "Can one violently high reading invalidate an otherwise steady series on the weighing platform?",
+    "id": "V2-Q013",
+    "text": "Both carton cubic conversion and shipping-unit pricing round upward; distinguish the physical inputs each calculation consumes.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "weighing",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0040"
+      "F0028",
+      "F0241"
     ],
     "expected_location": {
       "path": "src/weighing.rs",
-      "line": 182
+      "line": 50
     },
     "chain": []
   },
   {
-    "id": "Q009",
-    "text": "Where is a vibration followed by a stable certificate demonstrated in the weighing checks?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q014",
+    "text": "Follow the regional weighing preset for gross grams into net-mass tray subtraction and its tare upper bound.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "weighing",
     "names_feature": true,
     "required_facts": [
-      "F0043"
+      "F0044",
+      "F0025",
+      "F0026"
     ],
     "expected_location": {
       "path": "src/weighing.rs",
-      "line": 209
+      "line": 28
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0044",
+        "type": "configures",
+        "target": "F0025"
+      },
+      {
+        "source": "F0025",
+        "type": "contracts",
+        "target": "F0026"
+      }
+    ]
   },
   {
-    "id": "Q010",
-    "text": "Which dimensions may enter the space-based estimate before an outsize box must be refused?",
+    "id": "V2-Q015",
+    "text": "Connect weighing scale-head tick rounding to its resolution bounds and the raw-gram overflow regression.",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "weighing",
+    "names_feature": true,
+    "required_facts": [
+      "F0031",
+      "F0032",
+      "F0033"
+    ],
+    "expected_location": {
+      "path": "tests/weighing_rules.rs",
+      "line": 277
+    },
+    "chain": [
+      {
+        "source": "F0031",
+        "type": "contracts",
+        "target": "F0032"
+      },
+      {
+        "source": "F0032",
+        "type": "tested-by",
+        "target": "F0033"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q016",
+    "text": "State the maximum centimeter dimensions accepted for length, width, and height before volumetric conversion raises a field error.",
     "category": "contract",
     "stage": "Contract",
     "feature": "weighing",
@@ -168,69 +293,101 @@
     "chain": []
   },
   {
-    "id": "Q011",
-    "text": "My handheld frame reports nineteen grams with valid parity. Which source line rejects it?",
-    "category": "location",
-    "stage": "Code",
+    "id": "V2-Q017",
+    "text": "Which weighing tests verify explicit operand rejections when gross grams hit 70001 or carton length reaches 181 cm?",
+    "category": "test",
+    "stage": "Test",
     "feature": "weighing",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
-      "F0042"
+      "F0027",
+      "F0030"
     ],
     "expected_location": {
-      "path": "native/weighing.c",
-      "line": 6
+      "path": "tests/weighing_rules.rs",
+      "line": 133
     },
     "chain": []
   },
   {
-    "id": "Q012",
-    "text": "How does weighing a parcel influence which directed belts the sorter may consider and the itinerary eventually returned?",
-    "category": "multi-hop",
-    "stage": "Contract",
-    "feature": "weighing",
-    "names_feature": true,
-    "required_facts": [
-      "F0041",
-      "F0065",
-      "F0064"
-    ],
-    "expected_location": {
-      "path": "src/sorting.rs",
-      "line": 176
-    },
-    "chain": [
-      {
-        "source": "F0041",
-        "type": "link",
-        "target": "F0065"
-      },
-      {
-        "source": "F0065",
-        "type": "part-of",
-        "target": "F0064"
-      }
-    ]
-  },
-  {
-    "id": "Q013",
-    "text": "How many observations does certify need to agree before issuing paperwork?",
+    "id": "V2-Q018",
+    "text": "Check crate::weighing::DriftBand::evaluate: what inclusive limits bound both calibration reference readings?",
     "category": "symbol",
     "stage": "Code",
     "feature": "weighing",
     "names_feature": true,
     "required_facts": [
-      "F0040"
+      "F0035"
     ],
     "expected_location": {
       "path": "src/weighing.rs",
-      "line": 182
+      "line": 121
     },
     "chain": []
   },
   {
-    "id": "Q014",
-    "text": "When is the next statutory calibration visit for the weighing scales?",
+    "id": "V2-Q019",
+    "text": "Point me to the source file and line enforcing the 3-to-31 observation count limits and rejecting 32 missing samples.",
+    "category": "location",
+    "stage": "Code",
+    "feature": "weighing",
+    "names_feature": false,
+    "required_facts": [
+      "F0038"
+    ],
+    "expected_location": {
+      "path": "src/weighing.rs",
+      "line": 147
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q020",
+    "text": "Pair the 50001 calibration-drift upper-bound regression with the unit test proving one vibrating outlier cannot spoil a stable median.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "weighing",
+    "names_feature": false,
+    "required_facts": [
+      "F0036",
+      "F0043"
+    ],
+    "expected_location": {
+      "path": "src/weighing.rs",
+      "line": 209
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q021",
+    "text": "What operational problem with passing trolleys led weighing to replace unanimous tolerance agreement with a median-band majority?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "weighing",
+    "names_feature": true,
+    "required_facts": [
+      "F0045",
+      "F0048"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q022",
+    "text": "Explain the glossary distinction between the two figures joined to a booking on a mass slip.",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "weighing",
+    "names_feature": false,
+    "required_facts": [
+      "F0046"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q023",
+    "text": "Which lubricant grade does maintenance put on weighing roller bearings?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "weighing",
@@ -240,44 +397,98 @@
     "chain": []
   },
   {
-    "id": "Q015",
-    "text": "How does sorting reconstruct a valid conveyor itinerary after finding the destination?",
+    "id": "V2-Q024",
+    "text": "Does the weighing floor schedule an automatic power cut during thunderstorms?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "weighing",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q025",
+    "text": "Compare packing an aisle, side, and level into a conveyor exit index against mapping a one-based scan ordinal onto zero-based archive pages.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "sorting",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0064"
+      "F0052",
+      "F0130"
     ],
     "expected_location": {
       "path": "src/sorting.rs",
-      "line": 176
+      "line": 50
     },
     "chain": []
   },
   {
-    "id": "Q016",
-    "text": "Show the sorter test in which the direct link loses to a longer alternative for a heavy package.",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q026",
+    "text": "Start from config/sorting.toml's motor tick preset, explain completed-centimeter travel, and list the contract limits on ticks per cm.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "sorting",
     "names_feature": true,
     "required_facts": [
-      "F0067"
+      "F0068",
+      "F0049",
+      "F0050"
     ],
     "expected_location": {
       "path": "src/sorting.rs",
-      "line": 210
+      "line": 28
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0068",
+        "type": "configures",
+        "target": "F0049"
+      },
+      {
+        "source": "F0049",
+        "type": "contracts",
+        "target": "F0050"
+      }
+    ]
   },
   {
-    "id": "Q017",
-    "text": "Which combinations of aisle number, bank side and shelf level fit in an exit address?",
+    "id": "V2-Q027",
+    "text": "Walk through sorting arm sweep passes, the allowed range for online arms, and the regression feeding 257 pending bins.",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "sorting",
+    "names_feature": true,
+    "required_facts": [
+      "F0055",
+      "F0056",
+      "F0057"
+    ],
+    "expected_location": {
+      "path": "tests/sorting_rules.rs",
+      "line": 265
+    },
+    "chain": [
+      {
+        "source": "F0055",
+        "type": "contracts",
+        "target": "F0056"
+      },
+      {
+        "source": "F0056",
+        "type": "tested-by",
+        "target": "F0057"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q028",
+    "text": "For sorting chute addressing, which numerical ranges are legal for aisle, side, and elevation level?",
     "category": "contract",
     "stage": "Contract",
     "feature": "sorting",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
       "F0053"
     ],
@@ -288,12 +499,12 @@
     "chain": []
   },
   {
-    "id": "Q018",
-    "text": "On which line does a panel reject output number forty-nine?",
+    "id": "V2-Q029",
+    "text": "Locate the C routine governing sorting's forty-eight numbered diverter outputs and its six-byte bitmask wrap.",
     "category": "location",
     "stage": "Code",
     "feature": "sorting",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
       "F0066"
     ],
@@ -304,53 +515,85 @@
     "chain": []
   },
   {
-    "id": "Q019",
-    "text": "Trace the sorter's link eligibility backwards to the two figures on a slip and the observations that authorised them.",
-    "category": "multi-hop",
-    "stage": "Contract",
-    "feature": "sorting",
-    "names_feature": true,
-    "required_facts": [
-      "F0065",
-      "F0041",
-      "F0040"
-    ],
-    "expected_location": {
-      "path": "src/weighing.rs",
-      "line": 182
-    },
-    "chain": [
-      {
-        "source": "F0065",
-        "type": "consumes",
-        "target": "F0041"
-      },
-      {
-        "source": "F0041",
-        "type": "part-of",
-        "target": "F0040"
-      }
-    ]
-  },
-  {
-    "id": "Q020",
-    "text": "When Conveyor::divert finds two ways to an exit, what determines the predecessor it remembers?",
+    "id": "V2-Q030",
+    "text": "What spacing and belt-speed boundaries does crate::sorting::JamLimit::evaluate enforce?",
     "category": "symbol",
     "stage": "Code",
     "feature": "sorting",
     "names_feature": true,
     "required_facts": [
-      "F0064"
+      "F0059"
     ],
     "expected_location": {
       "path": "src/sorting.rs",
-      "line": 176
+      "line": 117
     },
     "chain": []
   },
   {
-    "id": "Q021",
-    "text": "What brand of motor drives the sorting belt in the west hall?",
+    "id": "V2-Q031",
+    "text": "Identify the two sorting boundary tests supplying 90001 motor ticks and a belt speed of 91.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "sorting",
+    "names_feature": true,
+    "required_facts": [
+      "F0051",
+      "F0060"
+    ],
+    "expected_location": {
+      "path": "tests/sorting_rules.rs",
+      "line": 358
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q032",
+    "text": "Beyond the 2501-diverted reject-share test, which sorting test confirms a heavy package bypasses an underrated direct belt?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "sorting",
+    "names_feature": true,
+    "required_facts": [
+      "F0063",
+      "F0067"
+    ],
+    "expected_location": {
+      "path": "src/sorting.rs",
+      "line": 210
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q033",
+    "text": "Why did conveyor routing move link limits and durations onto individual belt segments instead of dispatching solely by printed exit number?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "sorting",
+    "names_feature": false,
+    "required_facts": [
+      "F0069",
+      "F0072"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q034",
+    "text": "What subtle hazard arises in sorting when an engineer compares arrival times on geometric shortcuts before checking weight eligibility?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "sorting",
+    "names_feature": true,
+    "required_facts": [
+      "F0071"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q035",
+    "text": "Which paint supplier provides the yellow safety stripes along the sorting walkways?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "sorting",
@@ -360,40 +603,88 @@
     "chain": []
   },
   {
-    "id": "Q022",
-    "text": "For packing two pieces of equal volume, what breaks the tie and how is an existing container chosen?",
+    "id": "V2-Q036",
+    "text": "How loud may the sorting siren get in decibels before ear protection is required?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "sorting",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q037",
+    "text": "Both wrapping sheets and pallet vehicles round partial demand upward; give the worked-example outputs for 2100 cm2 over 400 cm2 and 87 pallets over 32 slots.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "packing",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0088"
+      "F0079",
+      "F0100"
     ],
     "expected_location": {
       "path": "src/packing.rs",
-      "line": 178
+      "line": 83
     },
     "chain": []
   },
   {
-    "id": "Q023",
-    "text": "Which packing case proves that a small spare volume alone is insufficient for adding the next item?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q038",
+    "text": "Trace the regional packing JSON default for inside mm into opposing-cushion clearance and the 121 mm cushion rejection rule.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "packing",
     "names_feature": true,
     "required_facts": [
-      "F0091"
+      "F0092",
+      "F0073",
+      "F0074"
     ],
     "expected_location": {
       "path": "src/packing.rs",
-      "line": 211
+      "line": 28
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0092",
+        "type": "configures",
+        "target": "F0073"
+      },
+      {
+        "source": "F0073",
+        "type": "contracts",
+        "target": "F0074"
+      }
+    ]
   },
   {
-    "id": "Q024",
-    "text": "What limits apply to seam length, the end folds and the number of strips on a seal?",
+    "id": "V2-Q039",
+    "text": "How does a packing carton manifest feed yard booking, and what minimum minute gap separates consecutive departures on one gate?",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "packing",
+    "names_feature": true,
+    "required_facts": [
+      "F0089",
+      "F0112"
+    ],
+    "expected_location": {
+      "path": "src/dispatch.rs",
+      "line": 185
+    },
+    "chain": [
+      {
+        "source": "F0089",
+        "type": "emits",
+        "target": "F0112"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q040",
+    "text": "What maximum seam length, end overlap, and parallel strip count may a carton sealing request specify?",
     "category": "contract",
     "stage": "Contract",
     "feature": "packing",
@@ -408,12 +699,12 @@
     "chain": []
   },
   {
-    "id": "Q025",
-    "text": "I see an offcut overlap in the preview. Where is the lower rectangle created?",
+    "id": "V2-Q041",
+    "text": "Which TypeScript UI file implements the packing offcut preview that drops zero-area pieces on exact-fit cuts?",
     "category": "location",
     "stage": "Code",
     "feature": "packing",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
       "F0090"
     ],
@@ -424,53 +715,87 @@
     "chain": []
   },
   {
-    "id": "Q026",
-    "text": "Trace a packing slip into invoicing. Why can the kilograms used for a carton limit differ from the number priced downstream?",
-    "category": "multi-hop",
-    "stage": "Contract",
-    "feature": "packing",
-    "names_feature": true,
-    "required_facts": [
-      "F0089",
-      "F0041",
-      "F0256"
-    ],
-    "expected_location": {
-      "path": "src/billing.rs",
-      "line": 177
-    },
-    "chain": [
-      {
-        "source": "F0089",
-        "type": "consumes",
-        "target": "F0041"
-      },
-      {
-        "source": "F0041",
-        "type": "emits",
-        "target": "F0256"
-      }
-    ]
-  },
-  {
-    "id": "Q027",
-    "text": "When cut returns the scraps, how wide is the lower panel?",
+    "id": "V2-Q042",
+    "text": "Examine crate::packing::SheetCount::evaluate: at what sheet cm2 threshold does validation fail before publishing a binding?",
     "category": "symbol",
     "stage": "Code",
     "feature": "packing",
     "names_feature": true,
     "required_facts": [
-      "F0090"
+      "F0080"
     ],
     "expected_location": {
-      "path": "ui/packing.tsx",
-      "line": 10
+      "path": "src/packing.rs",
+      "line": 92
     },
     "chain": []
   },
   {
-    "id": "Q028",
-    "text": "Which packing adhesive is approved for chilled medicines?",
+    "id": "V2-Q043",
+    "text": "Specify the inclusive bounds on layer count, item height, and divider thickness for packing stack calculations.",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "packing",
+    "names_feature": true,
+    "required_facts": [
+      "F0083"
+    ],
+    "expected_location": {
+      "path": "src/packing.rs",
+      "line": 127
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q044",
+    "text": "List the two upper-limit regressions testing an inside span of 1801 mm and a wrapping surface of 25001 cm2.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "packing",
+    "names_feature": false,
+    "required_facts": [
+      "F0075",
+      "F0081"
+    ],
+    "expected_location": {
+      "path": "tests/packing_rules.rs",
+      "line": 271
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q045",
+    "text": "Which packing tests exercise twenty-five stack layers and best-fit carton sharing under simultaneous mass and volume caps?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "packing",
+    "names_feature": true,
+    "required_facts": [
+      "F0084",
+      "F0091"
+    ],
+    "expected_location": {
+      "path": "src/packing.rs",
+      "line": 211
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q046",
+    "text": "Why can enough remaining total surface area still fail to accommodate another rigid rectangular cutout?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "packing",
+    "names_feature": false,
+    "required_facts": [
+      "F0095"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q047",
+    "text": "From which recycled paper mill does the depot buy packing void-fill kraft?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "packing",
@@ -480,56 +805,104 @@
     "chain": []
   },
   {
-    "id": "Q029",
-    "text": "Can the same gate take bookings for 12:00 and 12:15 on a single day?",
+    "id": "V2-Q048",
+    "text": "What dress code applies to seasonal staff assigned to the packing benches?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "packing",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q049",
+    "text": "Two margin calculations preserve negative shortfalls instead of clamping at zero: one checks vehicle axle weight and the other checks a broker's guarantee. Give both worked examples.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "dispatch",
     "names_feature": false,
     "required_facts": [
-      "F0112"
+      "F0103",
+      "F0151"
     ],
     "expected_location": {
       "path": "src/dispatch.rs",
-      "line": 185
+      "line": 77
     },
     "chain": []
   },
   {
-    "id": "Q030",
-    "text": "Which dispatch test reserves the neighbouring minute intervals on one dock and exercises both outcomes?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q050",
+    "text": "Follow dispatch's YAML departure-minute preset through gate closing subtraction to its safety-interval rejection threshold.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "dispatch",
     "names_feature": true,
     "required_facts": [
-      "F0115"
+      "F0116",
+      "F0097",
+      "F0098"
     ],
     "expected_location": {
       "path": "src/dispatch.rs",
-      "line": 223
+      "line": 28
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0116",
+        "type": "configures",
+        "target": "F0097"
+      },
+      {
+        "source": "F0097",
+        "type": "contracts",
+        "target": "F0098"
+      }
+    ]
   },
   {
-    "id": "Q031",
-    "text": "How many neighbouring closures may the dispatch rotation skip in one calculation?",
+    "id": "V2-Q051",
+    "text": "When dispatch rejects duplicate labels on a flattened trailer manifest, how does the downstream courier knock step later close a delivered package?",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "dispatch",
+    "names_feature": true,
+    "required_facts": [
+      "F0113",
+      "F0184"
+    ],
+    "expected_location": {
+      "path": "src/delivery.rs",
+      "line": 200
+    },
+    "chain": [
+      {
+        "source": "F0113",
+        "type": "emits",
+        "target": "F0184"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q052",
+    "text": "How many pallets and trailer slots are permitted under the dispatch trailer-loads contract?",
     "category": "contract",
     "stage": "Contract",
     "feature": "dispatch",
     "names_feature": true,
     "required_facts": [
-      "F0107"
+      "F0101"
     ],
     "expected_location": {
       "path": "src/dispatch.rs",
-      "line": 112
+      "line": 57
     },
     "chain": []
   },
   {
-    "id": "Q032",
-    "text": "Why does the occupancy diagram never count two trailers at a handover instant, and where is that rule?",
+    "id": "V2-Q053",
+    "text": "Where is the JavaScript chart helper that orders same-minute departures ahead of arrivals and skips empty occupancy spans?",
     "category": "location",
     "stage": "Code",
     "feature": "dispatch",
@@ -544,53 +917,85 @@
     "chain": []
   },
   {
-    "id": "Q033",
-    "text": "Starting with a dispatch manifest, work back to the carton labels and to the upstream measurement that was used to build them.",
-    "category": "multi-hop",
-    "stage": "Contract",
-    "feature": "dispatch",
-    "names_feature": true,
-    "required_facts": [
-      "F0113",
-      "F0089",
-      "F0041"
-    ],
-    "expected_location": {
-      "path": "src/weighing.rs",
-      "line": 204
-    },
-    "chain": [
-      {
-        "source": "F0113",
-        "type": "consumes",
-        "target": "F0089"
-      },
-      {
-        "source": "F0089",
-        "type": "consumes",
-        "target": "F0041"
-      }
-    ]
-  },
-  {
-    "id": "Q034",
-    "text": "Can Yard::book accept a load containing the same reference in two different cartons?",
+    "id": "V2-Q054",
+    "text": "What gross-kilogram ceiling causes crate::dispatch::AxleMargin::evaluate to fail without emitting a partial result?",
     "category": "symbol",
     "stage": "Code",
     "feature": "dispatch",
     "names_feature": true,
     "required_facts": [
-      "F0113"
+      "F0104"
     ],
     "expected_location": {
       "path": "src/dispatch.rs",
-      "line": 198
+      "line": 83
     },
     "chain": []
   },
   {
-    "id": "Q035",
-    "text": "Which union agreement sets the dispatch shift premium?",
+    "id": "V2-Q055",
+    "text": "Which dispatch boundary regressions trigger explicit errors at departure minute 2881 and axle limit 24001 kg?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "dispatch",
+    "names_feature": true,
+    "required_facts": [
+      "F0099",
+      "F0105"
+    ],
+    "expected_location": {
+      "path": "tests/dispatch_rules.rs",
+      "line": 228
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q056",
+    "text": "Match the dock-rotation test at previous dock 12 with the dispatch test proving a gate reopens at minute 135 after a 120 booking.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "dispatch",
+    "names_feature": true,
+    "required_facts": [
+      "F0108",
+      "F0115"
+    ],
+    "expected_location": {
+      "path": "src/dispatch.rs",
+      "line": 223
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q057",
+    "text": "Explain why dispatch retired its yard-wide appointment book in favor of per-gate time intervals.",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "dispatch",
+    "names_feature": true,
+    "required_facts": [
+      "F0117",
+      "F0120"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q058",
+    "text": "In the domain vocabulary, what data does a confirmed departure combine onto a single scheduled gate assignment?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "dispatch",
+    "names_feature": false,
+    "required_facts": [
+      "F0118"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q059",
+    "text": "Which diesel fuel card network do dispatch tractors carry on interstate runs?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "dispatch",
@@ -600,44 +1005,111 @@
     "chain": []
   },
   {
-    "id": "Q036",
-    "text": "A missed visit and a signature are both stamped 15:42. What would a lookup for precisely that minute display?",
+    "id": "V2-Q060",
+    "text": "What tire pressure gauge is issued to dispatch yard marshals?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "dispatch",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q061",
+    "text": "How does subtracting an accepted lateness buffer to form a reconciliation cursor differ from adding driving leg and grace time onto a doorstep slot?",
     "category": "behavior",
     "stage": "Specification",
     "feature": "tracking",
     "names_feature": false,
     "required_facts": [
-      "F0136"
+      "F0127",
+      "F0169"
     ],
     "expected_location": {
       "path": "src/tracking.rs",
-      "line": 175
+      "line": 70
     },
     "chain": []
   },
   {
-    "id": "Q037",
-    "text": "Which tracking regression replays a signature before inserting an older missed visit?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q062",
+    "text": "After tracking records a deduplicated signed handover, how does reverse parcel inspection calculate the thirty-day eligibility limit?",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "tracking",
     "names_feature": true,
     "required_facts": [
-      "F0139"
+      "F0137",
+      "F0208"
+    ],
+    "expected_location": {
+      "path": "src/returns.rs",
+      "line": 186
+    },
+    "chain": [
+      {
+        "source": "F0137",
+        "type": "emits",
+        "target": "F0208"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q063",
+    "text": "What upper limit on bucket width makes the tracking epoch-bucket contract reject width seconds at 3601?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "tracking",
+    "names_feature": true,
+    "required_facts": [
+      "F0122"
     ],
     "expected_location": {
       "path": "src/tracking.rs",
-      "line": 189
+      "line": 24
     },
     "chain": []
   },
   {
-    "id": "Q038",
-    "text": "How late may the newest observation be offset before the reconciliation cursor is invalid?",
+    "id": "V2-Q064",
+    "text": "Which TOML file and line configure tracking's default unix_seconds preset of 122?",
+    "category": "location",
+    "stage": "Code",
+    "feature": "tracking",
+    "names_feature": true,
+    "required_facts": [
+      "F0140"
+    ],
+    "expected_location": {
+      "path": "config/tracking.toml",
+      "line": 1
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q065",
+    "text": "In GapSeconds::evaluate, what inclusive tick intervals validate new_tick and old_tick?",
+    "category": "symbol",
+    "stage": "Code",
+    "feature": "tracking",
+    "names_feature": false,
+    "required_facts": [
+      "F0125"
+    ],
+    "expected_location": {
+      "path": "src/tracking.rs",
+      "line": 50
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q066",
+    "text": "Give the permissible lateness range under tracking's watermark contract and the first rejected integer.",
     "category": "contract",
     "stage": "Contract",
     "feature": "tracking",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
       "F0128"
     ],
@@ -648,69 +1120,69 @@
     "chain": []
   },
   {
-    "id": "Q039",
-    "text": "Which tracking tool finds the final checkpoint when several handheld radios report one label?",
-    "category": "location",
-    "stage": "Code",
+    "id": "V2-Q067",
+    "text": "Which two boundary tests send 86401 for a new tick and 525601 for the newest minute?",
+    "category": "test",
+    "stage": "Test",
     "feature": "tracking",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0138"
+      "F0126",
+      "F0129"
     ],
     "expected_location": {
-      "path": "tools/tracking.js",
-      "line": 29
+      "path": "tests/tracking_rules.rs",
+      "line": 228
     },
     "chain": []
   },
   {
-    "id": "Q040",
-    "text": "Connect a tracking entry that says somebody signed to the courier operation that emitted it and the original source of its load.",
-    "category": "multi-hop",
-    "stage": "Contract",
+    "id": "V2-Q068",
+    "text": "Cite the tracking tests checking an out-of-range ordinal of 200001 and duplicate signature replay with an earlier missed visit.",
+    "category": "test",
+    "stage": "Test",
     "feature": "tracking",
     "names_feature": true,
     "required_facts": [
-      "F0137",
-      "F0184",
-      "F0185"
-    ],
-    "expected_location": {
-      "path": "src/delivery.rs",
-      "line": 184
-    },
-    "chain": [
-      {
-        "source": "F0137",
-        "type": "link",
-        "target": "F0184"
-      },
-      {
-        "source": "F0184",
-        "type": "exposes",
-        "target": "F0185"
-      }
-    ]
-  },
-  {
-    "id": "Q041",
-    "text": "What does JourneyLog::status_as_of do with future observations when replaying yesterday?",
-    "category": "symbol",
-    "stage": "Code",
-    "feature": "tracking",
-    "names_feature": true,
-    "required_facts": [
-      "F0136"
+      "F0132",
+      "F0139"
     ],
     "expected_location": {
       "path": "src/tracking.rs",
-      "line": 175
+      "line": 189
     },
     "chain": []
   },
   {
-    "id": "Q042",
-    "text": "Does the tracking dashboard send an SMS when a recipient changes their surname?",
+    "id": "V2-Q069",
+    "text": "Why was radio transmission arrival order replaced by event timestamps as the scan ordering key?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "tracking",
+    "names_feature": false,
+    "required_facts": [
+      "F0141",
+      "F0144"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q070",
+    "text": "Why can an arrival-ordered tracking view appear to show a missed attempt after a customer already signed, and how does history lookup resolve ties?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "tracking",
+    "names_feature": true,
+    "required_facts": [
+      "F0143"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q071",
+    "text": "Which cellular carrier provides SIM plans for the tracking handhelds?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "tracking",
@@ -720,44 +1192,85 @@
     "chain": []
   },
   {
-    "id": "Q043",
-    "text": "If both a two-digit tariff and a matching family rate exist, which one clears customs?",
+    "id": "V2-Q072",
+    "text": "What screen brightness percentage is mandated on tracking tablets at night?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "tracking",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q073",
+    "text": "Both border duty and freight fuel surcharge apply basis-point rates, yet they differ on exemptions and rounding direction; spell out both rules.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "customs",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0160"
+      "F0145",
+      "F0244"
     ],
     "expected_location": {
       "path": "src/customs.rs",
-      "line": 209
+      "line": 21
     },
     "chain": []
   },
   {
-    "id": "Q044",
-    "text": "Find the customs test in which two merchandise lines consume one shared allowance.",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q074",
+    "text": "Follow customs declaration page counting from the signed cover sheet through annex-size limits to the 1000-line-item regression.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "customs",
     "names_feature": true,
     "required_facts": [
-      "F0163"
+      "F0148",
+      "F0149",
+      "F0150"
+    ],
+    "expected_location": {
+      "path": "tests/customs_rules.rs",
+      "line": 190
+    },
+    "chain": [
+      {
+        "source": "F0148",
+        "type": "contracts",
+        "target": "F0149"
+      },
+      {
+        "source": "F0149",
+        "type": "tested-by",
+        "target": "F0150"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q075",
+    "text": "How does HoldDeadline::evaluate advance a filing hour by full examination days, and what does hour 100 with 3 days return?",
+    "category": "symbol",
+    "stage": "Code",
+    "feature": "customs",
+    "names_feature": false,
+    "required_facts": [
+      "F0157"
     ],
     "expected_location": {
       "path": "src/customs.rs",
-      "line": 231
+      "line": 144
     },
     "chain": []
   },
   {
-    "id": "Q045",
-    "text": "What is the permitted range for the deductible allowance and the rate quoted in basis points on declared goods?",
+    "id": "V2-Q076",
+    "text": "State the inclusive caps on declared cents, exemption cents, and basis points for the customs assess-duty contract.",
     "category": "contract",
     "stage": "Contract",
     "feature": "customs",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
       "F0146"
     ],
@@ -768,69 +1281,99 @@
     "chain": []
   },
   {
-    "id": "Q046",
-    "text": "An incoming XML message has a cover element but no items. Where is its rejection implemented?",
+    "id": "V2-Q077",
+    "text": "Which JSON configuration file holds the regional 15000 declared-cents preset for customs duty assessment?",
     "category": "location",
     "stage": "Code",
     "feature": "customs",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
-      "F0162"
+      "F0164"
     ],
     "expected_location": {
-      "path": "integration/Customs.cs",
-      "line": 38
+      "path": "config/customs.json",
+      "line": 2
     },
     "chain": []
   },
   {
-    "id": "Q047",
-    "text": "Trace the importer on a customs certificate to its original reservation and explain which waiting reservation the counter will honour.",
-    "category": "multi-hop",
+    "id": "V2-Q078",
+    "text": "What happens in the customs bond-margin contract if an assessed obligation reaches 900001?",
+    "category": "contract",
     "stage": "Contract",
     "feature": "customs",
     "names_feature": true,
     "required_facts": [
-      "F0161",
-      "F0017",
-      "F0016"
-    ],
-    "expected_location": {
-      "path": "src/intake.rs",
-      "line": 215
-    },
-    "chain": [
-      {
-        "source": "F0161",
-        "type": "consumes",
-        "target": "F0017"
-      },
-      {
-        "source": "F0017",
-        "type": "part-of",
-        "target": "F0016"
-      }
-    ]
-  },
-  {
-    "id": "Q048",
-    "text": "How does TariffBook::clear select a classification when a detailed code extends another registered one?",
-    "category": "symbol",
-    "stage": "Code",
-    "feature": "customs",
-    "names_feature": true,
-    "required_facts": [
-      "F0160"
+      "F0152"
     ],
     "expected_location": {
       "path": "src/customs.rs",
-      "line": 209
+      "line": 95
     },
     "chain": []
   },
   {
-    "id": "Q049",
-    "text": "Which country recognises a customs officer's electronic signature on a holiday?",
+    "id": "V2-Q079",
+    "text": "Which customs regression supplies a guarantee of 900001 alongside worked-example operands to assert an explicit guarantee error?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "customs",
+    "names_feature": true,
+    "required_facts": [
+      "F0153"
+    ],
+    "expected_location": {
+      "path": "tests/customs_rules.rs",
+      "line": 283
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q080",
+    "text": "Combine the customs regression testing filed hour 8701 with the tariff check confirming twenty cents clearance under one shared allowance.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "customs",
+    "names_feature": true,
+    "required_facts": [
+      "F0159",
+      "F0163"
+    ],
+    "expected_location": {
+      "path": "src/customs.rs",
+      "line": 231
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q081",
+    "text": "Define a customs clearance certificate and state the prerequisite every commodity line must meet before issuance.",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "customs",
+    "names_feature": true,
+    "required_facts": [
+      "F0166"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q082",
+    "text": "What invoicing bug would occur if border assessment reset the full exemption allowance on every commodity line?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "customs",
+    "names_feature": false,
+    "required_facts": [
+      "F0167"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q083",
+    "text": "Which notary firm certifies power-of-attorney binders for customs brokers?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "customs",
@@ -840,56 +1383,91 @@
     "chain": []
   },
   {
-    "id": "Q050",
-    "text": "A recipient signs twice after the driver trims spaces from the first name entry. How many successful events are produced?",
+    "id": "V2-Q084",
+    "text": "Where are archived customs paper manifests stored after five years?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "customs",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q085",
+    "text": "Distinguish the calendar-day retention deadline anchored on a signed handover from the reverse grace window anchored on the original sale date.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "delivery",
     "names_feature": false,
     "required_facts": [
-      "F0184"
+      "F0178",
+      "F0193"
     ],
     "expected_location": {
       "path": "src/delivery.rs",
-      "line": 200
+      "line": 114
     },
     "chain": []
   },
   {
-    "id": "Q051",
-    "text": "Which delivery regression includes an unsuccessful knock, a later signature and an extra visit?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q086",
+    "text": "Trace a delivery courier round's unloaded references into historical status queries when a missed visit and a signature share the exact same minute.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "delivery",
     "names_feature": true,
     "required_facts": [
-      "F0187"
+      "F0185",
+      "F0136"
+    ],
+    "expected_location": {
+      "path": "src/tracking.rs",
+      "line": 175
+    },
+    "chain": [
+      {
+        "source": "F0185",
+        "type": "emits",
+        "target": "F0136"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q087",
+    "text": "In which Rust source file and line is the delivery signed-handover archive deadline computed separately from pending access code expiry?",
+    "category": "location",
+    "stage": "Code",
+    "feature": "delivery",
+    "names_feature": true,
+    "required_facts": [
+      "F0178"
     ],
     "expected_location": {
       "path": "src/delivery.rs",
-      "line": 224
+      "line": 114
     },
     "chain": []
   },
   {
-    "id": "Q052",
-    "text": "What bounds apply to the attempt count and starting interval when scheduling another visit?",
+    "id": "V2-Q088",
+    "text": "Under the delivery arrival-window contract, what bounds restrict slot start, grace minutes, and travel minutes?",
     "category": "contract",
     "stage": "Contract",
     "feature": "delivery",
-    "names_feature": false,
+    "names_feature": true,
     "required_facts": [
-      "F0176"
+      "F0170"
     ],
     "expected_location": {
       "path": "src/delivery.rs",
-      "line": 94
+      "line": 30
     },
     "chain": []
   },
   {
-    "id": "Q053",
-    "text": "Where is the delivery route preview's remaining time budget for a stop calculated?",
+    "id": "V2-Q089",
+    "text": "Find the TypeScript function for delivery route previews that selects the reachable stop with minimal slack and returns nothing when a stop becomes impossible.",
     "category": "location",
     "stage": "Code",
     "feature": "delivery",
@@ -904,53 +1482,88 @@
     "chain": []
   },
   {
-    "id": "Q054",
-    "text": "Which delivery operation imports a vehicle's load, and how did the individual labels get from cartons onto that vehicle?",
-    "category": "multi-hop",
-    "stage": "Contract",
-    "feature": "delivery",
-    "names_feature": true,
-    "required_facts": [
-      "F0185",
-      "F0113",
-      "F0089"
-    ],
-    "expected_location": {
-      "path": "src/packing.rs",
-      "line": 204
-    },
-    "chain": [
-      {
-        "source": "F0185",
-        "type": "consumes",
-        "target": "F0113"
-      },
-      {
-        "source": "F0113",
-        "type": "consumes",
-        "target": "F0089"
-      }
-    ]
-  },
-  {
-    "id": "Q055",
-    "text": "When CourierRound::knock sees a nonblank recipient, what happens to the package in memory?",
+    "id": "V2-Q090",
+    "text": "Inspect LockerPin::evaluate: which inclusive integers are valid for route_id, stop_id, and salt?",
     "category": "symbol",
     "stage": "Code",
     "feature": "delivery",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0184"
+      "F0173"
     ],
     "expected_location": {
       "path": "src/delivery.rs",
-      "line": 200
+      "line": 65
     },
     "chain": []
   },
   {
-    "id": "Q056",
-    "text": "How are tips divided between delivery partners when two drivers cover one stop?",
+    "id": "V2-Q091",
+    "text": "What failure-count cap and base-minute range apply to the delivery retry-delay contract?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "delivery",
+    "names_feature": true,
+    "required_facts": [
+      "F0176"
+    ],
+    "expected_location": {
+      "path": "src/delivery.rs",
+      "line": 94
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q092",
+    "text": "Name the delivery boundary regressions that send route_id 10000 and 7 failed attempts.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "delivery",
+    "names_feature": true,
+    "required_facts": [
+      "F0174",
+      "F0177"
+    ],
+    "expected_location": {
+      "path": "tests/delivery_rules.rs",
+      "line": 320
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q093",
+    "text": "Pair the delivery test exceeding signed day 3660 with the courier regression proving a third knock after a trimmed signature emits no event.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "delivery",
+    "names_feature": true,
+    "required_facts": [
+      "F0180",
+      "F0187"
+    ],
+    "expected_location": {
+      "path": "src/delivery.rs",
+      "line": 224
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q094",
+    "text": "Why do signed handovers immediately close their stop, and why is travel time alone insufficient to confirm a doorstep window stays viable?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "delivery",
+    "names_feature": false,
+    "required_facts": [
+      "F0189",
+      "F0191"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q095",
+    "text": "Which waterproof jacket supplier outfits bicycle delivery couriers in winter?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "delivery",
@@ -960,56 +1573,97 @@
     "chain": []
   },
   {
-    "id": "Q057",
-    "text": "What happens to an inspection request if the recipient has never signed for the goods?",
+    "id": "V2-Q096",
+    "text": "What monthly phone stipend do subcontracted delivery drivers receive?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "delivery",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q097",
+    "text": "Contrast subtracting prior credits and handling deductions at the reverse ledger against applying a deductible before a policy cap on damage compensation.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "returns",
     "names_feature": false,
     "required_facts": [
-      "F0208"
+      "F0205",
+      "F0217"
     ],
     "expected_location": {
       "path": "src/returns.rs",
-      "line": 186
+      "line": 146
     },
     "chain": []
   },
   {
-    "id": "Q058",
-    "text": "Which returns check distinguishes a request at the last allowed day from one submitted the next morning?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q098",
+    "text": "Connect returns collection-van circuit rounding to bag-capacity bounds and the 251-bag overflow test.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "returns",
     "names_feature": true,
     "required_facts": [
-      "F0211"
+      "F0202",
+      "F0203",
+      "F0204"
     ],
     "expected_location": {
-      "path": "src/returns.rs",
-      "line": 212
+      "path": "tests/returns_rules.rs",
+      "line": 376
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0202",
+        "type": "contracts",
+        "target": "F0203"
+      },
+      {
+        "source": "F0203",
+        "type": "tested-by",
+        "target": "F0204"
+      }
+    ]
   },
   {
-    "id": "Q059",
-    "text": "Which price and percentage limits apply when a previously sold article goes back with a handling deduction?",
-    "category": "contract",
-    "stage": "Contract",
+    "id": "V2-Q099",
+    "text": "Which rounding direction does RestockFee::evaluate use on whole-cent percentages, and what does 2399 cents at 12 percent yield?",
+    "category": "symbol",
+    "stage": "Code",
     "feature": "returns",
     "names_feature": false,
     "required_facts": [
-      "F0197"
+      "F0196"
     ],
     "expected_location": {
       "path": "src/returns.rs",
-      "line": 57
+      "line": 48
     },
     "chain": []
   },
   {
-    "id": "Q060",
-    "text": "Find the returns importer that refuses to trade an anonymous article for a serialised one.",
+    "id": "V2-Q100",
+    "text": "What upper caps govern sale day and grace days under the returns refund-window contract before 61 days triggers rejection?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "returns",
+    "names_feature": true,
+    "required_facts": [
+      "F0194"
+    ],
+    "expected_location": {
+      "path": "src/returns.rs",
+      "line": 28
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q101",
+    "text": "Where in Python does the returns allocator enforce matching serial numbers and stock codes while letting prior authorisations consume inventory?",
     "category": "location",
     "stage": "Code",
     "feature": "returns",
@@ -1024,53 +1678,84 @@
     "chain": []
   },
   {
-    "id": "Q061",
-    "text": "Work backwards from returns eligibility through the journey log to the event that first made the item eligible.",
-    "category": "multi-hop",
+    "id": "V2-Q102",
+    "text": "Give the allowed paid-cent and fee-percent intervals enforced by the returns restock-fee contract.",
+    "category": "contract",
     "stage": "Contract",
     "feature": "returns",
     "names_feature": true,
     "required_facts": [
-      "F0208",
-      "F0137",
-      "F0184"
-    ],
-    "expected_location": {
-      "path": "src/delivery.rs",
-      "line": 200
-    },
-    "chain": [
-      {
-        "source": "F0208",
-        "type": "depends-on",
-        "target": "F0137"
-      },
-      {
-        "source": "F0137",
-        "type": "link",
-        "target": "F0184"
-      }
-    ]
-  },
-  {
-    "id": "Q062",
-    "text": "What disposition does inspect produce for an opened unit with a missing piece?",
-    "category": "symbol",
-    "stage": "Code",
-    "feature": "returns",
-    "names_feature": true,
-    "required_facts": [
-      "F0209"
+      "F0197"
     ],
     "expected_location": {
       "path": "src/returns.rs",
-      "line": 198
+      "line": 57
     },
     "chain": []
   },
   {
-    "id": "Q063",
-    "text": "Who pays international postage for a return sent from an island?",
+    "id": "V2-Q103",
+    "text": "Identify the returns regressions asserting operand errors for 500001 paid cents and 2001 received units.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "returns",
+    "names_feature": true,
+    "required_facts": [
+      "F0198",
+      "F0201"
+    ],
+    "expected_location": {
+      "path": "tests/returns_rules.rs",
+      "line": 232
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q104",
+    "text": "Which two tests validate rejecting paid amount 750001 on credit ceilings and refusing reverse inspection without a recorded signature?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "returns",
+    "names_feature": false,
+    "required_facts": [
+      "F0207",
+      "F0211"
+    ],
+    "expected_location": {
+      "path": "src/returns.rs",
+      "line": 212
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q105",
+    "text": "What prevents a claimant in returns from substituting an unnumbered article for a serialised piece of sold equipment?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "returns",
+    "names_feature": true,
+    "required_facts": [
+      "F0213"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q106",
+    "text": "According to the glossary, what three condition-based outcomes make up a reverse disposition?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "returns",
+    "names_feature": false,
+    "required_facts": [
+      "F0214"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q107",
+    "text": "Which charity receives unsaleable returns garments donated each quarter?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "returns",
@@ -1080,101 +1765,65 @@
     "chain": []
   },
   {
-    "id": "Q064",
-    "text": "For how many hours following the customer's signature may an incident still be presented for assessment?",
+    "id": "V2-Q108",
+    "text": "How long are CCTV recordings kept above the returns inspection benches?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "returns",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q109",
+    "text": "Compare reducing a damage award by recovered salvage value without charging the payee against clamping overpaid invoice arrears at zero.",
     "category": "behavior",
     "stage": "Specification",
     "feature": "claims",
     "names_feature": false,
     "required_facts": [
-      "F0232"
+      "F0223",
+      "F0253"
     ],
     "expected_location": {
       "path": "src/claims.rs",
-      "line": 194
+      "line": 82
     },
     "chain": []
   },
   {
-    "id": "Q065",
-    "text": "Which claims regression demonstrates that attaching a second photo is impossible after an award?",
-    "category": "test",
-    "stage": "Test",
-    "feature": "claims",
-    "names_feature": true,
-    "required_facts": [
-      "F0235"
-    ],
-    "expected_location": {
-      "path": "src/claims.rs",
-      "line": 224
-    },
-    "chain": []
-  },
-  {
-    "id": "Q066",
-    "text": "How high may documented loss, the deductible and the policy ceiling be on a compensation request?",
-    "category": "contract",
-    "stage": "Contract",
-    "feature": "claims",
-    "names_feature": false,
-    "required_facts": [
-      "F0218"
-    ],
-    "expected_location": {
-      "path": "src/claims.rs",
-      "line": 30
-    },
-    "chain": []
-  },
-  {
-    "id": "Q067",
-    "text": "Where does the claims reviewer make a dependent exhibit eligible once the last prerequisite has cleared?",
-    "category": "location",
-    "stage": "Code",
-    "feature": "claims",
-    "names_feature": true,
-    "required_facts": [
-      "F0234"
-    ],
-    "expected_location": {
-      "path": "jobs/claims.py",
-      "line": 28
-    },
-    "chain": []
-  },
-  {
-    "id": "Q068",
-    "text": "Trace the start of the claims notice clock to the journey entry and to the driver action that produced it.",
+    "id": "V2-Q110",
+    "text": "Trace the claims evidence clock from incident-hour addition through its notice-hour bounds to the 8761-hour overflow regression.",
     "category": "multi-hop",
     "stage": "Contract",
     "feature": "claims",
     "names_feature": true,
     "required_facts": [
-      "F0232",
-      "F0137",
-      "F0184"
+      "F0220",
+      "F0221",
+      "F0222"
     ],
     "expected_location": {
-      "path": "src/delivery.rs",
-      "line": 200
+      "path": "tests/claims_rules.rs",
+      "line": 190
     },
     "chain": [
       {
-        "source": "F0232",
-        "type": "depends-on",
-        "target": "F0137"
+        "source": "F0220",
+        "type": "contracts",
+        "target": "F0221"
       },
       {
-        "source": "F0137",
-        "type": "link",
-        "target": "F0184"
+        "source": "F0221",
+        "type": "tested-by",
+        "target": "F0222"
       }
     ]
   },
   {
-    "id": "Q069",
-    "text": "Can DamageDocket::attach raise the assessed loss by submitting the same exhibit twice?",
+    "id": "V2-Q111",
+    "text": "How does crate::claims::DamageDocket::attach prevent replayed exhibit identifiers from inflating documented loss?",
     "category": "symbol",
     "stage": "Code",
     "feature": "claims",
@@ -1189,8 +1838,117 @@
     "chain": []
   },
   {
-    "id": "Q070",
-    "text": "Which insurer is responsible for claims against subcontracted ferries?",
+    "id": "V2-Q112",
+    "text": "List the inclusive bounds for evidence cents, deductible, and policy cap in the claims insured-award contract.",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "claims",
+    "names_feature": true,
+    "required_facts": [
+      "F0218"
+    ],
+    "expected_location": {
+      "path": "src/claims.rs",
+      "line": 30
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q113",
+    "text": "Which Python module holds the claims queue release order that blocks unmet prerequisites and breaks equal-risk ties by stable evidence ID?",
+    "category": "location",
+    "stage": "Code",
+    "feature": "claims",
+    "names_feature": true,
+    "required_facts": [
+      "F0234"
+    ],
+    "expected_location": {
+      "path": "jobs/claims.py",
+      "line": 28
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q114",
+    "text": "At what recovered-value figure does the claims salvage-credit contract abort evaluation with an operand error?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "claims",
+    "names_feature": true,
+    "required_facts": [
+      "F0224"
+    ],
+    "expected_location": {
+      "path": "src/claims.rs",
+      "line": 91
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q115",
+    "text": "Point out the two boundary checks that supply 1500001 gross award cents and 13 damaged faces.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "claims",
+    "names_feature": false,
+    "required_facts": [
+      "F0225",
+      "F0228"
+    ],
+    "expected_location": {
+      "path": "tests/claims_rules.rs",
+      "line": 373
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q116",
+    "text": "Which claims tests verify severity 6 rejection and confirm that closing a docket locks it against further exhibits?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "claims",
+    "names_feature": true,
+    "required_facts": [
+      "F0231",
+      "F0235"
+    ],
+    "expected_location": {
+      "path": "src/claims.rs",
+      "line": 224
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q117",
+    "text": "Explain what an exhibit represents in the glossary and why adjusters preserve a closed exhibit list after settlement.",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "claims",
+    "names_feature": false,
+    "required_facts": [
+      "F0237",
+      "F0238"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q118",
+    "text": "Why cannot raising the risk score on an urgent claims award move it ahead of missing photographs?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "claims",
+    "names_feature": true,
+    "required_facts": [
+      "F0239"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q119",
+    "text": "Which external law firm handles contested claims above fifty thousand dollars?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "claims",
@@ -1200,56 +1958,90 @@
     "chain": []
   },
   {
-    "id": "Q071",
-    "text": "A light but bulky carton arrived with papers bearing somebody else's parcel number. Can a freight price be issued?",
-    "category": "behavior",
+    "id": "V2-Q120",
+    "text": "How many archival photo albums are printed annually for the claims review board?",
+    "category": "unanswered",
     "stage": "Specification",
-    "feature": "billing",
-    "names_feature": false,
-    "required_facts": [
-      "F0256"
-    ],
-    "expected_location": {
-      "path": "src/billing.rs",
-      "line": 177
-    },
+    "feature": "claims",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
     "chain": []
   },
   {
-    "id": "Q072",
-    "text": "Which billing test combines a dimensional charge with duty and then changes the clearance reference?",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q121",
+    "text": "Starting from billing's payable invoice total, how does the downstream settlement batch enforce single acceptance across beneficiary accounts?",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "billing",
     "names_feature": true,
     "required_facts": [
-      "F0259"
+      "F0257",
+      "F0280"
     ],
     "expected_location": {
-      "path": "src/billing.rs",
-      "line": 203
+      "path": "src/remittance.rs",
+      "line": 185
     },
-    "chain": []
+    "chain": [
+      {
+        "source": "F0257",
+        "type": "emits",
+        "target": "F0280"
+      }
+    ]
   },
   {
-    "id": "Q073",
-    "text": "What boundaries does the fuel levy allow for the amount being assessed and its basis-point rate?",
-    "category": "contract",
-    "stage": "Contract",
+    "id": "V2-Q122",
+    "text": "How many whole shipping units does BillableUnits::evaluate return for 1025 grams divided into 500-gram increments?",
+    "category": "symbol",
+    "stage": "Code",
     "feature": "billing",
     "names_feature": false,
     "required_facts": [
-      "F0245"
+      "F0241"
     ],
     "expected_location": {
       "path": "src/billing.rs",
-      "line": 57
+      "line": 19
     },
     "chain": []
   },
   {
-    "id": "Q074",
-    "text": "Where does billing pick the part of a cash receipt that goes toward a particular open debt?",
+    "id": "V2-Q123",
+    "text": "Locate the Rust function that computes half-up basis-point fuel surcharges on the freight subtotal.",
+    "category": "location",
+    "stage": "Code",
+    "feature": "billing",
+    "names_feature": false,
+    "required_facts": [
+      "F0244"
+    ],
+    "expected_location": {
+      "path": "src/billing.rs",
+      "line": 48
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q124",
+    "text": "In the billing units contract, what inclusive ranges govern mass_grams and unit_grams, and what value triggers immediate unit rejection?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "billing",
+    "names_feature": true,
+    "required_facts": [
+      "F0242"
+    ],
+    "expected_location": {
+      "path": "src/billing.rs",
+      "line": 28
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q125",
+    "text": "Where is the billing Python job that allocates cash receipts against the earliest due invoice, stores surplus cash as credit, and blocks replayed receipt IDs?",
     "category": "location",
     "stage": "Code",
     "feature": "billing",
@@ -1264,53 +2056,87 @@
     "chain": []
   },
   {
-    "id": "Q075",
-    "text": "How does billing reach its unit count from a chargeable mass and the physical observations behind that certificate?",
-    "category": "multi-hop",
-    "stage": "Contract",
-    "feature": "billing",
-    "names_feature": true,
-    "required_facts": [
-      "F0256",
-      "F0041",
-      "F0040"
-    ],
-    "expected_location": {
-      "path": "src/weighing.rs",
-      "line": 182
-    },
-    "chain": [
-      {
-        "source": "F0256",
-        "type": "depends-on",
-        "target": "F0041"
-      },
-      {
-        "source": "F0041",
-        "type": "part-of",
-        "target": "F0040"
-      }
-    ]
-  },
-  {
-    "id": "Q076",
-    "text": "Does Invoice::total include the amount assessed by the broker as well as freight and fuel?",
+    "id": "V2-Q126",
+    "text": "Check TaxBase::evaluate: which inclusive limits bound line_cents, allowance, and fee_cents?",
     "category": "symbol",
     "stage": "Code",
     "feature": "billing",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0257"
+      "F0248"
     ],
     "expected_location": {
       "path": "src/billing.rs",
-      "line": 198
+      "line": 92
     },
     "chain": []
   },
   {
-    "id": "Q077",
-    "text": "In what currency does the billing office file its annual tax return?",
+    "id": "V2-Q127",
+    "text": "What maximum posted day and contractual term days does the billing invoice-due contract accept?",
+    "category": "contract",
+    "stage": "Contract",
+    "feature": "billing",
+    "names_feature": true,
+    "required_facts": [
+      "F0251"
+    ],
+    "expected_location": {
+      "path": "src/billing.rs",
+      "line": 121
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q128",
+    "text": "Which boundary regression submits 5000001 freight cents while keeping the levy basis points at their worked-example setting?",
+    "category": "test",
+    "stage": "Test",
+    "feature": "billing",
+    "names_feature": false,
+    "required_facts": [
+      "F0246"
+    ],
+    "expected_location": {
+      "path": "tests/billing_rules.rs",
+      "line": 135
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q129",
+    "text": "Identify the billing tests checking posted day 3651 and verifying that a 780-cent freight invoice keeps customs duty out of fuel.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "billing",
+    "names_feature": true,
+    "required_facts": [
+      "F0252",
+      "F0259"
+    ],
+    "expected_location": {
+      "path": "src/billing.rs",
+      "line": 203
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q130",
+    "text": "In billing terminology, what three charges compose an invoice, and why is leftover account credit never recorded as negative debt?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "billing",
+    "names_feature": true,
+    "required_facts": [
+      "F0262",
+      "F0263"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q131",
+    "text": "Which printer brand produces envelopes for paper billing statements?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "billing",
@@ -1320,56 +2146,156 @@
     "chain": []
   },
   {
-    "id": "Q078",
-    "text": "Could an invoice already assigned to account A be accepted once more for account B?",
-    "category": "behavior",
+    "id": "V2-Q132",
+    "text": "Does the billing department close its phone desk on bank holidays?",
+    "category": "unanswered",
     "stage": "Specification",
-    "feature": "remittance",
-    "names_feature": false,
-    "required_facts": [
-      "F0280"
-    ],
-    "expected_location": {
-      "path": "src/remittance.rs",
-      "line": 185
-    },
+    "feature": "billing",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
     "chain": []
   },
   {
-    "id": "Q079",
-    "text": "Find the remittance test which attempts to transfer the same invoice to two different beneficiaries.",
-    "category": "test",
-    "stage": "Test",
+    "id": "V2-Q133",
+    "text": "Follow remittance's TOML cleared-cents preset through upward holdback rounding to the 3001 basis-point rejection boundary.",
+    "category": "multi-hop",
+    "stage": "Contract",
     "feature": "remittance",
     "names_feature": true,
     "required_facts": [
-      "F0283"
-    ],
-    "expected_location": {
-      "path": "src/remittance.rs",
-      "line": 210
-    },
-    "chain": []
-  },
-  {
-    "id": "Q080",
-    "text": "How much cleared money may go in one payout and what is the permitted reserve rate?",
-    "category": "contract",
-    "stage": "Contract",
-    "feature": "remittance",
-    "names_feature": false,
-    "required_facts": [
+      "F0284",
+      "F0265",
       "F0266"
     ],
     "expected_location": {
       "path": "src/remittance.rs",
       "line": 28
     },
+    "chain": [
+      {
+        "source": "F0284",
+        "type": "configures",
+        "target": "F0265"
+      },
+      {
+        "source": "F0265",
+        "type": "contracts",
+        "target": "F0266"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q134",
+    "text": "How does the median-comparison invariant tracked under remittance implement the odd-window platform certification flow in weighing?",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [
+      "F0298",
+      "F0040"
+    ],
+    "expected_location": {
+      "path": "src/weighing.rs",
+      "line": 183
+    },
+    "chain": [
+      {
+        "source": "F0298",
+        "type": "implements",
+        "target": "F0040"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q135",
+    "text": "Connect the remittance-indexed near_median! vibration macro to the C serial platform's physical 20-to-60000 gram frame range.",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [
+      "F0289",
+      "F0042"
+    ],
+    "expected_location": {
+      "path": "src/weighing.rs",
+      "line": 158
+    },
+    "chain": [
+      {
+        "source": "F0289",
+        "type": "link",
+        "target": "F0042"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q136",
+    "text": "Relate the C# declaration writer catalogued under remittance to the partner bridge's six-digit commodity, two-letter origin, and integer-cent checks.",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [
+      "F0292",
+      "F0162"
+    ],
+    "expected_location": {
+      "path": "integration/CustomsWriter.cs",
+      "line": 16
+    },
+    "chain": [
+      {
+        "source": "F0292",
+        "type": "link",
+        "target": "F0162"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q137",
+    "text": "Link the remittance-linked radio replay JavaScript test to the lazy handheld stream merger that rejects backward clocks.",
+    "category": "multi-hop",
+    "stage": "Contract",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [
+      "F0296",
+      "F0138"
+    ],
+    "expected_location": {
+      "path": "tools/tracking.test.js",
+      "line": 12
+    },
+    "chain": [
+      {
+        "source": "F0296",
+        "type": "link",
+        "target": "F0138"
+      }
+    ]
+  },
+  {
+    "id": "V2-Q138",
+    "text": "What does a negative return from ReserveDelta::evaluate signify when target reserve is 7000 and held cents are 7200?",
+    "category": "symbol",
+    "stage": "Code",
+    "feature": "remittance",
+    "names_feature": false,
+    "required_facts": [
+      "F0274"
+    ],
+    "expected_location": {
+      "path": "src/remittance.rs",
+      "line": 106
+    },
     "chain": []
   },
   {
-    "id": "Q081",
-    "text": "Where is a successfully matched instruction removed from the remittance reconciliation backlog?",
+    "id": "V2-Q139",
+    "text": "Which JavaScript file reconciles remittance instructions by requiring exact currency and integer-cent agreement before clearing an entry?",
     "category": "location",
     "stage": "Code",
     "feature": "remittance",
@@ -1384,53 +2310,67 @@
     "chain": []
   },
   {
-    "id": "Q082",
-    "text": "Trace a remittance credit backwards through the invoice total to the source of the border assessment.",
-    "category": "multi-hop",
+    "id": "V2-Q140",
+    "text": "Contrast the UTC minute and offset caps for bank cutoffs with the transfers-per-file ceiling on wire bundles.",
+    "category": "contract",
     "stage": "Contract",
     "feature": "remittance",
-    "names_feature": true,
+    "names_feature": false,
     "required_facts": [
-      "F0280",
-      "F0257",
-      "F0161"
-    ],
-    "expected_location": {
-      "path": "src/customs.rs",
-      "line": 223
-    },
-    "chain": [
-      {
-        "source": "F0280",
-        "type": "depends-on",
-        "target": "F0257"
-      },
-      {
-        "source": "F0257",
-        "type": "consumes",
-        "target": "F0161"
-      }
-    ]
-  },
-  {
-    "id": "Q083",
-    "text": "In what order does SettlementBatch::orders emit bank instructions, and how can an account reconcile its retained amount?",
-    "category": "symbol",
-    "stage": "Code",
-    "feature": "remittance",
-    "names_feature": true,
-    "required_facts": [
-      "F0281"
+      "F0269",
+      "F0272"
     ],
     "expected_location": {
       "path": "src/remittance.rs",
-      "line": 202
+      "line": 86
     },
     "chain": []
   },
   {
-    "id": "Q084",
-    "text": "Which bank branch signs the remittance office's paper mandate?",
+    "id": "V2-Q141",
+    "text": "Name the remittance boundary regressions feeding 900001 cleared cents and 5001 transfers.",
+    "category": "test",
+    "stage": "Test",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [
+      "F0267",
+      "F0273"
+    ],
+    "expected_location": {
+      "path": "tests/remittance_rules.rs",
+      "line": 228
+    },
+    "chain": []
+  },
+  {
+    "id": "V2-Q142",
+    "text": "In remittance, why does invoice replay protection span the entire settlement batch, and what fields make up a bank instruction?",
+    "category": "behavior",
+    "stage": "Specification",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [
+      "F0285",
+      "F0286"
+    ],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q143",
+    "text": "Which auditing partner signs the annual remittance compliance opinion?",
+    "category": "unanswered",
+    "stage": "Specification",
+    "feature": "remittance",
+    "names_feature": true,
+    "required_facts": [],
+    "expected_location": null,
+    "chain": []
+  },
+  {
+    "id": "V2-Q144",
+    "text": "What wire-transfer fee discount did treasury negotiate for Friday remittance batches?",
     "category": "unanswered",
     "stage": "Specification",
     "feature": "remittance",
