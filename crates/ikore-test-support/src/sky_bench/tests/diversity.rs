@@ -242,3 +242,151 @@ fn literal_rows_and_renamed_question_templates_are_detected() {
         skeleton("How many crates fit in the lift?")
     );
 }
+
+#[test]
+fn rebalanced_v2_question_set_satisfies_coverage_and_balance_invariants() {
+    let corpus = Corpus::load().unwrap();
+    let catalog: BTreeMap<_, _> = corpus.facts.iter().map(|f| (f.id.as_str(), f)).collect();
+    assert_eq!(corpus.questions.len(), 144);
+
+    let mut seen_ids = BTreeSet::new();
+    let (mut answerable, mut unanswered) = (0usize, 0usize);
+    let (mut blind, mut cross_feature, mut confusable) = (0usize, 0usize, 0usize);
+    let mut fact_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut slot_kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut total_slots = 0usize;
+
+    for (idx, q) in corpus.questions.iter().enumerate() {
+        let expected_id = format!("V2-Q{:03}", idx + 1);
+        assert_eq!(
+            q.id, expected_id,
+            "unexpected v2 question id at index {idx}"
+        );
+        assert!(seen_ids.insert(q.id.as_str()));
+        if q.required_facts.is_empty() {
+            assert_eq!(q.category, "unanswered");
+            assert!(q.expected_location.is_none());
+            assert!(q.chain.is_empty());
+            unanswered += 1;
+            continue;
+        }
+        answerable += 1;
+        if !q.names_feature {
+            assert!(!q.text.to_ascii_lowercase().contains(&q.feature));
+            blind += 1;
+        }
+        if q.required_facts
+            .iter()
+            .any(|id| catalog[id.as_str()].feature != q.feature)
+        {
+            cross_feature += 1;
+        }
+        if q.required_facts
+            .iter()
+            .any(|id| !catalog[id.as_str()].confusable_with.is_empty())
+        {
+            confusable += 1;
+        }
+        for id in &q.required_facts {
+            let fact = catalog[id.as_str()];
+            *fact_counts.entry(id.as_str()).or_default() += 1;
+            *slot_kinds.entry(fact.kind.as_str()).or_default() += 1;
+            total_slots += 1;
+        }
+    }
+
+    assert_eq!(answerable, 120);
+    assert_eq!(unanswered, 24);
+    assert!(
+        fact_counts.len() >= 150,
+        "only {} distinct required facts (need >= 150)",
+        fact_counts.len()
+    );
+    let max_reuse = fact_counts.values().copied().max().unwrap_or(0);
+    assert!(max_reuse <= 3, "fact appeared in {max_reuse} questions");
+
+    let mut corpus_kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in &corpus.facts {
+        *corpus_kinds.entry(f.kind.as_str()).or_default() += 1;
+    }
+    let corpus_total = corpus.facts.len() as f64;
+    let slots_total = total_slots as f64;
+    for (kind, corpus_count) in &corpus_kinds {
+        let slot_count = slot_kinds.get(kind).copied().unwrap_or(0);
+        if *kind == "invariant" {
+            assert!(
+                (1..=3).contains(&slot_count),
+                "invariant required {slot_count} times (expected 1..=3)"
+            );
+            continue;
+        }
+        if *corpus_count >= 2 {
+            assert!(
+                slot_count >= 4,
+                "kind {kind} has only {slot_count} requirements (need >= 4)"
+            );
+        }
+        let corpus_share = *corpus_count as f64 / corpus_total;
+        let slot_share = slot_count as f64 / slots_total;
+        assert!(
+            (slot_share - corpus_share).abs() <= 0.05,
+            "kind {kind} share {:.4} deviates > 5 pp from corpus share {:.4}",
+            slot_share,
+            corpus_share
+        );
+    }
+
+    // Opening-position facts: first 5 facts rendered in each features/*.md note.
+    let mut by_feature_note: BTreeMap<&str, Vec<&Fact>> = BTreeMap::new();
+    for f in &corpus.facts {
+        if f.constellation.path.starts_with("features/") {
+            by_feature_note
+                .entry(f.constellation.path.as_str())
+                .or_default()
+                .push(f);
+        }
+    }
+    let mut opening_ids = BTreeSet::new();
+    for facts in by_feature_note.values() {
+        let mut rendered = Vec::new();
+        for heading in vault::headings("feature") {
+            rendered.extend(
+                facts
+                    .iter()
+                    .copied()
+                    .filter(|f| f.constellation.heading == *heading),
+            );
+        }
+        for fact in rendered.into_iter().take(5) {
+            opening_ids.insert(fact.id.as_str());
+        }
+    }
+    assert_eq!(opening_ids.len(), 60);
+    let opening_slots: usize = fact_counts
+        .iter()
+        .filter(|(id, _)| opening_ids.contains(**id))
+        .map(|(_, count)| *count)
+        .sum();
+    let opening_corpus_share = opening_ids.len() as f64 / corpus_total;
+    let opening_slot_share = opening_slots as f64 / slots_total;
+    assert!(
+        (opening_slot_share - opening_corpus_share).abs() <= 0.05,
+        "opening share {:.4} deviates > 5 pp from corpus share {:.4}",
+        opening_slot_share,
+        opening_corpus_share
+    );
+
+    // Reference subset proportions match v1 (about 1/3 blind, 1/6 cross-feature, 1/4 confusable).
+    assert!(
+        (36..=44).contains(&blind),
+        "blind subset {blind}/120 outside ~1/3"
+    );
+    assert!(
+        (16..=24).contains(&cross_feature),
+        "cross_feature subset {cross_feature}/120 outside ~1/6"
+    );
+    assert!(
+        (26..=34).contains(&confusable),
+        "confusable subset {confusable}/120 outside ~1/4"
+    );
+}
