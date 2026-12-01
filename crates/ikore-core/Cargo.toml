@@ -35,7 +35,7 @@ icu_normalizer = { version = "2.3", default-features = false, features = ["compi
 # also pull a second reqwest and the aws-lc native TLS build.
 jsonschema = { version = "0.61", default-features = false, features = ["idna"] }
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service"] }
-notify = "8"
+notify = "9"
 refinery = { version = "0.10", features = ["rusqlite"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
