@@ -47,6 +47,10 @@ undocumented_unsafe_blocks = "warn"
 
 [profile.dev]
 incremental = true
+# File/line backtraces without full variable info: each of the ~70 test
+# binaries links much smaller PDBs (50+ GiB -> see docs/testing.md "Build
+# profile"). For a debugger session: CARGO_PROFILE_DEV_DEBUG=true.
+debug = "line-tables-only"
 
 [profile.release]
 lto = true

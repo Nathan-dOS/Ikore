@@ -1,0 +1,136 @@
+# cargo-nextest configuration. Read docs/testing.md ("Test tiers") and AGENTS.md.
+#
+# Nextest runs every test in its own process and schedules the tests of all
+# binaries together on all cores, so the old per-binary `--test-threads=2`
+# limit does not apply. Doctests are not run by nextest; run
+# `cargo test --locked --workspace --doc` (scripts/test-tier.ps1 does).
+
+[store]
+dir = "target/nextest"
+
+# Tests that drive whole pulsations through the CLI fixture binaries, real
+# cargo or git subprocesses. They are the "large" tests: 10-80 s each, and
+# heavy on processes and disk. Capping them keeps the rest of the run (and
+# the machine) responsive and reduces load-induced timeouts.
+[test-groups]
+large = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = "package(ikore-test-support) & kind(test)"
+test-group = "large"
+# Large tests legitimately take a minute or more when the machine is busy.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.default]
+# Under full parallel load a few tests fail intermittently (Windows file
+# locks, SQLite busy, process-control races). A test that fails and then
+# passes on a retry is reported as FLAKY in the summary and in JUnit; it is
+# never silently green. Investigate every FLAKY line (docs/testing.md).
+retries = 2
+# Report a test as slow after 60 s; kill it after 5 periods (5 min).
+slow-timeout = { period = "60s", terminate-after = 5 }
+leak-timeout = "500ms"
+fail-fast = false
+status-level = "slow"
+final-status-level = "flaky"
+failure-output = "immediate-final"
+
+[profile.default.junit]
+path = "junit.xml"
+store-success-output = false
+
+# Agent/dev inner loop (scripts/test-tier.ps1 -Tier fast): everything except
+# the large end-to-end tests and the tests measured at 5 s or more. They still
+# run in the affected and full tiers. Regenerate the list with
+# scripts/update-slow-tests.ps1 after a complete run; do not edit it by hand.
+[profile.fast]
+# BEGIN generated slow tests (scripts/update-slow-tests.ps1, threshold 5 s, 75 tests)
+default-filter = '''
+not (package(ikore-test-support) & kind(test))
+and not (
+    (binary_id(ikore-core) & test(=app_core::tests::project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs))
+  | (binary_id(ikore-core) & test(=exchange::digest::tests::a_digest_over_the_cap_drops_files_first))
+  | (binary_id(ikore-core) & test(=git_tool::tests::blocking_violations_and_secret_canary_leave_repository_untouched))
+  | (binary_id(ikore-core) & test(=git_tool::tests::commit_plan_groups_tasks_merges_shared_file_preserves_dirty_worktree_and_builds_report))
+  | (binary_id(ikore-core) & test(=git_tool::tests::commit_plan_respects_autocrlf_and_gitattributes_without_base_mismatch))
+  | (binary_id(ikore-core) & test(=git_tool::tests::inspect_git_status_reads_real_repo_without_writing_anything))
+  | (binary_id(ikore-core) & test(=git_tool::tests::p5_backfill_p6_already_in_head_p7_skip_and_g3_user_staged_preserved))
+  | (binary_id(ikore-core) & test(=git_tool::tests::pull_ff_only_enforces_guards_updates_baselines_and_reports_local_conflicts))
+  | (binary_id(ikore-core) & test(=git_tool::tests::push_succeeds_with_upstream_blocks_protected_and_diverged_and_classifies_auth))
+  | (binary_id(ikore-core) & test(=orchestration::composition::validation::runner::sanitization_tests::qualified_cargo_distinguishes_code_test_and_input_mutation_failures))
+  | (binary_id(ikore-core) & test(=orchestration::composition::validation::runner::sanitization_tests::qualified_cargo_executes_a_real_offline_workspace_and_rejects_missing_preparation))
+  | (binary_id(ikore-core) & test(=persistence_service::attestation_persistence::tests::a_database_error_other_than_busy_leaves_the_queue))
+  | (binary_id(ikore-core) & test(=persistence_service::custom_pipeline_tests::host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_git_operation))
+  | (binary_id(ikore-core) & test(=persistence_service::custom_pipeline_tests::host_tool_pull_step_ignores_its_own_automation_slot_and_fast_forwards))
+  | (binary_id(ikore-core) & test(=persistence_service::forge_batches::tests::start_preview_does_not_block_a_worker_waiting_to_commit))
+  | (binary_id(ikore-core) & test(=persistence_service::indexing::tests::unavailable_provider_has_no_automatic_retry_loop_and_manual_retry_is_coordinated))
+  | (binary_id(ikore-core) & test(=persistence_service::layers_persistence::tests::the_detail_reads_its_layers_while_another_connection_writes))
+  | (binary_id(ikore-core) & test(=persistence_service::mandate_persistence::tests::enforcement_events_are_bounded_per_pulsation))
+  | (binary_id(ikore-core) & test(=persistence_service::mandate_persistence::tests::the_preview_reads_while_another_connection_writes))
+  | (binary_id(ikore-core) & test(=persistence_service::preparation::tests::completed_package_is_consumed_or_invalidated_by_body_and_candidate_changes))
+  | (binary_id(ikore-core) & test(=persistence_service::preparation::tests::superseded_preparation_cannot_change_the_new_description_and_recovery_does_not_rescan))
+  | (binary_id(ikore-core) & test(=persistence_service::serial::tests::revision_goes_to_correct_stage_and_old_click_cannot_approve_new_checkpoint))
+  | (binary_id(ikore-core) & test(=persistence_service::serial::tests::user_cancel_is_terminal_for_running_pending_and_accepted_publications))
+  | (binary_id(ikore-core) & test(=persistence_service::sqlite_runtime_tests::migrated_wal_databases_preserve_snapshots_rollback_and_reopen_at_page_size_limits))
+  | (binary_id(ikore-core) & test(=persistence_service::test_db_template::tests::a_seeded_database_has_the_schema_and_history_of_a_freshly_migrated_one))
+  | (binary_id(ikore-core) & test(=persistence_service::tests::a_database_from_before_the_rename_is_adopted_with_its_data))
+  | (binary_id(ikore-core) & test(=persistence_service::tests::migrates_v1_database_to_v9_and_round_trips_legacy_session))
+  | (binary_id(ikore-core) & test(=persistence_service::tests::migrates_v4_database_to_v9_without_losing_legacy_settings))
+  | (binary_id(ikore-core) & test(=persistence_service::tests::migrates_v8_database_to_v9_without_losing_ui_session))
+  | (binary_id(ikore-core) & test(=terminals_host::tests::a_resume_notice_carries_only_sanitized_hunks))
+  | (binary_id(ikore-core) & test(=terminals_host::tests::cli_sanitization_original_change_invalidates_identical_projected_snapshot))
+  | (binary_id(ikore-core) & test(=terminals_host::tests::cli_sanitization_snapshot_exception_changes_resume_identity))
+  | (binary_id(ikore-terminal) & test(=terminals::actions_tests::corpus_runs_publish_actions_instead_of_protocol_lines))
+  | (binary_id(ikore-terminal) & test(=terminals::actions_tests::finish_actions_only_for_each_withheld_reason))
+  | (binary_id(ikore-terminal) & test(=terminals::activity_tests::pulse_strings_match_closed_grammar_and_bracket_the_run))
+  | (binary_id(ikore-terminal) & test(=terminals::handoff::tests::only_a_change_of_backend_or_model_needs_a_new_session))
+  | (binary_id(ikore-terminal) & test(=terminals::handoff::tests::the_new_session_reads_the_last_answers_of_the_whole_session_oldest_first))
+  | (binary_id(ikore-terminal) & test(=terminals::handoff::tests::the_newest_answers_fill_the_budget_and_long_ones_keep_their_end))
+  | (binary_id(ikore-terminal) & test(=terminals::model_catalog::tests::antigravity_effort_must_be_a_level_the_catalog_lists_for_the_model))
+  | (binary_id(ikore-terminal) & test(=terminals::model_catalog::tests::catalog_selection_requires_a_project_model_and_compatible_profile))
+  | (binary_id(ikore-terminal) & test(=terminals::snapshot_tests::materializer_preserves_safe_content_manifest_readonly_and_receipt))
+  | (binary_id(ikore-terminal) & test(=terminals::snapshot_tests::original_and_policy_remain_bound_when_safe_content_is_identical))
+  | (binary_id(ikore-terminal) & test(=terminals::snapshot_tests::traversal_fails_before_receipt_or_outside_file_can_be_created))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::a_claude_message_still_streaming_counts_by_estimate_and_ends_the_run_mid_message))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::a_claude_run_past_its_output_ceiling_is_stopped_and_its_partial_usage_kept))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::a_stale_snapshot_with_the_backend_available_launches_at_once_and_rescans_once))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::a_stale_snapshot_without_the_backend_available_waits_for_a_fresh_scan))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::claude_error_result_cannot_be_accepted_after_a_verified_generation))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::claude_stream_deltas_share_rows_in_order_around_each_generation))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::claude_synthetic_auth_failure_is_audited_without_a_model_mismatch))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::claude_synthetic_error_diagnostics_are_redacted_before_audit_and_return))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::codex_model_less_item_uses_current_turn_context_and_audits_the_source))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::codex_turn_context_mismatch_rejects_the_item_before_output))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::coordinate_process_events_accumulates_streamed_deltas_and_drops_the_prompt_echo))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::coordinate_process_events_does_not_overwrite_raw_output_with_non_text_completed_frame))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::pulsation_role_model_is_frozen_across_terminal_runs))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::repository_round_trips_project_configs_runs_and_events))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::terminal_slots_backfill_and_free_form_crud_enforce_the_project_limit))
+  | (binary_id(ikore-terminal) & test(=terminals::tests::the_documentation_reconciler_route_follows_the_feature_agent_but_never_custom))
+  | (binary_id(ikore-test-support) & test(=core_harness::tests::v1_fixture_is_upgraded_by_app_core_to_v9))
+  | (binary_id(ikore-test-support) & test(=sky_bench::tests::frozen_corpus_survives_both_encodings_and_the_real_vault_parser))
+  | (binary_id(ikore-ui) & test(=app_model::tests::real_pulsation_completes_under_every_view_with_the_same_four_checkpoints))
+  | (binary_id(ikore-ui) & test(=layout_tests::a_pending_or_omitted_visualizer_note_is_one_quiet_line))
+  | (binary_id(ikore-ui) & test(=layout_tests::a_revised_brief_lists_its_changes_under_the_feedback_before_the_judgement))
+  | (binary_id(ikore-ui) & test(=layout_tests::an_unreadable_or_unchanged_previous_revision_says_so_and_a_first_candidate_shows_no_diff))
+  | (binary_id(ikore-ui) & test(=layout_tests::brief_marks_compose_the_revision_feedback_and_keep_enter_from_dropping_flags))
+  | (binary_id(ikore-ui) & test(=layout_tests::brief_review_drafts_stay_with_their_checkpoint_and_flags_never_block_approve))
+  | (binary_id(ikore-ui) & test(=layout_tests::every_settings_search_entry_is_rendered_on_its_page))
+  | (binary_id(ikore-ui) & test(=layout_tests::forge_incubation_and_triage_render_three_resizable_columns))
+  | (binary_id(ikore-ui) & test(=layout_tests::forge_multiline_composer_keeps_its_hint_below_the_input))
+  | (binary_id(ikore-ui) & test(=layout_tests::forge_redesigned_tabs_fit_supported_window_sizes_and_wire_direct_controls))
+  | (binary_id(ikore-ui) & test(=layout_tests::later_stage_briefs_draw_their_own_visuals_and_fit_both_window_widths))
+  | (binary_id(ikore-ui) & test(=layout_tests::settings_modal_keeps_brief_marks_and_decisions_untouched))
+  | (binary_id(ikore-ui) & test(=layout_tests::specification_brief_opens_first_and_fits_small_and_large_windows))
+  | (binary_id(ikore-ui) & test(=layout_tests::the_specification_brief_shows_what_approving_grants))
+)
+'''
+# END generated slow tests
+
+[profile.fast.junit]
+path = "junit.xml"
+
+# Diagnose flakiness: no retries, stop at the first failure.
+[profile.strict]
+retries = 0
+fail-fast = true

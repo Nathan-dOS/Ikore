@@ -87,14 +87,14 @@ Details: [CONTRIBUTING, section 5](../CONTRIBUTING.md#5-architecture-and-quality
 ## 5. Run the checks
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test-core      # or test-ui, test-editor, test-support for your area
+./scripts/test-tier.ps1               # fmt, Clippy and the tests of the crates you changed
+./scripts/test-tier.ps1 -Tier full    # every test and the doctests
 ```
 
-Run `cargo test-all` as well when you touch migrations, dependencies, stage
-contracts or the CLI runtime. The [testing guide](testing.md) explains every
-alias.
+Run the `full` tier as well when you touch migrations, dependencies, stage
+contracts or the CLI runtime. The tiers need
+[cargo-nextest](testing.md#test-tiers); the [testing guide](testing.md)
+explains every command.
 
 ## 6. Commit and open the pull request
 
