@@ -2,9 +2,9 @@
 
 use ikore_sky::search::{HostSearchContext, SearchQueryType};
 use ikore_sky::tools::{
-    CliTransportCapabilities, CliTransportDecision, ExecutionId, ExecutorSkyPolicy, PathCOperation,
-    SkyCapability, TokenRevocationEvent, ToolErrorCode, evaluate_token_revocation,
-    negotiate_cli_transport, parse_and_dispatch_path_c_turn, reject_disabled_transport_call,
+    CliTransportCapabilities, CliTransportDecision, ExecutorSkyPolicy, PathCOperation,
+    SkyCapability, TokenRevocationEvent, ToolErrorCode, negotiate_cli_transport,
+    parse_and_dispatch_path_c_turn, reject_disabled_transport_call, should_revoke_token,
 };
 
 fn policy_with_project_search() -> ExecutorSkyPolicy {
@@ -47,15 +47,14 @@ fn sky_red_st_r10_injects_ikore_mcp_via_env_and_applies_token_revocation_policy(
         other => panic!("expected MCP transport, got {other:?}"),
     }
 
-    let exec_id = ExecutionId("exec-mcp-1".to_owned());
-    evaluate_token_revocation(&exec_id, "tok", TokenRevocationEvent::HostCommitSameBranch)
-        .expect("host commit on same branch must keep token alive");
-    evaluate_token_revocation(
-        &exec_id,
-        "tok",
-        TokenRevocationEvent::ExternalHeadAdvanceSameBranch,
-    )
-    .expect("external HEAD advance on same branch must keep token alive");
+    assert!(
+        !should_revoke_token(TokenRevocationEvent::HostCommitSameBranch),
+        "host commit on same branch must keep token alive"
+    );
+    assert!(
+        !should_revoke_token(TokenRevocationEvent::ExternalHeadAdvanceSameBranch),
+        "external HEAD advance on same branch must keep token alive"
+    );
 
     for revoke_event in [
         TokenRevocationEvent::ExecutionEnded,
@@ -64,9 +63,10 @@ fn sky_red_st_r10_injects_ikore_mcp_via_env_and_applies_token_revocation_policy(
         TokenRevocationEvent::ProjectDeleted,
         TokenRevocationEvent::BranchSwitched,
     ] {
-        let err = evaluate_token_revocation(&exec_id, "tok", revoke_event)
-            .expect_err("revoking event must invalidate execution token");
-        assert_eq!(err.error.code, ToolErrorCode::InvalidExecution);
+        assert!(
+            should_revoke_token(revoke_event),
+            "revoking event {revoke_event:?} must invalidate execution token"
+        );
     }
 }
 

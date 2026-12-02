@@ -6,34 +6,9 @@ use ikore_sky::events::{
 };
 use ikore_sky::observatory::{ConstellationId, StarId};
 use ikore_sky::tools::{
-    ExecutionId, IpcCallAdmission, IpcConnectionAdmission, IpcListenerLimits, TokenRevocationEvent,
-    ToolErrorCode, admit_ipc_call, admit_ipc_connection, evaluate_token_revocation,
-    publish_stage_proposals, verify_execution_isolation,
+    ExecutionId, IpcCallAdmission, IpcConnectionAdmission, IpcListenerLimits, ToolErrorCode,
+    admit_ipc_call, admit_ipc_connection, publish_stage_proposals,
 };
-
-#[test]
-#[ignore = "sky-red:4e:E2"]
-fn sky_red_e2_host_commit_on_same_branch_does_not_revoke_other_execution_tokens() {
-    // E12 item 2: host commit on same branch preserves tokens of concurrent executions.
-    let exec_other = ExecutionId("exec-other-concurrent".to_owned());
-    evaluate_token_revocation(
-        &exec_other,
-        "token-256bit-other",
-        TokenRevocationEvent::HostCommitSameBranch,
-    )
-    .expect("host commit on same branch must not revoke tokens of other executions");
-}
-
-#[test]
-#[ignore = "sky-red:4e:E3"]
-fn sky_red_e3_execution_id_isolates_budget_proposals_replay_and_token_identity() {
-    // E12 item 1: token of execution A cannot act as execution B; budgets/proposals/replay stay isolated.
-    let exec_a = ExecutionId("exec-a".to_owned());
-    let exec_b = ExecutionId("exec-b".to_owned());
-    let err = verify_execution_isolation(&exec_a, "token-a", &exec_b, "token-a")
-        .expect_err("token of A presented for B must be rejected");
-    assert_eq!(err.error.code, ToolErrorCode::InvalidExecution);
-}
 
 #[test]
 #[ignore = "sky-red:4e:E4"]

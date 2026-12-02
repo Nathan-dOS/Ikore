@@ -6,15 +6,17 @@
 //! stay green while `scripts/sky-red.ps1` verifies that every test fails for the
 //! expected reason. No `ikore-core` production behavior is altered in Layer 3.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use ikore_sky::coordinates::{StarState, StarStateTransition};
 use ikore_sky::events::{
     SkyEventCause, SkyEventCauseKind, SkyEventEnvelope, SkyEventKind, build_docs_stale_payload,
     format_docs_stale_subject_id,
 };
-use ikore_sky::observatory::{ConstellationId, StarId};
-use ikore_sky::tools::{build_mcp_bridge_command, verify_mcp_bridge_terminates_with_cli};
+use ikore_sky::observatory::{ConstellationId, StarId, StarKind};
+use ikore_sky::tools::{ExecutionId, ProposeStarItem, TokenRevocationEvent, ToolErrorCode};
 use rusqlite::params;
 
 use crate::custom_pipelines::{
@@ -26,6 +28,10 @@ use crate::persistence_service::{CreateProjectRequest, PersistenceService};
 use crate::sky_host::events::{
     emit_sky_events_and_docs_stale_in_tx, replay_unemitted_generation_events_on_startup,
 };
+use crate::sky_host::mcp_bridge::{
+    FakeCliSpawnSpec, build_mcp_bridge_command, launch_cli_with_mcp_bridge,
+};
+use crate::sky_host::runtime::ExecutionRegistry;
 
 const RETIRED_RECONCILER_WARNING: &str =
     "This pipeline uses the retired Documentation Reconciler role.";
@@ -394,41 +400,232 @@ fn sky_red_e12_retired_documentation_reconciler_readable_from_json_but_rejected_
     );
 }
 
+#[cfg(windows)]
+fn is_windows_pid_alive(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = Command::new("tasklist")
+        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .output()
+        .expect("query Windows process table via tasklist");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.contains(&format!("\"{pid}\""))
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "sky-red:4e:E1"]
 fn sky_red_e1_ikore_mcp_bridge_terminates_when_parent_cli_dies() {
-    let spec = build_mcp_bridge_command(
-        Path::new("target/debug/ikore-mcp.exe"),
+    // Launches a fake bridge process under a fake CLI process (system cmd.exe, never a real agent CLI)
+    // via sky_host's ProcessTreeJob launcher, kills the CLI process, and verifies by PID that the
+    // bridge process exits within 5 seconds.
+    let mut bridge_spec = build_mcp_bridge_command(
+        Path::new("cmd.exe"),
         "ephemeral-256-bit-token",
         r"\\.\pipe\ikore-sky-test-e1",
     );
-    assert!(spec.attached_to_process_tree_job);
     assert!(
-        spec.argv
+        bridge_spec
+            .argv
             .iter()
             .all(|arg| !arg.contains("ephemeral-256-bit-token")),
         "MCP token must never be passed in argv"
     );
+    bridge_spec.argv.extend([
+        "/C".to_owned(),
+        "ping".to_owned(),
+        "-n".to_owned(),
+        "30".to_owned(),
+        "127.0.0.1".to_owned(),
+    ]);
 
-    let terminated = verify_mcp_bridge_terminates_with_cli(&spec)
-        .expect("bridge termination verification under ProcessTreeJob");
-    assert!(terminated);
+    let cli_spec = FakeCliSpawnSpec {
+        executable: PathBuf::from("cmd.exe"),
+        argv: vec![
+            "/C".to_owned(),
+            "ping".to_owned(),
+            "-n".to_owned(),
+            "30".to_owned(),
+            "127.0.0.1".to_owned(),
+        ],
+    };
+
+    let mut launched = launch_cli_with_mcp_bridge(&cli_spec, &bridge_spec)
+        .expect("launch fake CLI + fake bridge under ProcessTreeJob");
+    let bridge_pid = launched.bridge_pid;
+    assert!(
+        is_windows_pid_alive(bridge_pid),
+        "fake bridge process {bridge_pid} must be alive before parent CLI dies"
+    );
+
+    launched.cli_child.kill().expect("kill fake CLI process");
+    let _ = launched.cli_child.wait().expect("reap fake CLI process");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if !is_windows_pid_alive(bridge_pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("bridge process PID {bridge_pid} remained alive more than 5s after parent CLI died");
 }
 
 #[test]
 #[ignore = "sky-red:4e:E12"]
 fn sky_red_e12_ikore_mcp_launches_with_create_no_window_on_windows() {
+    // build_mcp_bridge_command produces the sole McpBridgeSpawnSpec consumed by
+    // launch_cli_with_mcp_bridge for CreateProcess flags and env injection.
     let spec = build_mcp_bridge_command(
         Path::new("target/debug/ikore-mcp.exe"),
         "ephemeral-256-bit-token",
         r"\\.\pipe\ikore-sky-test-win",
     );
     assert_eq!(spec.env_token_key, "IKORE_MCP_TOKEN");
+    assert_eq!(spec.env_token_value, "ephemeral-256-bit-token");
     assert_eq!(spec.env_pipe_key, "IKORE_MCP_PIPE");
+    assert_eq!(spec.env_pipe_value, r"\\.\pipe\ikore-sky-test-win");
+    assert!(
+        spec.argv
+            .iter()
+            .all(|arg| !arg.contains("ephemeral-256-bit-token")),
+        "MCP token must never appear in argv"
+    );
     assert_ne!(
         spec.windows_creation_flags & WINDOWS_CREATE_NO_WINDOW,
         0,
         "ikore-mcp launched under a CLI on Windows must set CREATE_NO_WINDOW (0x0800_0000)"
     );
-    assert!(spec.attached_to_process_tree_job);
+}
+
+#[test]
+#[ignore = "sky-red:4e:E2"]
+fn sky_red_e2_host_commit_on_same_branch_does_not_revoke_other_execution_tokens() {
+    let mut registry = ExecutionRegistry::new();
+    let exec_a = ExecutionId("exec-a-committer".to_owned());
+    let exec_b = ExecutionId("exec-b-concurrent".to_owned());
+
+    let tok_a = registry.issue_token(exec_a.clone(), "main", 5);
+    let tok_b = registry.issue_token(exec_b.clone(), "main", 5);
+
+    // Host commit triggered by A on branch `main` must preserve B's token and budget.
+    registry.apply_revocation_event(
+        TokenRevocationEvent::HostCommitSameBranch,
+        Some(&exec_a),
+        Some("main"),
+    );
+    registry
+        .authorize(&exec_b, &tok_b.plaintext_token)
+        .expect("token of B remains valid after host commit on same branch");
+    let b_remaining = registry
+        .debit_search_query(&exec_b, &tok_b.plaintext_token, 1, "call-b-1", "{}")
+        .expect("search by B succeeds and debits B's live budget");
+    assert_eq!(b_remaining, 4);
+    assert_eq!(
+        registry.remaining_budget(&exec_b).expect("B budget"),
+        4,
+        "B's live budget must reflect the debit"
+    );
+    assert_eq!(
+        registry.remaining_budget(&exec_a).expect("A budget"),
+        5,
+        "A's budget must remain untouched by B's search"
+    );
+
+    // Contraprova: ending execution A revokes A's token while keeping B valid.
+    registry.apply_revocation_event(
+        TokenRevocationEvent::ExecutionEnded,
+        Some(&exec_a),
+        Some("main"),
+    );
+    let revoked = registry
+        .authorize(&exec_a, &tok_a.plaintext_token)
+        .expect_err("ending execution A must invalidate A's token");
+    assert_eq!(revoked.error.code, ToolErrorCode::InvalidExecution);
+    registry
+        .authorize(&exec_b, &tok_b.plaintext_token)
+        .expect("ending A must not revoke B's token");
+}
+
+#[test]
+#[ignore = "sky-red:4e:E3"]
+fn sky_red_e3_execution_id_isolates_budget_proposals_replay_and_token_identity() {
+    let mut registry = ExecutionRegistry::new();
+    let exec_a = ExecutionId("exec-a".to_owned());
+    let exec_b = ExecutionId("exec-b".to_owned());
+
+    let tok_a = registry.issue_token(exec_a.clone(), "main", 5);
+    let tok_b = registry.issue_token(exec_b.clone(), "main", 5);
+
+    // 1. Token of A presented as B must fail with invalid_execution.
+    let cross_auth = registry
+        .authorize(&exec_b, &tok_a.plaintext_token)
+        .expect_err("token of A presented as B must be rejected");
+    assert_eq!(cross_auth.error.code, ToolErrorCode::InvalidExecution);
+
+    // 2. Search debit on A must not alter B's live balance.
+    let a_after = registry
+        .debit_search_query(
+            &exec_a,
+            &tok_a.plaintext_token,
+            2,
+            "shared-call-key",
+            r#"{"results":[]}"#,
+        )
+        .expect("A debits 2 queries");
+    assert_eq!(a_after, 3);
+    assert_eq!(registry.remaining_budget(&exec_a).expect("A budget"), 3);
+    assert_eq!(
+        registry.remaining_budget(&exec_b).expect("B budget"),
+        5,
+        "A's query debit must not change B's budget"
+    );
+
+    // 3. Staged proposal in A must not appear in B.
+    let item = ProposeStarItem::Upsert {
+        key: "prop-a-1".to_owned(),
+        constellation: ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0D".to_owned()),
+        heading: "Decision".to_owned(),
+        kind: StarKind::Decision,
+        text: "Billing uses integer cents.".to_owned(),
+        coordinates: None,
+        also: Vec::new(),
+        lines: Vec::new(),
+        id: None,
+        base: None,
+    };
+    registry
+        .stage_proposal(&exec_a, &tok_a.plaintext_token, "prop-a-1", item)
+        .expect("stage proposal for A");
+    assert_eq!(
+        registry
+            .prepared_proposal_keys(&exec_a, &tok_a.plaintext_token)
+            .expect("A proposals"),
+        vec!["prop-a-1".to_owned()]
+    );
+    assert!(
+        registry
+            .prepared_proposal_keys(&exec_b, &tok_b.plaintext_token)
+            .expect("B proposals")
+            .is_empty(),
+        "proposal prepared by A must never appear for B"
+    );
+
+    // 4. Replay key of A must not be accepted as a replay for B.
+    assert_eq!(
+        registry
+            .lookup_replay(&exec_b, &tok_b.plaintext_token, "shared-call-key")
+            .expect("B replay lookup"),
+        None,
+        "replay key recorded for A must not exist for B"
+    );
+    let b_after = registry
+        .debit_search_query(
+            &exec_b,
+            &tok_b.plaintext_token,
+            1,
+            "shared-call-key",
+            r#"{"results":[]}"#,
+        )
+        .expect("B executes fresh call even with same call_id as A");
+    assert_eq!(b_after, 4);
 }

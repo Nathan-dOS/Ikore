@@ -261,17 +261,6 @@ pub enum IpcCallAdmission {
     },
 }
 
-/// Process launch specification for the dedicated `ikore-mcp` console bridge (`1b-Q1`, `E1`, `E12`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpBridgeSpawnSpec {
-    pub executable: PathBuf,
-    pub argv: Vec<String>,
-    pub env_token_key: String,
-    pub env_pipe_key: String,
-    pub windows_creation_flags: u32,
-    pub attached_to_process_tree_job: bool,
-}
-
 /// Companion default Sky read policy (`1b-Q2`, `ST-R09`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompanionSkyPolicy {
@@ -411,22 +400,11 @@ pub fn reject_disabled_transport_call(_tool_name: &str) -> ToolErrorEnvelope {
     todo!("sky:4e")
 }
 
-/// Evaluates whether an execution's 256-bit MCP token remains valid after an event (`ST-R10`, `E2`).
-pub fn evaluate_token_revocation(
-    _execution_id: &ExecutionId,
-    _token_plaintext: &str,
-    _event: TokenRevocationEvent,
-) -> Result<(), ToolErrorEnvelope> {
-    todo!("sky:4e")
-}
-
-/// Verifies strict per-`ExecutionId` isolation of budget, proposals, replay, and token identity (`E3`, `E12`).
-pub fn verify_execution_isolation(
-    _exec_a: &ExecutionId,
-    _token_a: &str,
-    _exec_b: &ExecutionId,
-    _token_b: &str,
-) -> Result<(), ToolErrorEnvelope> {
+/// Pure `sky.mcp.revocation_policy` rule: returns `true` when `event` revokes an execution token (`ST-R10`, `E2`).
+///
+/// Host commits and external HEAD advances on the same branch return `false`; execution end,
+/// cancellation, project close/delete, and branch switch return `true`.
+pub fn should_revoke_token(_event: TokenRevocationEvent) -> bool {
     todo!("sky:4e")
 }
 
@@ -444,21 +422,5 @@ pub fn admit_ipc_call(
     _pool_wait_timed_out: bool,
     _limits: &IpcListenerLimits,
 ) -> IpcCallAdmission {
-    todo!("sky:4e")
-}
-
-/// Builds the Windows/Unix spawn spec for the dedicated `ikore-mcp` bridge (`1b-Q1`, `E1`, `E12`).
-pub fn build_mcp_bridge_command(
-    _bridge_binary: &Path,
-    _token: &str,
-    _pipe_name: &str,
-) -> McpBridgeSpawnSpec {
-    todo!("sky:4e")
-}
-
-/// Spawns a CLI + `ikore-mcp` bridge under a `ProcessTreeJob` and verifies bridge termination when the CLI dies (`E1`, `E12`).
-pub fn verify_mcp_bridge_terminates_with_cli(
-    _bridge_spec: &McpBridgeSpawnSpec,
-) -> Result<bool, ToolErrorEnvelope> {
     todo!("sky:4e")
 }
