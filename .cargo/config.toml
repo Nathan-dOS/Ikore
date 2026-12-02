@@ -1,5 +1,13 @@
 [alias]
-# Local feedback by area. Complete changes with test-all and the final gate.
+# Preferred runner: cargo-nextest (docs/testing.md "Test tiers", AGENTS.md).
+# `cargo nt` = whole workspace; narrow with a filterset, e.g.
+#   cargo nt -E 'package(ikore-ui)'      cargo nt -E 'test(/usage::/)'
+# Keep --workspace when filtering: `-p <crate>` changes the unified feature set
+# and recompiles ikore-core.
+nt = "nextest run --locked --workspace"
+
+# Legacy libtest runners (one binary after another, two threads each), kept for
+# compatibility with older prompts and scripts. Prefer `cargo nt` / test-tier.ps1.
 test-ui = "test --locked -p ikore-ui -- --test-threads=2"
 test-editor = "test --locked -p ikore-editor -p ikore-ui -- --test-threads=2"
 test-support = "test --locked -p ikore-test-support -p ikore-ui -- --test-threads=2"
@@ -14,3 +22,9 @@ test-unit = "test --locked --workspace --lib --bins -- --test-threads=2"
 test-integration = "test --locked --workspace --test * --example pulsation_ui_fixture -- --test-threads=2"
 # Linux/Docker headless harness: crates without GPUI.
 test-headless = "test --locked -p ikore-contracts -p ikore-terminal -p ikore-voice -p ikore-core -p ikore-editor -p ikore-test-support -- --test-threads=2"
+
+# The LLVM linker shipped with the toolchain (rustup: lib/rustlib/<host>/bin)
+# links the large debug test binaries faster than MSVC link.exe.
+# Remove this block to fall back to link.exe. See docs/testing.md "Build profile".
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
