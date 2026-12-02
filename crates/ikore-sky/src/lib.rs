@@ -11,4 +11,7 @@ pub mod human_edits;
 pub mod index;
 pub mod observatory;
 pub mod search;
+/// Provisional Layer `4.0` walking-skeleton path. Replaced progressively by
+/// slices `4a`–`4e` and removed at the end of slice `4e`.
+pub mod skeleton;
 pub mod tools;

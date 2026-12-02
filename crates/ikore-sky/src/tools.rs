@@ -353,10 +353,10 @@ pub trait AtomicFileRenamer {
 
 /// End-to-end Layer `4.0` skeleton request (`4.0`: minimal Constellation + Star -> validator -> binary index -> `search(project)` -> MCP).
 pub fn run_layer_4_0_skeleton_e2e(
-    _checkout_root: &Path,
-    _query: &str,
+    checkout_root: &Path,
+    query: &str,
 ) -> Result<SearchResponse, ToolErrorEnvelope> {
-    todo!("sky:4.0")
+    crate::skeleton::run_skeleton_mcp_roundtrip(checkout_root, query)
 }
 
 /// Validates, authorizes, debits, and executes a `sky::search` batch (`ST-R01`–`ST-R05`, `ST-R13`).
