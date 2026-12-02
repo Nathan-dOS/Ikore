@@ -2944,6 +2944,7 @@ dependencies = [
  "icu_normalizer",
  "ignore",
  "ikore-contracts",
+ "ikore-sky",
  "ikore-terminal",
  "ikore-voice",
  "jsonschema",
@@ -2981,6 +2982,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tree-sitter",
  "tree-sitter-md",
+]
+
+[[package]]
+name = "ikore-sky"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

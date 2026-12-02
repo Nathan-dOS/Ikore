@@ -5,6 +5,7 @@ members = [
     "crates/ikore-contracts",
     "crates/ikore-core",
     "crates/ikore-editor",
+    "crates/ikore-sky",
     "crates/ikore-test-support",
     "crates/ikore-terminal",
     "crates/ikore-ui",
@@ -29,6 +30,7 @@ ikore-voice = { path = "crates/ikore-voice" }
 # Members opt into the quota credential collectors through their own features (ADR-028 G10).
 ikore-core = { path = "crates/ikore-core", default-features = false }
 ikore-editor = { path = "crates/ikore-editor" }
+ikore-sky = { path = "crates/ikore-sky" }
 ikore-test-support = { path = "crates/ikore-test-support" }
 ikore-ui = { path = "crates/ikore-ui", default-features = false }
 serde = { version = "1", features = ["derive"] }

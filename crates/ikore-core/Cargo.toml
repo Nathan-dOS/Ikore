@@ -18,6 +18,7 @@ quota-credential-collectors = ["ikore-terminal/quota-credential-collectors"]
 
 [dependencies]
 ikore-contracts.workspace = true
+ikore-sky.workspace = true
 ikore-terminal = { workspace = true, default-features = false }
 ikore-voice.workspace = true
 anyhow.workspace = true
