@@ -185,6 +185,12 @@ mod embedded {
     embed_migrations!("migrations");
 }
 
+// Test builds only (never the desktop binary): a brand-new test database is
+// copied from a migrated template instead of running every migration again.
+#[cfg(any(test, feature = "test-db-template"))]
+#[path = "test_db_template.rs"]
+mod test_db_template;
+
 impl PersistenceService {
     /// Starts the explicitly developer-enabled, twenty-run CLI observation
     /// experiment for one project. `TerminalService` consumes its slots only for
@@ -1638,6 +1644,8 @@ impl PersistenceService {
         // A database from before the rename to Ikore is renamed once, before opening.
         crate::app_names::adopt_legacy_database(app_data_dir)?;
         let db_path = app_data_dir.join(crate::app_names::DATABASE_FILE_NAME);
+        #[cfg(any(test, feature = "test-db-template"))]
+        test_db_template::seed_if_absent(&db_path);
         let mut connection = Connection::open(&db_path)?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(Duration::from_secs(5))?;

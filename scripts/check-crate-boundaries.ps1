@@ -53,7 +53,22 @@ try {
             throw "ikore-voice has a forbidden dependency on $($dependency.name), including build/dev edges."
         }
     }
-    Write-Output 'Crate boundaries passed: core is UI-independent; contracts are independent; sky, terminal, and voice have no dependency on the host or GPUI.'
+    # The test database template (ikore-core feature `test-db-template`) must never
+    # reach a shipped build: only [dev-dependencies] may enable it.
+    foreach ($package in $metadata.packages) {
+        foreach ($dependency in $package.dependencies) {
+            if ($dependency.name -eq 'ikore-core' -and $dependency.kind -ne 'dev' -and
+                @($dependency.features) -contains 'test-db-template') {
+                throw "$($package.name) enables ikore-core/test-db-template outside [dev-dependencies]."
+            }
+        }
+        foreach ($feature in $package.features.PSObject.Properties) {
+            if (@($feature.Value) -contains 'ikore-core/test-db-template') {
+                throw "$($package.name) feature '$($feature.Name)' enables ikore-core/test-db-template; only [dev-dependencies] may."
+            }
+        }
+    }
+    Write-Output 'Crate boundaries passed: core is UI-independent; contracts are independent; sky, terminal, and voice have no dependency on the host or GPUI; the test database template is dev-only.'
 }
 finally {
     Pop-Location
