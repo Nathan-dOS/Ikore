@@ -31,7 +31,7 @@ use crate::sky_host::events::{
     emit_sky_events_and_docs_stale_in_tx, replay_unemitted_generation_events_on_startup,
 };
 use crate::sky_host::mcp_bridge::{
-    FakeCliSpawnSpec, build_mcp_bridge_command, launch_cli_with_mcp_bridge,
+    CliSpawnSpec, build_mcp_bridge_command, launch_cli_with_mcp_bridge,
 };
 use crate::sky_host::runtime::ExecutionRegistry;
 
@@ -440,7 +440,7 @@ fn sky_red_e1_ikore_mcp_bridge_terminates_when_parent_cli_dies() {
         "127.0.0.1".to_owned(),
     ]);
 
-    let cli_spec = FakeCliSpawnSpec {
+    let cli_spec = CliSpawnSpec {
         executable: PathBuf::from("cmd.exe"),
         argv: vec![
             "/C".to_owned(),

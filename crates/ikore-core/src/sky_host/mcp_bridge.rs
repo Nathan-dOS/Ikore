@@ -18,9 +18,9 @@ pub struct McpBridgeSpawnSpec {
     pub windows_creation_flags: u32,
 }
 
-/// Spawn specification for the parent CLI process (or fake CLI executable in tests) (`E1`).
+/// Spawn specification for the parent CLI process launched alongside the `ikore-mcp` bridge (`E1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FakeCliSpawnSpec {
+pub struct CliSpawnSpec {
     pub executable: PathBuf,
     pub argv: Vec<String>,
 }
@@ -46,7 +46,7 @@ pub fn build_mcp_bridge_command(
 /// Spawns a CLI process and its `ikore-mcp` bridge attached to the same `ProcessTreeJob`,
 /// consuming `bridge_spec` as the sole source of `CreateProcess` flags and env (`E1`, `E12`).
 pub fn launch_cli_with_mcp_bridge(
-    _cli_spec: &FakeCliSpawnSpec,
+    _cli_spec: &CliSpawnSpec,
     _bridge_spec: &McpBridgeSpawnSpec,
 ) -> Result<LaunchedCliWithBridge, ToolErrorEnvelope> {
     todo!("sky:4e")
