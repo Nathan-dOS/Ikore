@@ -91,6 +91,12 @@ pub struct ExtractedSymbol {
     pub is_public: bool,
 }
 
+/// Host collaborator observing user alerts and `stars.quarantined` transitions from Coordinates (`CO-R03`, `CO-R13`).
+pub trait CoordinatesEventSink {
+    fn emit_user_alert(&mut self, message: &str);
+    fn emit_star_quarantined(&mut self, star_id: &StarId, execution_id: &str);
+}
+
 /// Maintainer-only parse fallback report per profile and detected project version (`CO-R03`, `C35`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParseFallbackReport {
@@ -98,7 +104,6 @@ pub struct ParseFallbackReport {
     pub detected_version: Option<String>,
     pub eligible_files: usize,
     pub fallback_files: usize,
-    pub user_alert_emitted: bool,
 }
 
 /// Result of resolving a Coordinate against current checkout bytes (`CO-R12`, `CO-R14`, `CO-R15`).
@@ -118,7 +123,6 @@ pub struct FpAttemptOutcome {
     pub attempts_used: u32,
     pub state: StarState,
     pub error: Option<CoordinateError>,
-    pub quarantined_event_emitted: bool,
 }
 
 /// Shared Coordinates cache statistics (`E6`).
@@ -168,6 +172,7 @@ pub fn extract_symbols(
     _relative_path: &str,
     _source: &str,
     _config: &CoordinatesConfig,
+    _sink: &mut dyn CoordinatesEventSink,
 ) -> Result<(Vec<ExtractedSymbol>, ParseFallbackReport), CoordinateError> {
     todo!("sky:4b")
 }
@@ -226,9 +231,11 @@ pub fn apply_symbol_update(
 /// Tracks `F8` validation attempts for a proposal key and transitions to `quarantined` after the limit (`CO-R13`).
 pub fn record_fp_validation_attempt(
     _execution_id: &str,
+    _star_id: &StarId,
     _proposal_key: &str,
     _validation_result: Result<(), CoordinateError>,
     _config: &CoordinatesConfig,
+    _sink: &mut dyn CoordinatesEventSink,
 ) -> FpAttemptOutcome {
     todo!("sky:4b")
 }

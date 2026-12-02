@@ -1,10 +1,11 @@
 //! Observatory human edits contract (`HE-R01`–`HE-R13`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::coordinates::StarState;
+use crate::index::EmbeddingProvider;
 use crate::observatory::{SectionRevisionBase, StarId, StarRevisionBase};
 
 /// Classification of an observed local change (`HE-R01`).
@@ -58,12 +59,22 @@ pub struct CompanionFixContext {
     pub send_blocked_for_secret: bool,
 }
 
+/// Observable UI lifecycle event recorded before and during Observatory editing (`HE-R12`, `4h`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditorLifecycleEvent {
+    NoticeShown(String),
+    EditStarted(String),
+}
+
+/// Collaborator trait observing editor session notice ordering (`HE-R12`, `4h`).
+pub trait EditorLifecycleObserver {
+    fn on_event(&mut self, event: EditorLifecycleEvent);
+}
+
 /// Outcome of reverting an invalid human edit (`HE-R07`, `HE-R08`, `HE-R10`, `HE-R11`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevertOutcome {
-    pub reverted_in_file: bool,
-    pub preserved_in_human_notes: bool,
-    pub preserved_local_only: bool,
+    pub local_preservation_path: Option<PathBuf>,
     pub star_state: StarState,
     pub banner_message: Option<String>,
 }
@@ -117,6 +128,15 @@ pub fn initial_english_notice() -> String {
     todo!("sky:4h")
 }
 
+/// Opens an Observatory editor session, showing [`initial_english_notice`] before the first edit (`HE-R12`, `4h`).
+pub fn open_observatory_editor_session(
+    _constellation_path: &str,
+    _first_edit_for_user: bool,
+    _observer: &mut dyn EditorLifecycleObserver,
+) {
+    todo!("sky:4h")
+}
+
 /// Classifies a local file change event by HEAD, content hash, and publication receipt (`HE-R01`).
 pub fn classify_local_revision(
     _same_head: bool,
@@ -137,12 +157,13 @@ pub fn evaluate_grace_period(
     todo!("sky:4a")
 }
 
-/// Validates and processes a human edit to a Constellation, isolating only invalid Stars (`HE-R03`, `HE-R04`, `HE-R08`, `HE-R09`, `HE-R13`).
+/// Validates and processes a human edit to a Constellation, isolating only invalid Stars and invoking `embedder` only for modified Stars (`HE-R03`, `HE-R04`, `HE-R08`, `HE-R09`, `HE-R13`).
 pub fn process_human_edit(
     _checkout_root: &Path,
     _constellation_path: &str,
     _previous_distinct_failures: u32,
     _config: &HumanEditsConfig,
+    _embedder: &mut dyn EmbeddingProvider,
 ) -> Result<HumanEditOutcome, HumanEditError> {
     todo!("sky:4a")
 }
@@ -180,9 +201,11 @@ pub fn apply_companion_fix(
     todo!("sky:4a")
 }
 
-/// Reverts an invalid Star preserving safe English edits in `## Human notes`, or blocks preservation (`HE-R07`, `HE-R10`, `HE-R11`).
+/// Reverts an invalid Star preserving safe English edits in `## Human notes` and writing the
+/// out-of-Git local copy under `local_preservation_dir`, or blocks preservation (`HE-R07`, `HE-R10`, `HE-R11`).
 pub fn revert_human_edit(
     _checkout_root: &Path,
+    _local_preservation_dir: &Path,
     _constellation_path: &str,
     _star_id: &StarId,
     _incident_revision_hash: &str,

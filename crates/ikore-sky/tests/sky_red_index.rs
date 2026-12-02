@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use ikore_sky::index::{
-    EmbeddingQueueLane, IndexErrorCode, IndexJournalMode, ScheduledEmbeddingJob,
-    build_constellation_embedding_input, build_query_embedding_input, build_star_embedding_input,
-    compute_scale_parameters, compute_sky_metrics, encode_and_validate_vector, fts5_search_stars,
-    open_sky_index, pinned_embedding_model, prune_retired_generations, publish_generation_delta,
-    ratified_embedding_prefixes, rebuild_index, relabel_generation_same_tree,
-    run_embedding_scheduler, verify_model_digest,
+    EmbeddingProvider, EmbeddingQueueLane, IndexError, IndexErrorCode, IndexJournalMode,
+    ScheduledEmbeddingJob, build_constellation_embedding_input, build_query_embedding_input,
+    build_star_embedding_input, compute_scale_parameters, compute_sky_metrics,
+    encode_and_validate_vector, fts5_search_stars, open_sky_index, pinned_embedding_model,
+    prune_retired_generations, publish_generation_delta, ratified_embedding_prefixes,
+    rebuild_index, relabel_generation_same_tree, run_embedding_scheduler, verify_model_digest,
 };
 use ikore_sky::observatory::{
     Constellation, ConstellationId, ConstellationType, Star, StarId, StarKind, StarRevisionBase,
@@ -148,9 +148,42 @@ fn sky_red_ss_r11_computes_nearest_rank_p95_and_scale_parameters() {
     );
 }
 
+struct RecordingEmbeddingProvider {
+    dispatched_batches: Vec<(Vec<String>, String)>,
+    digest_checks: usize,
+}
+
+impl RecordingEmbeddingProvider {
+    fn new() -> Self {
+        Self {
+            dispatched_batches: Vec::new(),
+            digest_checks: 0,
+        }
+    }
+}
+
+impl EmbeddingProvider for RecordingEmbeddingProvider {
+    fn embed_batch(
+        &mut self,
+        inputs: &[String],
+        keep_alive: &str,
+    ) -> Result<Vec<Vec<f32>>, IndexError> {
+        self.dispatched_batches
+            .push((inputs.to_vec(), keep_alive.to_owned()));
+        Ok(inputs.iter().map(|_| vec![1.0_f32, 0.0]).collect())
+    }
+
+    fn check_model_digest(&mut self) -> Result<String, IndexError> {
+        self.digest_checks += 1;
+        Ok("0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f".to_owned())
+    }
+}
+
 #[test]
 #[ignore = "sky-red:4c:E7"]
 fn sky_red_e7_embedding_scheduler_batches_prioritizes_interactive_and_caches_queries() {
+    // Background maintenance batch is queued BEFORE the interactive query; the injected fake
+    // provider observes the real dispatch order so the interactive query must arrive first.
     let jobs = vec![
         ScheduledEmbeddingJob {
             lane: EmbeddingQueueLane::Background,
@@ -166,12 +199,36 @@ fn sky_red_e7_embedding_scheduler_batches_prioritizes_interactive_and_caches_que
             ],
         },
     ];
-    let report = run_embedding_scheduler(&jobs, 1024, 32).expect("scheduler report");
-    assert!(report.interactive_served_first);
-    assert!(report.max_background_batch_size <= 16);
+    let mut provider = RecordingEmbeddingProvider::new();
+    let report = run_embedding_scheduler(&jobs, 1024, 32, &mut provider).expect("scheduler report");
+
+    assert!(
+        !provider.dispatched_batches.is_empty(),
+        "fake embedding provider must receive dispatched batches"
+    );
+    assert_eq!(
+        provider.dispatched_batches[0].0,
+        vec!["search_query: shipping".to_owned()],
+        "interactive query must be dispatched ahead of queued background maintenance and deduplicated by LRU cache"
+    );
+    assert!(
+        provider
+            .dispatched_batches
+            .iter()
+            .skip(1)
+            .all(|(batch, _)| batch.len() <= 16),
+        "every background batch dispatched to the provider must respect the 16-input ceiling"
+    );
+    assert!(
+        provider
+            .dispatched_batches
+            .iter()
+            .all(|(_, keep_alive)| keep_alive == "30m"),
+        "every provider call must pass keep_alive = 30m"
+    );
+    assert_eq!(provider.digest_checks, 1);
     assert_eq!(report.query_cache_hits, 1);
     assert_eq!(report.keep_alive, "30m");
-    assert_eq!(report.digest_checks_performed, 1);
 }
 
 #[test]

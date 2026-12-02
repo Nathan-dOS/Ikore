@@ -105,11 +105,20 @@ pub struct ScheduledEmbeddingJob {
     pub inputs: Vec<String>,
 }
 
-/// Observable report of the asynchronous embedding batch scheduler (`E7`).
+/// Collaborator trait abstracting the local embedding provider (`POST /api/embed`, `E7`, `HE-R09`).
+pub trait EmbeddingProvider {
+    fn embed_batch(
+        &mut self,
+        inputs: &[String],
+        keep_alive: &str,
+    ) -> Result<Vec<Vec<f32>>, IndexError>;
+    fn check_model_digest(&mut self) -> Result<String, IndexError>;
+}
+
+/// Observable summary of the asynchronous embedding batch scheduler (`E7`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbeddingSchedulerReport {
     pub batches_dispatched: usize,
-    pub interactive_served_first: bool,
     pub max_background_batch_size: usize,
     pub query_cache_hits: usize,
     pub keep_alive: String,
@@ -262,11 +271,12 @@ pub fn prune_retired_generations(
     todo!("sky:4c")
 }
 
-/// Runs the asynchronous embedding batch scheduler over interactive and background queues (`E7`).
+/// Runs the asynchronous embedding batch scheduler over interactive and background queues via `provider` (`E7`).
 pub fn run_embedding_scheduler(
     _jobs: &[ScheduledEmbeddingJob],
     _query_cache_entries: usize,
     _batch_max_inputs: usize,
+    _provider: &mut dyn EmbeddingProvider,
 ) -> Result<EmbeddingSchedulerReport, IndexError> {
     todo!("sky:4c")
 }

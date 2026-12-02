@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ikore_sky::coordinates::{
-    CoordinateErrorCode, CoordinateSpec, CoordinateState, CoordinatesConfig, LanguageProfile,
-    StarState, apply_symbol_update, check_f4_source_line, check_f5_forbidden_file,
+    CoordinateErrorCode, CoordinateSpec, CoordinateState, CoordinatesConfig, CoordinatesEventSink,
+    LanguageProfile, StarState, apply_symbol_update, check_f4_source_line, check_f5_forbidden_file,
     default_coordinates_config, record_fp_validation_attempt, resolve_coordinate,
     validate_coordinate_f1_f5, validate_fp_shape,
 };
@@ -285,22 +285,58 @@ fn sky_red_co_r12_f7_relocates_renamed_symbol_without_mutating_markdown_and_guar
     assert_eq!(conflict.code, CoordinateErrorCode::StarConflict);
 }
 
+struct RecordingFpEventSink {
+    user_alerts: Vec<String>,
+    quarantined: Vec<(StarId, String)>,
+}
+
+impl CoordinatesEventSink for RecordingFpEventSink {
+    fn emit_user_alert(&mut self, message: &str) {
+        self.user_alerts.push(message.to_owned());
+    }
+
+    fn emit_star_quarantined(&mut self, star_id: &StarId, execution_id: &str) {
+        self.quarantined
+            .push((star_id.clone(), execution_id.to_owned()));
+    }
+}
+
 #[test]
 #[ignore = "sky-red:4b:CO-R13"]
 fn sky_red_co_r13_f8_quarantines_after_two_failed_attempts_and_emits_event() {
     let config = fp_config();
+    let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
     let err = ikore_sky::coordinates::CoordinateError {
         code: CoordinateErrorCode::FpNotUnique,
         message: "Fingerprint is not unique.".to_owned(),
     };
+    let mut sink = RecordingFpEventSink {
+        user_alerts: Vec::new(),
+        quarantined: Vec::new(),
+    };
 
-    let first = record_fp_validation_attempt("exec-1", "item-a", Err(err.clone()), &config);
+    let first = record_fp_validation_attempt(
+        "exec-1",
+        &star_id,
+        "item-a",
+        Err(err.clone()),
+        &config,
+        &mut sink,
+    );
     assert_eq!(first.attempts_used, 1);
     assert_ne!(first.state, StarState::Quarantined);
-    assert!(!first.quarantined_event_emitted);
+    assert!(
+        sink.quarantined.is_empty(),
+        "first failed attempt must not emit stars.quarantined"
+    );
 
-    let second = record_fp_validation_attempt("exec-1", "item-a", Err(err), &config);
+    let second =
+        record_fp_validation_attempt("exec-1", &star_id, "item-a", Err(err), &config, &mut sink);
     assert_eq!(second.attempts_used, 2);
     assert_eq!(second.state, StarState::Quarantined);
-    assert!(second.quarantined_event_emitted);
+    assert_eq!(
+        sink.quarantined,
+        vec![(star_id, "exec-1".to_owned())],
+        "second failed attempt must emit stars.quarantined through the event sink"
+    );
 }
