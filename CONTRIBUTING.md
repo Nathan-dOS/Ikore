@@ -151,23 +151,22 @@ cargo fmt --all -- --check
 # 2. Strict lint
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 3. Tests for the area you changed
-cargo test-core      # ikore-core
-cargo test-ui        # ikore-ui
-cargo test-editor    # ikore-editor + consuming UI
-cargo test-support   # harnesses/integration tests + consuming UI
+# 3. Tests of the crates you changed and their dependents (needs cargo-nextest)
+./scripts/test-tier.ps1 -Tier affected
 ```
 
-Also run `cargo test-all` (the complete workspace, about 7 minutes on a
-12-core machine) for cross-cutting changes: migrations, dependencies, stage
-contracts or the CLI runtime.
+Also run `./scripts/test-tier.ps1 -Tier full` (every test and the doctests,
+about 14 minutes on 8 threads) for cross-cutting changes: migrations,
+dependencies, stage contracts or the CLI runtime. The
+[testing guide](docs/testing.md#test-environment) explains the tiers, the
+nextest installation and the `FLAKY` marker.
 
-To investigate a subset, check the test names with `--list` before filtering.
-A filter that selects zero tests proves nothing:
+To investigate a subset, check the test names before filtering. A filter that
+selects zero tests proves nothing:
 
 ```powershell
-cargo test --locked -p ikore-core --lib usage:: -- --list
-cargo test --locked -p ikore-test-support --test cli_executor -- --test-threads=2
+cargo nextest list --workspace -E 'test(/usage::/)'
+cargo nt -E 'binary_id(ikore-test-support::cli_executor)'
 ```
 
 ### 4.4. Commit messages (Conventional Commits)

@@ -1,5 +1,176 @@
 # Testing and validation
 
+Start here. The sections after "Test environment" record the focused
+selections and evidence of individual features.
+
+## Test environment
+
+### Test tiers
+
+Tests run with [cargo-nextest](https://nexte.st) 0.9.152 or later, configured in
+[.config/nextest.toml](../.config/nextest.toml). Nextest runs every test in its
+own process and schedules the tests of all binaries together on every core.
+`cargo test` runs one binary after another, two threads each in the legacy
+aliases. Install the official prebuilt binary once:
+
+```powershell
+curl.exe -LsSf https://get.nexte.st/latest/windows -o "$env:TEMP\nextest.zip"
+Expand-Archive "$env:TEMP\nextest.zip" -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
+cargo nextest --version
+```
+
+[scripts/test-tier.ps1](../scripts/test-tier.ps1) runs one of three tiers. It
+compares the working tree, including untracked files, with the merge-base with
+`origin/main` (or `-Base <ref>`). It maps each changed file to its crate and adds
+every crate that depends on it through normal, build or dev edges. A change to
+`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/`,
+`.config/nextest.toml` or `third_party/` selects every crate. Files outside
+`crates/` (docs, quality, scripts) select none; fmt, crate boundaries and Clippy
+still run.
+
+| Tier | Runs | Use |
+|---|---|---|
+| `fast` (default) | fmt, crate boundaries, Clippy, nextest profile `fast` on the affected crates | after each edit; the agents' default check |
+| `affected` | the same with every test of the affected crates (profile `default`) and the doctests | before committing |
+| `full` | fmt, crate boundaries, Clippy, every workspace test and the doctests | before a pull request; after migrations, dependency or toolchain changes |
+
+`-Crates ikore-ui,ikore-editor` replaces the diff with an explicit crate list.
+`-ListOnly` prints the selection and the commands. `-TestsOnly` skips fmt,
+boundaries and Clippy. Each run writes `target/test-tier/<time>-<tier>.json`
+with the head, base, crates and the duration of each step. The Stage 7 gate
+(`scripts/gate-stage7.ps1`) runs the same nextest suite and doctests, then the
+release build, the smoke test and the audits.
+
+The `fast` profile excludes the large integration tests (package
+`ikore-test-support`, kind `test`) and a generated list of tests measured at 5
+s or more. The list sits between the `BEGIN/END generated slow tests` markers.
+After a complete run on an idle machine, regenerate it with
+`scripts/update-slow-tests.ps1 [-ThresholdSeconds 5] [-DryRun]`, then commit
+the result. An outdated list only makes `fast` slower; it never hides a failure
+from `affected` or `full`.
+
+### Ad-hoc runs and filters
+
+`cargo nt` is an alias for `cargo nextest run --locked --workspace`. Narrow it
+with a [filterset](https://nexte.st/docs/filtersets):
+
+```powershell
+cargo nt -E 'package(ikore-core)'
+cargo nt -E 'test(/orchestration::composition::recovery/)'
+cargo nt -E 'binary_id(ikore-test-support::cli_executor)'
+cargo nt -E 'test(=settings::tests::writes_secret_once_and_clears_input)'
+cargo nt --profile strict -E '...'    # no retries, stop at the first failure
+cargo nextest list --workspace -E '...'  # confirm a filter selects real tests
+```
+
+Keep `--workspace` and filter with `-E`. With `-p <crate>`, Cargo unifies a
+different feature set, for example without the `ikore-test-support` features
+on `ikore-core`, and recompiles `ikore-core` and its dependents in a second
+variant. `scripts/test-tier.ps1` always builds with `--workspace` for this
+reason. Nextest does not run doctests; use
+`cargo test --locked --workspace --doc`. There are few doctests, so the tiers
+always run the workspace set.
+
+Profiles in `.config/nextest.toml`:
+
+| Profile | Retries | Notes |
+|---|---|---|
+| `default` | 2 | Every test. A test is reported as slow after 60 s and killed after 5 min. JUnit: `target/nextest/default/junit.xml` |
+| `fast` | 2 | `default` minus the large integration tests and the generated slow list |
+| `strict` | 0 | Stops at the first failure; use it to reproduce a `FLAKY` result |
+
+The `large` test group holds `ikore-test-support`'s `tests/` binaries (whole
+pulsations through the CLI fixtures, real cargo and git). At most 4 of them run
+at once.
+
+### Measurements (2026-12-02)
+
+Measured on Windows 11 with 8 logical CPUs, at `origin/main` `c8416d5` plus this
+change. [quality/test-environment-2026-12-02.md](../quality/test-environment-2026-12-02.md)
+has the method and the raw numbers.
+
+| Run | Wall time |
+|---|---|
+| `cargo test-all` (libtest, gate of 2026-11-26) | 67.8 min |
+| nextest, before the database template and build profile | 26.0 min |
+| nextest, final configuration (`full` tier: nextest and doctests) | 14.0 min |
+| `fast` tier, only `ikore-ui` changed | 41 s (25 s of tests) |
+| `fast` tier, `ikore-contracts` changed (core, terminal, test-support, UI) | 2.6 min |
+| Cold build of every test binary | 17.0 min, 54 GiB → 8.4 min, 20 GiB |
+
+### Database template
+
+`PersistenceService::initialize` on an empty directory runs every migration:
+about 4.5 s, about 3 s of it in fsyncs. On an already migrated file it takes
+about 30 ms. Hundreds of tests start from an empty data directory. In test
+builds, [crates/ikore-core/src/test_db_template.rs](../crates/ikore-core/src/test_db_template.rs)
+therefore copies a migrated template to the new `ikore.db` before
+`initialize` opens it. The template is created with the same migration step
+`initialize` performs (foreign keys off), once per migration set, at
+`target/<profile>/ikore-test-db-template/<key>.sqlite`. The key hashes every
+embedded migration's version, name and checksum plus the SQLite version, so
+adding or editing a migration builds a new template. `cargo clean` removes it.
+
+- `initialize` then follows its ordinary path (checksum reconciliation, the
+  foreign-key check, project-deletion recovery, legacy adaptation, built-in
+  templates) with the test's own clock and dependencies. No migration is pending.
+- It never replaces an existing file. Tests that prepare a V1–V13 or legacy
+  database first, such as `serial_upgrade` and the pre-V24 backup tests, keep
+  exercising the real upgrade path.
+- Any failure, for example a race between two first runs, falls back to running
+  the migrations.
+- `IKORE_TEST_DB_TEMPLATE=off` disables the copy for a diagnosis run.
+- The code compiles only under `cfg(test)` or the `ikore-core` feature
+  `test-db-template`, which only the `[dev-dependencies]` of
+  `ikore-test-support` and `ikore-ui` enable. Resolver 3 does not unify
+  dev-dependency features into `cargo build`/`cargo run`. The crate boundary
+  check fails if a normal dependency or a feature enables it.
+- `test_db_template::tests` compares the seeded schema and migration history
+  with a freshly migrated file.
+
+### Build profile
+
+`[profile.dev] debug = "line-tables-only"` keeps file and line numbers in
+backtraces, without variable information. Each of the about 70 test binaries
+links its own PDB, and with full debug information the test `target/` reached
+54 GiB and filled the disk. For a debugger session, build with
+`$env:CARGO_PROFILE_DEV_DEBUG = 'true'`.
+
+`.cargo/config.toml` links `x86_64-pc-windows-msvc` with `rust-lld.exe`, the
+LLVM linker shipped with the Rust toolchain (`lib/rustlib/<host>/bin`; rustc
+finds it without `PATH`). Delete the `[target.x86_64-pc-windows-msvc]` block
+to return to MSVC `link.exe`. The two changes together halved the cold build
+of the test binaries; the release build keeps its own profile (LTO).
+
+### Flaky tests
+
+A test that fails and then passes on a retry is printed as `FLAKY` and marked
+in JUnit (`flakyFailure`). It is a signal, not a pass. Reproduce it with
+`cargo nt --profile strict -E 'test(=<name>)'`, alone and under load. Known
+causes on 2026-12-02, open for a product decision:
+
+- **Process-tree control under load.** `ikore-terminal`
+  `terminals/process_tree.rs` requires `ResumeThread` to return a previous
+  suspend count of exactly 1. Under heavy parallel load it sometimes returns 2,
+  meaning another party suspended the new process's thread as well. The spawn
+  then fails with `ResumeThread returned suspend count 2, expected 1`. This was
+  seen in `git_tool::tests::*`, `validation::runner::sanitization_tests::qualified_cargo_*`
+  and `custom_pipelines` tests. Alone they pass. The same failure can reach a
+  user on a busy machine.
+- **Wall-clock budget.** `llm::compression::preview_compression` compares
+  `Instant::elapsed()` with a 50 ms budget. In a fresh test process the first
+  regex compilation sometimes exceeds it, so
+  `never_compresses_normative_content` sees `timeout_fail_open`.
+- **Shared resources under load.** Windows sharing violations (`os error 32`)
+  in `git_tool` tests and `database is locked` in long pulsation tests.
+
+### Temporary files
+
+Tests create their directories with `tempfile` in `%TEMP%`. A test that is
+killed, or a `TempDir` whose removal fails because of a Windows file lock,
+leaves its `.tmp*` directory behind. On 2026-12-02 there were 2,036 of them,
+5.6 GiB in total. They are safe to delete when no test is running.
+
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
 The MCP regression tests send JSON-RPC failures through anonymous pipes and the
@@ -82,8 +253,12 @@ cargo test --locked -p ikore-core -p ikore-ui forge_assumptions
 
 ## Local commands
 
-The aliases in [.cargo/config.toml](../.cargo/config.toml) use `--locked` and
-two test threads per binary:
+Prefer the [test tiers](#test-tiers) and `cargo nt`. The legacy libtest
+aliases in [.cargo/config.toml](../.cargo/config.toml) remain for older
+prompts and scripts. They use `--locked` and two test threads per binary, and
+they run binaries one after another, about five times slower than nextest on
+the whole workspace. Many focused selections below still use `cargo test`
+syntax; `cargo nt -E 'test(/<filter>/)'` selects the same tests.
 
 | Command | Selection |
 |---|---|
@@ -101,13 +276,14 @@ two test threads per binary:
 `test-unit`, `test-integration` and `cargo test --locked --workspace --doc`
 together select the same tests as `test-all`.
 
-Use the relevant area during development. For a complete delivery, follow the
-repository's checks:
+Use the `fast` tier during development. For a complete delivery, run the `full`
+tier. It covers these checks with nextest instead of `cargo test-all`:
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test-all
+cargo nt
+cargo test --locked --workspace --doc
 ```
 
 `cargo test` without workspace/package selection uses only `default-members`
@@ -452,13 +628,17 @@ which stays informational until the Linux failures are fixed.
 [`nightly.yml`](../.github/workflows/nightly.yml) runs the complete Stage 7 gate,
 also on manual dispatch only. [`security.yml`](../.github/workflows/security.yml)
 runs `cargo audit` on dependency changes and weekly, and the license and source
-audit on dependency changes. The jobs call the same aliases as local runs, with
-no retries.
+audit on dependency changes. The `unit` and `integration` jobs and the gate
+install `cargo-nextest` with `taiki-e/install-action` and use the local
+`.config/nextest.toml` (two retries, `FLAKY` reported). `unit` also runs the
+doctests and the `ikore-terminal` package without default features through
+libtest.
 
 The heavy jobs are manual because of cost: a full CI run takes two to four hours
 of hosted Windows minutes and a gate about two, while the free plan's monthly
 allowance covers about six full CI runs across all of the account's private
-repositories. Run `cargo test-all` and `scripts/gate-stage7.ps1` locally instead.
+repositories. Run `scripts/test-tier.ps1 -Tier full` and
+`scripts/gate-stage7.ps1` locally instead.
 Standard hosted runners are free for public repositories, so restore the automatic
 triggers when this repository is opened.
 
