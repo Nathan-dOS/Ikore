@@ -167,16 +167,20 @@ try {
                 args  = @('test', '--locked', '-p', 'ikore-core', '--features', 'bench-hooks', '--lib', 'benchmark_query_is_scoped_to_the_wrapped_stage')
             },
             @{
-                label = 'Gate 8: cargo test-support'
-                args  = @('test-support')
+                label = "Gate 8: cargo nextest run --locked --workspace -E 'package(ikore-test-support) | package(ikore-ui)'"
+                args  = @('nextest', 'run', '--locked', '--workspace', '-E', 'package(ikore-test-support) | package(ikore-ui)')
             },
             @{
-                label = 'Gate 9: cargo test --locked -p ikore-core --lib -- --test-threads=2'
-                args  = @('test', '--locked', '-p', 'ikore-core', '--lib', '--', '--test-threads=2')
+                label = "Gate 9: cargo nextest run --locked --workspace -E 'package(ikore-core) & kind(lib)'"
+                args  = @('nextest', 'run', '--locked', '--workspace', '-E', 'package(ikore-core) & kind(lib)')
             },
             @{
-                label = 'Gate 10: cargo test-all'
-                args  = @('test-all')
+                label = 'Gate 10: cargo nextest run --locked --workspace'
+                args  = @('nextest', 'run', '--locked', '--workspace')
+            },
+            @{
+                label = 'Gate 10 (doctests): cargo test --locked --workspace --doc'
+                args  = @('test', '--locked', '--workspace', '--doc')
             }
         )
         foreach ($gate in $fullGates) {
