@@ -71,7 +71,11 @@ jobs:
         with:
           shared-key: windows-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test-unit
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      # nextest: one process per test, all cores (.config/nextest.toml, docs/testing.md).
+      - run: cargo nextest run --locked --workspace --lib --bins
       # Isolate this package: test-support otherwise enables collectors by feature unification.
       - run: cargo test --locked -p ikore-terminal --lib --no-default-features -- --test-threads=2
       - run: cargo test --locked --workspace --doc
@@ -91,7 +95,10 @@ jobs:
         with:
           shared-key: windows-test
           save-if: false # only `unit` saves the shared cache
-      - run: cargo test-integration
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked --workspace --test '*' --example pulsation_ui_fixture
 
   linux-docker:
     name: linux headless (docker)

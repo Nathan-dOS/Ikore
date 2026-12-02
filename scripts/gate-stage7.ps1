@@ -81,7 +81,16 @@ try {
     Invoke-GateStep 'crate dependency boundaries' { & (Join-Path $PSScriptRoot 'check-crate-boundaries.ps1') }
     Invoke-GateStep 'cargo fmt' { cargo fmt --all -- --check }
     Invoke-GateStep 'Clippy' { cargo clippy --workspace --all-targets -- -D warnings }
-    Invoke-GateStep 'testes Rust' { cargo test-all }
+    # cargo-nextest: one process per test on all cores (.config/nextest.toml).
+    # A test that only passes on its retry is printed as FLAKY; see docs/testing.md.
+    Invoke-GateStep 'testes Rust (nextest)' {
+        cargo nextest --version | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'cargo-nextest não está instalado; veja docs/testing.md ("Test tiers").'
+        }
+        cargo nextest run --locked --workspace
+    }
+    Invoke-GateStep 'doctests Rust' { cargo test --locked --workspace --doc }
     Invoke-GateStep 'build release GPUI' { cargo build --release -p ikore-app }
     Invoke-GateStep 'smoke Windows GPUI' { & (Join-Path $PSScriptRoot 'smoke-windows.ps1') }
     Invoke-GateStep 'licenças e fontes Rust' {
