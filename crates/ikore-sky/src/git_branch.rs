@@ -38,14 +38,30 @@ pub struct BranchSwitchPreview {
     pub summary_message: String,
 }
 
+/// Host collaborator controlling workspace file watchers during branch switches (`BS-R04`, `BS-R06`).
+pub trait WatcherControl {
+    fn pause_watchers(&mut self);
+    fn resume_watchers(&mut self);
+}
+
+/// Host collaborator pausing an active pulsation on external Git HEAD changes (`BS-R06`).
+pub trait PulsationControl {
+    fn pause_active_pulsation(&mut self);
+}
+
+/// Host collaborator emitting user-visible branch notifications (`BS-R06`).
+pub trait BranchNotifier {
+    fn notify(&mut self, message: &str);
+}
+
 /// Result of executing a controlled branch switch (`BS-R04`, `BS-R05`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchSwitchOutcome {
     pub target_branch: String,
     pub head_oid: String,
-    pub watchers_resumed: bool,
     pub invalidated_paths: Vec<String>,
     pub preserved_paths: Vec<String>,
+    pub renamed_paths: Vec<(String, String)>,
     pub reanchored_stars: usize,
     pub needs_repair_stars: usize,
     pub stash_ref: Option<String>,
@@ -55,9 +71,6 @@ pub struct BranchSwitchOutcome {
 /// Result of detecting and reconciling an external HEAD or branch switch (`BS-R06`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalHeadChangeOutcome {
-    pub pulsation_paused: bool,
-    pub user_notified: bool,
-    pub ran_git_switch: bool,
     pub new_branch: String,
     pub new_oid: String,
     pub diff_paths: Vec<String>,
@@ -81,8 +94,6 @@ pub struct GitImportReport {
     pub accepted_stars: Vec<StarId>,
     pub quarantined_stars: Vec<StarId>,
     pub notice_message: Option<String>,
-    pub counted_human_attempt: bool,
-    pub scheduled_auto_revert: bool,
 }
 
 /// Conflict resolution side chosen by the user (`BS-R10`, `BS-R15`).
@@ -93,13 +104,34 @@ pub enum ConflictSide {
     Theirs,
 }
 
+/// Runtime state of a Star read from Sky's state store (`BS-R09`, `BS-R11`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StarRuntimeStatus {
+    pub star_id: StarId,
+    pub state: StarState,
+    pub human_attempt_count: u32,
+}
+
+/// Isolation status of a Constellation note (`BS-R10`, `BS-R15`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConstellationIsolationStatus {
+    Searchable,
+    IsolatedConflict,
+}
+
+/// Runtime status of a Constellation note read from Sky's state store (`BS-R10`, `BS-R15`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConstellationRuntimeStatus {
+    pub constellation_path: String,
+    pub status: ConstellationIsolationStatus,
+}
+
 /// View of a Constellation or per-Star metadata merge conflict (`BS-R10`, `BS-R15`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeConflictResolutionOutcome {
-    pub isolated_constellation: bool,
     pub isolated_stars: Vec<StarId>,
     pub remaining_searchable_stars: Vec<StarId>,
-    pub created_commit: bool,
     pub star_states: Vec<(StarId, StarState)>,
 }
 
@@ -109,7 +141,6 @@ pub struct DuplicateIdOutcome {
     pub kept_path: String,
     pub quarantined_path: String,
     pub proposed_new_id: Option<StarId>,
-    pub tombstone_prevailed: bool,
     pub error_code: BranchSwitchErrorCode,
 }
 
@@ -174,19 +205,45 @@ pub fn execute_branch_switch(
     _preview: &BranchSwitchPreview,
     _dirty_action: Option<DirtyWorktreeAction>,
     _checkout_changed_since_preview: bool,
+    _watchers: &mut dyn WatcherControl,
 ) -> Result<BranchSwitchOutcome, BranchSwitchError> {
     todo!("sky:4g")
+}
+
+/// Input parameters describing an observed external Git HEAD or branch change (`BS-R06`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalHeadChangeInput {
+    pub old_branch: String,
+    pub old_oid: String,
+    pub new_branch: String,
+    pub new_oid: String,
+    pub pulsation_active: bool,
 }
 
 /// Reconciles an external HEAD or symbolic ref change (including same-OID branch switch, `BS-R06`).
 pub fn handle_external_head_change(
     _repo_root: &Path,
-    _old_branch: &str,
-    _old_oid: &str,
-    _new_branch: &str,
-    _new_oid: &str,
-    _pulsation_active: bool,
+    _input: &ExternalHeadChangeInput,
+    _watchers: &mut dyn WatcherControl,
+    _pulsation: &mut dyn PulsationControl,
+    _notifier: &mut dyn BranchNotifier,
 ) -> Result<ExternalHeadChangeOutcome, BranchSwitchError> {
+    todo!("sky:4g")
+}
+
+/// Reads the persisted runtime quarantine state and human-attempt counter for a Star (`BS-R09`, `BS-R11`).
+pub fn read_star_runtime_state(
+    _repo_root: &Path,
+    _star_id: &StarId,
+) -> Result<StarRuntimeStatus, BranchSwitchError> {
+    todo!("sky:4g")
+}
+
+/// Reads the persisted isolation status (`Searchable` vs `IsolatedConflict`) of a Constellation (`BS-R10`, `BS-R15`).
+pub fn read_constellation_runtime_state(
+    _repo_root: &Path,
+    _constellation_path: &str,
+) -> Result<ConstellationRuntimeStatus, BranchSwitchError> {
     todo!("sky:4g")
 }
 
@@ -228,13 +285,13 @@ pub fn resolve_constellation_merge_conflict(
     todo!("sky:4g")
 }
 
-/// Detects and isolates a duplicate Star ID while honoring tombstones (`BS-R11`).
+/// Detects and isolates a duplicate Star ID in `repo_root` while honoring tombstones on disk (`BS-R11`).
 pub fn resolve_duplicate_star_id(
+    _repo_root: &Path,
     _star_id: &StarId,
     _occurrences: &[(String, usize)],
     _previously_accepted_path: Option<&str>,
-    _has_tombstone: bool,
-) -> DuplicateIdOutcome {
+) -> Result<DuplicateIdOutcome, BranchSwitchError> {
     todo!("sky:4g")
 }
 
