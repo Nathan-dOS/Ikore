@@ -11,6 +11,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed while checking crate boundaries.' }
     $metadata = $metadataText | ConvertFrom-Json
     $contracts = @($metadata.packages | Where-Object { $_.name -eq 'ikore-contracts' -and $null -eq $_.source })
+    $mcp = @($metadata.packages | Where-Object { $_.name -eq 'ikore-mcp' -and $null -eq $_.source })
     $sky = @($metadata.packages | Where-Object { $_.name -eq 'ikore-sky' -and $null -eq $_.source })
     $terminal = @($metadata.packages | Where-Object { $_.name -eq 'ikore-terminal' -and $null -eq $_.source })
     $voice = @($metadata.packages | Where-Object { $_.name -eq 'ikore-voice' -and $null -eq $_.source })
@@ -21,13 +22,20 @@ try {
             throw "ikore-core has a forbidden UI dependency on $($dependency.name), including build/dev edges."
         }
     }
-    if ($contracts.Count -ne 1 -or $sky.Count -ne 1 -or $terminal.Count -ne 1 -or $voice.Count -ne 1) {
-        throw 'The workspace must contain exactly one ikore-contracts, one ikore-sky, one ikore-terminal and one ikore-voice package.'
+    if ($contracts.Count -ne 1 -or $mcp.Count -ne 1 -or $sky.Count -ne 1 -or $terminal.Count -ne 1 -or $voice.Count -ne 1) {
+        throw 'The workspace must contain exactly one ikore-contracts, one ikore-mcp, one ikore-sky, one ikore-terminal and one ikore-voice package.'
     }
     foreach ($dependency in $contracts[0].dependencies) {
         if ($dependency.name -notin @('serde', 'serde_json')) {
             throw "ikore-contracts may depend only on serde/serde_json; found $($dependency.name)."
         }
+    }
+
+    # MCP console bridge is std-only (E1, 1b-Q1): zero dependencies across normal,
+    # build, dev, and optional edges (no gpui, no tokio, no SQLite, no local or external crates).
+    if ($mcp[0].dependencies.Count -gt 0) {
+        $depNames = ($mcp[0].dependencies | ForEach-Object { $_.name }) -join ', '
+        throw "ikore-mcp must remain std-only (no gpui, tokio, rusqlite, external or local crate dependencies); found: $depNames."
     }
 
     # Sky is a leaf (decision 3-Q1): no local crate at all and no gpui, across normal,
@@ -53,7 +61,7 @@ try {
             throw "ikore-voice has a forbidden dependency on $($dependency.name), including build/dev edges."
         }
     }
-    Write-Output 'Crate boundaries passed: core is UI-independent; contracts are independent; sky, terminal, and voice have no dependency on the host or GPUI.'
+    Write-Output 'Crate boundaries passed: core is UI-independent; contracts are independent; ikore-mcp is std-only; sky, terminal, and voice have no dependency on the host or GPUI.'
 }
 finally {
     Pop-Location

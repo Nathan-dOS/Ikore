@@ -2985,6 +2985,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ikore-mcp"
+version = "0.1.0"
+
+[[package]]
 name = "ikore-sky"
 version = "0.1.0"
 dependencies = [
