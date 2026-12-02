@@ -3,7 +3,6 @@
 use ikore_sky::coordinates::{StarState, StarStateTransition};
 use ikore_sky::events::{
     SkyEventCause, SkyEventCauseKind, SkyEventKind, build_generation_event_envelopes,
-    replay_unemitted_generation_events,
 };
 use ikore_sky::observatory::{ConstellationId, StarId};
 use ikore_sky::tools::{
@@ -95,14 +94,22 @@ fn sky_red_e5_search_pool_queue_timeout_returns_sky_busy_without_budget_debit() 
 
 #[test]
 #[ignore = "sky-red:4f:E10"]
-fn sky_red_e10_batch_event_envelope_deduplicates_and_reemits_after_simulated_crash() {
-    // E12 item 4: batch stars.stale / stars.quarantined envelope without duplicates + crash recovery replay.
+fn sky_red_e10_batch_event_envelope_deduplicates_transitions_per_generation() {
+    // Pure envelope construction in ikore-sky (E10): one envelope per event type and (project, branch)
+    // per generation with duplicate transitions collapsed. Database persistence and startup replay
+    // live in ikore-core::sky_red_tests against sky_host::events.
     let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
-    let dup_transition = StarStateTransition {
+    let dup_stale = StarStateTransition {
         star_id: StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned()),
-        constellation_id: con_id,
+        constellation_id: con_id.clone(),
         previous_state: StarState::Verified,
         state: StarState::Stale,
+    };
+    let quarantined = StarStateTransition {
+        star_id: StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned()),
+        constellation_id: con_id,
+        previous_state: StarState::Verified,
+        state: StarState::Quarantined,
     };
     let envelopes = build_generation_event_envelopes(
         "proj-1",
@@ -113,23 +120,24 @@ fn sky_red_e10_batch_event_envelope_deduplicates_and_reemits_after_simulated_cra
             kind: SkyEventCauseKind::Publication,
             paths: vec!["src/billing/order.py".to_owned()],
         },
-        &[dup_transition.clone(), dup_transition],
+        &[dup_stale.clone(), dup_stale, quarantined],
     );
-    assert_eq!(envelopes.len(), 1);
-    assert_eq!(envelopes[0].event, SkyEventKind::StarsStale);
+    assert_eq!(envelopes.len(), 2);
+    let stale_env = envelopes
+        .iter()
+        .find(|e| e.event == SkyEventKind::StarsStale)
+        .expect("stars.stale batch envelope");
     assert_eq!(
-        envelopes[0].stars.len(),
+        stale_env.stars.len(),
         1,
         "duplicate transition in same generation must appear once"
     );
-
-    // Simulated crash: generation 9 committed, only generation 8 was emitted in sky_events.
-    let reemitted = replay_unemitted_generation_events(8, 9, &envelopes);
-    assert_eq!(reemitted.len(), 1);
-    assert_eq!(reemitted[0].generation_seq, 9);
-
-    // Once generation 9 is recorded, re-running emits nothing.
-    assert!(replay_unemitted_generation_events(9, 9, &envelopes).is_empty());
+    assert_eq!(stale_env.generation_seq, 9);
+    let quar_env = envelopes
+        .iter()
+        .find(|e| e.event == SkyEventKind::StarsQuarantined)
+        .expect("stars.quarantined batch envelope");
+    assert_eq!(quar_env.stars.len(), 1);
 }
 
 #[test]

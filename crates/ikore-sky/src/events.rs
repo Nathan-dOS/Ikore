@@ -59,15 +59,6 @@ pub struct DocsStalePayload {
     pub star_ids: Vec<StarId>,
 }
 
-/// Emission outcome combining `sky_events` and transactional `domain_trigger_outbox` (`E10`, `E12`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkyEventEmissionOutcome {
-    pub sky_event_rows_written: usize,
-    pub docs_stale_outbox_rows_written: usize,
-    pub subject_id: Option<String>,
-    pub reemitted_after_crash: bool,
-}
-
 /// Builds deduplicated batch `stars.stale` / `stars.quarantined` envelopes for one generation (`CO-R16`, `E10`, `4f`).
 pub fn build_generation_event_envelopes(
     _project_id: &str,
@@ -80,15 +71,6 @@ pub fn build_generation_event_envelopes(
     todo!("sky:4f")
 }
 
-/// Re-derives and emits missing `sky_events` after a simulated crash between generation commit and event persistence (`E10`, `E12`, `4f`).
-pub fn replay_unemitted_generation_events(
-    _already_emitted_generation_seq: u64,
-    _committed_generation_seq: u64,
-    _envelopes: &[SkyEventEnvelope],
-) -> Vec<SkyEventEnvelope> {
-    todo!("sky:4f")
-}
-
 /// Formats the canonical `domain_trigger_outbox.subject_id` string `sky:<branch>:<generationSeq>:stars.stale` (`E10`, `4i`).
 pub fn format_docs_stale_subject_id(_branch_ref: &str, _generation_seq: u64) -> String {
     todo!("sky:4i")
@@ -96,14 +78,5 @@ pub fn format_docs_stale_subject_id(_branch_ref: &str, _generation_seq: u64) -> 
 
 /// Builds the `docs_stale` JSON payload from a `stars.stale` batch envelope (`E10`, `4i`).
 pub fn build_docs_stale_payload(_envelope: &SkyEventEnvelope) -> Option<DocsStalePayload> {
-    todo!("sky:4i")
-}
-
-/// Emits `sky_events` and (for `stars.stale` when a listener exists) deduplicated `docs_stale` in the same SQLite transaction without requiring a new unique index (`E10`, `E12`, `4i`).
-pub fn emit_sky_events_and_docs_stale_in_tx(
-    _envelope: &SkyEventEnvelope,
-    _has_ready_docs_stale_listener: bool,
-    _existing_outbox_subject_ids: &[String],
-) -> SkyEventEmissionOutcome {
     todo!("sky:4i")
 }
