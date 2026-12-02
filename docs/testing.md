@@ -81,7 +81,8 @@ Profiles in `.config/nextest.toml`:
 
 The `large` test group holds `ikore-test-support`'s `tests/` binaries (whole
 pulsations through the CLI fixtures, real cargo and git). At most 4 of them run
-at once.
+at once. The `cli_executor` binary is the exception: its tests are in the
+`cli-executor` group, at most 2 at once (see [Flaky tests](#flaky-tests)).
 
 ### Measurements (2026-12-02)
 
@@ -163,6 +164,28 @@ causes on 2026-12-02, open for a product decision:
   `never_compresses_normative_content` sees `timeout_fail_open`.
 - **Shared resources under load.** Windows sharing violations (`os error 32`)
   in `git_tool` tests and `database is locked` in long pulsation tests.
+- **CLI version probe under load (decided).** Each `ikore-test-support`
+  `cli_executor` test copies `cli_fixture.exe` to new `.exe` files in `%TEMP%`,
+  and the CLI runtime probes each one with `--version` under the fixed 10 s
+  limit (`CLI_VERSION_PROBE_TIMEOUT` in `ikore-terminal` `terminals.rs`). With
+  8 threads and Windows Defender scanning every new executable, the probe ran
+  out of time in 9 of these tests during the Sky layer 4.0 gate (2026-12-02).
+  The symptoms are `Process("The version check took longer than 10 seconds.")`,
+  `cli_timeout`, `cli_process_failed` and `Elapsed(())`. With
+  `--test-threads 4` the same run passed. Nathan decided on 2026-12-02 that the
+  product's 10 s limit does not change. Instead, `.config/nextest.toml` puts the
+  `cli_executor` binary in its own `cli-executor` test group (at most 2 at a
+  time), outside the `large` group. The two groups are separate limits, so up
+  to 6 heavy tests run together (4 `large` + 2 `cli-executor`), also by
+  Nathan's decision of 2026-12-02. The cap reduces these timeouts but does not
+  remove them. In a full run on an idle machine (2026-12-02, 686 s), no
+  `cli_executor` test failed after its retries, but 5 were `FLAKY`, and 4 of
+  those hit the 10 s version check or `cli_timeout` on the first try. If it
+  returns, check the Defender load before touching the limit.
+- **Not yet investigated.** `ikore-terminal`
+  `quota::meter_tests::run_boundaries_attribute_the_change_and_flag_overlaps`
+  was `FLAKY` once in the same idle run (assertion at `meter_tests.rs:556`). Its
+  cause is unknown.
 
 ### Temporary files
 
