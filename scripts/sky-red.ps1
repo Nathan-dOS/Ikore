@@ -1,7 +1,10 @@
 [CmdletBinding()]
 param(
     [string]$ContractsDir = '',
-    [string[]]$ExemptIds = @()
+    [string[]]$ExemptIds = @(),
+    [string[]]$GreenSlices = @(),
+    [string]$FrozenBase = '',
+    [string]$TodoBaseline = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,8 +37,216 @@ function Invoke-ProcessCaptured {
     }
 }
 
+function Invoke-SkyStaticCheck {
+    param(
+        [string]$RepoRoot
+    )
+
+    $forbiddenFields = @(
+        'budget_debited',
+        'connection_remains_alive',
+        'attached_to_process_tree_job',
+        'validation_outside_guard',
+        'ollama_outside_guard',
+        'atomic_rename_inside_guard',
+        'created_commit',
+        'watchers_resumed',
+        'pulsation_paused',
+        'user_notified',
+        'ran_git_switch',
+        'user_alert_emitted',
+        'quarantined_event_emitted',
+        'interactive_served_first',
+        'reemitted_after_crash',
+        'counted_human_attempt',
+        'scheduled_auto_revert',
+        'tombstone_prevailed',
+        'isolated_constellation',
+        'reverted_in_file',
+        'preserved_in_human_notes',
+        'preserved_local_only',
+        'triggers_path_c_or_disabled',
+        'emits_sky_busy',
+        'sky_event_rows_written',
+        'docs_stale_outbox_rows_written',
+        'flushed_rows',
+        'dropped_rows'
+    )
+
+    $interfaceRoots = @(
+        (Join-Path $RepoRoot 'crates\ikore-sky\src'),
+        (Join-Path $RepoRoot 'crates\ikore-core\src\sky_host')
+    )
+
+    $violations = New-Object System.Collections.Generic.List[string]
+    $interfaceFilesScanned = 0
+
+    foreach ($root in $interfaceRoots) {
+        if (-not (Test-Path -LiteralPath $root)) {
+            throw "Interface directory missing: $root"
+        }
+        foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -Filter '*.rs' | Sort-Object FullName)) {
+            $interfaceFilesScanned++
+            $rel = $file.FullName.Substring($RepoRoot.Length + 1).Replace('\', '/')
+            $lines = [IO.File]::ReadAllLines($file.FullName)
+            for ($i = 0; $i -lt $lines.Length; $i++) {
+                $line = $lines[$i]
+                foreach ($field in $forbiddenFields) {
+                    if ($line -match "\b$([regex]::Escape($field))\b") {
+                        $violations.Add("FORBIDDEN_FIELD ${rel}:$($i + 1): $field")
+                    }
+                }
+                if ($line -match '\binspect_[A-Za-z0-9_]+\s*\(' -or
+                    $line -match '\bverify_[A-Za-z0-9_]*terminates[A-Za-z0-9_]*\s*\(' -or
+                    $line -match '\bverify_execution_isolation\s*\(') {
+                    $violations.Add("FORBIDDEN_FN ${rel}:$($i + 1): $($line.Trim())")
+                }
+            }
+        }
+    }
+
+    $testFiles = @()
+    $testFiles += Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'crates\ikore-sky\tests') -Filter 'sky_red_*.rs' | Sort-Object FullName
+    $coreRed = Join-Path $RepoRoot 'crates\ikore-core\src\sky_red_tests.rs'
+    if (Test-Path -LiteralPath $coreRed) {
+        $testFiles += Get-Item -LiteralPath $coreRed
+    }
+
+    $testFilesScanned = 0
+    foreach ($file in $testFiles) {
+        $testFilesScanned++
+        $rel = $file.FullName.Substring($RepoRoot.Length + 1).Replace('\', '/')
+        $lines = [IO.File]::ReadAllLines($file.FullName)
+        for ($i = 0; $i -lt $lines.Length; $i++) {
+            $line = $lines[$i]
+            if ($line -match '\binspect_[A-Za-z0-9_]+\s*\(' -or
+                $line -match '\bverify_[A-Za-z0-9_]*terminates[A-Za-z0-9_]*\s*\(' -or
+                $line -match '\bverify_execution_isolation\s*\(') {
+                $violations.Add("FORBIDDEN_TEST_CALL ${rel}:$($i + 1): $($line.Trim())")
+            }
+        }
+    }
+
+    [PSCustomObject]@{
+        InterfaceFilesScanned = $interfaceFilesScanned
+        TestFilesScanned      = $testFilesScanned
+        Violations            = $violations.ToArray()
+    }
+}
+
+$allSlices = @('4.0', '4a', '4b', '4c', '4d', '4e', '4f', '4g', '4h', '4i')
 $validSlicePattern = '^(4\.0|4[a-i])$'
 $validIdPattern = '^((OF|CO|SS|ST|HE|BS)-R[0-9]{2}|E([1-9]|1[0-2]))$'
+
+# Normalize and validate -GreenSlices (handles comma-separated strings under -File).
+$normalizedGreenSlices = New-Object System.Collections.Generic.List[string]
+$greenSliceSet = New-Object System.Collections.Generic.HashSet[string]
+foreach ($rawSlice in @($GreenSlices | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    if ($rawSlice -notmatch $validSlicePattern) {
+        throw "Invalid slice in -GreenSlices: '$rawSlice' (expected 4.0 or 4a..4i)"
+    }
+    if ($greenSliceSet.Add($rawSlice)) {
+        $normalizedGreenSlices.Add($rawSlice)
+    }
+}
+$greenSlicesList = $normalizedGreenSlices.ToArray()
+
+# 0a. Static check (always runs).
+$staticResult = Invoke-SkyStaticCheck -RepoRoot $repoRoot
+$staticViolations = $staticResult.Violations
+Write-Output ("Static check scanned {0} interface files and {1} sky-red test files; violations: {2}" -f `
+    $staticResult.InterfaceFilesScanned, $staticResult.TestFilesScanned, $staticViolations.Count)
+
+# 0b. Frozen-test diff check when -FrozenBase is provided.
+$resolvedFrozenBase = $null
+$frozenDiff = @()
+if ($FrozenBase -and $FrozenBase.Trim() -ne '') {
+    $frozenBaseArg = $FrozenBase.Trim()
+    $verify = Invoke-ProcessCaptured -FileName 'git' -Arguments "rev-parse --verify `"${frozenBaseArg}^{commit}`"" -WorkingDirectory $repoRoot
+    if ($verify.ExitCode -ne 0) {
+        throw "Invalid -FrozenBase commit '$frozenBaseArg': $($verify.StdErr.Trim())"
+    }
+    $resolvedFrozenBase = $verify.StdOut.Trim()
+
+    $diffRun = Invoke-ProcessCaptured -FileName 'git' -Arguments "diff --name-only $resolvedFrozenBase -- crates/ikore-sky/tests crates/ikore-core/src/sky_red_tests.rs" -WorkingDirectory $repoRoot
+    if ($diffRun.ExitCode -ne 0) {
+        throw "git diff failed for -FrozenBase '$resolvedFrozenBase': $($diffRun.StdErr.Trim())"
+    }
+    $untrackedRun = Invoke-ProcessCaptured -FileName 'git' -Arguments 'ls-files --others --exclude-standard -- crates/ikore-sky/tests crates/ikore-core/src/sky_red_tests.rs' -WorkingDirectory $repoRoot
+    if ($untrackedRun.ExitCode -ne 0) {
+        throw "git ls-files failed for frozen paths: $($untrackedRun.StdErr.Trim())"
+    }
+
+    $frozenSet = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($line in (($diffRun.StdOut -split "`r?`n") + ($untrackedRun.StdOut -split "`r?`n"))) {
+        $trimmed = $line.Trim()
+        if ($trimmed -ne '') {
+            [void]$frozenSet.Add($trimmed)
+        }
+    }
+    $frozenList = New-Object System.Collections.Generic.List[string]
+    foreach ($x in $frozenSet) {
+        $frozenList.Add($x)
+    }
+    $frozenList.Sort()
+    $frozenDiff = $frozenList.ToArray()
+}
+
+# 0c. Count todo!("sky:<slice>") across crates/ikore-sky/src and crates/ikore-core/src/sky_host.
+$todoBySlice = [ordered]@{}
+foreach ($s in $allSlices) {
+    $todoBySlice[$s] = 0
+}
+$todoRoots = @(
+    (Join-Path $repoRoot 'crates\ikore-sky\src'),
+    (Join-Path $repoRoot 'crates\ikore-core\src\sky_host')
+)
+$todoRegex = [regex]'todo!\("sky:(4\.0|4[a-i])"\)'
+foreach ($todoRoot in $todoRoots) {
+    if (-not (Test-Path -LiteralPath $todoRoot)) { continue }
+    foreach ($file in (Get-ChildItem -LiteralPath $todoRoot -Recurse -Filter '*.rs' | Sort-Object FullName)) {
+        $content = [IO.File]::ReadAllText($file.FullName)
+        foreach ($m in $todoRegex.Matches($content)) {
+            $sliceKey = $m.Groups[1].Value
+            $todoBySlice[$sliceKey] = [int]$todoBySlice[$sliceKey] + 1
+        }
+    }
+}
+
+$resolvedTodoBaseline = $null
+$todoBaselineMismatches = @()
+if ($TodoBaseline -and $TodoBaseline.Trim() -ne '') {
+    $baselinePath = $TodoBaseline.Trim()
+    if (-not [IO.Path]::IsPathRooted($baselinePath)) {
+        $baselinePath = Join-Path $repoRoot $baselinePath
+    }
+    if (-not (Test-Path -LiteralPath $baselinePath)) {
+        throw "Todo baseline file not found: $baselinePath"
+    }
+    $resolvedTodoBaseline = (Resolve-Path -LiteralPath $baselinePath).Path
+    $baselineJson = [IO.File]::ReadAllText($resolvedTodoBaseline) | ConvertFrom-Json
+    if ($null -eq $baselineJson.todoBySlice) {
+        throw "Todo baseline file '$resolvedTodoBaseline' is missing 'todoBySlice'."
+    }
+    $mismatchList = New-Object System.Collections.Generic.List[object]
+    foreach ($s in $allSlices) {
+        if ($greenSliceSet.Contains($s)) { continue }
+        $prop = $baselineJson.todoBySlice.PSObject.Properties[$s]
+        if ($null -eq $prop) {
+            throw "Todo baseline file '$resolvedTodoBaseline' is missing slice '$s'."
+        }
+        $expectedCount = [int]$prop.Value
+        $actualCount = [int]$todoBySlice[$s]
+        if ($actualCount -ne $expectedCount) {
+            $mismatchList.Add([PSCustomObject]@{
+                slice    = $s
+                baseline = $expectedCount
+                actual   = $actualCount
+            })
+        }
+    }
+    $todoBaselineMismatches = $mismatchList.ToArray()
+}
 
 # 1. Discover every #[ignore = "sky-red:<slice>:<id>"] test in ikore-sky and ikore-core.
 $scanRoots = @(
@@ -102,7 +313,7 @@ if ($unmatchedFilter.Count -gt 0) {
 }
 
 # 2. Execute all sky-red ignored tests across ikore-sky and ikore-core (--no-fail-fast
-# ensures every test binary runs even though every sky-red test is expected to fail).
+# ensures every test binary runs even though non-green sky-red tests are expected to fail).
 $cargoArgs = 'test --no-fail-fast --locked -p ikore-sky -p ikore-core sky_red -- --ignored --test-threads=2'
 Write-Output "Running: cargo $cargoArgs"
 $run = Invoke-ProcessCaptured -FileName 'cargo' -Arguments $cargoArgs -WorkingDirectory $repoRoot
@@ -155,7 +366,9 @@ if ($currentBlockTest) {
 
 # 4. Validate every discovered sky-red test.
 $reportTests = New-Object System.Collections.Generic.List[object]
-$passedEmpty = 0
+$earlyGreen = New-Object System.Collections.Generic.List[string]
+$greenFailed = New-Object System.Collections.Generic.List[string]
+$greenOkCount = 0
 $wrongReason = 0
 $missingExecuted = 0
 
@@ -192,17 +405,50 @@ foreach ($item in $discovered) {
 
     $execKey = $matchesExecuted[0]
     $status = $executedStatus[$execKey]
+    $isGreenSlice = $greenSliceSet.Contains($item.slice)
+
+    if ($isGreenSlice) {
+        if ($status -eq 'ok') {
+            $greenOkCount++
+            $reportTests.Add([PSCustomObject]@{
+                file         = $item.file
+                crate        = $item.crate
+                test         = $execKey
+                slice        = $item.slice
+                id           = $item.id
+                outcome      = 'green_ok'
+                reasonKind   = 'green_slice_pass'
+                reasonDetail = "Passed in green slice $($item.slice)."
+            })
+        } else {
+            $greenFailed.Add($execKey)
+            $block = if ($failureBlocks.ContainsKey($execKey)) { $failureBlocks[$execKey] } else { '' }
+            $firstLine = ($block -split "`r?`n" | Where-Object { $_.Trim() -ne '' } | Select-Object -First 3) -join ' | '
+            $reportTests.Add([PSCustomObject]@{
+                file         = $item.file
+                crate        = $item.crate
+                test         = $execKey
+                slice        = $item.slice
+                id           = $item.id
+                outcome      = 'green_failed'
+                reasonKind   = 'green_slice_failure'
+                reasonDetail = $firstLine
+            })
+        }
+        continue
+    }
+
     if ($status -eq 'ok') {
-        $passedEmpty++
+        $earlyGreen.Add($execKey)
         $reportTests.Add([PSCustomObject]@{
             file         = $item.file
             crate        = $item.crate
             test         = $execKey
             slice        = $item.slice
             id           = $item.id
-            outcome      = 'passed'
-            reasonKind   = 'empty_or_unexpected_pass'
-            reasonDetail = 'A sky-red test passed unexpectedly.'
+            outcome      = 'early_green'
+            reasonKind   = 'unexpected_pass_outside_green_slices'
+            reasonDetail = "A sky-red test in non-green slice $($item.slice) passed unexpectedly."
         })
         continue
     }
@@ -316,27 +562,47 @@ if ($ContractsDir -and (Test-Path -LiteralPath $ContractsDir)) {
     }
 }
 
+$earlyGreenArr = $earlyGreen.ToArray()
+$greenFailedArr = $greenFailed.ToArray()
+$redOkCount = @($reportTests | Where-Object { $_.outcome -eq 'red_ok' }).Count
+
 $ok = (
-    $passedEmpty -eq 0 -and
+    $earlyGreenArr.Count -eq 0 -and
+    $greenFailedArr.Count -eq 0 -and
     $wrongReason -eq 0 -and
     $missingExecuted -eq 0 -and
     $extraExecuted.Count -eq 0 -and
-    $missingContractIds.Count -eq 0
+    $missingContractIds.Count -eq 0 -and
+    $frozenDiff.Count -eq 0 -and
+    $todoBaselineMismatches.Count -eq 0 -and
+    $staticViolations.Count -eq 0
 )
 
 $report = [PSCustomObject]@{
-    generatedAt          = [datetime]::UtcNow.ToString('o')
-    ok                   = $ok
-    totalTests           = $discovered.Count
-    redOkCount           = @($reportTests | Where-Object { $_.outcome -eq 'red_ok' }).Count
-    passedEmptyCount     = $passedEmpty
-    wrongReasonCount     = $wrongReason
-    missingExecutedCount = $missingExecuted
-    extraExecutedTests   = $extraExecuted
-    countsBySlice        = $countsBySlice
-    countsById           = $countsById
-    contractCoverage     = $contractCoverage
-    tests                = $reportTests
+    generatedAt            = [datetime]::UtcNow.ToString('o')
+    ok                     = $ok
+    greenSlices            = $greenSlicesList
+    totalTests             = $discovered.Count
+    greenOkCount           = $greenOkCount
+    redOkCount             = $redOkCount
+    earlyGreen             = $earlyGreenArr
+    earlyGreenCount        = $earlyGreenArr.Count
+    passedEmptyCount       = $earlyGreenArr.Count
+    greenFailed            = $greenFailedArr
+    greenFailedCount       = $greenFailedArr.Count
+    wrongReasonCount       = $wrongReason
+    missingExecutedCount   = $missingExecuted
+    extraExecutedTests     = $extraExecuted
+    frozenBase             = $resolvedFrozenBase
+    frozenDiff             = $frozenDiff
+    todoBySlice            = $todoBySlice
+    todoBaseline           = $resolvedTodoBaseline
+    todoBaselineMismatches = $todoBaselineMismatches
+    staticViolations       = $staticViolations
+    countsBySlice          = $countsBySlice
+    countsById             = $countsById
+    contractCoverage       = $contractCoverage
+    tests                  = $reportTests
 }
 
 $outDir = Join-Path $repoRoot 'target\sky-red'
@@ -345,11 +611,11 @@ $outFile = Join-Path $outDir 'report.json'
 [IO.File]::WriteAllText($outFile, ($report | ConvertTo-Json -Depth 6), $utf8)
 
 Write-Output "sky-red report written to $outFile"
-Write-Output ("Summary: total={0}, red_ok={1}, passed_empty={2}, wrong_reason={3}, missing={4}, extra={5}" -f `
-    $report.totalTests, $report.redOkCount, $passedEmpty, $wrongReason, $missingExecuted, $extraExecuted.Count)
+Write-Output ("Summary: total={0}, green_ok={1}, red_ok={2}, early_green={3}, green_failed={4}, wrong_reason={5}, missing={6}, extra={7}, frozen_diff={8}, todo_mismatch={9}, static_violations={10}" -f `
+    $report.totalTests, $greenOkCount, $redOkCount, $earlyGreenArr.Count, $greenFailedArr.Count, $wrongReason, $missingExecuted, $extraExecuted.Count, $frozenDiff.Count, $todoBaselineMismatches.Count, $staticViolations.Count)
 
 if (-not $ok) {
-    foreach ($bad in ($reportTests | Where-Object { $_.outcome -ne 'red_ok' })) {
+    foreach ($bad in ($reportTests | Where-Object { $_.outcome -notin @('red_ok', 'green_ok') })) {
         Write-Output "FAIL [$($bad.outcome)] $($bad.test) ($($bad.slice):$($bad.id)): $($bad.reasonDetail)"
     }
     if ($extraExecuted.Count -gt 0) {
@@ -358,8 +624,22 @@ if (-not $ok) {
     if ($missingContractIds.Count -gt 0) {
         Write-Output "FAIL [uncovered_contract_ids]: $($missingContractIds -join ', ')"
     }
+    if ($frozenDiff.Count -gt 0) {
+        Write-Output "FAIL [frozen_diff]: $($frozenDiff -join ', ')"
+    }
+    foreach ($mm in $todoBaselineMismatches) {
+        Write-Output "FAIL [todo_baseline_mismatch]: slice $($mm.slice) baseline=$($mm.baseline) actual=$($mm.actual)"
+    }
+    foreach ($sv in $staticViolations) {
+        Write-Output "FAIL [static_violation]: $sv"
+    }
     exit 1
 }
 
-Write-Output 'sky-red verification passed: every test failed for the expected reason and none passed.'
+if ($greenSlicesList.Count -gt 0) {
+    Write-Output ("sky-red verification passed: green slices [{0}] passed ({1} green_ok) and remaining tests failed as expected ({2} red_ok)." -f `
+        ($greenSlicesList -join ', '), $greenOkCount, $redOkCount)
+} else {
+    Write-Output 'sky-red verification passed: every test failed for the expected reason and none passed.'
+}
 exit 0
