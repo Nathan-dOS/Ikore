@@ -2985,12 +2985,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ikore-mcp"
+version = "0.1.0"
+
+[[package]]
 name = "ikore-sky"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
 ]
 

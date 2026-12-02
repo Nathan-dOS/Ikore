@@ -10,6 +10,7 @@ description = "Public contract surface for the Sky knowledge layer (Layer 3 red 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 
 [dev-dependencies]
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }

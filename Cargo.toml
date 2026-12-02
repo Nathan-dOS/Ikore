@@ -5,6 +5,7 @@ members = [
     "crates/ikore-contracts",
     "crates/ikore-core",
     "crates/ikore-editor",
+    "crates/ikore-mcp",
     "crates/ikore-sky",
     "crates/ikore-test-support",
     "crates/ikore-terminal",

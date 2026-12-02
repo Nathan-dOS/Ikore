@@ -1,0 +1,13 @@
+[package]
+name = "ikore-mcp"
+publish = false
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Dedicated std-only console bridge forwarding MCP stdio frames to the Ikore host IPC listener"
+
+[dependencies]
+
+[lints]
+workspace = true
