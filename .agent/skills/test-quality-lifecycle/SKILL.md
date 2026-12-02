@@ -72,6 +72,10 @@ Apos a aprovacao do plano, inicia-se a construcao e validacao dos testes.
 
 ### 2.2 Execucao e Verificacao
 - Executar todas as suites de teste por meio dos comandos oficiais do projeto.
+  Neste repositorio: `scripts/test-tier.ps1` (camada `fast` durante o trabalho,
+  `affected` antes do commit, `full` antes do PR), com cargo-nextest; ver
+  [AGENTS.md](../../../AGENTS.md) e [docs/testing.md](../../../docs/testing.md#test-environment).
+  Um resultado `FLAKY` nao conta como aprovado: reproduzir com `--profile strict`.
 - Executar validacoes complementares de sanidade (checagem de tipos, linters, formato de codigo).
 - Caso ocorra qualquer falha, diagnosticar a causa raiz, corrigir o teste ou o codigo de producao e reexecutar a suite inteira.
 

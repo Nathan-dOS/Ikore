@@ -243,13 +243,16 @@ with rustls, notify and keyring.
 Run these before opening a pull request:
 
 ```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test-core   # or the alias for the area you changed
+./scripts/test-tier.ps1               # fast: fmt, Clippy and the tests of the crates you changed
+./scripts/test-tier.ps1 -Tier full    # every test, before a pull request
 ```
 
-The aliases live in `.cargo/config.toml`. All of them keep the lockfile
-(`--locked`) and run at most two tests at a time per binary:
+The tiers use [cargo-nextest](https://nexte.st) (installation, filters and
+timings in the [testing guide](docs/testing.md#test-environment); agent
+instructions in [AGENTS.md](AGENTS.md)). `cargo nt` runs the whole workspace
+under nextest. The older libtest aliases in `.cargo/config.toml` still work.
+They keep the lockfile (`--locked`) and run at most two tests at a time per
+binary:
 
 | Command | Scope |
 |---|---|
