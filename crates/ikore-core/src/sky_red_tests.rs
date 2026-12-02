@@ -16,6 +16,7 @@ use ikore_sky::events::{
     format_docs_stale_subject_id,
 };
 use ikore_sky::observatory::{ConstellationId, StarId, StarKind};
+use ikore_sky::search::SearchQueryType;
 use ikore_sky::tools::{ExecutionId, ProposeStarItem, TokenRevocationEvent, ToolErrorCode};
 use rusqlite::params;
 
@@ -25,6 +26,7 @@ use crate::custom_pipelines::{
     parse_definition, validate_definition,
 };
 use crate::persistence_service::{CreateProjectRequest, PersistenceService};
+use crate::sky_host::audit::{AuditBatchRecord, BatchCommitObserver, flush_audit_batch_writer};
 use crate::sky_host::events::{
     emit_sky_events_and_docs_stale_in_tx, replay_unemitted_generation_events_on_startup,
 };
@@ -628,4 +630,57 @@ fn sky_red_e3_execution_id_isolates_budget_proposals_replay_and_token_identity()
         )
         .expect("B executes fresh call even with same call_id as A");
     assert_eq!(b_after, 4);
+}
+
+struct RecordingBatchCommitObserver {
+    batches: Vec<usize>,
+}
+
+impl BatchCommitObserver for RecordingBatchCommitObserver {
+    fn on_batch_committed(&mut self, rows_in_batch: usize) {
+        self.batches.push(rows_in_batch);
+    }
+}
+
+#[test]
+#[ignore = "sky-red:4c:E8"]
+fn sky_red_e8_audit_batch_writer_flushes_300_rows_in_two_batches_to_ikore_db() {
+    let (_data, _ws, service, project_id) = setup_v79_project(false);
+    let mut db = service.connection().expect("db connection");
+
+    let records: Vec<AuditBatchRecord> = (0..300)
+        .map(|idx| AuditBatchRecord {
+            project_id: project_id.clone(),
+            execution_id: format!("exec-audit-{idx}"),
+            query_index: idx,
+            query_type: SearchQueryType::Project,
+            head_oid: "deadbeef01".to_owned(),
+            model_digest: "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"
+                .to_owned(),
+        })
+        .collect();
+
+    let mut observer = RecordingBatchCommitObserver {
+        batches: Vec::new(),
+    };
+    flush_audit_batch_writer(&mut db, &records, 256, &mut observer)
+        .expect("flush 300 audit rows in batches of 256");
+
+    let persisted_rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sky_search_traces WHERE project_id = ?1",
+            [&project_id],
+            |row| row.get(0),
+        )
+        .expect("count persisted audit rows in ikore.db");
+    assert_eq!(
+        persisted_rows, 300,
+        "all 300 audit rows must be durably persisted in ikore.db"
+    );
+    assert_eq!(
+        observer.batches.len(),
+        2,
+        "300 rows with flush_rows = 256 must commit in exactly 2 batches"
+    );
+    assert_eq!(observer.batches, vec![256, 44]);
 }

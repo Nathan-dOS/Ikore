@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 use ikore_sky::index::{
     EmbeddingQueueLane, IndexErrorCode, IndexJournalMode, ScheduledEmbeddingJob,
     build_constellation_embedding_input, build_query_embedding_input, build_star_embedding_input,
-    compute_scale_parameters, compute_sky_metrics, encode_and_validate_vector,
-    flush_audit_batch_writer, fts5_search_stars, inspect_index_journal_mode, open_sky_index,
-    pinned_embedding_model, prune_retired_generations, publish_generation_delta,
+    compute_scale_parameters, compute_sky_metrics, encode_and_validate_vector, fts5_search_stars,
+    open_sky_index, pinned_embedding_model, prune_retired_generations, publish_generation_delta,
     ratified_embedding_prefixes, rebuild_index, relabel_generation_same_tree,
     run_embedding_scheduler, verify_model_digest,
 };
@@ -177,28 +176,29 @@ fn sky_red_e7_embedding_scheduler_batches_prioritizes_interactive_and_caches_que
 
 #[test]
 #[ignore = "sky-red:4c:E8"]
-fn sky_red_e8_opens_sky_index_strictly_in_wal_with_no_delete_path_and_batches_audit_writes() {
-    // Decision 2-Q5: Sky index opens with journal_mode=wal and exposes no configurable DELETE path.
+fn sky_red_e8_opens_sky_index_strictly_in_wal_with_no_delete_path() {
+    // Decision 2-Q5 + Section 3.7: open sky/<project_id>.sqlite and verify PRAGMA journal_mode
+    // directly with rusqlite instead of calling a self-inspecting helper.
     let data_dir = tempfile::tempdir().expect("tempdir");
     let handle = open_sky_index(data_dir.path(), "proj-1").expect("open separate sky sqlite");
-    assert!(
-        handle
-            .sqlite_path
-            .to_string_lossy()
-            .ends_with("proj-1.sqlite")
-    );
+    let expected_path = data_dir.path().join("sky").join("proj-1.sqlite");
+    assert_eq!(handle.sqlite_path, expected_path);
     assert_eq!(handle.journal_mode, IndexJournalMode::Wal);
-    assert_eq!(
-        inspect_index_journal_mode(&handle)
-            .expect("pragma journal_mode")
-            .to_ascii_lowercase(),
-        "wal"
+    assert!(
+        handle.sqlite_path.exists(),
+        "open_sky_index must create sky/<project_id>.sqlite on disk"
     );
 
-    let writer = flush_audit_batch_writer(300, 256, 4096, true).expect("batch writer");
-    assert_eq!(writer.flushed_rows, 300);
-    assert_eq!(writer.dropped_rows, 0);
-    assert_eq!(writer.journal_mode_of_sky_index, IndexJournalMode::Wal);
+    let conn = rusqlite::Connection::open(&handle.sqlite_path)
+        .expect("open sky/<project_id>.sqlite directly via rusqlite");
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+        .expect("read PRAGMA journal_mode directly");
+    assert_eq!(
+        journal_mode.to_ascii_lowercase(),
+        "wal",
+        "Sky index must open strictly in WAL mode with no DELETE path"
+    );
 }
 
 #[test]

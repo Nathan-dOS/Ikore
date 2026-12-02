@@ -124,15 +124,6 @@ pub struct SkyIndexHandle {
     pub active_generation: Option<GenerationIdentity>,
 }
 
-/// Audit batch writer flush report (`E8`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuditBatchWriterReport {
-    pub flushed_rows: usize,
-    pub flush_count: usize,
-    pub dropped_rows: usize,
-    pub journal_mode_of_sky_index: IndexJournalMode,
-}
-
 /// Error codes for index lifecycle and vector checks (`SS-R01`, `SS-R03`, `SS-R13`, `BS-R12`, `BS-R13`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,11 +154,6 @@ pub fn pinned_embedding_model() -> EmbeddingModelPin {
 
 /// Opens `sky/<project_id>.sqlite` enforcing `journal_mode=wal` with no `DELETE` option (`2-Q5`, `E8`).
 pub fn open_sky_index(_data_dir: &Path, _project_id: &str) -> Result<SkyIndexHandle, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Reads the live SQLite `PRAGMA journal_mode` of an opened Sky index (`2-Q5`, `E8`).
-pub fn inspect_index_journal_mode(_handle: &SkyIndexHandle) -> Result<String, IndexError> {
     todo!("sky:4c")
 }
 
@@ -282,15 +268,5 @@ pub fn run_embedding_scheduler(
     _query_cache_entries: usize,
     _batch_max_inputs: usize,
 ) -> Result<EmbeddingSchedulerReport, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Flushes queued audit rows (`sky_search_traces`, `capability_uses`, debits) via the single batched writer (`E8`).
-pub fn flush_audit_batch_writer(
-    _pending_rows: usize,
-    _flush_rows: usize,
-    _channel_capacity: usize,
-    _force_shutdown_flush: bool,
-) -> Result<AuditBatchWriterReport, IndexError> {
     todo!("sky:4c")
 }
