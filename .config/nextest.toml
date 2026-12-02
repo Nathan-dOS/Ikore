@@ -14,6 +14,22 @@ dir = "target/nextest"
 # the machine) responsive and reduces load-induced timeouts.
 [test-groups]
 large = { max-threads = 4 }
+# The CLI executor tests copy the cli_fixture binary to fresh .exe files in
+# %TEMP% and probe each with `--version` under the product's fixed 10 s limit.
+# With 8 threads and Windows Defender scanning every new executable, the probe
+# times out (docs/testing.md, "Flaky tests"). The limit stays; the tests run
+# at most 2 at a time, in their own group (outside `large`).
+cli-executor = { max-threads = 2 }
+# The two groups are separate limits: up to 6 heavy tests can run together
+# (4 `large` + 2 `cli-executor`). Nathan's decision of 2026-12-02; do not
+# lower either limit without a new decision.
+
+# A test belongs to the first override that matches it, so this one must stay
+# before the `large` override below.
+[[profile.default.overrides]]
+filter = "binary_id(ikore-test-support::cli_executor)"
+test-group = "cli-executor"
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [[profile.default.overrides]]
 filter = "package(ikore-test-support) & kind(test)"
