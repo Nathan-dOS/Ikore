@@ -1084,7 +1084,7 @@ mod tests {
              > [!star] {star_id} \u{00b7} behavior\n\
              > {star_text}\n\
              > coordinates: `src/billing/order.py` \u{00b7} symbol: `billing.order.Order.total` \u{00b7} fp: `SECRET_FP_SENTINEL_12345`\n\
-             > affects:: [[Billing decisions]]\n\n\
+             > affects:: [[billing/decisions]]\n\n\
              ## Human notes\n\n\
              > [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R9Y \u{00b7} behavior\n\
              > Shipping cited inside human notes must be ignored.\n"
