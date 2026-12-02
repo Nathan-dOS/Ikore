@@ -8,10 +8,11 @@ use ikore_sky::observatory::{
 };
 use ikore_sky::search::{HostSearchContext, SearchQuery, SearchQueryType, SearchRequest};
 use ikore_sky::tools::{
-    ExecutorSkyPolicy, IpcCallAdmission, IpcConnectionAdmission, IpcListenerLimits,
-    ProposeConstellationRequest, ProposeStarItem, ProposeStarsRequest, ReadStarRequest,
-    SkyCapability, ToolErrorCode, admit_ipc_call, admit_ipc_connection, authorize_sky_capability,
-    default_companion_sky_policy, dispatch_api_tool_call, reject_edit_set_touching_observatory,
+    CliTransportCapabilities, CliTransportDecision, ExecutorSkyPolicy, IpcCallAdmission,
+    IpcConnectionAdmission, IpcListenerLimits, ProposeConstellationRequest, ProposeStarItem,
+    ProposeStarsRequest, QueryBudget, ReadStarRequest, SkyCapability, ToolErrorCode,
+    admit_ipc_call, admit_ipc_connection, authorize_sky_capability, default_companion_sky_policy,
+    dispatch_api_tool_call, negotiate_cli_transport, reject_edit_set_touching_observatory,
     run_layer_4_0_skeleton_e2e, sky_propose_constellation, sky_propose_stars, sky_read_star,
     sky_search,
 };
@@ -379,7 +380,9 @@ fn sky_red_st_r09_companion_defaults_to_read_only_sky_and_api_executors_use_same
 #[test]
 #[ignore = "sky-red:4e:ST-R13"]
 fn sky_red_st_r13_per_call_sky_busy_keeps_connection_alive_and_does_not_debit_budget() {
-    // Section 2.2 (ST-R13 case 1): per-call sky_busy above max_in_flight_per_connection or queue_timeout_ms.
+    // Section 3.5 (ST-R13 case 1): boundary check at max_in_flight_per_connection = 4 plus
+    // 5th call and queue_timeout_ms returning sky_busy while QueryBudget::remaining() stays
+    // untouched and IpcConnectionState::is_open() stays true.
     let limits = IpcListenerLimits {
         max_connections: 32,
         max_in_flight_per_connection: 4,
@@ -387,36 +390,79 @@ fn sky_red_st_r13_per_call_sky_busy_keeps_connection_alive_and_does_not_debit_bu
         queue_timeout_ms: 2_000,
     };
 
-    let over_in_flight = admit_ipc_call(4, false, &limits);
-    match over_in_flight {
-        IpcCallAdmission::Busy {
-            error,
-            connection_remains_alive,
-            budget_debited,
-        } => {
+    let mut budget = QueryBudget::new(10);
+    assert_eq!(budget.remaining(), 10);
+
+    let mut conn = match admit_ipc_connection(0, &limits) {
+        IpcConnectionAdmission::Accepted(state) => state,
+        IpcConnectionAdmission::ClosedBeforeHandshake => {
+            panic!("first IPC connection must be accepted")
+        }
+    };
+    assert!(conn.is_open());
+
+    // Bring connection to 3 calls in flight.
+    for expected_remaining in [9_u32, 8, 7] {
+        assert_eq!(
+            admit_ipc_call(&mut conn, &mut budget, 1, false, &limits),
+            IpcCallAdmission::Admitted
+        );
+        assert_eq!(budget.remaining(), expected_remaining);
+    }
+    assert_eq!(conn.in_flight(), 3);
+
+    // Boundary: with 3 calls in flight, the 4th call MUST be accepted and debit 1.
+    assert_eq!(
+        admit_ipc_call(&mut conn, &mut budget, 1, false, &limits),
+        IpcCallAdmission::Admitted,
+        "4th in-flight call must be accepted at max_in_flight_per_connection = 4"
+    );
+    assert_eq!(budget.remaining(), 6);
+    assert_eq!(conn.in_flight(), 4);
+    assert!(conn.is_open());
+
+    // Over limit: with 4 calls in flight, the 5th returns sky_busy, leaves budget unchanged,
+    // and keeps the connection open.
+    match admit_ipc_call(&mut conn, &mut budget, 1, false, &limits) {
+        IpcCallAdmission::Busy(error) => {
             assert_eq!(error.error.code, ToolErrorCode::SkyBusy);
             assert_eq!(error.error.message, "Sky is busy. Retry the search.");
-            assert!(connection_remains_alive);
-            assert!(!budget_debited);
         }
         IpcCallAdmission::Admitted => panic!("5th in-flight call must return sky_busy"),
     }
+    assert_eq!(budget.remaining(), 6, "sky_busy must never debit budget");
+    assert!(
+        conn.is_open(),
+        "per-call sky_busy must keep connection open"
+    );
 
-    let queue_timed_out = admit_ipc_call(1, true, &limits);
-    assert!(matches!(
-        queue_timed_out,
-        IpcCallAdmission::Busy {
-            connection_remains_alive: true,
-            budget_debited: false,
-            ..
+    // Pool queue timeout with available in-flight capacity also returns sky_busy without debit.
+    let mut conn_timeout = match admit_ipc_connection(1, &limits) {
+        IpcConnectionAdmission::Accepted(state) => state,
+        IpcConnectionAdmission::ClosedBeforeHandshake => {
+            panic!("second connection must be accepted")
         }
-    ));
+    };
+    match admit_ipc_call(&mut conn_timeout, &mut budget, 1, true, &limits) {
+        IpcCallAdmission::Busy(error) => {
+            assert_eq!(error.error.code, ToolErrorCode::SkyBusy);
+        }
+        IpcCallAdmission::Admitted => panic!("queue_timeout_ms exhaustion must return sky_busy"),
+    }
+    assert_eq!(
+        budget.remaining(),
+        6,
+        "queue_timeout_ms sky_busy must never debit budget"
+    );
+    assert!(conn_timeout.is_open());
 }
 
 #[test]
 #[ignore = "sky-red:4e:ST-R13"]
 fn sky_red_st_r13_excess_connections_above_max_connections_closes_before_handshake() {
-    // Section 2.2 (ST-R13 case 2): above max_connections closes before handshake and falls back to Path C (never sky_busy).
+    // Section 3.5 (ST-R13 case 2): 32nd connection accepted; 33rd closed before handshake
+    // (never emitting sky_busy); client transport negotiation falls back to Path C when the
+    // MCP handshake does not happen.
     let limits = IpcListenerLimits {
         max_connections: 32,
         max_in_flight_per_connection: 4,
@@ -424,14 +470,43 @@ fn sky_red_st_r13_excess_connections_above_max_connections_closes_before_handsha
         queue_timeout_ms: 2_000,
     };
 
-    let admission = admit_ipc_connection(32, &limits);
-    assert_eq!(
-        admission,
-        IpcConnectionAdmission::ClosedBeforeHandshake {
-            triggers_path_c_or_disabled: true,
-            emits_sky_busy: false,
+    // Boundary: with 31 active connections, the 32nd MUST be accepted.
+    match admit_ipc_connection(31, &limits) {
+        IpcConnectionAdmission::Accepted(conn) => {
+            assert!(conn.is_open(), "32nd connection must stay open");
         }
+        IpcConnectionAdmission::ClosedBeforeHandshake => {
+            panic!("32nd connection must be accepted at max_connections = 32")
+        }
+    }
+
+    // Over limit: with 32 active connections, the 33rd closes before handshake.
+    assert_eq!(
+        admit_ipc_connection(32, &limits),
+        IpcConnectionAdmission::ClosedBeforeHandshake
     );
+
+    // Client side: when MCP handshake fails because the listener closed before handshake,
+    // negotiate_cli_transport falls back to Path C with the exact setup-failure warning.
+    let caps = CliTransportCapabilities {
+        backend: "claude".to_owned(),
+        adapter_version: "1.0.0".to_owned(),
+        supports_mcp: true,
+        native_resume: true,
+    };
+    let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 3);
+    match negotiate_cli_transport(&caps, &policy, true) {
+        CliTransportDecision::PathC {
+            injection_failure_warning,
+            ..
+        } => {
+            assert_eq!(
+                injection_failure_warning.as_deref(),
+                Some("MCP setup failed. Switching to host-mediated search.")
+            );
+        }
+        other => panic!("expected Path C fallback after pre-handshake close, got {other:?}"),
+    }
 }
 
 #[test]

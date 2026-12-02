@@ -61,6 +61,7 @@ pub enum ToolErrorCode {
     TransportUnavailable,
     UnsupportedObservatoryFormat,
     IndexUnavailable,
+    FrameTooLarge,
 }
 
 /// Wire error body inside `ToolErrorEnvelope` (`ST-R13`).
@@ -238,27 +239,74 @@ pub struct IpcListenerLimits {
     pub queue_timeout_ms: u64,
 }
 
+/// Stateful query budget whose remaining balance is observed directly by callers and tests (`ST-R04`, `ST-R13`, `E5`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryBudget {
+    _private: (),
+}
+
+impl QueryBudget {
+    /// Creates a new live budget with `limit` available queries (`ST-R04`).
+    pub fn new(_limit: u32) -> Self {
+        todo!("sky:4e")
+    }
+
+    /// Returns the remaining unspent query balance (`ST-R04`, `ST-R13`, `E5`).
+    pub fn remaining(&self) -> u32 {
+        todo!("sky:4e")
+    }
+
+    /// Returns the number of queries consumed so far (`ST-R04`).
+    pub fn used(&self) -> u32 {
+        todo!("sky:4e")
+    }
+
+    /// Returns the configured limit for this execution (`ST-R04`).
+    pub fn limit(&self) -> u32 {
+        todo!("sky:4e")
+    }
+}
+
+/// Live state of an admitted IPC connection (`ST-R13`, `E4`, `E5`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpcConnectionState {
+    _private: (),
+}
+
+impl IpcConnectionState {
+    /// Opens an IPC connection handle with zero in-flight calls (`E4`).
+    pub fn open(_connection_id: u64) -> Self {
+        todo!("sky:4e")
+    }
+
+    /// Returns the assigned connection identifier (`E4`).
+    pub fn connection_id(&self) -> u64 {
+        todo!("sky:4e")
+    }
+
+    /// Returns whether the IPC connection is currently open (`ST-R13`, `E4`, `E5`).
+    pub fn is_open(&self) -> bool {
+        todo!("sky:4e")
+    }
+
+    /// Returns the number of currently in-flight calls on this connection (`ST-R13`, `E4`).
+    pub fn in_flight(&self) -> usize {
+        todo!("sky:4e")
+    }
+}
+
 /// Outcome of attempting to open a new IPC connection against `max_connections` (`ST-R13`, `E4`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcConnectionAdmission {
-    Accepted {
-        connection_id: u64,
-    },
-    ClosedBeforeHandshake {
-        triggers_path_c_or_disabled: bool,
-        emits_sky_busy: bool,
-    },
+    Accepted(IpcConnectionState),
+    ClosedBeforeHandshake,
 }
 
 /// Outcome of admitting a single call over an open IPC connection (`ST-R04`, `ST-R13`, `E4`, `E5`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcCallAdmission {
     Admitted,
-    Busy {
-        error: ToolErrorEnvelope,
-        connection_remains_alive: bool,
-        budget_debited: bool,
-    },
+    Busy(ToolErrorEnvelope),
 }
 
 /// Companion default Sky read policy (`1b-Q2`, `ST-R09`).
@@ -282,14 +330,25 @@ pub enum PathCOperation {
     ProposeConstellation(ProposeConstellationRequest),
 }
 
-/// Publication guard telemetry proving `F1`–`F8` and Ollama run outside the checkout guard (`E11`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicationGuardReport {
-    pub validation_outside_guard: bool,
-    pub ollama_outside_guard: bool,
-    pub atomic_rename_inside_guard: bool,
-    pub retry_count: u32,
-    pub max_retries: u32,
+/// Observable lifecycle phase recorded by an injected [`PublicationProbe`] during short-guard publication (`E11`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationPhaseEvent {
+    Validate,
+    Embed,
+    GuardAcquire,
+    Rename,
+    GuardRelease,
+}
+
+/// Collaborator trait observing the exact order of short-guard publication phases (`E11`).
+pub trait PublicationProbe {
+    fn record(&mut self, event: PublicationPhaseEvent);
+}
+
+/// Collaborator trait performing the atomic temp-file rename inside the checkout guard (`E11`).
+pub trait AtomicFileRenamer {
+    fn atomic_rename(&mut self, from: &Path, to: &Path) -> Result<(), std::io::Error>;
 }
 
 /// End-to-end Layer `4.0` skeleton request (`4.0`: minimal Constellation + Star -> validator -> binary index -> `search(project)` -> MCP).
@@ -348,11 +407,17 @@ pub fn sky_propose_constellation(
 }
 
 /// Publishes prepared stage proposals under `WriteSource::SkyPublication` and the short guard (`ST-R08`, `ST-R14`, `1b-Q3`, `E11`).
+///
+/// Validation and embedding run before acquiring the checkout guard; atomic file rename runs
+/// inside the guard; up to 2 retries are performed when rename/input concurrency fails.
 pub fn publish_stage_proposals(
     _checkout_root: &Path,
     _execution_id: &ExecutionId,
-    _embedding_input_changed_retries: u32,
-) -> Result<PublicationGuardReport, ToolErrorEnvelope> {
+    _prepared_constellation_path: &str,
+    _prepared_markdown: &str,
+    _probe: &mut dyn PublicationProbe,
+    _renamer: &mut dyn AtomicFileRenamer,
+) -> Result<(), ToolErrorEnvelope> {
     todo!("sky:4e")
 }
 
@@ -416,11 +481,25 @@ pub fn admit_ipc_connection(
     todo!("sky:4e")
 }
 
-/// Evaluates per-call admission against `max_in_flight_per_connection` and `queue_timeout_ms` (`ST-R04`, `ST-R13`, `E4`, `E5`).
+/// Evaluates per-call admission against `max_in_flight_per_connection` and `queue_timeout_ms`,
+/// debiting `budget` and incrementing `conn.in_flight()` only when admitted (`ST-R04`, `ST-R13`, `E4`, `E5`).
 pub fn admit_ipc_call(
-    _in_flight_on_connection: usize,
+    _conn: &mut IpcConnectionState,
+    _budget: &mut QueryBudget,
+    _query_count: u32,
     _pool_wait_timed_out: bool,
     _limits: &IpcListenerLimits,
 ) -> IpcCallAdmission {
+    todo!("sky:4e")
+}
+
+/// Validates an incoming IPC JSON-RPC frame size against `sky.mcp.max_frame_bytes` (`E4`).
+/// Frames up to `max_frame_bytes` succeed with `conn.is_open() == true`; larger frames fail
+/// with `ToolErrorCode::FrameTooLarge` and close the connection.
+pub fn validate_ipc_frame(
+    _conn: &mut IpcConnectionState,
+    _frame_bytes: usize,
+    _limits: &IpcListenerLimits,
+) -> Result<(), ToolErrorEnvelope> {
     todo!("sky:4e")
 }
