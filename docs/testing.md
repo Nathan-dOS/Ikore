@@ -175,8 +175,17 @@ causes on 2026-12-02, open for a product decision:
   `--test-threads 4` the same run passed. Nathan decided on 2026-12-02 that the
   product's 10 s limit does not change. Instead, `.config/nextest.toml` puts the
   `cli_executor` binary in its own `cli-executor` test group (at most 2 at a
-  time), outside the `large` group. If it returns, check the Defender load
-  before touching the limit.
+  time), outside the `large` group. The two groups are separate limits, so up
+  to 6 heavy tests run together (4 `large` + 2 `cli-executor`), also by
+  Nathan's decision of 2026-12-02. The cap reduces these timeouts but does not
+  remove them. In a full run on an idle machine (2026-12-02, 686 s), no
+  `cli_executor` test failed after its retries, but 5 were `FLAKY`, and 4 of
+  those hit the 10 s version check or `cli_timeout` on the first try. If it
+  returns, check the Defender load before touching the limit.
+- **Not yet investigated.** `ikore-terminal`
+  `quota::meter_tests::run_boundaries_attribute_the_change_and_flag_overlaps`
+  was `FLAKY` once in the same idle run (assertion at `meter_tests.rs:556`). Its
+  cause is unknown.
 
 ### Temporary files
 

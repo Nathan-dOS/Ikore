@@ -20,6 +20,9 @@ large = { max-threads = 4 }
 # times out (docs/testing.md, "Flaky tests"). The limit stays; the tests run
 # at most 2 at a time, in their own group (outside `large`).
 cli-executor = { max-threads = 2 }
+# The two groups are separate limits: up to 6 heavy tests can run together
+# (4 `large` + 2 `cli-executor`). Nathan's decision of 2026-12-02; do not
+# lower either limit without a new decision.
 
 # A test belongs to the first override that matches it, so this one must stay
 # before the `large` override below.
