@@ -16,6 +16,9 @@ use ikore_sky::observatory::{
     Constellation, ConstellationId, ConstellationType, Star, StarId, StarKind, StarRevisionBase,
 };
 
+#[path = "support/published_observatory.rs"]
+mod published;
+
 fn code_fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code")
 }
@@ -249,7 +252,7 @@ fn sky_red_co_r11_f6_excludes_fp_from_star_and_constellation_embeddings() {
 #[ignore = "sky-red:4b:CO-R12"]
 fn sky_red_co_r12_f7_relocates_renamed_symbol_without_mutating_markdown_and_guards_apply() {
     let dir = tempfile::tempdir().expect("tempdir");
-    fs::create_dir_all(dir.path().join("src/billing")).expect("mkdir");
+    published::seed_checkout(dir.path());
     fs::write(
         dir.path().join("src/billing/order.py"),
         "class Order:\n    def amount(self, subtotal, shipping):\n        return subtotal + shipping\n",
