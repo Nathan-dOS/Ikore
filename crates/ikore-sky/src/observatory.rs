@@ -686,11 +686,11 @@ pub fn validate_star_id_reference(
 
 /// Computes the canonical `base` SHA-256 token for a Star (`OF-R12`).
 pub fn compute_star_base(
-    _callout_markdown: &str,
-    _constellation_id: &ConstellationId,
-    _heading_path: &str,
+    callout_markdown: &str,
+    constellation_id: &ConstellationId,
+    heading_path: &str,
 ) -> StarRevisionBase {
-    todo!("sky:4a")
+    compute_star_base_internal(callout_markdown, constellation_id, heading_path)
 }
 
 /// Computes the canonical `sectionBase` SHA-256 token for introductory prose (`OF-R17`).
@@ -712,34 +712,431 @@ pub fn compute_section_base(
 
 /// Deletes a Star callout and replaces its `.sky/stars/<star_id>.md` file with a tombstone (`OF-R11`).
 pub fn delete_star_to_tombstone(
-    _galaxy_root: &Path,
-    _constellation_path: &str,
-    _star_id: &StarId,
-    _expected_base: &StarRevisionBase,
+    galaxy_root: &Path,
+    constellation_path: &str,
+    star_id: &StarId,
+    expected_base: &StarRevisionBase,
 ) -> Result<PathBuf, ObservatoryError> {
-    todo!("sky:4a")
+    validate_constellation_relative_path(constellation_path)?;
+    if !is_valid_star_id(&star_id.0) {
+        return Err(observatory_error(
+            ObservatoryErrorCode::InvalidStar,
+            "Invalid star format.",
+        ));
+    }
+
+    let lock = checkout_guard(galaxy_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    read_valid_manifest_only(galaxy_root)?;
+
+    let observatory_dir = galaxy_root.join("observatory");
+    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)?;
+    ensure_sky_stars_dir_safe(&observatory_dir)?;
+
+    let existing_metadata = load_star_metadata_records(&observatory_dir)?;
+    if existing_metadata.iter().any(|rec| {
+        matches!(
+            rec,
+            StarMetadataRecord::Tombstone {
+                star_id: retired_id,
+                ..
+            } if retired_id == star_id
+        )
+    }) {
+        return Err(observatory_error(
+            ObservatoryErrorCode::RetiredStar,
+            "Star identifier is retired.",
+        ));
+    }
+
+    let note_path = observatory_dir.join(constellation_path);
+    let original_note_bytes = match fs::read(&note_path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(observatory_error(
+                ObservatoryErrorCode::InvalidConstellation,
+                "Invalid constellation metadata.",
+            ));
+        }
+        Err(_) => return Err(observatory_io_error()),
+    };
+    let raw_text = std::str::from_utf8(&original_note_bytes).map_err(|_| {
+        observatory_error(
+            ObservatoryErrorCode::InvalidConstellation,
+            "Invalid constellation metadata.",
+        )
+    })?;
+    let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
+    let normalized_doc = raw_text.replace("\r\n", "\n");
+    let spans = scan_star_callout_spans(&normalized_doc, &frontmatter.id)?;
+    let Some(target_span) = spans.iter().find(|s| &s.star_id == star_id) else {
+        return Err(observatory_error(
+            ObservatoryErrorCode::UnknownStar,
+            "Unknown star reference.",
+        ));
+    };
+
+    if target_span.base != *expected_base {
+        return Err(observatory_error(
+            ObservatoryErrorCode::StarConflict,
+            "Star changed since it was read.",
+        ));
+    }
+
+    let updated_note = remove_callout_span(&normalized_doc, target_span);
+    let stars_dir = observatory_dir.join(".sky").join("stars");
+    fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
+
+    let meta_path = stars_dir.join(format!("{}.md", star_id.0));
+    let tombstone = render_star_metadata_file(&StarMetadataRecord::Tombstone {
+        star_id: star_id.clone(),
+        constellation_id: frontmatter.id,
+    });
+    write_constellation_and_metadata_with_rollback(
+        &note_path,
+        &original_note_bytes,
+        updated_note.as_bytes(),
+        &[(meta_path.clone(), tombstone.into_bytes())],
+    )?;
+
+    Ok(meta_path)
 }
 
 /// Publishes one or more Star mutations with per-Star optimistic concurrency (`OF-R12`, `OF-R13`).
 pub fn publish_star_mutations(
-    _galaxy_root: &Path,
-    _constellation_path: &str,
-    _mutations: &[StarPublishMutation],
+    galaxy_root: &Path,
+    constellation_path: &str,
+    mutations: &[StarPublishMutation],
 ) -> Result<PublishOutcome, ObservatoryError> {
-    todo!("sky:4a")
+    validate_constellation_relative_path(constellation_path)?;
+
+    let lock = checkout_guard(galaxy_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    read_valid_manifest_only(galaxy_root)?;
+
+    let observatory_dir = galaxy_root.join("observatory");
+    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)?;
+    ensure_sky_stars_dir_safe(&observatory_dir)?;
+
+    let existing_metadata = load_star_metadata_records(&observatory_dir)?;
+    let mut retired_ids: HashSet<StarId> = HashSet::new();
+    let mut existing_meta_by_id: HashMap<StarId, StarMetadataRecord> = HashMap::new();
+    for record in existing_metadata {
+        match &record {
+            StarMetadataRecord::Tombstone { star_id, .. } => {
+                retired_ids.insert(star_id.clone());
+                existing_meta_by_id.insert(star_id.clone(), record);
+            }
+            StarMetadataRecord::Live { star_id, .. } => {
+                existing_meta_by_id.insert(star_id.clone(), record);
+            }
+        }
+    }
+
+    let mut known_constellations = Vec::new();
+    collect_constellation_markdown_paths(&observatory_dir, "", &mut known_constellations)?;
+    known_constellations.sort();
+    let known_index = KnownConstellationIndex::new(galaxy_root, &known_constellations);
+    let other_active_ids = collect_other_constellation_star_ids(
+        &observatory_dir,
+        constellation_path,
+        &known_constellations,
+    )?;
+
+    let note_path = observatory_dir.join(constellation_path);
+    let original_note_bytes = match fs::read(&note_path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(observatory_error(
+                ObservatoryErrorCode::InvalidConstellation,
+                "Invalid constellation metadata.",
+            ));
+        }
+        Err(_) => return Err(observatory_io_error()),
+    };
+    let raw_text = std::str::from_utf8(&original_note_bytes).map_err(|_| {
+        observatory_error(
+            ObservatoryErrorCode::InvalidConstellation,
+            "Invalid constellation metadata.",
+        )
+    })?;
+    let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
+    let config = default_observatory_config();
+
+    if mutations.is_empty() {
+        return Ok(PublishOutcome {
+            published_stars: Vec::new(),
+            conflicts: Vec::new(),
+        });
+    }
+
+    let mut working_doc = raw_text.replace("\r\n", "\n");
+    let mut published_stars: Vec<(StarId, StarRevisionBase)> = Vec::new();
+    let mut conflicts: Vec<(StarId, ObservatoryError)> = Vec::new();
+    let mut pending_meta_records: BTreeMap<String, StarMetadataRecord> = BTreeMap::new();
+    let mut issued_in_batch: HashSet<StarId> = HashSet::new();
+
+    for mutation in mutations {
+        let current_spans = scan_star_callout_spans(&working_doc, &frontmatter.id)?;
+        match &mutation.star_id {
+            None => {
+                if mutation.expected_base.is_some() {
+                    return Err(observatory_error(
+                        ObservatoryErrorCode::InvalidStar,
+                        "Invalid star format.",
+                    ));
+                }
+                let mut new_id = issue_star_id();
+                while retired_ids.contains(&new_id)
+                    || other_active_ids.contains(&new_id)
+                    || issued_in_batch.contains(&new_id)
+                    || current_spans.iter().any(|s| s.star_id == new_id)
+                {
+                    new_id = issue_star_id();
+                }
+
+                let (insert_offset, heading_path) = find_section_insert_offset(
+                    &working_doc,
+                    frontmatter.constellation_type,
+                    &mutation.heading,
+                )?;
+                let rendered_callout = validate_and_render_star_mutation(
+                    galaxy_root,
+                    &frontmatter,
+                    &new_id,
+                    &heading_path,
+                    mutation,
+                    &known_index,
+                    &config,
+                )?;
+                working_doc =
+                    insert_callout_at_section(&working_doc, insert_offset, &rendered_callout);
+                let new_base =
+                    compute_star_base_internal(&rendered_callout, &frontmatter.id, &heading_path);
+                let origin_pulse = mutation.pulse_id.clone();
+                let last_pulse = match mutation.author {
+                    StarAuthor::Agent => mutation.pulse_id.clone(),
+                    StarAuthor::Human => None,
+                };
+                pending_meta_records.insert(
+                    new_id.0.clone(),
+                    StarMetadataRecord::Live {
+                        star_id: new_id.clone(),
+                        constellation_id: frontmatter.id.clone(),
+                        base: new_base.clone(),
+                        author: mutation.author,
+                        origin_pulse,
+                        last_pulse,
+                    },
+                );
+                issued_in_batch.insert(new_id.clone());
+                published_stars.push((new_id, new_base));
+            }
+            Some(target_id) => {
+                if retired_ids.contains(target_id) {
+                    return Err(observatory_error(
+                        ObservatoryErrorCode::RetiredStar,
+                        "Star identifier is retired.",
+                    ));
+                }
+                if !is_valid_star_id(&target_id.0) {
+                    return Err(observatory_error(
+                        ObservatoryErrorCode::InvalidStar,
+                        "Invalid star format.",
+                    ));
+                }
+                let Some(existing_span) = current_spans.iter().find(|s| &s.star_id == target_id)
+                else {
+                    return Err(observatory_error(
+                        ObservatoryErrorCode::UnknownStar,
+                        "Unknown star reference.",
+                    ));
+                };
+                let Some(ref expected_base) = mutation.expected_base else {
+                    return Err(observatory_error(
+                        ObservatoryErrorCode::InvalidStar,
+                        "Invalid star format.",
+                    ));
+                };
+                if existing_span.base != *expected_base {
+                    conflicts.push((
+                        target_id.clone(),
+                        observatory_error(
+                            ObservatoryErrorCode::StarConflict,
+                            "Star changed since it was read.",
+                        ),
+                    ));
+                    continue;
+                }
+
+                let target_heading_trimmed = mutation.heading.trim();
+                let same_location = target_heading_trimmed == existing_span.heading_path
+                    || existing_span
+                        .enclosing_h2
+                        .as_deref()
+                        .is_some_and(|h2| h2 == target_heading_trimmed);
+
+                let (next_doc, resolved_heading_path, rendered_callout) = if same_location {
+                    let heading_path = existing_span.heading_path.clone();
+                    let rendered = validate_and_render_star_mutation(
+                        galaxy_root,
+                        &frontmatter,
+                        target_id,
+                        &heading_path,
+                        mutation,
+                        &known_index,
+                        &config,
+                    )?;
+                    let mut next = String::with_capacity(working_doc.len() + rendered.len());
+                    next.push_str(&working_doc[..existing_span.start_byte]);
+                    next.push_str(&rendered);
+                    next.push_str(&working_doc[existing_span.end_byte..]);
+                    (next, heading_path, rendered)
+                } else {
+                    let without_old = remove_callout_span(&working_doc, existing_span);
+                    let (insert_offset, heading_path) = find_section_insert_offset(
+                        &without_old,
+                        frontmatter.constellation_type,
+                        &mutation.heading,
+                    )?;
+                    let rendered = validate_and_render_star_mutation(
+                        galaxy_root,
+                        &frontmatter,
+                        target_id,
+                        &heading_path,
+                        mutation,
+                        &known_index,
+                        &config,
+                    )?;
+                    let next = insert_callout_at_section(&without_old, insert_offset, &rendered);
+                    (next, heading_path, rendered)
+                };
+
+                working_doc = next_doc;
+                let new_base = compute_star_base_internal(
+                    &rendered_callout,
+                    &frontmatter.id,
+                    &resolved_heading_path,
+                );
+                let origin_pulse = match pending_meta_records
+                    .get(&target_id.0)
+                    .or_else(|| existing_meta_by_id.get(target_id))
+                {
+                    Some(StarMetadataRecord::Live { origin_pulse, .. }) => origin_pulse.clone(),
+                    _ => match mutation.author {
+                        StarAuthor::Agent => mutation.pulse_id.clone(),
+                        StarAuthor::Human => None,
+                    },
+                };
+                let last_pulse = match mutation.author {
+                    StarAuthor::Agent => mutation.pulse_id.clone(),
+                    StarAuthor::Human => None,
+                };
+                pending_meta_records.insert(
+                    target_id.0.clone(),
+                    StarMetadataRecord::Live {
+                        star_id: target_id.clone(),
+                        constellation_id: frontmatter.id.clone(),
+                        base: new_base.clone(),
+                        author: mutation.author,
+                        origin_pulse,
+                        last_pulse,
+                    },
+                );
+                published_stars.push((target_id.clone(), new_base));
+            }
+        }
+    }
+
+    if published_stars.is_empty() {
+        return Ok(PublishOutcome {
+            published_stars,
+            conflicts,
+        });
+    }
+
+    parse_and_validate_constellation(
+        galaxy_root,
+        constellation_path,
+        &working_doc,
+        &known_constellations,
+        &config,
+    )
+    .map_err(|errs| {
+        errs.into_iter().next().unwrap_or_else(|| {
+            observatory_error(
+                ObservatoryErrorCode::InvalidConstellation,
+                "Invalid constellation metadata.",
+            )
+        })
+    })?;
+
+    let stars_dir = observatory_dir.join(".sky").join("stars");
+    fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
+
+    let meta_writes: Vec<(PathBuf, Vec<u8>)> = pending_meta_records
+        .into_iter()
+        .map(|(id_str, record)| {
+            let path = stars_dir.join(format!("{id_str}.md"));
+            let rendered = render_star_metadata_file(&record);
+            (path, rendered.into_bytes())
+        })
+        .collect();
+
+    write_constellation_and_metadata_with_rollback(
+        &note_path,
+        &original_note_bytes,
+        working_doc.as_bytes(),
+        &meta_writes,
+    )?;
+
+    Ok(PublishOutcome {
+        published_stars,
+        conflicts,
+    })
 }
 
 /// Parses a `observatory/.sky/stars/<star_id>.md` file and checks filename/ID parity (`OF-R11`, `OF-R13`).
 pub fn parse_star_metadata_file(
-    _file_name_star_id: &StarId,
-    _content: &str,
+    file_name_star_id: &StarId,
+    content: &str,
 ) -> Result<StarMetadataRecord, ObservatoryError> {
-    todo!("sky:4a")
+    parse_star_metadata_record_internal(file_name_star_id, content)
 }
 
 /// Renders a `StarMetadataRecord` to its canonical LF-terminated single-line format (`OF-R11`, `OF-R13`).
-pub fn render_star_metadata_file(_record: &StarMetadataRecord) -> String {
-    todo!("sky:4a")
+pub fn render_star_metadata_file(record: &StarMetadataRecord) -> String {
+    match record {
+        StarMetadataRecord::Tombstone {
+            star_id,
+            constellation_id,
+        } => format!("tombstone {} {}\n", star_id.0, constellation_id.0),
+        StarMetadataRecord::Live {
+            star_id,
+            constellation_id,
+            base,
+            author,
+            origin_pulse,
+            last_pulse,
+        } => {
+            let author_str = match author {
+                StarAuthor::Agent => "agent",
+                StarAuthor::Human => "human",
+            };
+            let origin_str = origin_pulse.as_deref().unwrap_or("-");
+            let last_str = last_pulse.as_deref().unwrap_or("-");
+            format!(
+                "live {} {} {} {} {} {}\n",
+                star_id.0, constellation_id.0, base.0, author_str, origin_str, last_str
+            )
+        }
+    }
 }
 
 /// Idempotently creates or reuses a Constellation at the given relative path (`OF-R15`).
@@ -3148,16 +3545,636 @@ pub(crate) fn locate_section_intro_span(
     })
 }
 
+pub(crate) fn ensure_sky_stars_dir_safe(observatory_dir: &Path) -> Result<(), ObservatoryError> {
+    let sky_dir = observatory_dir.join(".sky");
+    match fs::symlink_metadata(&sky_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(observatory_error(
+                    ObservatoryErrorCode::InvalidConstellation,
+                    "Invalid constellation metadata.",
+                ));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(observatory_io_error()),
+    }
+    let stars_dir = sky_dir.join("stars");
+    match fs::symlink_metadata(&stars_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(observatory_error(
+                    ObservatoryErrorCode::InvalidConstellation,
+                    "Invalid constellation metadata.",
+                ));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(observatory_io_error()),
+    }
+    Ok(())
+}
+
+fn collect_other_constellation_star_ids(
+    observatory_dir: &Path,
+    current_rel_path: &str,
+    known_constellations: &[String],
+) -> Result<HashSet<StarId>, ObservatoryError> {
+    let mut ids = HashSet::new();
+    for rel in known_constellations {
+        if rel == current_rel_path {
+            continue;
+        }
+        let path = observatory_dir.join(rel);
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let Ok((fm, _)) = parse_constellation_frontmatter(text) else {
+            continue;
+        };
+        let norm = text.replace("\r\n", "\n");
+        if let Ok(spans) = scan_star_callout_spans(&norm, &fm.id) {
+            for span in spans {
+                ids.insert(span.star_id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StarCalloutSpan {
+    pub(crate) star_id: StarId,
+    pub(crate) heading_path: String,
+    pub(crate) enclosing_h2: Option<String>,
+    pub(crate) start_byte: usize,
+    pub(crate) end_byte: usize,
+    pub(crate) base: StarRevisionBase,
+}
+
+pub(crate) fn body_start_offset(normalized_doc: &str) -> Result<usize, ObservatoryError> {
+    let invalid = || {
+        observatory_error(
+            ObservatoryErrorCode::InvalidConstellation,
+            "Invalid constellation metadata.",
+        )
+    };
+    let rest = normalized_doc.strip_prefix("---\n").ok_or_else(invalid)?;
+    if let Some(idx) = rest.find("\n---\n") {
+        Ok(4 + idx + 5)
+    } else if rest.ends_with("\n---") {
+        Ok(normalized_doc.len())
+    } else {
+        Err(invalid())
+    }
+}
+
+pub(crate) fn scan_star_callout_spans(
+    normalized_doc: &str,
+    constellation_id: &ConstellationId,
+) -> Result<Vec<StarCalloutSpan>, ObservatoryError> {
+    let body_offset = body_start_offset(normalized_doc)?;
+    let mut spans = Vec::new();
+    let mut fence: Option<FenceState> = None;
+    let mut heading_stack: Vec<(usize, String)> = Vec::new();
+    let mut enclosing_h2: Option<String> = None;
+    let mut cursor = body_offset;
+
+    while cursor < normalized_doc.len() {
+        let next_nl = normalized_doc[cursor..]
+            .find('\n')
+            .map_or(normalized_doc.len(), |off| cursor + off);
+        let line = &normalized_doc[cursor..next_nl];
+        let line_after = if next_nl < normalized_doc.len() {
+            next_nl + 1
+        } else {
+            next_nl
+        };
+
+        if let Some(active) = fence {
+            if is_fence_close(line, active) {
+                fence = None;
+            }
+            cursor = line_after;
+            continue;
+        }
+        if let Some(opened) = detect_fence_open(line) {
+            fence = Some(opened);
+            cursor = line_after;
+            continue;
+        }
+        if let Some((level, title)) = parse_atx_heading(line) {
+            if level == 2 && title == "Human notes" {
+                break;
+            }
+            while heading_stack
+                .last()
+                .is_some_and(|(top_level, _)| *top_level >= level)
+            {
+                heading_stack.pop();
+            }
+            heading_stack.push((level, title.to_owned()));
+            if level == 2 {
+                enclosing_h2 = Some(title.to_owned());
+            } else if level < 2 {
+                enclosing_h2 = None;
+            }
+            cursor = line_after;
+            continue;
+        }
+
+        if line.starts_with('>') {
+            let stripped = line
+                .strip_prefix('>')
+                .map(|s| s.strip_prefix(' ').unwrap_or(s))
+                .unwrap_or("");
+            if let Some(after_tag) = stripped.strip_prefix("[!star]") {
+                let start_byte = cursor;
+                let mut end_byte = next_nl;
+                let mut scan = line_after;
+                while scan < normalized_doc.len() {
+                    let scan_nl = normalized_doc[scan..]
+                        .find('\n')
+                        .map_or(normalized_doc.len(), |off| scan + off);
+                    let scan_line = &normalized_doc[scan..scan_nl];
+                    if !scan_line.starts_with('>') {
+                        break;
+                    }
+                    let scan_stripped = scan_line
+                        .strip_prefix('>')
+                        .map(|s| s.strip_prefix(' ').unwrap_or(s))
+                        .unwrap_or("");
+                    if scan_stripped.starts_with("[!star]") {
+                        break;
+                    }
+                    end_byte = scan_nl;
+                    scan = if scan_nl < normalized_doc.len() {
+                        scan_nl + 1
+                    } else {
+                        scan_nl
+                    };
+                }
+
+                let id_candidate = after_tag.split('·').next().map(str::trim).unwrap_or("");
+                if is_valid_star_id(id_candidate) {
+                    let heading_path = heading_stack
+                        .iter()
+                        .map(|(_, t)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\0");
+                    let raw_callout = &normalized_doc[start_byte..end_byte];
+                    let base =
+                        compute_star_base_internal(raw_callout, constellation_id, &heading_path);
+                    spans.push(StarCalloutSpan {
+                        star_id: StarId(id_candidate.to_owned()),
+                        heading_path,
+                        enclosing_h2: enclosing_h2.clone(),
+                        start_byte,
+                        end_byte,
+                        base,
+                    });
+                }
+
+                cursor = scan;
+                continue;
+            }
+        }
+
+        cursor = line_after;
+    }
+
+    Ok(spans)
+}
+
+pub(crate) fn remove_callout_span(normalized_doc: &str, span: &StarCalloutSpan) -> String {
+    let before = &normalized_doc[..span.start_byte];
+    let after = &normalized_doc[span.end_byte..];
+    let after_no_nl = after.strip_prefix('\n').unwrap_or(after);
+
+    if after_no_nl.is_empty() {
+        let trimmed_before = before.trim_end_matches('\n');
+        return format!("{trimmed_before}\n");
+    }
+
+    if before.ends_with("\n\n") && after_no_nl.starts_with('\n') {
+        let mut out = String::with_capacity(before.len() + after_no_nl.len());
+        out.push_str(before);
+        out.push_str(&after_no_nl[1..]);
+        return out;
+    }
+
+    let mut out = String::with_capacity(before.len() + after_no_nl.len());
+    out.push_str(before);
+    out.push_str(after_no_nl);
+    out
+}
+
+pub(crate) fn find_section_insert_offset(
+    normalized_doc: &str,
+    constellation_type: ConstellationType,
+    target_heading: &str,
+) -> Result<(usize, String), ObservatoryError> {
+    let body_offset = body_start_offset(normalized_doc)?;
+    let required_h2s = required_sections_for_type(constellation_type);
+    let target = target_heading.trim();
+    if target.is_empty() || target == "Human notes" {
+        return Err(observatory_error(
+            ObservatoryErrorCode::MissingSection,
+            "A required section is missing.",
+        ));
+    }
+
+    let mut fence: Option<FenceState> = None;
+    let mut heading_stack: Vec<(usize, String)> = Vec::new();
+    let mut enclosing_h2: Option<String> = None;
+    let mut matched: Option<(usize, String)> = None;
+    let mut cursor = body_offset;
+
+    while cursor < normalized_doc.len() {
+        let next_nl = normalized_doc[cursor..]
+            .find('\n')
+            .map_or(normalized_doc.len(), |off| cursor + off);
+        let line = &normalized_doc[cursor..next_nl];
+        let line_after = if next_nl < normalized_doc.len() {
+            next_nl + 1
+        } else {
+            next_nl
+        };
+
+        if let Some(active) = fence {
+            if is_fence_close(line, active) {
+                fence = None;
+            }
+            cursor = line_after;
+            continue;
+        }
+        if let Some(opened) = detect_fence_open(line) {
+            fence = Some(opened);
+            cursor = line_after;
+            continue;
+        }
+        if let Some((level, title)) = parse_atx_heading(line) {
+            if let Some((matched_level, ref matched_path)) = matched {
+                if (level == 2 && title == "Human notes") || level <= matched_level {
+                    return Ok((cursor, matched_path.clone()));
+                }
+            } else if level == 2 && title == "Human notes" {
+                break;
+            }
+
+            while heading_stack
+                .last()
+                .is_some_and(|(top_level, _)| *top_level >= level)
+            {
+                heading_stack.pop();
+            }
+            heading_stack.push((level, title.to_owned()));
+            if level == 2 {
+                enclosing_h2 = Some(title.to_owned());
+            } else if level < 2 {
+                enclosing_h2 = None;
+            }
+
+            if matched.is_none()
+                && enclosing_h2
+                    .as_deref()
+                    .is_some_and(|h2| required_h2s.contains(&h2))
+            {
+                let heading_path = heading_stack
+                    .iter()
+                    .map(|(_, t)| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\0");
+                if heading_path == target || (level == 2 && title == target) {
+                    matched = Some((level, heading_path));
+                }
+            }
+        }
+
+        cursor = line_after;
+    }
+
+    if let Some((_, matched_path)) = matched {
+        Ok((normalized_doc.len(), matched_path))
+    } else {
+        Err(observatory_error(
+            ObservatoryErrorCode::MissingSection,
+            "A required section is missing.",
+        ))
+    }
+}
+
+pub(crate) fn insert_callout_at_section(
+    normalized_doc: &str,
+    insert_offset: usize,
+    rendered_callout: &str,
+) -> String {
+    let prefix = normalized_doc[..insert_offset].trim_end_matches('\n');
+    let suffix = &normalized_doc[insert_offset..];
+    let suffix_trimmed = suffix.trim_start_matches('\n');
+    let mut out =
+        String::with_capacity(prefix.len() + rendered_callout.len() + suffix_trimmed.len() + 6);
+    out.push_str(prefix);
+    out.push_str("\n\n");
+    out.push_str(rendered_callout);
+    if suffix_trimmed.is_empty() {
+        out.push('\n');
+    } else {
+        out.push_str("\n\n");
+        out.push_str(suffix_trimmed);
+    }
+    out
+}
+
+fn star_kind_as_str(kind: StarKind) -> &'static str {
+    match kind {
+        StarKind::Behavior => "behavior",
+        StarKind::Test => "test",
+        StarKind::Contract => "contract",
+        StarKind::Invariant => "invariant",
+        StarKind::Config => "config",
+        StarKind::DataModel => "data-model",
+        StarKind::Flow => "flow",
+        StarKind::Decision => "decision",
+        StarKind::Glossary => "glossary",
+        StarKind::Gotcha => "gotcha",
+    }
+}
+
+fn line_type_as_str(line_type: LineType) -> &'static str {
+    match line_type {
+        LineType::Contracts => "contracts",
+        LineType::TestedBy => "tested-by",
+        LineType::Affects => "affects",
+        LineType::Link => "link",
+    }
+}
+
+pub(crate) fn format_markdown_code_span(value: &str) -> String {
+    let mut max_run = 0_usize;
+    let mut cur = 0_usize;
+    for &b in value.as_bytes() {
+        if b == b'`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let needs_pad = value.starts_with('`')
+        || value.ends_with('`')
+        || (value.starts_with(' ') && value.ends_with(' '));
+    if needs_pad {
+        format!("{fence} {value} {fence}")
+    } else {
+        format!("{fence}{value}{fence}")
+    }
+}
+
+fn format_coordinate_spec_rhs(spec: &CoordinateSpec) -> String {
+    match spec {
+        CoordinateSpec::Pending => "pending".to_owned(),
+        CoordinateSpec::Concrete { path, symbol, fp } => {
+            let path_span = format_markdown_code_span(path);
+            let fp_span = format_markdown_code_span(fp);
+            match symbol {
+                Some(sym) => {
+                    let sym_span = format_markdown_code_span(sym);
+                    format!("{path_span} · symbol: {sym_span} · fp: {fp_span}")
+                }
+                None => format!("{path_span} · fp: {fp_span}"),
+            }
+        }
+    }
+}
+
+fn validate_coordinate_spec_fields(
+    spec: &CoordinateSpec,
+    allow_pending: bool,
+) -> Result<(), ObservatoryError> {
+    let invalid = || {
+        observatory_error(
+            ObservatoryErrorCode::InvalidCoordinates,
+            "Invalid coordinates for this star.",
+        )
+    };
+    match spec {
+        CoordinateSpec::Pending => {
+            if allow_pending {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        CoordinateSpec::Concrete { path, symbol, fp } => {
+            validate_region_path(path).map_err(|_| invalid())?;
+            if fp.is_empty() || fp.contains(['\r', '\n']) {
+                return Err(invalid());
+            }
+            if let Some(sym) = symbol
+                && (sym.is_empty() || sym.contains(['\r', '\n']))
+            {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_pulse_token(pulse: Option<&str>) -> Result<(), ObservatoryError> {
+    let Some(token) = pulse else {
+        return Ok(());
+    };
+    if token.is_empty() || token == "-" || token.chars().any(char::is_whitespace) {
+        return Err(observatory_error(
+            ObservatoryErrorCode::InvalidStar,
+            "Invalid star format.",
+        ));
+    }
+    check_no_secrets(token)
+}
+
+fn render_star_callout(
+    star_id: &StarId,
+    kind: StarKind,
+    prose: &str,
+    primary_coordinate: Option<&CoordinateSpec>,
+    also: &[CoordinateSpec],
+    lines: &[StarLine],
+) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "> [!star] {} · {}\n> {}",
+        star_id.0,
+        star_kind_as_str(kind),
+        prose
+    );
+    if let Some(primary) = primary_coordinate {
+        let _ = write!(
+            out,
+            "\n> coordinates: {}",
+            format_coordinate_spec_rhs(primary)
+        );
+    }
+    for secondary in also {
+        let _ = write!(out, "\n> also: {}", format_coordinate_spec_rhs(secondary));
+    }
+    for line in lines {
+        let _ = write!(
+            out,
+            "\n> {}:: [[{}]]",
+            line_type_as_str(line.line_type),
+            line.target_raw.trim()
+        );
+    }
+    out
+}
+
+fn validate_and_render_star_mutation(
+    galaxy_root: &Path,
+    frontmatter: &ParsedFrontmatter,
+    star_id: &StarId,
+    heading_path: &str,
+    mutation: &StarPublishMutation,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<String, ObservatoryError> {
+    if !is_star_kind_allowed(frontmatter.constellation_type, mutation.kind) {
+        return Err(observatory_error(
+            ObservatoryErrorCode::KindNotAllowed,
+            "Star kind is not allowed in this constellation.",
+        ));
+    }
+
+    validate_pulse_token(mutation.pulse_id.as_deref())?;
+
+    let prose_lines: Vec<&str> = mutation
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    validate_star_prose(&prose_lines, config)?;
+    let joined_prose = prose_lines.join(" ");
+
+    if let Some(ref primary) = mutation.primary_coordinate {
+        validate_coordinate_spec_fields(primary, true)?;
+    }
+    for secondary in &mutation.also {
+        validate_coordinate_spec_fields(secondary, false)?;
+    }
+    validate_coordinate_cardinality(
+        mutation.kind,
+        &mutation.primary_coordinate,
+        &mutation.also,
+        config,
+    )?;
+
+    let mut dedup_lines: Vec<StarLine> = Vec::new();
+    let mut line_dedup: HashSet<(String, LineType)> = HashSet::new();
+    for line in &mutation.lines {
+        let Some((resolved_path, target_constellation)) = known_index.resolve(&line.target_raw)
+        else {
+            return Err(observatory_error(
+                ObservatoryErrorCode::InvalidLineTarget,
+                "Line target is missing or ambiguous.",
+            ));
+        };
+        if line_dedup.insert((resolved_path, line.line_type)) {
+            dedup_lines.push(StarLine {
+                line_type: line.line_type,
+                target_raw: line.target_raw.trim().to_owned(),
+                target_constellation,
+            });
+        }
+    }
+
+    let rendered = render_star_callout(
+        star_id,
+        mutation.kind,
+        &joined_prose,
+        mutation.primary_coordinate.as_ref(),
+        &mutation.also,
+        &dedup_lines,
+    );
+    let candidate = Star {
+        id: star_id.clone(),
+        constellation_id: frontmatter.id.clone(),
+        heading: heading_path.to_owned(),
+        kind: mutation.kind,
+        text: joined_prose,
+        primary_coordinate: mutation.primary_coordinate.clone(),
+        also: mutation.also.clone(),
+        lines: dedup_lines,
+        base: compute_star_base_internal(&rendered, &frontmatter.id, heading_path),
+    };
+    validate_star_secrets(&candidate, true)?;
+    if let Some(ref primary) = candidate.primary_coordinate {
+        check_source_lines_for_fp_secrets(galaxy_root, primary)?;
+    }
+    for secondary in &candidate.also {
+        check_source_lines_for_fp_secrets(galaxy_root, secondary)?;
+    }
+
+    Ok(rendered)
+}
+
+pub(crate) fn write_constellation_and_metadata_with_rollback(
+    note_path: &Path,
+    original_note_bytes: &[u8],
+    updated_note_bytes: &[u8],
+    meta_writes: &[(PathBuf, Vec<u8>)],
+) -> Result<(), ObservatoryError> {
+    let mut meta_backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(meta_writes.len());
+    for (meta_path, _) in meta_writes {
+        let prev = match fs::read(meta_path) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(_) => return Err(observatory_io_error()),
+        };
+        meta_backups.push((meta_path.clone(), prev));
+    }
+
+    write_file_atomically(note_path, updated_note_bytes)?;
+
+    for (written_count, (meta_path, meta_bytes)) in meta_writes.iter().enumerate() {
+        if let Err(err) = write_file_atomically(meta_path, meta_bytes) {
+            for (rollback_path, prev_opt) in meta_backups.iter().take(written_count) {
+                match prev_opt {
+                    Some(prev_bytes) => {
+                        let _ = write_file_atomically(rollback_path, prev_bytes);
+                    }
+                    None => {
+                        let _ = fs::remove_file(rollback_path);
+                    }
+                }
+            }
+            let _ = write_file_atomically(note_path, original_note_bytes);
+            return Err(err);
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         BootstrapFeatureInput, ConstellationId, ConstellationType, EnsureConstellationInput,
-        LineType, ObservatoryErrorCode, ReplaceSectionProseInput, StarId, StarKind,
+        LineType, ObservatoryErrorCode, ReplaceSectionProseInput, StarAuthor, StarId, StarKind,
+        StarLine, StarMetadataRecord, StarPublishMutation, StarRevisionBase,
         bootstrap_brownfield_component, bootstrap_feature_constellation, compute_section_base,
-        default_observatory_config, ensure_constellation, init_manifest, is_observatory_member,
-        is_valid_constellation_id, is_valid_star_id, issue_constellation_id, issue_star_id,
-        load_observatory_snapshot, parse_and_validate_constellation, replace_section_prose,
-        validate_star_id_reference, write_file_atomically,
+        compute_star_base, default_observatory_config, delete_star_to_tombstone,
+        ensure_constellation, init_manifest, is_observatory_member, is_valid_constellation_id,
+        is_valid_star_id, issue_constellation_id, issue_star_id, load_observatory_snapshot,
+        parse_and_validate_constellation, parse_star_metadata_file, publish_star_mutations,
+        render_star_metadata_file, replace_section_prose, validate_star_id_reference,
+        write_file_atomically,
     };
     use crate::coordinates::CoordinateSpec;
     use std::collections::HashSet;
@@ -3655,5 +4672,276 @@ Keep carrier surcharges reviewed.
         );
         assert_eq!(fs::read(&note_path).unwrap(), bytes_before_io);
         fs::set_permissions(&note_path, original_perms).unwrap();
+    }
+
+    #[test]
+    fn publish_star_mutations_creates_merges_distinct_stars_and_preserves_origin_pulse() {
+        let dir = tempfile::tempdir().unwrap();
+        let obs = dir.path().join("observatory");
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
+
+        let decisions_md = "\
+---
+type: decision
+id: con_01JDXK3M9Q7Z4V8B2N6C5T1R0D
+title: Billing decisions
+---
+## Context
+
+Context.
+
+## Decision
+
+## Consequences
+
+Consequences.
+";
+        fs::write(obs.join("billing/decisions.md"), decisions_md).unwrap();
+
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let star_b = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        let star_c = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned());
+        let callout_b = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · behavior
+> Shipping is added to subtotal.
+> coordinates: pending";
+        let callout_c = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0C · test
+> Checks subtotal plus shipping.
+> coordinates: pending";
+        let order_md = format!(
+            "---\ntype: component\nid: {}\ntitle: Order billing\nregion: src/billing\n---\n## Purpose\n\nOrder billing.\n\n## Stars\n\n{}\n\n{}\n\n## Human notes\n\nKeep intact.\n",
+            con_id.0, callout_b, callout_c
+        );
+        fs::write(obs.join("billing/order.md"), &order_md).unwrap();
+
+        let base_b = compute_star_base(callout_b, &con_id, "Stars");
+        let base_c = compute_star_base(callout_c, &con_id, "Stars");
+        fs::write(
+            obs.join(format!(".sky/stars/{}.md", star_b.0)),
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_b.clone(),
+                constellation_id: con_id.clone(),
+                base: base_b.clone(),
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_origin_b".to_owned()),
+                last_pulse: Some("pulse_origin_b".to_owned()),
+            }),
+        )
+        .unwrap();
+
+        // Batch: update B (Agent), update C (Human), stale second update on B (conflict), create new D.
+        let outcome = publish_star_mutations(
+            dir.path(),
+            "billing/order.md",
+            &[
+                StarPublishMutation {
+                    star_id: Some(star_b.clone()),
+                    expected_base: Some(base_b.clone()),
+                    heading: "Stars".to_owned(),
+                    kind: StarKind::Behavior,
+                    text: "Shipping and handling are added to subtotal.".to_owned(),
+                    primary_coordinate: Some(CoordinateSpec::Pending),
+                    also: Vec::new(),
+                    lines: vec![StarLine {
+                        line_type: LineType::Affects,
+                        target_raw: "billing/decisions".to_owned(),
+                        target_constellation: None,
+                    }],
+                    author: StarAuthor::Agent,
+                    pulse_id: Some("pulse_02".to_owned()),
+                },
+                StarPublishMutation {
+                    star_id: Some(star_b.clone()),
+                    expected_base: Some(base_b),
+                    heading: "Stars".to_owned(),
+                    kind: StarKind::Behavior,
+                    text: "Conflicting stale update to B.".to_owned(),
+                    primary_coordinate: Some(CoordinateSpec::Pending),
+                    also: Vec::new(),
+                    lines: Vec::new(),
+                    author: StarAuthor::Agent,
+                    pulse_id: Some("pulse_stale".to_owned()),
+                },
+                StarPublishMutation {
+                    star_id: Some(star_c.clone()),
+                    expected_base: Some(base_c),
+                    heading: "Stars".to_owned(),
+                    kind: StarKind::Test,
+                    text: "Verifies subtotal plus handling.".to_owned(),
+                    primary_coordinate: Some(CoordinateSpec::Pending),
+                    also: Vec::new(),
+                    lines: Vec::new(),
+                    author: StarAuthor::Human,
+                    pulse_id: Some("ignored_for_human".to_owned()),
+                },
+                StarPublishMutation {
+                    star_id: None,
+                    expected_base: None,
+                    heading: "Stars".to_owned(),
+                    kind: StarKind::Gotcha,
+                    text: "Negative discounts are rejected.".to_owned(),
+                    primary_coordinate: None,
+                    also: Vec::new(),
+                    lines: Vec::new(),
+                    author: StarAuthor::Agent,
+                    pulse_id: Some("pulse_02".to_owned()),
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(outcome.published_stars.len(), 3);
+        assert_eq!(outcome.conflicts.len(), 1);
+        assert_eq!(outcome.conflicts[0].0, star_b);
+        assert_eq!(
+            outcome.conflicts[0].1.code,
+            ObservatoryErrorCode::StarConflict
+        );
+
+        // Verify origin_pulse preserved on B, last_pulse updated to pulse_02.
+        let meta_b_raw =
+            fs::read_to_string(obs.join(format!(".sky/stars/{}.md", star_b.0))).unwrap();
+        let meta_b = parse_star_metadata_file(&star_b, &meta_b_raw).unwrap();
+        assert_eq!(
+            meta_b,
+            StarMetadataRecord::Live {
+                star_id: star_b,
+                constellation_id: con_id.clone(),
+                base: outcome.published_stars[0].1.clone(),
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_origin_b".to_owned()),
+                last_pulse: Some("pulse_02".to_owned()),
+            }
+        );
+
+        // Verify Human edit writes `human` and `-` for last_pulse.
+        let meta_c_raw =
+            fs::read_to_string(obs.join(format!(".sky/stars/{}.md", star_c.0))).unwrap();
+        let meta_c = parse_star_metadata_file(&star_c, &meta_c_raw).unwrap();
+        assert_eq!(
+            meta_c,
+            StarMetadataRecord::Live {
+                star_id: star_c,
+                constellation_id: con_id,
+                base: outcome.published_stars[1].1.clone(),
+                author: StarAuthor::Human,
+                origin_pulse: None,
+                last_pulse: None,
+            }
+        );
+
+        // Verify snapshot loads cleanly with all 3 Stars and Human notes preserved.
+        let snap = load_observatory_snapshot(dir.path()).unwrap();
+        let order_con = snap
+            .constellations
+            .iter()
+            .find(|c| c.relative_path == "billing/order.md")
+            .unwrap();
+        assert_eq!(order_con.stars.len(), 3);
+        assert!(
+            order_con
+                .human_notes
+                .as_deref()
+                .unwrap()
+                .contains("Keep intact.")
+        );
+    }
+
+    #[test]
+    fn metadata_rejects_key_value_and_rollback_preserves_bytes_on_star_meta_io_error() {
+        let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        let other_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned());
+
+        // Section 2.3: key=value metadata format must be rejected.
+        let kv_err = parse_star_metadata_file(
+            &star_id,
+            "id=star_01JDXK3M9Q7Z4V8B2N6C5T1R0B constellation=con_01JDXK3M9Q7Z4V8B2N6C5T1R0A status=live author=agent\n",
+        )
+        .unwrap_err();
+        assert_eq!(kv_err.code, ObservatoryErrorCode::InvalidStar);
+
+        // Filename / content ID mismatch must be rejected.
+        let mismatch_err = parse_star_metadata_file(
+            &other_id,
+            "tombstone star_01JDXK3M9Q7Z4V8B2N6C5T1R0B con_01JDXK3M9Q7Z4V8B2N6C5T1R0A\n",
+        )
+        .unwrap_err();
+        assert_eq!(mismatch_err.code, ObservatoryErrorCode::InvalidStar);
+
+        // 4-Q15: read-only `.sky/stars/<star_id>.md` triggers rollback of `order.md` during both
+        // `publish_star_mutations` and `delete_star_to_tombstone`.
+        let dir = tempfile::tempdir().unwrap();
+        let obs = dir.path().join("observatory");
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
+
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let callout = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · behavior
+> Original published star text.
+> coordinates: pending";
+        let note_path = obs.join("billing/order.md");
+        let note_bytes = format!(
+            "---\ntype: component\nid: {}\ntitle: Order billing\n---\n## Purpose\n\nSummary.\n\n## Stars\n\n{}\n",
+            con_id.0, callout
+        );
+        fs::write(&note_path, &note_bytes).unwrap();
+
+        let base = compute_star_base(callout, &con_id, "Stars");
+        let meta_path = obs.join(format!(".sky/stars/{}.md", star_id.0));
+        let meta_bytes = render_star_metadata_file(&StarMetadataRecord::Live {
+            star_id: star_id.clone(),
+            constellation_id: con_id,
+            base: base.clone(),
+            author: StarAuthor::Agent,
+            origin_pulse: Some("pulse_01".to_owned()),
+            last_pulse: Some("pulse_01".to_owned()),
+        });
+        fs::write(&meta_path, &meta_bytes).unwrap();
+
+        let orig_perms = fs::metadata(&meta_path).unwrap().permissions();
+        let mut ro_perms = orig_perms.clone();
+        ro_perms.set_readonly(true);
+        fs::set_permissions(&meta_path, ro_perms).unwrap();
+
+        let pub_err = publish_star_mutations(
+            dir.path(),
+            "billing/order.md",
+            &[StarPublishMutation {
+                star_id: Some(star_id.clone()),
+                expected_base: Some(base.clone()),
+                heading: "Stars".to_owned(),
+                kind: StarKind::Behavior,
+                text: "Updated star text that must roll back.".to_owned(),
+                primary_coordinate: Some(CoordinateSpec::Pending),
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Agent,
+                pulse_id: Some("pulse_02".to_owned()),
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(pub_err.code, ObservatoryErrorCode::ObservatoryIoError);
+        assert_eq!(
+            pub_err.message,
+            "The Observatory could not be read or written."
+        );
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), note_bytes);
+        assert_eq!(fs::read_to_string(&meta_path).unwrap(), meta_bytes);
+
+        let del_err =
+            delete_star_to_tombstone(dir.path(), "billing/order.md", &star_id, &base).unwrap_err();
+        assert_eq!(del_err.code, ObservatoryErrorCode::ObservatoryIoError);
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), note_bytes);
+        assert_eq!(fs::read_to_string(&meta_path).unwrap(), meta_bytes);
+
+        fs::set_permissions(&meta_path, orig_perms).unwrap();
+
+        // Also verify `StarRevisionBase` length invariant.
+        assert_eq!(StarRevisionBase(base.0).0.len(), 64);
     }
 }
