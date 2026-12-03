@@ -279,23 +279,24 @@ fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_
     // out-of-Git local preservation directory.
     let checkout = tempfile::tempdir().expect("checkout tempdir");
     let local_preserve = tempfile::tempdir().expect("out-of-git local preservation tempdir");
-    let note_path = published::seed_checkout(checkout.path());
-    observe_publication(checkout.path(), "billing/order.md");
+    let _ = published::seed_checkout(checkout.path());
+    let note_path = checkout.path().join("observatory/billing/decisions.md");
+    observe_publication(checkout.path(), "billing/decisions.md");
 
-    let valid_text = "Shipping is added to the item subtotal when calculating an order total.";
-    let invalid_human_edit = "Shipping also applies to gift cards without punctuation";
+    let valid_text = "Billing stores all monetary amounts as integer minor units.";
+    let invalid_human_edit = "Billing also handles gift cards without punctuation";
     let broken_note = fs::read_to_string(&note_path)
         .expect("read fixture note")
         .replace(valid_text, invalid_human_edit);
     fs::write(&note_path, broken_note).expect("write broken human edit");
     let revision = published::hash(&fs::read(&note_path).expect("read observed revision"));
 
-    let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+    let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0E".to_owned());
 
     let first = revert_human_edit(
         checkout.path(),
         local_preserve.path(),
-        "billing/order.md",
+        "billing/decisions.md",
         &star_id,
         &revision,
         true,
@@ -307,7 +308,7 @@ fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_
     let _replay = revert_human_edit(
         checkout.path(),
         local_preserve.path(),
-        "billing/order.md",
+        "billing/decisions.md",
         &star_id,
         &revision,
         true,
