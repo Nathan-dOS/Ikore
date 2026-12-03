@@ -4,11 +4,15 @@ use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::observatory::{ConstellationId, StarId, StarRevisionBase};
+use crate::observatory::{
+    ConstellationId, ObservatoryError, ObservatoryErrorCode, StarId, StarRevisionBase,
+};
 
 mod configuration;
 mod fingerprints;
 mod profiles;
+mod publication;
+mod resolution;
 mod versions;
 
 /// Static supported language profiles (`CO-R02`, `C17`, `C35`).
@@ -29,6 +33,26 @@ pub enum LanguageProfile {
 pub enum CoordinateRole {
     Primary,
     Also,
+}
+
+/// The primary Coordinate or a zero-based index in the Star's `also` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoordinateSlot {
+    Primary,
+    Also(usize),
+}
+
+/// The exact Coordinate and resolved symbol confirmed by the person (`CO-R12`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolUpdateSelection {
+    pub slot: CoordinateSlot,
+    pub expected_resolved_symbol: Option<String>,
+}
+
+pub(crate) struct CoordinateSymbolMutation<'a> {
+    pub(crate) slot: CoordinateSlot,
+    pub(crate) before: &'a CoordinateSpec,
+    pub(crate) symbol: Option<&'a str>,
 }
 
 /// Coordinate specification persisted in Markdown or submitted in a proposal (never contains line numbers, `C33`).
@@ -78,6 +102,8 @@ pub enum CoordinateErrorCode {
     FpSecret,
     SanitizationFailed,
     StarConflict,
+    UnknownStar,
+    ObservatoryIoError,
 }
 
 /// Structured Coordinate error with stable code and English message.
@@ -87,7 +113,7 @@ pub struct CoordinateError {
     pub message: String,
 }
 
-fn error(code: CoordinateErrorCode) -> CoordinateError {
+pub(crate) fn error(code: CoordinateErrorCode) -> CoordinateError {
     use CoordinateErrorCode as Code;
     let message = match code {
         Code::InvalidCoordinates => "Invalid coordinates for this star.",
@@ -99,10 +125,28 @@ fn error(code: CoordinateErrorCode) -> CoordinateError {
         Code::FpSecret => "Fingerprint or source line contains protected content.",
         Code::SanitizationFailed => "Content could not be checked safely.",
         Code::StarConflict => "Star changed since it was read.",
+        Code::UnknownStar => "Unknown star reference.",
+        Code::ObservatoryIoError => "The Observatory could not be read or written.",
     };
     CoordinateError {
         code,
         message: message.to_owned(),
+    }
+}
+
+impl From<ObservatoryError> for CoordinateError {
+    fn from(source: ObservatoryError) -> Self {
+        let code = match source.code {
+            ObservatoryErrorCode::UnknownStar | ObservatoryErrorCode::RetiredStar => {
+                CoordinateErrorCode::UnknownStar
+            }
+            ObservatoryErrorCode::StarConflict => CoordinateErrorCode::StarConflict,
+            ObservatoryErrorCode::StarSecret => CoordinateErrorCode::FpSecret,
+            ObservatoryErrorCode::SanitizationFailed => CoordinateErrorCode::SanitizationFailed,
+            ObservatoryErrorCode::ObservatoryIoError => CoordinateErrorCode::ObservatoryIoError,
+            _ => CoordinateErrorCode::InvalidCoordinates,
+        };
+        error(code)
     }
 }
 
@@ -374,43 +418,12 @@ pub fn validate_coordinate_f1_f5(
     config: &CoordinatesConfig,
 ) -> Result<CoordinateResolution, CoordinateError> {
     let CoordinateSpec::Concrete { path, symbol, fp } = spec else {
-        return Ok(CoordinateResolution {
-            declared_symbol: None,
-            resolved_symbol: None,
-            line: None,
-            state: CoordinateState::Pending,
-            pending_symbol_update: false,
-            suggested_fp: None,
-        });
+        return Ok(resolution::pending());
     };
     check_f5_forbidden_file(checkout_root, path)?;
     validate_fp_shape(fp, config)?;
     let file = SourceFile::load(checkout_root, path, config)?;
-    let scope = if let Some(locator) = symbol {
-        match fingerprints::symbol_scope(&file.analysis.symbols, locator) {
-            Ok(scope) => scope.bytes.clone(),
-            Err(err) => {
-                if fingerprints::occurrences(&file.source, &file.lines, fp, 0..file.source.len())
-                    .next()
-                    .is_some()
-                {
-                    return Err(err);
-                }
-                return Err(error(CoordinateErrorCode::FpNotFound));
-            }
-        }
-    } else {
-        0..file.source.len()
-    };
-    let found = file.checked_occurrence(fp, scope, config)?;
-    Ok(CoordinateResolution {
-        declared_symbol: symbol.clone(),
-        resolved_symbol: symbol.clone(),
-        line: Some(profiles::line_number(found.row)),
-        state: CoordinateState::Verified,
-        pending_symbol_update: false,
-        suggested_fp: None,
-    })
+    resolution::validate(&file, symbol.as_deref(), fp, config)
 }
 
 /// Validates `F2` shape rules on a raw fingerprint literal (`CO-R07`).
@@ -439,21 +452,65 @@ pub fn check_f4_source_line(
 
 /// Relocates and revalidates an existing Coordinate against current checkout bytes (`CO-R12`, `CO-R14`, `CO-R15`).
 pub fn resolve_coordinate(
-    _checkout_root: &Path,
-    _spec: &CoordinateSpec,
-    _config: &CoordinatesConfig,
+    checkout_root: &Path,
+    spec: &CoordinateSpec,
+    config: &CoordinatesConfig,
 ) -> Result<CoordinateResolution, CoordinateError> {
-    todo!("sky:4b")
+    let CoordinateSpec::Concrete { path, symbol, fp } = spec else {
+        return Ok(resolution::pending());
+    };
+    validate_relative_path(path)?;
+    let declared = symbol.as_deref();
+    if check_f5_forbidden_file(checkout_root, path).is_err()
+        || validate_fp_shape(fp, config).is_err()
+    {
+        return Ok(resolution::stale(declared));
+    }
+    match SourceFile::load(checkout_root, path, config) {
+        Ok(file) => resolution::resolve(&file, declared, fp, config),
+        Err(err)
+            if matches!(
+                err.code,
+                CoordinateErrorCode::FpNotFound | CoordinateErrorCode::FpForbiddenFile
+            ) =>
+        {
+            Ok(resolution::stale(declared))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Applies the user-confirmed `"Apply symbol update"` action using `OF-R12` concurrency checks (`CO-R12`).
 pub fn apply_symbol_update(
-    _checkout_root: &Path,
-    _constellation_path: &str,
-    _star_id: &StarId,
-    _expected_base: &StarRevisionBase,
+    checkout_root: &Path,
+    constellation_path: &str,
+    star_id: &StarId,
+    expected_base: &StarRevisionBase,
 ) -> Result<StarRevisionBase, CoordinateError> {
-    todo!("sky:4b")
+    publication::apply(
+        checkout_root,
+        constellation_path,
+        star_id,
+        expected_base,
+        None,
+    )
+}
+
+/// Publishes only the selected Coordinate, and only if its confirmed resolved symbol still matches.
+pub fn apply_selected_symbol_update(
+    checkout_root: &Path,
+    constellation_path: &str,
+    star_id: &StarId,
+    expected_base: &StarRevisionBase,
+    selected: &SymbolUpdateSelection,
+) -> Result<StarRevisionBase, CoordinateError> {
+    publication::apply(
+        checkout_root,
+        constellation_path,
+        star_id,
+        expected_base,
+        Some(selected),
+    )
 }
 
 /// Tracks `F8` validation attempts for a proposal key and transitions to `quarantined` after the limit (`CO-R13`).
@@ -470,22 +527,47 @@ pub fn record_fp_validation_attempt(
 
 /// Proposes an unambiguous replacement `fp` when the symbol still exists (`CO-R14`).
 pub fn suggest_replacement_fp(
-    _checkout_root: &Path,
-    _relative_path: &str,
-    _symbol: &str,
-    _old_fp: &str,
-    _config: &CoordinatesConfig,
+    checkout_root: &Path,
+    relative_path: &str,
+    symbol: &str,
+    old_fp: &str,
+    config: &CoordinatesConfig,
 ) -> Option<String> {
-    todo!("sky:4b")
+    let file = SourceFile::load(checkout_root, relative_path, config).ok()?;
+    if old_fp.is_empty()
+        || fingerprints::occurrences(&file.source, &file.lines, old_fp, 0..file.source.len())
+            .next()
+            .is_some()
+    {
+        return None;
+    }
+    resolution::suggest(&file, symbol, old_fp, config)
+        .ok()
+        .flatten()
 }
 
 /// Aggregates individual Coordinate states into the Star's effective state (`CO-R16`).
 pub fn aggregate_star_state(
-    _is_tombstone: bool,
-    _is_quarantined: bool,
-    _coordinate_states: &[CoordinateState],
+    is_tombstone: bool,
+    is_quarantined: bool,
+    coordinate_states: &[CoordinateState],
 ) -> StarState {
-    todo!("sky:4b")
+    if is_tombstone {
+        return StarState::Tombstone;
+    }
+    if is_quarantined {
+        return StarState::Quarantined;
+    }
+    for (coordinate, star) in [
+        (CoordinateState::Stale, StarState::Stale),
+        (CoordinateState::Unverified, StarState::Unverified),
+        (CoordinateState::Pending, StarState::Pending),
+    ] {
+        if coordinate_states.contains(&coordinate) {
+            return star;
+        }
+    }
+    StarState::Verified
 }
 
 /// Resolves the same file across concurrent callers through the shared single-flight LRU cache (`E6`).

@@ -13,7 +13,9 @@ use ikore_text_policy::secret_redactor::detect_secret_spans;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::coordinates::CoordinateSpec;
+use crate::coordinates::{
+    CoordinateError, CoordinateErrorCode, CoordinateSlot, CoordinateSpec, CoordinateSymbolMutation,
+};
 
 /// Unique host-issued Constellation identifier (`con_` + canonical uppercase ULID).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1115,6 +1117,167 @@ pub fn publish_star_mutations(
         published_stars,
         conflicts,
     })
+}
+
+/// Publishes a confirmed change to one Coordinate's symbol using the existing OF-R12 writer.
+pub(crate) fn publish_coordinate_symbol_update(
+    root: &Path,
+    constellation_path: &str,
+    star_id: &StarId,
+    expected_base: &StarRevisionBase,
+    mutation: CoordinateSymbolMutation<'_>,
+    check_source: impl FnOnce() -> Result<(), CoordinateError>,
+) -> Result<StarRevisionBase, CoordinateError> {
+    use crate::coordinates::error as coordinate_error;
+
+    let unknown = || coordinate_error(CoordinateErrorCode::UnknownStar);
+    let conflict = || coordinate_error(CoordinateErrorCode::StarConflict);
+    if !is_valid_star_id(&star_id.0) {
+        return Err(unknown());
+    }
+    validate_constellation_relative_path(constellation_path)?;
+    let guard = checkout_guard(root);
+    let _locked = guard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    read_valid_manifest_only(root)?;
+    let dir = root.join("observatory");
+    ensure_no_symlinks_under_observatory(&dir, constellation_path)?;
+    ensure_sky_stars_dir_safe(&dir)?;
+    recover_pending_publications(&dir, None)?;
+
+    let read = |path: &Path| {
+        fs::read(path).map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                unknown()
+            } else {
+                observatory_io_error().into()
+            }
+        })
+    };
+    let note_bytes = read(&dir.join(constellation_path))?;
+    let note = std::str::from_utf8(&note_bytes).map_err(|_| observatory_io_error())?;
+    check_no_secrets(note)?;
+    let (frontmatter, _) = parse_constellation_frontmatter(note)?;
+    let spans = scan_star_callout_spans(note, &frontmatter.id)?;
+    let span = spans
+        .iter()
+        .find(|span| &span.star_id == star_id)
+        .ok_or_else(unknown)?;
+    if &span.base != expected_base {
+        return Err(conflict());
+    }
+
+    let meta_path = dir
+        .join(".sky")
+        .join("stars")
+        .join(format!("{}.md", star_id.0));
+    let meta_bytes = read(&meta_path)?;
+    let mut metadata = parse_star_metadata_file(
+        star_id,
+        std::str::from_utf8(&meta_bytes).map_err(|_| observatory_io_error())?,
+    )?;
+    let StarMetadataRecord::Live {
+        base,
+        constellation_id,
+        ..
+    } = &mut metadata
+    else {
+        return Err(unknown());
+    };
+    if constellation_id != &frontmatter.id || base != expected_base {
+        return Err(conflict());
+    }
+
+    let callout = &note[span.start_byte..span.end_byte];
+    let (range, replacement) = coordinate_symbol_replacement(callout, mutation)?;
+    let mut next_callout = callout.to_owned();
+    next_callout.replace_range(range, &replacement);
+    let next_base = compute_star_base(&next_callout, &frontmatter.id, &span.heading_path);
+    *base = next_base.clone();
+    let mut updated_note = note.to_owned();
+    updated_note.replace_range(span.start_byte..span.end_byte, &next_callout);
+
+    check_source()?;
+    execute_recoverable_writes(
+        &dir,
+        RecoveryOperationKind::ObservatoryPublish,
+        None,
+        &[
+            RecoverableWrite {
+                target: RecoveryTarget::ConstellationNote {
+                    relative_path: constellation_path.to_owned(),
+                },
+                expected_bytes: Some(note_bytes),
+                target_bytes: updated_note.into_bytes(),
+            },
+            RecoverableWrite {
+                target: RecoveryTarget::StarMetadata {
+                    star_id: star_id.clone(),
+                },
+                expected_bytes: Some(meta_bytes),
+                target_bytes: render_star_metadata_file(&metadata).into_bytes(),
+            },
+        ],
+    )?;
+    Ok(next_base)
+}
+
+fn coordinate_symbol_replacement(
+    callout: &str,
+    mutation: CoordinateSymbolMutation<'_>,
+) -> Result<(std::ops::Range<usize>, String), CoordinateError> {
+    use crate::coordinates::error as coordinate_error;
+
+    let invalid = || coordinate_error(CoordinateErrorCode::InvalidCoordinates);
+    let mut cursor = 0;
+    let mut also_index = 0;
+    while cursor < callout.len() {
+        let (line, _, after) = next_raw_line(callout, cursor);
+        let start = cursor;
+        cursor = after;
+        let Some(raw) = line.strip_prefix('>') else {
+            continue;
+        };
+        let raw = raw.trim_start();
+        let (slot, prefix) = if raw.starts_with("coordinates:") {
+            (CoordinateSlot::Primary, "coordinates:")
+        } else if raw.starts_with("also:") {
+            let slot = CoordinateSlot::Also(also_index);
+            also_index += 1;
+            (slot, "also:")
+        } else {
+            continue;
+        };
+        if slot != mutation.slot {
+            continue;
+        }
+        let rhs = &raw[prefix.len()..];
+        let rhs_start = start + line.len() - rhs.len();
+        let before = parse_coordinate_rhs(rhs, slot == CoordinateSlot::Primary)?;
+        if &before != mutation.before {
+            return Err(coordinate_error(CoordinateErrorCode::StarConflict));
+        }
+        let new_symbol = mutation.symbol.map(format_markdown_code_span);
+        let parts = coordinate_segment_ranges(rhs);
+        let (range, replacement) = match (parts.as_slice(), new_symbol) {
+            ([path, _], Some(symbol)) => (path.end..path.end, format!("· symbol: {symbol} ")),
+            ([path, previous, _], None) => (path.end..previous.end, String::new()),
+            ([_, previous, _], Some(symbol)) => {
+                let field = &rhs[previous.clone()];
+                let literal = field
+                    .trim_start()
+                    .strip_prefix("symbol:")
+                    .ok_or_else(invalid)?;
+                let start = previous.end - literal.trim_start().len();
+                let end = start + literal.trim().len();
+                (start..end, symbol)
+            }
+            _ => return Err(invalid()),
+        };
+        return Ok((rhs_start + range.start..rhs_start + range.end, replacement));
+    }
+    Err(invalid())
 }
 
 /// Parses a `observatory/.sky/stars/<star_id>.md` file and checks filename/ID parity (`OF-R11`, `OF-R13`).
@@ -2829,6 +2992,13 @@ fn parse_markdown_code_span(raw: &str) -> Option<String> {
 }
 
 fn split_middle_dot_outside_code_spans(rhs: &str) -> Vec<&str> {
+    coordinate_segment_ranges(rhs)
+        .into_iter()
+        .map(|range| rhs[range].trim())
+        .collect()
+}
+
+fn coordinate_segment_ranges(rhs: &str) -> Vec<std::ops::Range<usize>> {
     let mut parts = Vec::new();
     let bytes = rhs.as_bytes();
     let mut start = 0;
@@ -2849,7 +3019,7 @@ fn split_middle_dot_outside_code_spans(rhs: &str) -> Vec<&str> {
         }
         if let Some(ch) = rhs[i..].chars().next() {
             if ch == '·' {
-                parts.push(rhs[start..i].trim());
+                parts.push(start..i);
                 i += ch.len_utf8();
                 start = i;
                 continue;
@@ -2859,7 +3029,7 @@ fn split_middle_dot_outside_code_spans(rhs: &str) -> Vec<&str> {
             break;
         }
     }
-    parts.push(rhs[start..].trim());
+    parts.push(start..rhs.len());
     parts
 }
 
