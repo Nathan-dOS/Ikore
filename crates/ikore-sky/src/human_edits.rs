@@ -102,6 +102,7 @@ pub enum HumanEditErrorCode {
     PreservationBlocked,
     ValidBaseUnavailable,
     StarSecret,
+    ObservatoryIoError,
 }
 
 /// Structured human edit error.
