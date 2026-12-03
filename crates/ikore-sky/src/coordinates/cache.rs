@@ -9,14 +9,15 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CoordinateError, CoordinateErrorCode, CoordinatesCacheStats, CoordinatesConfig, SourceFile,
-    analyze, default_coordinates_config, error, fingerprints, profile_for_path, versions,
+    CoordinateError, CoordinateErrorCode, CoordinateResolution, CoordinatesCacheStats,
+    CoordinatesConfig, SourceFile, analyze, default_coordinates_config, error, fingerprints,
+    profile_for_path, versions,
 };
 
 pub(super) static SHARED: LazyLock<SourceCache> = LazyLock::new(SourceCache::default);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct SourceKey {
+pub(super) struct SourceKey {
     checkout: PathBuf,
     path: String,
     version: versions::Version,
@@ -76,6 +77,7 @@ struct Entry {
     bytes: usize,
     lru: u64,
     request_order: u64,
+    resolutions: HashMap<[u8; 32], CoordinateResolution>,
 }
 
 struct Flight {
@@ -161,6 +163,7 @@ impl State {
                 bytes,
                 lru,
                 request_order: flight.request_order,
+                resolutions: HashMap::new(),
             };
             self.lru.insert(lru, key.source.clone());
             self.entries.insert(key.source, entry);
@@ -257,6 +260,7 @@ impl SourceCache {
                 &key.source.version,
             );
             Arc::new(SourceFile {
+                cache_key: key.source.clone(),
                 source,
                 lines,
                 analysis,
@@ -274,6 +278,87 @@ impl SourceCache {
             file,
             reused: !initialized,
         }
+    }
+
+    pub(super) fn resolution(
+        &self,
+        file: &Arc<SourceFile>,
+        symbol: Option<&str>,
+        fp: &str,
+        config: &CoordinatesConfig,
+        compute: impl FnOnce() -> Result<CoordinateResolution, CoordinateError>,
+    ) -> Result<CoordinateResolution, CoordinateError> {
+        let mut digest = Sha256::new();
+        digest.update([u8::from(symbol.is_some())]);
+        let symbol = symbol.unwrap_or_default();
+        digest.update(symbol.len().to_le_bytes());
+        digest.update(symbol.as_bytes());
+        digest.update(fp.len().to_le_bytes());
+        digest.update(fp.as_bytes());
+        for limit in [
+            config.fp_min_chars,
+            config.fp_max_chars,
+            config.fp_min_identifier_chars,
+            config.fp_max_string_chars,
+            config.fp_max_digit_run,
+        ] {
+            digest.update(limit.to_le_bytes());
+        }
+        let key: [u8; 32] = digest.finalize().into();
+        let file_key = &file.cache_key;
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((stamp, cached)) = state
+                .entries
+                .get(file_key)
+                .filter(|entry| Arc::ptr_eq(&entry.file, file))
+                .and_then(|entry| {
+                    entry
+                        .resolutions
+                        .get(&key)
+                        .map(|value| (entry.stamp, value.clone()))
+                })
+            {
+                state.touched(file_key, stamp);
+                return Ok(cached);
+            }
+        }
+        let result = compute()?;
+        let weight = 2 * (size_of::<[u8; 32]>() + size_of::<CoordinateResolution>())
+            + [
+                &result.declared_symbol,
+                &result.resolved_symbol,
+                &result.suggested_fp,
+            ]
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .sum::<usize>();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = state.entries.get(file_key)
+            && Arc::ptr_eq(&entry.file, file)
+            && entry.bytes.saturating_add(weight) <= state.limit
+            && !entry.resolutions.contains_key(&key)
+        {
+            let stamp = entry.stamp;
+            // Keep the active file at the most recent end while older files are evicted.
+            state.touched(file_key, stamp);
+            state.make_room(weight);
+            let entry = state
+                .entries
+                .get_mut(file_key)
+                .expect("the current file fits the budget");
+            entry.resolutions.insert(key, result.clone());
+            entry.bytes += weight;
+            state.resident += weight;
+        }
+        Ok(result)
     }
 
     fn stats(&self, parsed: usize, reused: usize) -> CoordinatesCacheStats {
@@ -307,7 +392,7 @@ fn entry_weight(key: &SourceKey, file: &SourceFile) -> usize {
     });
     size_of::<Entry>()
         + 2 * size_of::<SourceKey>()
-        + 2 * key_strings
+        + 3 * key_strings
         + size_of::<SourceFile>()
         + file.source.len()
         + file.lines.capacity() * size_of::<std::ops::Range<usize>>()
@@ -522,5 +607,59 @@ mod tests {
         assert!(!Arc::ptr_eq(&previous, &latest));
         assert_eq!(previous.analysis.symbols[0].public.locator, "crate::before");
         assert_eq!(latest.analysis.symbols[0].public.locator, "crate::after_");
+    }
+
+    #[test]
+    fn coordinate_results_reuse_only_the_same_revision_and_fingerprint_policy() {
+        use crate::coordinates::{CoordinateState, resolution};
+
+        let cache = SourceCache::default();
+        let checkout = tempfile::tempdir().unwrap();
+        let config = default_coordinates_config();
+        let path = "lib.rs";
+        let symbol = Some("crate::guide");
+        let fp = "let count = 9999";
+        let file = cache.source(
+            checkout.path(),
+            path,
+            Arc::from("fn guide() { let count = 9999; }\n"),
+            &config,
+        );
+        let parse_bytes = cache.stats(0, 0).bytes_resident;
+        let mut resolutions = 0;
+        for _ in 0..2 {
+            let result = cache
+                .resolution(&file, symbol, fp, &config, || {
+                    resolutions += 1;
+                    resolution::resolve(&file, symbol, fp, &config)
+                })
+                .unwrap();
+            assert_eq!(result.state, CoordinateState::Verified);
+        }
+        assert_eq!(resolutions, 1);
+        assert!(cache.stats(0, 0).bytes_resident > parse_bytes);
+
+        let strict = CoordinatesConfig {
+            fp_max_digit_run: 3,
+            ..config.clone()
+        };
+        let denied = cache
+            .resolution(&file, symbol, fp, &strict, || {
+                resolution::resolve(&file, symbol, fp, &strict)
+            })
+            .unwrap();
+        assert_eq!(denied.state, CoordinateState::Stale);
+        let edited = cache.source(
+            checkout.path(),
+            path,
+            Arc::from("fn guide() { let count = 9998; }\n"),
+            &config,
+        );
+        let changed = cache
+            .resolution(&edited, symbol, fp, &config, || {
+                resolution::resolve(&edited, symbol, fp, &config)
+            })
+            .unwrap();
+        assert_eq!(changed.state, CoordinateState::Stale);
     }
 }

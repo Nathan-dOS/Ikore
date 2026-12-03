@@ -350,6 +350,7 @@ fn validate_relative_path(path: &str) -> Result<(), CoordinateError> {
 }
 
 struct SourceFile {
+    cache_key: cache::SourceKey,
     source: Arc<str>,
     lines: Vec<std::ops::Range<usize>>,
     analysis: Analysis,
@@ -472,7 +473,9 @@ pub fn resolve_coordinate(
         return Ok(resolution::stale(declared));
     }
     match SourceFile::load(checkout_root, path, config) {
-        Ok(file) => resolution::resolve(&file, declared, fp, config),
+        Ok(file) => cache::SHARED.resolution(&file, declared, fp, config, || {
+            resolution::resolve(&file, declared, fp, config)
+        }),
         Err(err)
             if matches!(
                 err.code,
