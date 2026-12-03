@@ -8,6 +8,7 @@ license.workspace = true
 description = "Public contract surface for the Sky knowledge layer (Layer 3 red test interface; Layer 4 fills implementations)"
 
 [dependencies]
+ikore-text-policy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"

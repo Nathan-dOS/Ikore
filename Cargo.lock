@@ -2946,6 +2946,7 @@ dependencies = [
  "ikore-contracts",
  "ikore-sky",
  "ikore-terminal",
+ "ikore-text-policy",
  "ikore-voice",
  "jsonschema",
  "keyring",
@@ -2992,6 +2993,7 @@ version = "0.1.0"
 name = "ikore-sky"
 version = "0.1.0"
 dependencies = [
+ "ikore-text-policy",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3043,6 +3045,16 @@ dependencies = [
  "tokio",
  "tokio-util",
  "walkdir",
+]
+
+[[package]]
+name = "ikore-text-policy"
+version = "0.1.0"
+dependencies = [
+ "ikore-contracts",
+ "regex",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

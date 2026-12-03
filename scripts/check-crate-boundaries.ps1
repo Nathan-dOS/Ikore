@@ -14,6 +14,7 @@ try {
     $mcp = @($metadata.packages | Where-Object { $_.name -eq 'ikore-mcp' -and $null -eq $_.source })
     $sky = @($metadata.packages | Where-Object { $_.name -eq 'ikore-sky' -and $null -eq $_.source })
     $terminal = @($metadata.packages | Where-Object { $_.name -eq 'ikore-terminal' -and $null -eq $_.source })
+    $textPolicy = @($metadata.packages | Where-Object { $_.name -eq 'ikore-text-policy' -and $null -eq $_.source })
     $voice = @($metadata.packages | Where-Object { $_.name -eq 'ikore-voice' -and $null -eq $_.source })
     $core = @($metadata.packages | Where-Object { $_.name -eq 'ikore-core' -and $null -eq $_.source })
     if ($core.Count -ne 1) { throw 'The workspace must contain exactly one ikore-core package.' }
@@ -22,10 +23,13 @@ try {
             throw "ikore-core has a forbidden UI dependency on $($dependency.name), including build/dev edges."
         }
     }
-    if ($contracts.Count -ne 1 -or $mcp.Count -ne 1 -or $sky.Count -ne 1 -or $terminal.Count -ne 1 -or $voice.Count -ne 1) {
-        throw 'The workspace must contain exactly one ikore-contracts, one ikore-mcp, one ikore-sky, one ikore-terminal and one ikore-voice package.'
+    if ($contracts.Count -ne 1 -or $mcp.Count -ne 1 -or $sky.Count -ne 1 -or $terminal.Count -ne 1 -or $textPolicy.Count -ne 1 -or $voice.Count -ne 1) {
+        throw 'The workspace must contain exactly one ikore-contracts, one ikore-mcp, one ikore-sky, one ikore-terminal, one ikore-text-policy and one ikore-voice package.'
     }
     foreach ($dependency in $contracts[0].dependencies) {
+        if ($dependency.path -or $dependency.name -like 'ikore-*') {
+            throw "ikore-contracts must have zero local crate dependencies, including normal/build/dev/optional edges; found $($dependency.name)."
+        }
         if ($dependency.name -notin @('serde', 'serde_json')) {
             throw "ikore-contracts may depend only on serde/serde_json; found $($dependency.name)."
         }
@@ -38,11 +42,22 @@ try {
         throw "ikore-mcp must remain std-only (no gpui, tokio, rusqlite, external or local crate dependencies); found: $depNames."
     }
 
-    # Sky is a leaf (decision 3-Q1): no local crate at all and no gpui, across normal,
-    # build, dev, and optional edges, so ikore-core can depend on ikore-sky without a cycle.
+    # Text policy leaf (decisions 4-Q7, 4-Q14): among local crates, only ikore-contracts
+    # is allowed, and gpui is forbidden across normal, build, dev, and optional edges.
+    foreach ($dependency in $textPolicy[0].dependencies) {
+        if ($dependency.name -eq 'gpui' -or
+            (($dependency.path -or $dependency.name -like 'ikore-*') -and $dependency.name -ne 'ikore-contracts')) {
+            throw "ikore-text-policy has a forbidden dependency on $($dependency.name), including normal/build/dev/optional edges."
+        }
+    }
+
+    # Sky boundary (decisions 3-Q1, 4-Q7, 4-Q14): among local crates, only direct
+    # dependency on ikore-text-policy is allowed (chain ikore-sky -> ikore-text-policy ->
+    # ikore-contracts), and gpui is forbidden across normal, build, dev, and optional edges.
     foreach ($dependency in $sky[0].dependencies) {
-        if ($dependency.name -eq 'gpui' -or $dependency.path) {
-            throw "ikore-sky has a forbidden dependency on $($dependency.name), including build/dev edges."
+        if ($dependency.name -eq 'gpui' -or
+            (($dependency.path -or $dependency.name -like 'ikore-*') -and $dependency.name -ne 'ikore-text-policy')) {
+            throw "ikore-sky has a forbidden dependency on $($dependency.name), including normal/build/dev/optional edges."
         }
     }
 
@@ -76,7 +91,7 @@ try {
             }
         }
     }
-    Write-Output 'Crate boundaries passed: core is UI-independent; contracts are independent; ikore-mcp is std-only; sky, terminal, and voice have no dependency on the host or GPUI; the test database template is dev-only.'
+    Write-Output 'Crate boundaries passed: core is UI-independent; contracts are independent; ikore-mcp is std-only; sky -> text-policy -> contracts, terminal, and voice have no dependency on the host or GPUI; the test database template is dev-only.'
 }
 finally {
     Pop-Location

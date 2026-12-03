@@ -1,0 +1,17 @@
+[package]
+name = "ikore-text-policy"
+publish = false
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Shared deterministic English output policy and secret redaction for Ikore and Sky"
+
+[dependencies]
+ikore-contracts.workspace = true
+regex = "1"
+sha2 = "0.11"
+thiserror = "2"
+
+[lints]
+workspace = true
