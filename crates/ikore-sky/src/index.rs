@@ -113,6 +113,14 @@ pub trait EmbeddingProvider {
         keep_alive: &str,
     ) -> Result<Vec<Vec<f32>>, IndexError>;
     fn check_model_digest(&mut self) -> Result<String, IndexError>;
+
+    /// Embeds document updates using the provider's configured residency policy (`E7`, `4-Q21`).
+    ///
+    /// Concrete schedulers (`4c`) own model residency (`keep_alive`) rather than callers
+    /// hardcoding an eviction sentinel such as `"0"`.
+    fn embed_document_updates(&mut self, inputs: &[String]) -> Result<Vec<Vec<f32>>, IndexError> {
+        self.embed_batch(inputs, "")
+    }
 }
 
 /// Observable summary of the asynchronous embedding batch scheduler (`E7`).
