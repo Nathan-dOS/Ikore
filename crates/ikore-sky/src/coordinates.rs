@@ -1,6 +1,6 @@
 //! Coordinates, language profiles, `F1`–`F8` validation, and resolution contract (`CO-R01`–`CO-R16`, `E6`).
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +8,8 @@ use crate::observatory::{
     ConstellationId, ObservatoryError, ObservatoryErrorCode, StarId, StarRevisionBase,
 };
 
+mod attempts;
+mod cache;
 mod configuration;
 mod fingerprints;
 mod profiles;
@@ -261,16 +263,17 @@ pub fn extract_symbols(
     _sink: &mut dyn CoordinatesEventSink,
 ) -> Result<(Vec<ExtractedSymbol>, ParseFallbackReport), CoordinateError> {
     check_f5_forbidden_file(checkout_root, relative_path)?;
+    let file = cache::SHARED.source(checkout_root, relative_path, Arc::from(source), config);
     let Analysis {
         symbols, report, ..
-    } = analyze(checkout_root, relative_path, source, config);
+    } = &file.analysis;
     Ok((
         symbols
-            .into_iter()
-            .filter(profiles::Symbol::has_valid_range)
-            .map(|symbol| symbol.public)
+            .iter()
+            .filter(|symbol| symbol.has_valid_range())
+            .map(|symbol| symbol.public.clone())
             .collect(),
-        report,
+        report.clone(),
     ))
 }
 
@@ -280,7 +283,12 @@ struct Analysis {
     tree: Option<tree_sitter::Tree>,
 }
 
-fn analyze(checkout_root: &Path, path: &str, source: &str, config: &CoordinatesConfig) -> Analysis {
+fn analyze(
+    path: &str,
+    source: &str,
+    max_error_fraction: f64,
+    version: &versions::Version,
+) -> Analysis {
     let Some(profile) = profile_for_path(path) else {
         return Analysis {
             symbols: configuration::symbols(path, source),
@@ -293,7 +301,6 @@ fn analyze(checkout_root: &Path, path: &str, source: &str, config: &CoordinatesC
             tree: None,
         };
     };
-    let version = versions::detect(checkout_root, path, profile);
     let grammar = profiles::grammar(path, profile);
     let tree = profiles::parse(grammar, source);
     let root = tree.root_node();
@@ -307,7 +314,7 @@ fn analyze(checkout_root: &Path, path: &str, source: &str, config: &CoordinatesC
     } else {
         0.0
     };
-    let fallback = fraction > config.max_parse_error_fraction;
+    let fallback = fraction > max_error_fraction;
     let symbols = if fallback {
         Vec::new()
     } else {
@@ -315,7 +322,7 @@ fn analyze(checkout_root: &Path, path: &str, source: &str, config: &CoordinatesC
     };
     let report = ParseFallbackReport {
         profile: Some(profile),
-        detected_version: version.detected,
+        detected_version: version.detected.clone(),
         eligible_files: 1,
         fallback_files: usize::from(fallback),
     };
@@ -343,21 +350,19 @@ fn validate_relative_path(path: &str) -> Result<(), CoordinateError> {
 }
 
 struct SourceFile {
-    source: String,
+    source: Arc<str>,
     lines: Vec<std::ops::Range<usize>>,
     analysis: Analysis,
 }
 
 impl SourceFile {
-    fn load(root: &Path, path: &str, config: &CoordinatesConfig) -> Result<Self, CoordinateError> {
+    fn load(
+        root: &Path,
+        path: &str,
+        config: &CoordinatesConfig,
+    ) -> Result<Arc<Self>, CoordinateError> {
         let source = fingerprints::read_source(root, path)?;
-        let lines = fingerprints::physical_lines(&source);
-        let analysis = analyze(root, path, &source, config);
-        Ok(Self {
-            source,
-            lines,
-            analysis,
-        })
+        Ok(cache::SHARED.source(root, path, Arc::from(source), config))
     }
 
     fn checked_occurrence(
@@ -515,14 +520,21 @@ pub fn apply_selected_symbol_update(
 
 /// Tracks `F8` validation attempts for a proposal key and transitions to `quarantined` after the limit (`CO-R13`).
 pub fn record_fp_validation_attempt(
-    _execution_id: &str,
-    _star_id: &StarId,
-    _proposal_key: &str,
-    _validation_result: Result<(), CoordinateError>,
-    _config: &CoordinatesConfig,
-    _sink: &mut dyn CoordinatesEventSink,
+    execution_id: &str,
+    star_id: &StarId,
+    proposal_key: &str,
+    validation_result: Result<(), CoordinateError>,
+    config: &CoordinatesConfig,
+    sink: &mut dyn CoordinatesEventSink,
 ) -> FpAttemptOutcome {
-    todo!("sky:4b")
+    attempts::record(
+        execution_id,
+        star_id,
+        proposal_key,
+        validation_result,
+        config,
+        sink,
+    )
 }
 
 /// Proposes an unambiguous replacement `fp` when the symbol still exists (`CO-R14`).
@@ -572,10 +584,10 @@ pub fn aggregate_star_state(
 
 /// Resolves the same file across concurrent callers through the shared single-flight LRU cache (`E6`).
 pub fn resolve_with_shared_cache(
-    _checkout_root: &Path,
-    _relative_path: &str,
-    _concurrent_callers: usize,
-    _cache_mb: usize,
+    checkout_root: &Path,
+    relative_path: &str,
+    concurrent_callers: usize,
+    cache_mb: usize,
 ) -> Result<CoordinatesCacheStats, CoordinateError> {
-    todo!("sky:4b")
+    cache::simulate_callers(checkout_root, relative_path, concurrent_callers, cache_mb)
 }

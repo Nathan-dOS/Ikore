@@ -89,6 +89,8 @@ pub(super) fn parse(grammar: &Grammar, source: &str) -> Tree {
     parser
         .set_language(&grammar.language)
         .expect("statically pinned Coordinates grammar");
+    #[cfg(test)]
+    super::cache::notify_parse_hook();
     parser
         .parse(source, None)
         .expect("uncancelled Coordinates parse")
@@ -260,7 +262,7 @@ pub(super) fn language_symbols(
             LanguageProfile::Python => python_main(path, source, node),
             LanguageProfile::C => c_supplement(path, source, node),
             LanguageProfile::JavaScript | LanguageProfile::TypeScript => {
-                js_supplement(path, source, node)
+                js_supplement(path, profile, source, root, node)
             }
             LanguageProfile::Rust | LanguageProfile::CSharp => None,
         };
@@ -499,7 +501,7 @@ fn js_symbol(
         || children(node).any(|child| {
             child.kind() == "accessibility_modifier" && text(child, source) == "private"
         });
-    let candidate = if signature || node.kind() == "export_statement" {
+    let candidate = if signature || node.kind() == "export_statement" || is_module_constant(node) {
         Candidate::Declaration(node.byte_range())
     } else {
         body(node)
@@ -512,8 +514,51 @@ fn js_symbol(
     )
 }
 
-fn js_supplement(path: &str, source: &str, node: Node<'_>) -> Option<Symbol> {
+fn is_module_constant(node: Node<'_>) -> bool {
+    if node.kind() != "variable_declarator"
+        || node.child_by_field_name("value").is_some_and(|value| {
+            matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            )
+        })
+    {
+        return false;
+    }
+    node.parent().is_some_and(|declaration| {
+        declaration.kind() == "lexical_declaration"
+            && declaration
+                .child_by_field_name("kind")
+                .is_some_and(|kind| kind.kind() == "const")
+            && declaration.parent().is_some_and(|parent| {
+                parent.kind() == "program"
+                    || parent.kind() == "export_statement"
+                        && parent.parent().is_some_and(|root| root.kind() == "program")
+            })
+    })
+}
+
+fn js_supplement(
+    path: &str,
+    profile: LanguageProfile,
+    source: &str,
+    root: Node<'_>,
+    node: Node<'_>,
+) -> Option<Symbol> {
     match node.kind() {
+        "variable_declarator" if is_module_constant(node) => {
+            let name = node
+                .child_by_field_name("name")
+                .filter(|name| name.kind() == "identifier")?;
+            Some(js_symbol(
+                path,
+                profile,
+                source,
+                root,
+                node,
+                text(name, source),
+            ))
+        }
         "method_definition" if named(node, source) == Some("constructor") => {
             let owner = ancestors(node)
                 .find(|parent| matches!(parent.kind(), "class" | "class_declaration"))?;
@@ -603,6 +648,33 @@ fn decode_js_string(raw: &str) -> Option<String> {
 }
 
 fn c_supplement(path: &str, source: &str, node: Node<'_>) -> Option<Symbol> {
+    if node.kind() == "function_declarator" {
+        let declarator = node.child_by_field_name("declarator")?;
+        // A parenthesized pointer in this position declares a variable,
+        // while a pointer around the function declarator is its return type.
+        if !matches!(declarator.kind(), "identifier" | "field_identifier") {
+            return None;
+        }
+        let declaration = ancestors(node).find(|parent| {
+            !matches!(
+                parent.kind(),
+                "pointer_declarator" | "attributed_declarator"
+            )
+        })?;
+        if declaration.kind() != "declaration" {
+            return None;
+        }
+        let name = text(declarator, source);
+        let is_public = !children(declaration).any(|child| {
+            child.kind() == "storage_class_specifier" && text(child, source) == "static"
+        });
+        return Some(Symbol::new(
+            format!("{path}::{name}"),
+            declaration,
+            is_public,
+            Candidate::Declaration(declaration.byte_range()),
+        ));
+    }
     let (name, is_public, candidate) = match node.kind() {
         "function_definition" => {
             let declarator = node.child_by_field_name("declarator")?;
@@ -711,5 +783,33 @@ mod tests {
             error_line_count(tree.root_node(), source.lines().count()),
             1
         );
+    }
+
+    #[test]
+    fn c_header_prototypes_and_js_module_constants_have_their_own_locators() {
+        for (path, profile, source, locator) in [
+            (
+                "include/order.h",
+                LanguageProfile::C,
+                "int order_total(void);\n",
+                "include/order.h::order_total",
+            ),
+            (
+                "src/orders.ts",
+                LanguageProfile::TypeScript,
+                "export const MAX_TOTAL = 125;\n",
+                "src/orders.ts#MAX_TOTAL",
+            ),
+        ] {
+            let grammar = grammar(path, profile);
+            let tree = parse(grammar, source);
+            let symbols = language_symbols(path, profile, grammar, source, tree.root_node());
+            assert!(
+                symbols
+                    .iter()
+                    .any(|symbol| symbol.public.locator == locator && symbol.public.is_public),
+                "{symbols:?}"
+            );
+        }
     }
 }

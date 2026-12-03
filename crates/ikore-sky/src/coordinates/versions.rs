@@ -6,7 +6,7 @@ use toml_edit::ImDocument;
 
 use super::LanguageProfile;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub(super) struct Version {
     pub detected: Option<String>,
     pub supported: bool,

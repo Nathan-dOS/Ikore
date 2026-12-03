@@ -247,8 +247,7 @@ fn scan_yaml(source: &str, keys: &mut ConfigKeys<'_>) -> Option<()> {
         } else if value.starts_with(['|', '>']) {
             return None;
         }
-        // Record the first child indentation so a different sibling indentation
-        // is never mistaken for another level of the same block map.
+        let dedenting = stack.last().is_some_and(|(level, _, _)| *level > indent);
         while stack.last().is_some_and(|(level, _, _)| *level > indent) {
             stack.pop();
         }
@@ -258,7 +257,7 @@ fn scan_yaml(source: &str, keys: &mut ConfigKeys<'_>) -> Option<()> {
         }
         if previous.is_some_and(|(level, _, _)| *level == indent) {
             stack.pop();
-        } else if previous.is_some_and(|(_, _, opens_map)| !opens_map) {
+        } else if dedenting || previous.is_some_and(|(_, _, opens_map)| !opens_map) {
             return None;
         }
         let ancestors: Vec<_> = stack.iter().map(|(_, parent, _)| parent.clone()).collect();
@@ -360,6 +359,7 @@ mod tests {
             "b: [true]",
             "b: |2",
             "---\nb: other",
+            "b:\n    c: value\n  d: invalid indentation",
         ] {
             assert!(
                 symbols("settings.yml", &format!("a: value\n{tail}\n")).is_empty(),
