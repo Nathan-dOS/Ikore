@@ -1,24 +1,20 @@
 //! Provisional Layer `4.0` walking-skeleton implementation inside `ikore-sky`.
 //!
-//! Covers the minimum real path from an Observatory on disk through validation,
-//! binary vector indexing, `project` search, and MCP tool result framing without
-//! implementing or replacing any public function owned by slices `4a`–`4i`.
-//! Every piece in this module is temporary and will be deleted by the end of `4e`.
+//! Uses the Layer `4a` Observatory loader and validator (`load_observatory_snapshot`)
+//! and keeps only the provisional in-memory binary vector index, deterministic hash
+//! embedder, `project` search ranking, and MCP tool framing until slices `4c`–`4e`
+//! replace them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
-use std::fmt::Write as _;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use crate::coordinates::{CoordinateState, StarState};
+use crate::coordinates::{CoordinateSpec, CoordinateState, StarState};
 use crate::index::{BinaryVector, EmbeddingProvider, IndexError};
 use crate::observatory::{
-    ConstellationId, ConstellationType, LineType, StarId, StarKind, StarRevisionBase,
+    ConstellationId, ObservatoryErrorCode, StarId, StarKind, StarRevisionBase,
+    load_observatory_snapshot,
 };
 use crate::search::{
     CoordinateProjection, QueryResultGroup, SearchBudget, SearchQuery, SearchRequest,
@@ -31,9 +27,6 @@ const SKELETON_EMBED_DIM: usize = 256;
 
 /// Provisional result cap matching `sky.search.max_stars` (`SS-R10`).
 const SKELETON_MAX_STARS: usize = 12;
-
-/// Expected `format_version` in `observatory/sky.toml` (`OF-R14`, `BS-R12`).
-const SUPPORTED_FORMAT_VERSION: u32 = 1;
 
 /// Deterministic local hash embedder used only by the Layer `4.0` skeleton so
 /// tests and local runs never depend on network access or Ollama (`4-Q1`).
@@ -222,88 +215,97 @@ pub fn skeleton_tool_result(result: &Result<SearchResponse, ToolErrorEnvelope>) 
     })
 }
 
-/// Runs the minimal `4.0` skeleton path over `checkout_root` and returns one
-/// `QueryResultGroup` per query in `req`, with batch-wide Star deduplication.
+/// Runs the minimal `4.0` skeleton path over `checkout_root` using the Layer `4a`
+/// Observatory snapshot loader/validator and returns one `QueryResultGroup` per query
+/// in `req`, with batch-wide Star deduplication.
 pub fn skeleton_project_search(
     checkout_root: &Path,
     req: &SearchRequest,
 ) -> Result<Vec<QueryResultGroup>, ToolErrorEnvelope> {
     skeleton_validate_request(req)?;
 
-    let observatory_dir = checkout_root.join("observatory");
-    match read_manifest_state(&observatory_dir)? {
-        ManifestState::Empty => {
-            return Ok(empty_groups(req.queries.len()));
-        }
-        ManifestState::Valid => {}
-    }
-
-    let md_files = collect_observatory_markdown_files(checkout_root, &observatory_dir)?;
-    let mut parsed_constellations = Vec::new();
-    for (checkout_rel, observatory_rel, abs_path) in md_files {
-        let Ok(raw) = fs::read_to_string(&abs_path) else {
-            continue;
-        };
-        let normalized = raw.replace("\r\n", "\n");
-        if let Some(constellation) =
-            parse_constellation_minimal(&checkout_rel, &observatory_rel, &normalized)
-        {
-            parsed_constellations.push(constellation);
-        }
-    }
-
-    let mut title_lookup: HashMap<String, ConstellationId> = HashMap::new();
-    let mut path_lookup: HashMap<String, ConstellationId> = HashMap::new();
-    for constellation in &parsed_constellations {
-        title_lookup
-            .entry(constellation.title.clone())
-            .or_insert_with(|| constellation.id.clone());
-        path_lookup
-            .entry(constellation.observatory_rel.clone())
-            .or_insert_with(|| constellation.id.clone());
-        if let Some(stem) = constellation.observatory_rel.strip_suffix(".md") {
-            path_lookup
-                .entry(stem.to_owned())
-                .or_insert_with(|| constellation.id.clone());
-        }
+    let snapshot = load_observatory_snapshot(checkout_root).map_err(|err| match err.code {
+        ObservatoryErrorCode::UnsupportedObservatoryFormat => tool_error(
+            ToolErrorCode::UnsupportedObservatoryFormat,
+            "This Observatory format is not supported.",
+        ),
+        _ => tool_error(
+            ToolErrorCode::IndexUnavailable,
+            "The Sky index is not ready.",
+        ),
+    })?;
+    if snapshot.manifest.is_none() {
+        return Ok(empty_groups(req.queries.len()));
     }
 
     let mut seen_star_ids: HashSet<String> = HashSet::new();
     let mut indexed_stars: Vec<IndexedSkeletonStar> = Vec::new();
     let mut embed_inputs: Vec<String> = Vec::new();
 
-    for constellation in &parsed_constellations {
-        for raw_star in &constellation.stars {
-            if !seen_star_ids.insert(raw_star.id.0.clone()) {
+    for constellation in &snapshot.constellations {
+        let checkout_rel = format!("observatory/{}", constellation.relative_path);
+        for star in &constellation.stars {
+            if !seen_star_ids.insert(star.id.0.clone()) {
                 continue;
             }
-            let lines: Vec<StarLineProjection> = raw_star
-                .raw_lines
+            let heading = star
+                .heading
+                .rsplit('\0')
+                .next()
+                .unwrap_or(&star.heading)
+                .to_owned();
+            let (state, coordinates) = match &star.primary_coordinate {
+                None => (StarState::Verified, None),
+                Some(CoordinateSpec::Pending) => (StarState::Pending, None),
+                Some(CoordinateSpec::Concrete { path, symbol, .. }) => (
+                    StarState::Unverified,
+                    Some(CoordinateProjection {
+                        path: path.clone(),
+                        symbol: symbol.clone(),
+                        line: None,
+                        state: CoordinateState::Unverified,
+                    }),
+                ),
+            };
+            let also: Vec<CoordinateProjection> = star
+                .also
                 .iter()
-                .filter_map(|(line_type, target_raw)| {
-                    resolve_line_target(target_raw, &title_lookup, &path_lookup).map(|target| {
-                        StarLineProjection {
-                            line_type: *line_type,
-                            target,
-                        }
-                    })
+                .filter_map(|spec| match spec {
+                    CoordinateSpec::Concrete { path, symbol, .. } => Some(CoordinateProjection {
+                        path: path.clone(),
+                        symbol: symbol.clone(),
+                        line: None,
+                        state: CoordinateState::Unverified,
+                    }),
+                    CoordinateSpec::Pending => None,
+                })
+                .collect();
+            let lines: Vec<StarLineProjection> = star
+                .lines
+                .iter()
+                .filter_map(|line| {
+                    line.target_constellation
+                        .as_ref()
+                        .map(|target| StarLineProjection {
+                            line_type: line.line_type,
+                            target: target.clone(),
+                        })
                 })
                 .collect();
 
-            let input =
-                build_skeleton_star_input(&constellation.title, &raw_star.heading, &raw_star.text);
+            let input = build_skeleton_star_input(&constellation.title, &heading, &star.text);
             embed_inputs.push(input);
             indexed_stars.push(IndexedSkeletonStar {
-                id: raw_star.id.clone(),
-                base: raw_star.base.clone(),
-                kind: raw_star.kind,
-                state: raw_star.state,
-                constellation: constellation.checkout_rel.clone(),
+                id: star.id.clone(),
+                base: star.base.clone(),
+                kind: star.kind,
+                state,
+                constellation: checkout_rel.clone(),
                 constellation_id: constellation.id.clone(),
-                heading: raw_star.heading.clone(),
-                text: raw_star.text.clone(),
-                coordinates: raw_star.coordinates.clone(),
-                also: raw_star.also.clone(),
+                heading,
+                text: star.text.clone(),
+                coordinates,
+                also,
                 lines,
                 vector: None,
             });
@@ -467,200 +469,6 @@ fn empty_groups(count: usize) -> Vec<QueryResultGroup> {
         .collect()
 }
 
-enum ManifestState {
-    Empty,
-    Valid,
-}
-
-fn read_manifest_state(observatory_dir: &Path) -> Result<ManifestState, ToolErrorEnvelope> {
-    let meta = match fs::symlink_metadata(observatory_dir) {
-        Ok(m) => m,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(ManifestState::Empty),
-        Err(_) => {
-            return Err(tool_error(
-                ToolErrorCode::UnsupportedObservatoryFormat,
-                "This Observatory format is not supported.",
-            ));
-        }
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        ));
-    }
-
-    if !dir_contains_any_file(observatory_dir)? {
-        return Ok(ManifestState::Empty);
-    }
-
-    let manifest_path = observatory_dir.join("sky.toml");
-    let manifest_meta = fs::symlink_metadata(&manifest_path).map_err(|_| {
-        tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        )
-    })?;
-    if manifest_meta.file_type().is_symlink() || !manifest_meta.is_file() {
-        return Err(tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        ));
-    }
-
-    let content = fs::read_to_string(&manifest_path).map_err(|_| {
-        tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        )
-    })?;
-    let version = parse_manifest_format_version(&content).ok_or_else(|| {
-        tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        )
-    })?;
-    if version != SUPPORTED_FORMAT_VERSION {
-        return Err(tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        ));
-    }
-
-    Ok(ManifestState::Valid)
-}
-
-fn dir_contains_any_file(dir: &Path) -> Result<bool, ToolErrorEnvelope> {
-    let entries = fs::read_dir(dir).map_err(|_| {
-        tool_error(
-            ToolErrorCode::UnsupportedObservatoryFormat,
-            "This Observatory format is not supported.",
-        )
-    })?;
-    for entry in entries {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_file() {
-            return Ok(true);
-        }
-        if meta.is_dir() && dir_contains_any_file(&path)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn parse_manifest_format_version(raw: &str) -> Option<u32> {
-    let normalized = raw.replace("\r\n", "\n");
-    let mut found: Option<u32> = None;
-    for line in normalized.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((key, rest)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if key.trim() == "format_version" {
-            if found.is_some() {
-                return None;
-            }
-            let value_part = rest.split('#').next().map(str::trim)?;
-            let version = value_part.parse::<u32>().ok()?;
-            found = Some(version);
-        }
-    }
-    found
-}
-
-fn collect_observatory_markdown_files(
-    checkout_root: &Path,
-    observatory_dir: &Path,
-) -> Result<Vec<(String, String, std::path::PathBuf)>, ToolErrorEnvelope> {
-    let mut files = Vec::new();
-    walk_markdown_files(checkout_root, observatory_dir, observatory_dir, &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(files)
-}
-
-fn walk_markdown_files(
-    checkout_root: &Path,
-    observatory_dir: &Path,
-    current_dir: &Path,
-    out: &mut Vec<(String, String, std::path::PathBuf)>,
-) -> Result<(), ToolErrorEnvelope> {
-    let entries = fs::read_dir(current_dir).map_err(|_| {
-        tool_error(
-            ToolErrorCode::IndexUnavailable,
-            "The Sky index is not ready.",
-        )
-    })?;
-    for entry in entries {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            if let Some(name) = path.file_name().and_then(OsStr::to_str)
-                && name.starts_with('.')
-            {
-                continue;
-            }
-            walk_markdown_files(checkout_root, observatory_dir, &path, out)?;
-        } else if meta.is_file() && path.extension() == Some(OsStr::new("md")) {
-            let Ok(checkout_rel_path) = path.strip_prefix(checkout_root) else {
-                continue;
-            };
-            let Ok(obs_rel_path) = path.strip_prefix(observatory_dir) else {
-                continue;
-            };
-            out.push((
-                normalize_rel_path(checkout_rel_path),
-                normalize_rel_path(obs_rel_path),
-                path,
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn normalize_rel_path(path: &Path) -> String {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-struct ParsedConstellation {
-    id: ConstellationId,
-    title: String,
-    checkout_rel: String,
-    observatory_rel: String,
-    stars: Vec<ParsedStar>,
-}
-
-struct ParsedStar {
-    id: StarId,
-    base: StarRevisionBase,
-    kind: StarKind,
-    state: StarState,
-    heading: String,
-    text: String,
-    coordinates: Option<CoordinateProjection>,
-    also: Vec<CoordinateProjection>,
-    raw_lines: Vec<(LineType, String)>,
-}
-
 struct IndexedSkeletonStar {
     id: StarId,
     base: StarRevisionBase,
@@ -674,365 +482,6 @@ struct IndexedSkeletonStar {
     also: Vec<CoordinateProjection>,
     lines: Vec<StarLineProjection>,
     vector: Option<BinaryVector>,
-}
-
-fn is_crockford_ulid(body: &str) -> bool {
-    body.len() == 26
-        && body.bytes().all(|b| {
-            matches!(
-                b,
-                b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'K' | b'M'..=b'N' | b'P'..=b'T' | b'V'..=b'Z'
-            )
-        })
-}
-
-fn is_valid_constellation_id(id: &str) -> bool {
-    id.strip_prefix("con_").is_some_and(is_crockford_ulid)
-}
-
-fn is_valid_star_id(id: &str) -> bool {
-    id.strip_prefix("star_").is_some_and(is_crockford_ulid)
-}
-
-fn parse_constellation_minimal(
-    checkout_rel: &str,
-    observatory_rel: &str,
-    content: &str,
-) -> Option<ParsedConstellation> {
-    let rest = content.strip_prefix("---\n")?;
-    let (frontmatter, body) = if let Some(idx) = rest.find("\n---\n") {
-        (&rest[..idx], &rest[idx + 5..])
-    } else {
-        let fm = rest.strip_suffix("\n---")?;
-        (fm, "")
-    };
-
-    let mut fields: HashMap<String, String> = HashMap::new();
-    for line in frontmatter.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let (key, val) = trimmed.split_once(':')?;
-        let key = key.trim().to_owned();
-        if fields.contains_key(&key) {
-            return None;
-        }
-        let val = unquote_yaml_scalar(val.trim());
-        fields.insert(key, val);
-    }
-
-    let id_str = fields.get("id")?;
-    if !is_valid_constellation_id(id_str) {
-        return None;
-    }
-    let type_str = fields.get("type")?;
-    let _constellation_type: ConstellationType =
-        serde_json::from_value(Value::String(type_str.clone())).ok()?;
-    let title = fields.get("title")?.trim().to_owned();
-    if title.is_empty() {
-        return None;
-    }
-
-    let constellation_id = ConstellationId(id_str.clone());
-    let stars = parse_stars_from_body(&constellation_id, body);
-
-    Some(ParsedConstellation {
-        id: constellation_id,
-        title,
-        checkout_rel: checkout_rel.to_owned(),
-        observatory_rel: observatory_rel.to_owned(),
-        stars,
-    })
-}
-
-fn unquote_yaml_scalar(raw: &str) -> String {
-    if raw.len() >= 2
-        && ((raw.starts_with('"') && raw.ends_with('"'))
-            || (raw.starts_with('\'') && raw.ends_with('\'')))
-    {
-        raw[1..raw.len() - 1].to_owned()
-    } else {
-        raw.to_owned()
-    }
-}
-
-fn parse_stars_from_body(constellation_id: &ConstellationId, body: &str) -> Vec<ParsedStar> {
-    let lines: Vec<&str> = body.lines().collect();
-    let mut heading_stack: Vec<(usize, String)> = Vec::new();
-    let mut stars = Vec::new();
-    let mut idx = 0;
-
-    while idx < lines.len() {
-        let line = lines[idx];
-        if let Some((level, title)) = parse_heading_line(line) {
-            while heading_stack
-                .last()
-                .is_some_and(|(existing_level, _)| *existing_level >= level)
-            {
-                heading_stack.pop();
-            }
-            heading_stack.push((level, title));
-            idx += 1;
-            continue;
-        }
-
-        if line.starts_with("> [!star]") {
-            let start = idx;
-            idx += 1;
-            while idx < lines.len() && lines[idx].starts_with('>') {
-                idx += 1;
-            }
-            let in_human_notes = heading_stack
-                .first()
-                .is_some_and(|(lvl, title)| *lvl == 2 && title == "Human notes");
-            if in_human_notes || heading_stack.is_empty() {
-                continue;
-            }
-            let heading_path: Vec<&str> = heading_stack
-                .iter()
-                .map(|(_, title)| title.as_str())
-                .collect();
-            if let Some(star) =
-                parse_star_callout(constellation_id, &heading_path, &lines[start..idx])
-            {
-                stars.push(star);
-            }
-            continue;
-        }
-
-        idx += 1;
-    }
-
-    stars
-}
-
-fn parse_heading_line(line: &str) -> Option<(usize, String)> {
-    let hashes = line.bytes().take_while(|&b| b == b'#').count();
-    if hashes < 2 {
-        return None;
-    }
-    if line.as_bytes().get(hashes) != Some(&b' ') {
-        return None;
-    }
-    let title = line[hashes + 1..].trim();
-    if title.is_empty() {
-        return None;
-    }
-    Some((hashes, title.to_owned()))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CalloutPhase {
-    Prose,
-    AfterPrimary,
-    Lines,
-}
-
-enum ParsedPrimaryCoordinate {
-    None,
-    Pending,
-    Concrete(CoordinateProjection),
-}
-
-fn parse_star_callout(
-    constellation_id: &ConstellationId,
-    heading_path: &[&str],
-    callout_lines: &[&str],
-) -> Option<ParsedStar> {
-    let header_raw = callout_lines.first()?.strip_prefix("> [!star]")?.trim();
-    let (id_raw, kind_raw) = header_raw.split_once(" \u{00b7} ")?;
-    let id_str = id_raw.trim();
-    let kind_str = kind_raw.trim();
-    if id_str.contains(char::is_whitespace) || kind_str.contains(char::is_whitespace) {
-        return None;
-    }
-    if !is_valid_star_id(id_str) {
-        return None;
-    }
-    let kind: StarKind = serde_json::from_value(Value::String(kind_str.to_owned())).ok()?;
-
-    let mut phase = CalloutPhase::Prose;
-    let mut prose_parts: Vec<&str> = Vec::new();
-    let mut primary = ParsedPrimaryCoordinate::None;
-    let mut also: Vec<CoordinateProjection> = Vec::new();
-    let mut raw_lines: Vec<(LineType, String)> = Vec::new();
-
-    for &raw_line in callout_lines.iter().skip(1) {
-        let stripped = raw_line
-            .strip_prefix("> ")
-            .or_else(|| raw_line.strip_prefix('>'))?;
-        let trimmed = stripped.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        if let Some(rest) = trimmed.strip_prefix("coordinates:") {
-            if phase != CalloutPhase::Prose {
-                return None;
-            }
-            let rest = rest.trim();
-            if rest == "pending" {
-                primary = ParsedPrimaryCoordinate::Pending;
-            } else {
-                let proj = parse_coordinate_tail(rest)?;
-                primary = ParsedPrimaryCoordinate::Concrete(proj);
-            }
-            phase = CalloutPhase::AfterPrimary;
-            continue;
-        }
-
-        if let Some(rest) = trimmed.strip_prefix("also:") {
-            if phase != CalloutPhase::AfterPrimary
-                || !matches!(primary, ParsedPrimaryCoordinate::Concrete(_))
-            {
-                return None;
-            }
-            let proj = parse_coordinate_tail(rest.trim())?;
-            also.push(proj);
-            continue;
-        }
-
-        if let Some((line_type, target)) = parse_star_line_directive(trimmed) {
-            raw_lines.push((line_type, target));
-            phase = CalloutPhase::Lines;
-            continue;
-        }
-
-        if phase != CalloutPhase::Prose {
-            return None;
-        }
-        prose_parts.push(trimmed);
-    }
-
-    let text = prose_parts.join(" ").trim().to_owned();
-    if text.is_empty() {
-        return None;
-    }
-
-    let (state, coordinates) = match primary {
-        ParsedPrimaryCoordinate::None => (StarState::Verified, None),
-        ParsedPrimaryCoordinate::Pending => (StarState::Pending, None),
-        ParsedPrimaryCoordinate::Concrete(proj) => (StarState::Unverified, Some(proj)),
-    };
-
-    let heading = (*heading_path.last()?).to_owned();
-    let base = compute_star_base(callout_lines, constellation_id, heading_path);
-
-    Some(ParsedStar {
-        id: StarId(id_str.to_owned()),
-        base,
-        kind,
-        state,
-        heading,
-        text,
-        coordinates,
-        also,
-        raw_lines,
-    })
-}
-
-fn parse_coordinate_tail(tail: &str) -> Option<CoordinateProjection> {
-    let (path, rest) = take_code_span(tail)?;
-    if path.trim().is_empty() {
-        return None;
-    }
-    let rest = rest.strip_prefix(" \u{00b7} ")?;
-    let (symbol, after_symbol) = if let Some(sym_rest) = rest.strip_prefix("symbol: ") {
-        let (sym, rem) = take_code_span(sym_rest)?;
-        if sym.trim().is_empty() {
-            return None;
-        }
-        let rem = rem.strip_prefix(" \u{00b7} ")?;
-        (Some(sym), rem)
-    } else {
-        (None, rest)
-    };
-    let fp_rest = after_symbol.strip_prefix("fp: ")?;
-    let (fp, trailing) = take_code_span(fp_rest)?;
-    if fp.is_empty() || !trailing.trim().is_empty() {
-        return None;
-    }
-    // `fp` is validated as a well-formed code span and intentionally dropped before projection.
-    Some(CoordinateProjection {
-        path,
-        symbol,
-        line: None,
-        state: CoordinateState::Unverified,
-    })
-}
-
-fn take_code_span(input: &str) -> Option<(String, &str)> {
-    let ticks = input.bytes().take_while(|&b| b == b'`').count();
-    if ticks == 0 {
-        return None;
-    }
-    let after_open = &input[ticks..];
-    let bytes = after_open.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            if i - start == ticks {
-                let inner = &after_open[..start];
-                let remainder = &after_open[i..];
-                return Some((inner.to_owned(), remainder));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-fn parse_star_line_directive(trimmed: &str) -> Option<(LineType, String)> {
-    let (lhs, rhs) = trimmed.split_once("::")?;
-    let type_str = lhs.trim();
-    let line_type: LineType = serde_json::from_value(Value::String(type_str.to_owned())).ok()?;
-    let target_body = rhs.trim().strip_prefix("[[")?.strip_suffix("]]")?.trim();
-    if target_body.is_empty() {
-        return None;
-    }
-    Some((line_type, target_body.to_owned()))
-}
-
-fn resolve_line_target(
-    target_raw: &str,
-    title_lookup: &HashMap<String, ConstellationId>,
-    path_lookup: &HashMap<String, ConstellationId>,
-) -> Option<ConstellationId> {
-    if let Some(id) = title_lookup.get(target_raw) {
-        return Some(id.clone());
-    }
-    let normalized = target_raw.replace('\\', "/");
-    let trimmed = normalized
-        .strip_prefix("observatory/")
-        .unwrap_or(&normalized);
-    path_lookup.get(trimmed).cloned()
-}
-
-fn compute_star_base(
-    callout_lines: &[&str],
-    constellation_id: &ConstellationId,
-    heading_path: &[&str],
-) -> StarRevisionBase {
-    let callout_joined = callout_lines.join("\n");
-    let headings_joined = heading_path.join("\0");
-    let mut hasher = Sha256::new();
-    hasher.update(callout_joined.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(constellation_id.0.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(headings_joined.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    StarRevisionBase(hex)
 }
 
 fn build_skeleton_star_input(title: &str, heading: &str, text: &str) -> String {
@@ -1366,5 +815,41 @@ mod tests {
             serde_json::from_str(framed["content"][0]["text"].as_str().expect("text"))
                 .expect("decode");
         assert_eq!(decoded, resp);
+    }
+
+    #[test]
+    fn skeleton_enforces_4a_validator_rejecting_missing_sections_and_non_english() {
+        let missing_sec_dir = tempdir().expect("tempdir");
+        write_file(
+            missing_sec_dir.path(),
+            "observatory/sky.toml",
+            "format_version = 1\n",
+        );
+        write_file(
+            missing_sec_dir.path(),
+            "observatory/billing/order.md",
+            "---\n\
+             type: component\n\
+             id: con_01JDXK3M9Q7Z4V8B2N6C5T1R0A\n\
+             title: Order billing\n\
+             ---\n\
+             ## Stars\n\n\
+             > [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B \u{00b7} behavior\n\
+             > Shipping is included.\n\
+             > coordinates: pending\n",
+        );
+        let missing_err = run_layer_4_0_skeleton_e2e(missing_sec_dir.path(), "shipping")
+            .expect_err("missing required Purpose section must be rejected by 4a validator");
+        assert_eq!(missing_err.error.code, ToolErrorCode::IndexUnavailable);
+
+        let pt_dir = tempdir().expect("tempdir");
+        seed_minimal_observatory(
+            pt_dir.path(),
+            "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B",
+            "Os pedidos do projeto incluem frete.",
+        );
+        let pt_err = run_layer_4_0_skeleton_e2e(pt_dir.path(), "pedidos")
+            .expect_err("non-English Star prose must be rejected by 4a validator");
+        assert_eq!(pt_err.error.code, ToolErrorCode::IndexUnavailable);
     }
 }
