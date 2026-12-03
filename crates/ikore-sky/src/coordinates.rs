@@ -1,10 +1,14 @@
 //! Coordinates, language profiles, `F1`–`F8` validation, and resolution contract (`CO-R01`–`CO-R16`, `E6`).
 
-use std::path::Path;
+use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 use crate::observatory::{ConstellationId, StarId, StarRevisionBase};
+
+mod configuration;
+mod profiles;
+mod versions;
 
 /// Static supported language profiles (`CO-R02`, `C17`, `C35`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -100,7 +104,7 @@ pub trait CoordinatesEventSink {
 /// Maintainer-only parse fallback report per profile and detected project version (`CO-R03`, `C35`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParseFallbackReport {
-    pub profile: LanguageProfile,
+    pub profile: Option<LanguageProfile>,
     pub detected_version: Option<String>,
     pub eligible_files: usize,
     pub fallback_files: usize,
@@ -158,23 +162,148 @@ pub struct StarStateTransition {
 
 /// Returns provisional default Coordinates configuration (`C37`).
 pub fn default_coordinates_config() -> CoordinatesConfig {
-    todo!("sky:4b")
+    CoordinatesConfig {
+        fp_min_chars: 8,
+        fp_max_chars: 120,
+        fp_min_identifier_chars: 3,
+        fp_max_string_chars: 16,
+        fp_max_digit_run: 8,
+        fp_attempts: 2,
+        max_parse_error_fraction: 0.05,
+        cache_mb: 64,
+    }
 }
 
 /// Maps a checkout-relative path extension to a static language profile (`CO-R02`, `C17`).
-pub fn profile_for_path(_relative_path: &str) -> Option<LanguageProfile> {
-    todo!("sky:4b")
+pub fn profile_for_path(relative_path: &str) -> Option<LanguageProfile> {
+    let extension = relative_path.rsplit_once('.')?.1.to_ascii_lowercase();
+    match extension.as_str() {
+        "rs" => Some(LanguageProfile::Rust),
+        "ts" | "tsx" => Some(LanguageProfile::TypeScript),
+        "js" | "jsx" | "mjs" | "cjs" => Some(LanguageProfile::JavaScript),
+        "py" => Some(LanguageProfile::Python),
+        "c" | "h" => Some(LanguageProfile::C),
+        "cs" => Some(LanguageProfile::CSharp),
+        _ => None,
+    }
 }
 
 /// Extracts symbols and Stage-1 locators for a source or configuration file (`CO-R02`–`CO-R05`).
 pub fn extract_symbols(
-    _checkout_root: &Path,
-    _relative_path: &str,
-    _source: &str,
-    _config: &CoordinatesConfig,
+    checkout_root: &Path,
+    relative_path: &str,
+    source: &str,
+    config: &CoordinatesConfig,
     _sink: &mut dyn CoordinatesEventSink,
 ) -> Result<(Vec<ExtractedSymbol>, ParseFallbackReport), CoordinateError> {
-    todo!("sky:4b")
+    validate_relative_path(relative_path)?;
+    let (symbols, report) = analyze(checkout_root, relative_path, source, config);
+    Ok((
+        symbols
+            .into_iter()
+            .filter(profiles::Symbol::has_valid_range)
+            .map(|symbol| symbol.public)
+            .collect(),
+        report,
+    ))
+}
+
+fn analyze(
+    checkout_root: &Path,
+    path: &str,
+    source: &str,
+    config: &CoordinatesConfig,
+) -> (Vec<profiles::Symbol>, ParseFallbackReport) {
+    let Some(profile) = profile_for_path(path) else {
+        return (
+            configuration::symbols(path, source),
+            ParseFallbackReport {
+                profile: None,
+                detected_version: None,
+                eligible_files: 0,
+                fallback_files: 0,
+            },
+        );
+    };
+    let version = versions::detect(checkout_root, path, profile);
+    let grammar = profiles::grammar(path, profile);
+    let tree = profiles::parse(grammar, source);
+    let root = tree.root_node();
+    let fraction = if !version.supported && root.has_error() {
+        let lines = source.lines().count();
+        if lines == 0 {
+            0.0
+        } else {
+            profiles::error_line_count(root, lines) as f64 / lines as f64
+        }
+    } else {
+        0.0
+    };
+    let fallback = fraction > config.max_parse_error_fraction;
+    let symbols = if fallback {
+        Vec::new()
+    } else {
+        profiles::language_symbols(path, profile, grammar, source, root)
+    };
+    let report = ParseFallbackReport {
+        profile: Some(profile),
+        detected_version: version.detected,
+        eligible_files: 1,
+        fallback_files: usize::from(fallback),
+    };
+    (symbols, report)
+}
+
+fn validate_relative_path(path: &str) -> Result<(), CoordinateError> {
+    let invalid_component = |component: &str| {
+        component.is_empty()
+            || matches!(component, "." | "..")
+            || component.ends_with(['.', ' '])
+            || component.chars().any(|ch| {
+                ch.is_control() || matches!(ch, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+            })
+            || is_windows_device(component)
+    };
+    if path.split('/').any(invalid_component) {
+        return Err(CoordinateError {
+            code: CoordinateErrorCode::InvalidCoordinates,
+            message: "Invalid coordinates for this star.".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn is_windows_device(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || stem
+        .strip_prefix("com")
+        .or_else(|| stem.strip_prefix("lpt"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 /// Validates a Coordinate path and `F1`–`F5` rules in contract precedence order (`CO-R01`, `CO-R06`–`CO-R10`).
