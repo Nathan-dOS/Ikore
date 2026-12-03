@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::observatory::{ConstellationId, StarId, StarRevisionBase};
 
 mod configuration;
+mod fingerprints;
 mod profiles;
 mod versions;
 
@@ -84,6 +85,25 @@ pub enum CoordinateErrorCode {
 pub struct CoordinateError {
     pub code: CoordinateErrorCode,
     pub message: String,
+}
+
+fn error(code: CoordinateErrorCode) -> CoordinateError {
+    use CoordinateErrorCode as Code;
+    let message = match code {
+        Code::InvalidCoordinates => "Invalid coordinates for this star.",
+        Code::FpForbiddenFile => "File is not eligible for coordinates.",
+        Code::FpShape => "Invalid fingerprint shape.",
+        Code::FpNotFound => "Fingerprint not found.",
+        Code::FpNotUnique => "Fingerprint is not unique.",
+        Code::SymbolNotFound => "Symbol not found.",
+        Code::FpSecret => "Fingerprint or source line contains protected content.",
+        Code::SanitizationFailed => "Content could not be checked safely.",
+        Code::StarConflict => "Star changed since it was read.",
+    };
+    CoordinateError {
+        code,
+        message: message.to_owned(),
+    }
 }
 
 /// A symbol or Stage-1 locator extracted deterministically from source or config bytes (`CO-R02`, `CO-R04`, `CO-R05`).
@@ -196,8 +216,10 @@ pub fn extract_symbols(
     config: &CoordinatesConfig,
     _sink: &mut dyn CoordinatesEventSink,
 ) -> Result<(Vec<ExtractedSymbol>, ParseFallbackReport), CoordinateError> {
-    validate_relative_path(relative_path)?;
-    let (symbols, report) = analyze(checkout_root, relative_path, source, config);
+    check_f5_forbidden_file(checkout_root, relative_path)?;
+    let Analysis {
+        symbols, report, ..
+    } = analyze(checkout_root, relative_path, source, config);
     Ok((
         symbols
             .into_iter()
@@ -208,22 +230,24 @@ pub fn extract_symbols(
     ))
 }
 
-fn analyze(
-    checkout_root: &Path,
-    path: &str,
-    source: &str,
-    config: &CoordinatesConfig,
-) -> (Vec<profiles::Symbol>, ParseFallbackReport) {
+struct Analysis {
+    symbols: Vec<profiles::Symbol>,
+    report: ParseFallbackReport,
+    tree: Option<tree_sitter::Tree>,
+}
+
+fn analyze(checkout_root: &Path, path: &str, source: &str, config: &CoordinatesConfig) -> Analysis {
     let Some(profile) = profile_for_path(path) else {
-        return (
-            configuration::symbols(path, source),
-            ParseFallbackReport {
+        return Analysis {
+            symbols: configuration::symbols(path, source),
+            report: ParseFallbackReport {
                 profile: None,
                 detected_version: None,
                 eligible_files: 0,
                 fallback_files: 0,
             },
-        );
+            tree: None,
+        };
     };
     let version = versions::detect(checkout_root, path, profile);
     let grammar = profiles::grammar(path, profile);
@@ -251,7 +275,11 @@ fn analyze(
         eligible_files: 1,
         fallback_files: usize::from(fallback),
     };
-    (symbols, report)
+    Analysis {
+        symbols,
+        report,
+        tree: (!fallback).then_some(tree),
+    }
 }
 
 fn validate_relative_path(path: &str) -> Result<(), CoordinateError> {
@@ -265,12 +293,45 @@ fn validate_relative_path(path: &str) -> Result<(), CoordinateError> {
             || is_windows_device(component)
     };
     if path.split('/').any(invalid_component) {
-        return Err(CoordinateError {
-            code: CoordinateErrorCode::InvalidCoordinates,
-            message: "Invalid coordinates for this star.".to_owned(),
-        });
+        return Err(error(CoordinateErrorCode::InvalidCoordinates));
     }
     Ok(())
+}
+
+struct SourceFile {
+    source: String,
+    lines: Vec<std::ops::Range<usize>>,
+    analysis: Analysis,
+}
+
+impl SourceFile {
+    fn load(root: &Path, path: &str, config: &CoordinatesConfig) -> Result<Self, CoordinateError> {
+        let source = fingerprints::read_source(root, path)?;
+        let lines = fingerprints::physical_lines(&source);
+        let analysis = analyze(root, path, &source, config);
+        Ok(Self {
+            source,
+            lines,
+            analysis,
+        })
+    }
+
+    fn checked_occurrence(
+        &self,
+        fp: &str,
+        scope: std::ops::Range<usize>,
+        config: &CoordinatesConfig,
+    ) -> Result<fingerprints::Occurrence, CoordinateError> {
+        let found = fingerprints::unique_occurrence(&self.source, &self.lines, fp, scope)?;
+        fingerprints::check_source_line(
+            fp,
+            self.lines[found.row].clone(),
+            &self.source,
+            self.analysis.tree.as_ref(),
+            config,
+        )?;
+        Ok(found)
+    }
 }
 
 fn is_windows_device(component: &str) -> bool {
@@ -308,34 +369,72 @@ fn is_link(metadata: &fs::Metadata) -> bool {
 
 /// Validates a Coordinate path and `F1`–`F5` rules in contract precedence order (`CO-R01`, `CO-R06`–`CO-R10`).
 pub fn validate_coordinate_f1_f5(
-    _checkout_root: &Path,
-    _spec: &CoordinateSpec,
-    _config: &CoordinatesConfig,
+    checkout_root: &Path,
+    spec: &CoordinateSpec,
+    config: &CoordinatesConfig,
 ) -> Result<CoordinateResolution, CoordinateError> {
-    todo!("sky:4b")
+    let CoordinateSpec::Concrete { path, symbol, fp } = spec else {
+        return Ok(CoordinateResolution {
+            declared_symbol: None,
+            resolved_symbol: None,
+            line: None,
+            state: CoordinateState::Pending,
+            pending_symbol_update: false,
+            suggested_fp: None,
+        });
+    };
+    check_f5_forbidden_file(checkout_root, path)?;
+    validate_fp_shape(fp, config)?;
+    let file = SourceFile::load(checkout_root, path, config)?;
+    let scope = if let Some(locator) = symbol {
+        match fingerprints::symbol_scope(&file.analysis.symbols, locator) {
+            Ok(scope) => scope.bytes.clone(),
+            Err(err) => {
+                if fingerprints::occurrences(&file.source, &file.lines, fp, 0..file.source.len())
+                    .next()
+                    .is_some()
+                {
+                    return Err(err);
+                }
+                return Err(error(CoordinateErrorCode::FpNotFound));
+            }
+        }
+    } else {
+        0..file.source.len()
+    };
+    let found = file.checked_occurrence(fp, scope, config)?;
+    Ok(CoordinateResolution {
+        declared_symbol: symbol.clone(),
+        resolved_symbol: symbol.clone(),
+        line: Some(profiles::line_number(found.row)),
+        state: CoordinateState::Verified,
+        pending_symbol_update: false,
+        suggested_fp: None,
+    })
 }
 
 /// Validates `F2` shape rules on a raw fingerprint literal (`CO-R07`).
-pub fn validate_fp_shape(_fp: &str, _config: &CoordinatesConfig) -> Result<(), CoordinateError> {
-    todo!("sky:4b")
+pub fn validate_fp_shape(fp: &str, config: &CoordinatesConfig) -> Result<(), CoordinateError> {
+    fingerprints::check_shape(fp, config)
 }
 
 /// Checks `F5` forbidden file patterns and path escape rules before reading (`CO-R10`).
 pub fn check_f5_forbidden_file(
-    _checkout_root: &Path,
-    _relative_path: &str,
+    checkout_root: &Path,
+    relative_path: &str,
 ) -> Result<(), CoordinateError> {
-    todo!("sky:4b")
+    fingerprints::checked_file(checkout_root, relative_path).map(|_| ())
 }
 
 /// Checks `F4` secret, long string literal, long digit run, and credential URL rules (`CO-R09`).
 pub fn check_f4_source_line(
-    _fp: &str,
-    _source_line: &str,
-    _profile: Option<LanguageProfile>,
-    _config: &CoordinatesConfig,
+    fp: &str,
+    source_line: &str,
+    profile: Option<LanguageProfile>,
+    config: &CoordinatesConfig,
 ) -> Result<(), CoordinateError> {
-    todo!("sky:4b")
+    let tree = profile.map(|profile| profiles::parse(profiles::grammar("", profile), source_line));
+    fingerprints::check_source_line(fp, 0..source_line.len(), source_line, tree.as_ref(), config)
 }
 
 /// Relocates and revalidates an existing Coordinate against current checkout bytes (`CO-R12`, `CO-R14`, `CO-R15`).
