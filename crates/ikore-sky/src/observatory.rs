@@ -352,6 +352,11 @@ pub fn init_manifest(galaxy_root: &Path) -> Result<ObservatoryManifest, Observat
 pub fn load_observatory_snapshot(
     galaxy_root: &Path,
 ) -> Result<ObservatorySnapshot, ObservatoryError> {
+    let lock = checkout_guard(galaxy_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     let observatory_dir = galaxy_root.join("observatory");
     match fs::symlink_metadata(&observatory_dir) {
         Ok(meta) => {
@@ -392,6 +397,10 @@ pub fn load_observatory_snapshot(
         }
         Err(_) => return Err(observatory_io_error()),
     };
+
+    // 4-Q18 / OF-R11: finish or roll back any interrupted journaled publication before reading.
+    // Non-journaled orphan live metadata is intentionally allowed so manual deletions flow to HE-R09/BS-R15.
+    recover_pending_publications(&observatory_dir)?;
 
     // OF-R11: read tombstones and per-Star metadata before live Constellation occurrences.
     let metadata = load_star_metadata_records(&observatory_dir)?;
@@ -716,6 +725,7 @@ pub fn delete_star_to_tombstone(
     let observatory_dir = galaxy_root.join("observatory");
     ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)?;
     ensure_sky_stars_dir_safe(&observatory_dir)?;
+    recover_pending_publications(&observatory_dir)?;
 
     let existing_metadata = load_star_metadata_records(&observatory_dir)?;
     if existing_metadata.iter().any(|rec| {
@@ -776,8 +786,8 @@ pub fn delete_star_to_tombstone(
         constellation_id: frontmatter.id,
     });
     write_constellation_and_metadata_with_rollback(
+        &observatory_dir,
         &note_path,
-        &original_note_bytes,
         updated_note.as_bytes(),
         &[(meta_path.clone(), tombstone.into_bytes())],
     )?;
@@ -803,6 +813,7 @@ pub fn publish_star_mutations(
     let observatory_dir = galaxy_root.join("observatory");
     ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)?;
     ensure_sky_stars_dir_safe(&observatory_dir)?;
+    recover_pending_publications(&observatory_dir)?;
 
     let existing_metadata = load_star_metadata_records(&observatory_dir)?;
     let mut retired_ids: HashSet<StarId> = HashSet::new();
@@ -1073,8 +1084,8 @@ pub fn publish_star_mutations(
         .collect();
 
     write_constellation_and_metadata_with_rollback(
+        &observatory_dir,
         &note_path,
-        &original_note_bytes,
         working_doc.as_bytes(),
         &meta_writes,
     )?;
@@ -1226,6 +1237,7 @@ pub fn replace_section_prose(
 
     let observatory_dir = galaxy_root.join("observatory");
     ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)?;
+    recover_pending_publications(&observatory_dir)?;
 
     let target_path = observatory_dir.join(constellation_path);
     let bytes = match fs::read(&target_path) {
@@ -4069,42 +4081,449 @@ fn validate_and_render_star_mutation(
     Ok(rendered)
 }
 
-pub(crate) fn write_constellation_and_metadata_with_rollback(
-    note_path: &Path,
-    original_note_bytes: &[u8],
-    updated_note_bytes: &[u8],
-    meta_writes: &[(PathBuf, Vec<u8>)],
+const RECOVERY_JOURNAL_FORMAT_VERSION: u32 = 1;
+const RECOVERY_GITIGNORE_CONTENT: &[u8] = b"*\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RecoveryPhase {
+    Committing,
+    RollingBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RecoveryFileOp {
+    pub(crate) path: PathBuf,
+    pub(crate) original_bytes_hex: Option<String>,
+    pub(crate) target_bytes_hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RecoveryJournal {
+    pub(crate) format_version: u32,
+    pub(crate) tx_id: String,
+    pub(crate) phase: RecoveryPhase,
+    pub(crate) operations: Vec<RecoveryFileOp>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryHookEvent {
+    BeforeWrite(usize),
+    BeforeRollback(usize),
+}
+
+fn decode_lower_hex(hex: &str) -> Result<Vec<u8>, ObservatoryError> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(observatory_io_error());
+    }
+    let bytes = hex.as_bytes();
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err(observatory_io_error());
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let hi = match pair[0] {
+            b'0'..=b'9' => pair[0] - b'0',
+            b'a'..=b'f' => pair[0] - b'a' + 10,
+            _ => return Err(observatory_io_error()),
+        };
+        let lo = match pair[1] {
+            b'0'..=b'9' => pair[1] - b'0',
+            b'a'..=b'f' => pair[1] - b'a' + 10,
+            _ => return Err(observatory_io_error()),
+        };
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn ensure_sky_recovery_dir_safe(observatory_dir: &Path) -> Result<(), ObservatoryError> {
+    let sky_dir = observatory_dir.join(".sky");
+    match fs::symlink_metadata(&sky_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(observatory_io_error());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(observatory_io_error()),
+    }
+    let recovery_dir = sky_dir.join("recovery");
+    match fs::symlink_metadata(&recovery_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(observatory_io_error());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(observatory_io_error()),
+    }
+    Ok(())
+}
+
+fn ensure_recovery_dir_and_gitignore(observatory_dir: &Path) -> Result<PathBuf, ObservatoryError> {
+    ensure_sky_recovery_dir_safe(observatory_dir)?;
+    let recovery_dir = observatory_dir.join(".sky").join("recovery");
+    fs::create_dir_all(&recovery_dir).map_err(|_| observatory_io_error())?;
+
+    let gitignore_path = recovery_dir.join(".gitignore");
+    match fs::symlink_metadata(&gitignore_path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+                return Err(observatory_io_error());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err(observatory_io_error()),
+    }
+    if fs::read(&gitignore_path).ok().as_deref() != Some(RECOVERY_GITIGNORE_CONTENT) {
+        write_file_atomically(&gitignore_path, RECOVERY_GITIGNORE_CONTENT)?;
+    }
+
+    Ok(recovery_dir)
+}
+
+fn verify_recovery_op_path_safe(
+    observatory_dir: &Path,
+    target_path: &Path,
 ) -> Result<(), ObservatoryError> {
-    let mut meta_backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(meta_writes.len());
-    for (meta_path, _) in meta_writes {
-        let prev = match fs::read(meta_path) {
+    if let Ok(rel) = target_path.strip_prefix(observatory_dir) {
+        let mut current = observatory_dir.to_path_buf();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(part) => {
+                    current.push(part);
+                    match fs::symlink_metadata(&current) {
+                        Ok(meta) => {
+                            if is_symlink_or_reparse_point(&meta) {
+                                return Err(observatory_io_error());
+                            }
+                        }
+                        Err(err) if err.kind() == ErrorKind::NotFound => {}
+                        Err(_) => return Err(observatory_io_error()),
+                    }
+                }
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(observatory_io_error());
+                }
+            }
+        }
+    } else {
+        if let Some(parent) = target_path.parent() {
+            match fs::symlink_metadata(parent) {
+                Ok(meta) => {
+                    if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                        return Err(observatory_io_error());
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(_) => return Err(observatory_io_error()),
+            }
+        }
+        match fs::symlink_metadata(target_path) {
+            Ok(meta) => {
+                if is_symlink_or_reparse_point(&meta) {
+                    return Err(observatory_io_error());
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(observatory_io_error()),
+        }
+    }
+    Ok(())
+}
+
+/// Recovers any pending journaled publication in `observatory/.sky/recovery/` (`OF-R11`, `4-Q15`, `4-Q18`, `HE-R11`).
+///
+/// Only the presence of a pending journal file characterizes an interrupted publication.
+/// If recovery hits an I/O or format error, the journal remains on disk and `observatory_io_error`
+/// is returned so callers never observe an incoherent generation.
+pub(crate) fn recover_pending_publications(observatory_dir: &Path) -> Result<(), ObservatoryError> {
+    let recovery_dir = observatory_dir.join(".sky").join("recovery");
+    match fs::symlink_metadata(&recovery_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(observatory_io_error());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(observatory_io_error()),
+    }
+    ensure_sky_recovery_dir_safe(observatory_dir)?;
+
+    let entries = fs::read_dir(&recovery_dir).map_err(|_| observatory_io_error())?;
+    let mut journal_paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| observatory_io_error())?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|_| observatory_io_error())?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return Err(observatory_io_error());
+        };
+        if name == ".gitignore" {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+                return Err(observatory_io_error());
+            }
+            continue;
+        }
+        if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+            return Err(observatory_io_error());
+        }
+        if name.starts_with(".sky-tmp-") {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        if name.ends_with(".json") {
+            journal_paths.push(path);
+        }
+    }
+    journal_paths.sort();
+
+    for journal_path in journal_paths {
+        let bytes = fs::read(&journal_path).map_err(|_| observatory_io_error())?;
+        let journal: RecoveryJournal =
+            serde_json::from_slice(&bytes).map_err(|_| observatory_io_error())?;
+        if journal.format_version != RECOVERY_JOURNAL_FORMAT_VERSION
+            || journal.operations.is_empty()
+        {
+            return Err(observatory_io_error());
+        }
+
+        let mut decoded_ops: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)> =
+            Vec::with_capacity(journal.operations.len());
+        for op in &journal.operations {
+            verify_recovery_op_path_safe(observatory_dir, &op.path)?;
+            let original = match &op.original_bytes_hex {
+                Some(hex) => Some(decode_lower_hex(hex)?),
+                None => None,
+            };
+            let target = decode_lower_hex(&op.target_bytes_hex)?;
+            decoded_ops.push((op.path.clone(), original, target));
+        }
+
+        match journal.phase {
+            RecoveryPhase::Committing => {
+                for (path, _, target_bytes) in &decoded_ops {
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+                    }
+                    if fs::read(path).ok().as_deref() != Some(target_bytes.as_slice()) {
+                        write_file_atomically(path, target_bytes)?;
+                    }
+                }
+            }
+            RecoveryPhase::RollingBack => {
+                for (path, orig_opt, _) in decoded_ops.iter().rev() {
+                    match orig_opt {
+                        Some(orig_bytes) => {
+                            if let Some(parent) = path.parent() {
+                                fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+                            }
+                            if fs::read(path).ok().as_deref() != Some(orig_bytes.as_slice()) {
+                                write_file_atomically(path, orig_bytes)?;
+                            }
+                        }
+                        None => match fs::remove_file(path) {
+                            Ok(()) => {}
+                            Err(err) if err.kind() == ErrorKind::NotFound => {}
+                            Err(_) => return Err(observatory_io_error()),
+                        },
+                    }
+                }
+            }
+        }
+
+        fs::remove_file(&journal_path).map_err(|_| observatory_io_error())?;
+    }
+
+    Ok(())
+}
+
+/// Executes a multi-file publication unit backed by a durable recovery journal in
+/// `observatory/.sky/recovery/` (`OF-R11`, `4-Q15`, `4-Q18`, `HE-R11`).
+pub(crate) fn execute_recoverable_writes(
+    observatory_dir: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+) -> Result<(), ObservatoryError> {
+    execute_recoverable_writes_inner(observatory_dir, writes, None)
+}
+
+#[cfg(test)]
+pub(crate) fn execute_recoverable_writes_with_hook(
+    observatory_dir: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    hook: &mut dyn FnMut(RecoveryHookEvent) -> Result<(), ObservatoryError>,
+) -> Result<(), ObservatoryError> {
+    execute_recoverable_writes_inner(observatory_dir, writes, Some(hook))
+}
+
+#[cfg(test)]
+pub(crate) fn write_interrupted_committing_journal_for_test(
+    observatory_dir: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    completed_prefix: usize,
+) -> Result<PathBuf, ObservatoryError> {
+    let recovery_dir = ensure_recovery_dir_and_gitignore(observatory_dir)?;
+    let mut operations = Vec::with_capacity(writes.len());
+    for (path, target_bytes) in writes {
+        verify_recovery_op_path_safe(observatory_dir, path)?;
+        let prev = match fs::read(path) {
+            Ok(bytes) => Some(ikore_text_policy::lower_hex(&bytes)),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(_) => return Err(observatory_io_error()),
+        };
+        operations.push(RecoveryFileOp {
+            path: path.clone(),
+            original_bytes_hex: prev,
+            target_bytes_hex: ikore_text_policy::lower_hex(target_bytes),
+        });
+    }
+
+    let tx_id = format!("tx_{}", generate_canonical_ulid());
+    let journal = RecoveryJournal {
+        format_version: RECOVERY_JOURNAL_FORMAT_VERSION,
+        tx_id: tx_id.clone(),
+        phase: RecoveryPhase::Committing,
+        operations,
+    };
+    let journal_path = recovery_dir.join(format!("{tx_id}.json"));
+    let journal_bytes = serde_json::to_vec(&journal).map_err(|_| observatory_io_error())?;
+    write_file_atomically(&journal_path, &journal_bytes)?;
+
+    for (path, target_bytes) in writes.iter().take(completed_prefix) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+        }
+        write_file_atomically(path, target_bytes)?;
+    }
+
+    Ok(journal_path)
+}
+
+#[cfg(test)]
+type RecoveryHook<'a> =
+    Option<&'a mut dyn FnMut(RecoveryHookEvent) -> Result<(), ObservatoryError>>;
+
+#[cfg(not(test))]
+type RecoveryHook<'a> = Option<&'a mut ()>;
+
+fn execute_recoverable_writes_inner(
+    observatory_dir: &Path,
+    writes: &[(PathBuf, Vec<u8>)],
+    #[allow(unused_mut)] mut hook: RecoveryHook<'_>,
+) -> Result<(), ObservatoryError> {
+    if writes.is_empty() {
+        return Ok(());
+    }
+
+    recover_pending_publications(observatory_dir)?;
+    let recovery_dir = ensure_recovery_dir_and_gitignore(observatory_dir)?;
+
+    let mut backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(writes.len());
+    let mut operations: Vec<RecoveryFileOp> = Vec::with_capacity(writes.len());
+    for (path, target_bytes) in writes {
+        verify_recovery_op_path_safe(observatory_dir, path)?;
+        let prev = match fs::read(path) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == ErrorKind::NotFound => None,
             Err(_) => return Err(observatory_io_error()),
         };
-        meta_backups.push((meta_path.clone(), prev));
+        operations.push(RecoveryFileOp {
+            path: path.clone(),
+            original_bytes_hex: prev.as_deref().map(ikore_text_policy::lower_hex),
+            target_bytes_hex: ikore_text_policy::lower_hex(target_bytes),
+        });
+        backups.push((path.clone(), prev));
     }
 
-    write_file_atomically(note_path, updated_note_bytes)?;
+    let tx_id = format!("tx_{}", generate_canonical_ulid());
+    let mut journal = RecoveryJournal {
+        format_version: RECOVERY_JOURNAL_FORMAT_VERSION,
+        tx_id: tx_id.clone(),
+        phase: RecoveryPhase::Committing,
+        operations,
+    };
+    let journal_path = recovery_dir.join(format!("{tx_id}.json"));
+    let committing_bytes = serde_json::to_vec(&journal).map_err(|_| observatory_io_error())?;
+    write_file_atomically(&journal_path, &committing_bytes)?;
 
-    for (written_count, (meta_path, meta_bytes)) in meta_writes.iter().enumerate() {
-        if let Err(err) = write_file_atomically(meta_path, meta_bytes) {
-            for (rollback_path, prev_opt) in meta_backups.iter().take(written_count) {
-                match prev_opt {
-                    Some(prev_bytes) => {
-                        let _ = write_file_atomically(rollback_path, prev_bytes);
-                    }
-                    None => {
-                        let _ = fs::remove_file(rollback_path);
-                    }
+    for (idx, (path, target_bytes)) in writes.iter().enumerate() {
+        #[cfg(test)]
+        let hook_res = if let Some(ref mut cb) = hook {
+            cb(RecoveryHookEvent::BeforeWrite(idx))
+        } else {
+            Ok(())
+        };
+        #[cfg(not(test))]
+        let hook_res: Result<(), ObservatoryError> = {
+            let _ = &hook;
+            Ok(())
+        };
+
+        let write_res = hook_res.and_then(|()| {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+            }
+            write_file_atomically(path, target_bytes)
+        });
+
+        if let Err(err) = write_res {
+            journal.phase = RecoveryPhase::RollingBack;
+            if let Ok(rb_bytes) = serde_json::to_vec(&journal) {
+                let _ = write_file_atomically(&journal_path, &rb_bytes);
+            }
+
+            let mut rollback_all_ok = true;
+            for rb_idx in (0..idx).rev() {
+                #[cfg(test)]
+                let rb_hook_res = if let Some(ref mut cb) = hook {
+                    cb(RecoveryHookEvent::BeforeRollback(rb_idx))
+                } else {
+                    Ok(())
+                };
+                #[cfg(not(test))]
+                let rb_hook_res: Result<(), ObservatoryError> = Ok(());
+
+                let (rb_path, prev_opt) = &backups[rb_idx];
+                let rb_res = rb_hook_res.and_then(|()| match prev_opt {
+                    Some(prev_bytes) => write_file_atomically(rb_path, prev_bytes),
+                    None => match fs::remove_file(rb_path) {
+                        Ok(()) => Ok(()),
+                        Err(remove_err) if remove_err.kind() == ErrorKind::NotFound => Ok(()),
+                        Err(_) => Err(observatory_io_error()),
+                    },
+                });
+                if rb_res.is_err() {
+                    rollback_all_ok = false;
                 }
             }
-            let _ = write_file_atomically(note_path, original_note_bytes);
+
+            // Never remove the journal when rollback did not finish cleanly: a fresh instance
+            // must observe the `RollingBack` journal and finish restoration before loading.
+            if rollback_all_ok {
+                let _ = fs::remove_file(&journal_path);
+            }
             return Err(err);
         }
     }
 
+    fs::remove_file(&journal_path).map_err(|_| observatory_io_error())?;
     Ok(())
+}
+
+pub(crate) fn write_constellation_and_metadata_with_rollback(
+    observatory_dir: &Path,
+    note_path: &Path,
+    updated_note_bytes: &[u8],
+    meta_writes: &[(PathBuf, Vec<u8>)],
+) -> Result<(), ObservatoryError> {
+    let mut writes = Vec::with_capacity(1 + meta_writes.len());
+    writes.push((note_path.to_path_buf(), updated_note_bytes.to_vec()));
+    writes.extend(meta_writes.iter().cloned());
+    execute_recoverable_writes(observatory_dir, &writes)
 }
 
 pub(crate) struct PerStarValidation {
@@ -5426,5 +5845,285 @@ Consequences.
         assert!(after_delete.starts_with("---\r\ntype: component\r\n"));
         assert!(after_delete.contains(star_b_callout_crlf));
         assert!(after_delete.ends_with(human_notes_tail));
+    }
+
+    fn list_recovery_journals(observatory_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let recovery_dir = observatory_dir.join(".sky").join("recovery");
+        if !recovery_dir.exists() {
+            return Vec::new();
+        }
+        fs::read_dir(&recovery_dir)
+            .unwrap()
+            .filter_map(|e| {
+                let path = e.ok()?.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                    Some(path)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recoverable_publication_handles_all_write_failure_points_and_rollback_failure_across_restart()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let obs = dir.path().join("observatory");
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
+
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let star_a = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        let star_b = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned());
+        let callout_a = format!(
+            "> [!star] {} · behavior\n> Original shipping rule.\n> coordinates: pending",
+            star_a.0
+        );
+        let original_note = format!(
+            "---\ntype: component\nid: {}\ntitle: Order billing\nregion: src/billing\n---\n## Purpose\n\nCalculates totals.\n\n## Stars\n\n{callout_a}\n",
+            con_id.0
+        );
+        let note_path = obs.join("billing/order.md");
+        fs::write(&note_path, &original_note).unwrap();
+
+        let meta_a_path = obs.join(format!(".sky/stars/{}.md", star_a.0));
+        let orig_meta_a = render_star_metadata_file(&StarMetadataRecord::Live {
+            star_id: star_a.clone(),
+            constellation_id: con_id.clone(),
+            base: compute_star_base(&callout_a, &con_id, "Stars"),
+            author: StarAuthor::Agent,
+            origin_pulse: Some("pulse_01".to_owned()),
+            last_pulse: Some("pulse_01".to_owned()),
+        });
+        fs::write(&meta_a_path, &orig_meta_a).unwrap();
+        let meta_b_path = obs.join(format!(".sky/stars/{}.md", star_b.0));
+
+        let updated_note =
+            original_note.replace("Original shipping rule.", "Updated shipping rule.");
+        let updated_meta_a = render_star_metadata_file(&StarMetadataRecord::Live {
+            star_id: star_a.clone(),
+            constellation_id: con_id.clone(),
+            base: compute_star_base(
+                &callout_a.replace("Original shipping rule.", "Updated shipping rule."),
+                &con_id,
+                "Stars",
+            ),
+            author: StarAuthor::Agent,
+            origin_pulse: Some("pulse_01".to_owned()),
+            last_pulse: Some("pulse_02".to_owned()),
+        });
+        let new_meta_b = render_star_metadata_file(&StarMetadataRecord::Tombstone {
+            star_id: star_b.clone(),
+            constellation_id: con_id.clone(),
+        });
+
+        let writes = vec![
+            (note_path.clone(), updated_note.as_bytes().to_vec()),
+            (meta_a_path.clone(), updated_meta_a.as_bytes().to_vec()),
+            (meta_b_path.clone(), new_meta_b.as_bytes().to_vec()),
+        ];
+
+        // 1. Failing at every write point (0, 1, 2) restores exact original bytes, removes new files,
+        //    cleans up the journal, and maintains observatory/.sky/recovery/.gitignore == "*\n".
+        for fail_idx in 0..writes.len() {
+            let err = super::execute_recoverable_writes_with_hook(&obs, &writes, &mut |event| {
+                if event == super::RecoveryHookEvent::BeforeWrite(fail_idx) {
+                    return Err(super::observatory_io_error());
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(err.code, ObservatoryErrorCode::ObservatoryIoError);
+            assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
+            assert_eq!(fs::read_to_string(&meta_a_path).unwrap(), orig_meta_a);
+            assert!(!meta_b_path.exists());
+            assert!(list_recovery_journals(&obs).is_empty());
+            assert_eq!(
+                fs::read(obs.join(".sky/recovery/.gitignore")).unwrap(),
+                b"*\n"
+            );
+        }
+
+        // 2. Failure DURING rollback keeps the RollingBack journal on disk, blocks incoherent loads
+        //    while the file remains read-only, and recovers cleanly back to original bytes once writable.
+        let orig_note_perms = fs::metadata(&note_path).unwrap().permissions();
+        let err = super::execute_recoverable_writes_with_hook(&obs, &writes, &mut |event| {
+            match event {
+                super::RecoveryHookEvent::BeforeWrite(1) => {
+                    // Lock note_path read-only right before write 1 fails so rollback of write 0 fails on disk.
+                    let mut ro = fs::metadata(&note_path).unwrap().permissions();
+                    ro.set_readonly(true);
+                    fs::set_permissions(&note_path, ro).unwrap();
+                    Err(super::observatory_io_error())
+                }
+                _ => Ok(()),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.code, ObservatoryErrorCode::ObservatoryIoError);
+        assert_eq!(
+            list_recovery_journals(&obs).len(),
+            1,
+            "failed rollback must leave RollingBack journal on disk"
+        );
+        // While note_path is still read-only, load_observatory_snapshot must refuse to expose incoherent state.
+        let blocked_load = load_observatory_snapshot(dir.path()).unwrap_err();
+        assert_eq!(blocked_load.code, ObservatoryErrorCode::ObservatoryIoError);
+        assert_eq!(list_recovery_journals(&obs).len(), 1);
+
+        // Once writable again, a fresh load_observatory_snapshot finishes rollback and loads coherent state.
+        fs::set_permissions(&note_path, orig_note_perms).unwrap();
+        let recovered = load_observatory_snapshot(dir.path()).expect("recover after unlock");
+        assert!(list_recovery_journals(&obs).is_empty());
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
+        assert_eq!(fs::read_to_string(&meta_a_path).unwrap(), orig_meta_a);
+        assert_eq!(recovered.constellations.len(), 1);
+        assert_eq!(
+            recovered.constellations[0].stars[0].text,
+            "Original shipping rule."
+        );
+    }
+
+    #[test]
+    fn interrupted_delete_recovers_note_and_tombstone_in_fresh_instance_while_orphan_live_and_4q3_load()
+     {
+        // Part 1: Interrupted deletion between note write and tombstone write (with Committing journal).
+        let dir = tempfile::tempdir().unwrap();
+        let obs = dir.path().join("observatory");
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
+
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let star_a = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        let star_b = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned());
+        let callout_a = format!(
+            "> [!star] {} · behavior\n> Shipping is added to subtotal.\n> coordinates: pending",
+            star_a.0
+        );
+        let callout_b = format!(
+            "> [!star] {} · behavior\n> Discounts apply before shipping.\n> coordinates: pending",
+            star_b.0
+        );
+        let full_note = format!(
+            "---\ntype: component\nid: {}\ntitle: Order billing\nregion: src/billing\n---\n## Purpose\n\nCalculates totals.\n\n## Stars\n\n{callout_a}\n\n{callout_b}\n",
+            con_id.0
+        );
+        let note_path = obs.join("billing/order.md");
+        fs::write(&note_path, &full_note).unwrap();
+
+        let meta_a_path = obs.join(format!(".sky/stars/{}.md", star_a.0));
+        let meta_b_path = obs.join(format!(".sky/stars/{}.md", star_b.0));
+        fs::write(
+            &meta_a_path,
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_a.clone(),
+                constellation_id: con_id.clone(),
+                base: compute_star_base(&callout_a, &con_id, "Stars"),
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_01".to_owned()),
+                last_pulse: Some("pulse_01".to_owned()),
+            }),
+        )
+        .unwrap();
+        fs::write(
+            &meta_b_path,
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_b.clone(),
+                constellation_id: con_id.clone(),
+                base: compute_star_base(&callout_b, &con_id, "Stars"),
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_01".to_owned()),
+                last_pulse: Some("pulse_01".to_owned()),
+            }),
+        )
+        .unwrap();
+
+        let spans = super::scan_star_callout_spans(&full_note, &con_id).unwrap();
+        let note_without_a = super::remove_callout_span(&full_note, &spans[0]);
+        let tombstone_a = render_star_metadata_file(&StarMetadataRecord::Tombstone {
+            star_id: star_a.clone(),
+            constellation_id: con_id.clone(),
+        });
+
+        // Simulate crash right after writing note_without_a, BEFORE writing tombstone_a.
+        let journal_path = super::write_interrupted_committing_journal_for_test(
+            &obs,
+            &[
+                (note_path.clone(), note_without_a.as_bytes().to_vec()),
+                (meta_a_path.clone(), tombstone_a.as_bytes().to_vec()),
+            ],
+            1,
+        )
+        .unwrap();
+        assert!(journal_path.exists());
+        assert!(
+            fs::read_to_string(&meta_a_path)
+                .unwrap()
+                .starts_with("live ")
+        );
+
+        // If tombstone_a is read-only during crash recovery, load fails closed without exposing half-published state.
+        let orig_meta_perms = fs::metadata(&meta_a_path).unwrap().permissions();
+        let mut ro_meta = orig_meta_perms.clone();
+        ro_meta.set_readonly(true);
+        fs::set_permissions(&meta_a_path, ro_meta).unwrap();
+        let locked_err = load_observatory_snapshot(dir.path()).unwrap_err();
+        assert_eq!(locked_err.code, ObservatoryErrorCode::ObservatoryIoError);
+        assert!(journal_path.exists());
+        fs::set_permissions(&meta_a_path, orig_meta_perms).unwrap();
+
+        // Fresh instance recovers interrupted deletion coherently: Star A removed AND Tombstone written.
+        let snapshot = load_observatory_snapshot(dir.path()).expect("recover interrupted delete");
+        assert!(list_recovery_journals(&obs).is_empty());
+        assert_eq!(snapshot.constellations[0].stars.len(), 1);
+        assert_eq!(snapshot.constellations[0].stars[0].id, star_b);
+        assert!(snapshot.metadata.iter().any(|rec| matches!(
+            rec,
+            StarMetadataRecord::Tombstone { star_id, .. } if star_id == &star_a
+        )));
+        assert!(
+            fs::read_to_string(&meta_a_path)
+                .unwrap()
+                .starts_with("tombstone ")
+        );
+
+        // Part 2 (4-Q18): Non-journaled orphan live record (manual deletion in Obsidian without journal)
+        // MUST NOT be rejected by load_observatory_snapshot.
+        let spans_after =
+            super::scan_star_callout_spans(&fs::read_to_string(&note_path).unwrap(), &con_id)
+                .unwrap();
+        let note_without_b =
+            super::remove_callout_span(&fs::read_to_string(&note_path).unwrap(), &spans_after[0]);
+        fs::write(&note_path, &note_without_b).unwrap();
+        assert!(list_recovery_journals(&obs).is_empty());
+        let orphan_snapshot = load_observatory_snapshot(dir.path())
+            .expect("manual deletion without journal must load cleanly for HE-R09/BS-R15");
+        assert!(orphan_snapshot.constellations[0].stars.is_empty());
+        assert!(orphan_snapshot.metadata.iter().any(|rec| matches!(
+            rec,
+            StarMetadataRecord::Live { star_id, .. } if star_id == &star_b
+        )));
+
+        // Part 3 (4-Q3): Fixture with dummy non-matching 64-hex base continues to load cleanly.
+        let dummy_base = StarRevisionBase("a".repeat(64));
+        fs::write(&note_path, &full_note).unwrap();
+        fs::write(
+            &meta_a_path,
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_a.clone(),
+                constellation_id: con_id.clone(),
+                base: dummy_base,
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_01".to_owned()),
+                last_pulse: Some("pulse_01".to_owned()),
+            }),
+        )
+        .unwrap();
+        let q3_snapshot = load_observatory_snapshot(dir.path())
+            .expect("4-Q3 dummy base fixture must keep loading cleanly");
+        assert_eq!(q3_snapshot.constellations[0].stars.len(), 2);
     }
 }
