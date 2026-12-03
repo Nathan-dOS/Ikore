@@ -114,12 +114,32 @@ pub trait EmbeddingProvider {
     ) -> Result<Vec<Vec<f32>>, IndexError>;
     fn check_model_digest(&mut self) -> Result<String, IndexError>;
 
-    /// Embeds document updates using the provider's configured residency policy (`E7`, `4-Q21`).
+    /// Declares the provider's Ollama `keep_alive` residency policy for document updates (`E7`, `4-Q24`).
     ///
-    /// Concrete schedulers (`4c`) own model residency (`keep_alive`) rather than callers
-    /// hardcoding an eviction sentinel such as `"0"`.
+    /// Returning `None` (the default) signals that no residency policy is declared; unless
+    /// [`Self::embed_document_updates`] is overridden, the default update path returns
+    /// [`IndexErrorCode::EmbeddingsUnavailable`] without invoking `embed_batch`.
+    fn document_update_keep_alive(&self) -> Option<&str> {
+        None
+    }
+
+    /// Embeds document updates using the provider's declared residency policy (`E7`, `4-Q21`, `4-Q24`).
+    ///
+    /// When not overridden, delegates to [`Self::embed_batch`] only if
+    /// [`Self::document_update_keep_alive`] returns `Some(keep_alive)` with a non-empty policy;
+    /// otherwise returns [`IndexErrorCode::EmbeddingsUnavailable`] without calling `embed_batch`.
     fn embed_document_updates(&mut self, inputs: &[String]) -> Result<Vec<Vec<f32>>, IndexError> {
-        self.embed_batch(inputs, "")
+        let Some(keep_alive) = self
+            .document_update_keep_alive()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+        else {
+            return Err(IndexError {
+                code: IndexErrorCode::EmbeddingsUnavailable,
+                message: "Local embedding residency policy is unavailable.".to_owned(),
+            });
+        };
+        self.embed_batch(inputs, &keep_alive)
     }
 }
 

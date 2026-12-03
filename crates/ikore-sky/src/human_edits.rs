@@ -1,6 +1,6 @@
 //! Observatory human edits contract (`HE-R01`–`HE-R13`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,8 @@ use crate::observatory::{
     is_lower_sha256_hex, load_star_metadata_records, next_raw_line,
     parse_and_validate_constellation, parse_constellation_frontmatter, read_valid_manifest_only,
     recover_pending_publications, render_star_metadata_file, scan_constellation_for_human_edit,
-    scan_star_callout_spans, write_constellation_and_metadata_with_rollback,
+    scan_other_constellations_for_deletion_guard, scan_star_callout_spans,
+    write_constellation_and_metadata_with_rollback,
 };
 
 /// Classification of an observed local change (`HE-R01`).
@@ -361,7 +362,7 @@ pub fn evaluate_grace_period(
     }
 }
 
-/// Validates and processes a human edit to a Constellation, isolating only invalid Stars and invoking `embedder` only for modified Stars (`HE-R03`, `HE-R04`, `HE-R08`, `HE-R09`, `HE-R13`).
+/// Validates and processes a human edit to a Constellation, isolating only invalid Stars and invoking `embedder` only for modified Stars outside checkout and store locks (`HE-R03`, `HE-R04`, `HE-R08`, `HE-R09`, `HE-R13`, `4-Q24`).
 pub fn process_human_edit(
     checkout_root: &Path,
     constellation_path: &str,
@@ -370,21 +371,24 @@ pub fn process_human_edit(
     embedder: &mut dyn EmbeddingProvider,
 ) -> Result<HumanEditOutcome, HumanEditError> {
     let project_id = default_project_id(checkout_root);
-    let registry = human_edit_registry();
-    let mut store = registry
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    process_human_edit_with_store(
-        &mut store,
-        &project_id,
-        checkout_root,
-        constellation_path,
-        config,
-        embedder,
-    )
+    let (mut outcome, embed_inputs) = {
+        let registry = human_edit_registry();
+        let mut store = registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        process_human_edit_commit_locked(
+            &mut store,
+            &project_id,
+            checkout_root,
+            constellation_path,
+            config,
+        )?
+    };
+    dispatch_embedding_updates(&mut outcome, &embed_inputs, embedder);
+    Ok(outcome)
 }
 
-/// Validates and processes a human edit using an explicit host-owned [`HumanEditStore`] (`HE-R03`, `HE-R04`, `HE-R08`, `HE-R09`, `HE-R13`, `4-Q19`, `4-Q20`, `4-Q21`).
+/// Processes an already classified local human edit after the quiet period, using an explicit host-owned [`HumanEditStore`], releasing the checkout guard before invoking `embedder` (`HE-R03`, `HE-R04`, `HE-R08`, `HE-R09`, `HE-R13`, `4-Q19`, `4-Q20`, `4-Q21`, `4-Q24`).
 pub fn process_human_edit_with_store(
     store: &mut HumanEditStore,
     project_id: &str,
@@ -393,6 +397,36 @@ pub fn process_human_edit_with_store(
     config: &HumanEditsConfig,
     embedder: &mut dyn EmbeddingProvider,
 ) -> Result<HumanEditOutcome, HumanEditError> {
+    let (mut outcome, embed_inputs) = process_human_edit_commit_locked(
+        store,
+        project_id,
+        checkout_root,
+        constellation_path,
+        config,
+    )?;
+    dispatch_embedding_updates(&mut outcome, &embed_inputs, embedder);
+    Ok(outcome)
+}
+
+fn dispatch_embedding_updates(
+    outcome: &mut HumanEditOutcome,
+    embed_inputs: &[String],
+    embedder: &mut dyn EmbeddingProvider,
+) {
+    // 4-Q21 (1a + 2a) & 4-Q24 A: invoke the provider outside both checkout and store guards,
+    // delegating residency policy to the provider and degrading gracefully on error (`SS-R13`).
+    if !embed_inputs.is_empty() && embedder.embed_document_updates(embed_inputs).is_err() {
+        outcome.reembedded_stars.clear();
+    }
+}
+
+fn process_human_edit_commit_locked(
+    store: &mut HumanEditStore,
+    project_id: &str,
+    checkout_root: &Path,
+    constellation_path: &str,
+    config: &HumanEditsConfig,
+) -> Result<(HumanEditOutcome, Vec<String>), HumanEditError> {
     let lock = checkout_guard(checkout_root);
     let _guard = lock
         .lock()
@@ -543,31 +577,71 @@ pub fn process_human_edit_with_store(
         let searchable_sibling_stars: Vec<StarId> = existing_state
             .map(|s| s.last_valid_stars.keys().cloned().collect())
             .unwrap_or_default();
-        return Ok(HumanEditOutcome {
-            accepted_stars: Vec::new(),
-            quarantined_stars: Vec::new(),
-            searchable_sibling_stars,
-            retired_stars: Vec::new(),
-            reembedded_stars: Vec::new(),
-            updated_section_base: None,
-            distinct_failure_count: existing_state
-                .map_or(0, ConstellationEditState::max_active_failure_count),
-            notification: None,
-        });
+        return Ok((
+            HumanEditOutcome {
+                accepted_stars: Vec::new(),
+                quarantined_stars: Vec::new(),
+                searchable_sibling_stars,
+                retired_stars: Vec::new(),
+                reembedded_stars: Vec::new(),
+                updated_section_base: None,
+                distinct_failure_count: existing_state
+                    .map_or(0, ConstellationEditState::max_active_failure_count),
+                notification: None,
+            },
+            Vec::new(),
+        ));
     }
 
     let stars_dir = observatory_dir.join(".sky").join("stars");
 
-    // HE-R09: detect human Star deletions against last valid observed state and write tombstones.
+    // HE-R09: only a previous accepted revision proves an ID disappeared in this
+    // local edit. The host can restore it from a snapshot after restarting. An
+    // orphaned live record by itself could predate this edit (HE-R01, BS-R15).
     let mut retired_stars: Vec<StarId> = Vec::new();
     let mut tombstone_writes: Vec<RecoverableWrite> = Vec::new();
-    if let Some(state) = existing_state {
-        let deleted_ids: Vec<StarId> = state
-            .last_valid_stars
-            .keys()
-            .filter(|id| !present_star_ids.contains(*id))
-            .cloned()
-            .collect();
+    let mut deleted_ids: BTreeSet<StarId> = BTreeSet::new();
+    if let Some(state) = existing_state
+        && state.constellation_id == scan.frontmatter.id
+    {
+        deleted_ids.extend(
+            state
+                .last_valid_stars
+                .keys()
+                .filter(|id| {
+                    if present_star_ids.contains(*id) || retired_ids.contains(*id) {
+                        return false;
+                    }
+                    match live_meta_by_id.get(*id) {
+                        Some(StarMetadataRecord::Live {
+                            constellation_id, ..
+                        }) => *constellation_id == state.constellation_id,
+                        _ => true,
+                    }
+                })
+                .cloned(),
+        );
+    }
+    if !deleted_ids.is_empty()
+        && !has_git_conflict_markers(raw_text)
+        && scan.section_errors.is_empty()
+        && scan.human_notes_error.is_none()
+        && scan.stars.iter().all(|s| s.errors.is_empty())
+    {
+        let other_guard = scan_other_constellations_for_deletion_guard(
+            &observatory_dir,
+            &norm_path,
+            &known_constellations,
+        )
+        .map_err(map_observatory_error_for_he)?;
+        if other_guard.has_unparseable_or_conflicted_other
+            || other_guard.constellation_ids.contains(&scan.frontmatter.id)
+        {
+            deleted_ids.clear();
+        } else {
+            deleted_ids.retain(|id| !other_guard.star_ids.contains(id));
+        }
+
         for del_id in deleted_ids {
             let content = render_star_metadata_file(&StarMetadataRecord::Tombstone {
                 star_id: del_id.clone(),
@@ -577,6 +651,7 @@ pub fn process_human_edit_with_store(
                 target: RecoveryTarget::StarMetadata {
                     star_id: del_id.clone(),
                 },
+                expected_bytes: None,
                 target_bytes: content.into_bytes(),
             });
             retired_stars.push(del_id);
@@ -636,6 +711,7 @@ pub fn process_human_edit_with_store(
                     target: RecoveryTarget::StarMetadata {
                         star_id: star_id.clone(),
                     },
+                    expected_bytes: None,
                     target_bytes: rendered_meta.into_bytes(),
                 });
                 accepted_stars.push(star_id.clone());
@@ -756,6 +832,7 @@ pub fn process_human_edit_with_store(
             target: RecoveryTarget::ConstellationNote {
                 relative_path: norm_path.clone(),
             },
+            expected_bytes: Some(original_note_bytes),
             target_bytes: reverted_bytes,
         });
     }
@@ -808,22 +885,19 @@ pub fn process_human_edit_with_store(
         }
     }
 
-    // 4-Q21 (1a + 2a): delegate residency policy to the provider and degrade gracefully
-    // on embedding failure without rejecting the accepted human edit (`SS-R13`).
-    if !embed_inputs.is_empty() && embedder.embed_document_updates(&embed_inputs).is_err() {
-        reembedded_stars.clear();
-    }
-
-    Ok(HumanEditOutcome {
-        accepted_stars,
-        quarantined_stars,
-        searchable_sibling_stars,
-        retired_stars,
-        reembedded_stars,
-        updated_section_base,
-        distinct_failure_count: max_distinct_failures,
-        notification,
-    })
+    Ok((
+        HumanEditOutcome {
+            accepted_stars,
+            quarantined_stars,
+            searchable_sibling_stars,
+            retired_stars,
+            reembedded_stars,
+            updated_section_base,
+            distinct_failure_count: max_distinct_failures,
+            notification,
+        },
+        embed_inputs,
+    ))
 }
 
 /// Builds the plain-English UI notification and first-time orientation card (`HE-R05`, `4h`).
@@ -1078,6 +1152,7 @@ pub fn apply_companion_fix_with_store(
         &observatory_dir,
         RecoveryOperationKind::HumanEditApply,
         &normalize_constellation_path(constellation_path),
+        &original_note_bytes,
         updated_doc.as_bytes(),
         &[(star_id.clone(), rendered_meta.into_bytes())],
     )
@@ -1317,12 +1392,14 @@ pub fn revert_human_edit_with_store(
                 file_name: preserve_name,
                 preservation_root_sha256,
             },
+            expected_bytes: None,
             target_bytes: format!("{preservation_entry}{eol}").into_bytes(),
         },
         RecoverableWrite {
             target: RecoveryTarget::ConstellationNote {
                 relative_path: normalize_constellation_path(constellation_path),
             },
+            expected_bytes: Some(current_note_bytes),
             target_bytes: final_doc.as_bytes().to_vec(),
         },
     ];
@@ -1497,6 +1574,7 @@ pub fn reconcile_before_pulsation_with_store(
             target: RecoveryTarget::ConstellationNote {
                 relative_path: normalize_constellation_path(constellation_path),
             },
+            expected_bytes: Some(current_note_bytes),
             target_bytes: working_doc.into_bytes(),
         }],
     )
@@ -1657,6 +1735,12 @@ fn read_note_bytes(note_path: &Path) -> Result<Vec<u8>, HumanEditError> {
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     ikore_text_policy::lower_hex(&digest)
+}
+
+fn has_git_conflict_markers(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.starts_with("<<<<<<<") || line.starts_with("|||||||") || line.starts_with(">>>>>>>")
+    })
 }
 
 fn text_contains_or_fails_secret_check(text: &str) -> bool {
@@ -3056,12 +3140,14 @@ mod tests {
                         file_name: preserve_name,
                         preservation_root_sha256: preserve_root_hash,
                     },
+                    expected_bytes: None,
                     target_bytes: preserve_target.into_bytes(),
                 },
                 crate::observatory::RecoverableWrite {
                     target: crate::observatory::RecoveryTarget::ConstellationNote {
                         relative_path: "billing/decisions.md".to_owned(),
                     },
+                    expected_bytes: None,
                     target_bytes: final_doc.as_bytes().to_vec(),
                 },
             ],
@@ -3321,5 +3407,515 @@ mod tests {
         .unwrap_err();
         assert_eq!(cold_err.code, HumanEditErrorCode::ObservatoryIoError);
         fs::remove_file(&gate_journal_path).unwrap();
+    }
+
+    #[test]
+    fn local_human_deletion_retires_proven_star_after_restart_without_retiring_unproven_orphans_moves_or_conflicts()
+     {
+        let checkout = tempfile::tempdir().unwrap();
+        let (con_id, star_a, star_b, valid_note) =
+            seed_two_star_decisions_checkout(checkout.path(), "\n");
+        let obs = checkout.path().join("observatory");
+        let note_path = obs.join("billing/decisions.md");
+        let meta_b_path = obs.join(format!(".sky/stars/{}.md", star_b.0));
+        let cfg = default_human_edits_config();
+
+        // A valid published ID can have unknown pulses; the live record still binds it
+        // to this Constellation. A record for another Constellation is not evidence of local deletion.
+        let StarMetadataRecord::Live { base, .. } = crate::observatory::parse_star_metadata_file(
+            &star_b,
+            &fs::read_to_string(&meta_b_path).unwrap(),
+        )
+        .unwrap() else {
+            panic!("expected live metadata");
+        };
+        fs::write(
+            &meta_b_path,
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_b.clone(),
+                constellation_id: con_id.clone(),
+                base,
+                author: StarAuthor::Human,
+                origin_pulse: None,
+                last_pulse: None,
+            }),
+        )
+        .unwrap();
+        let foreign_orphan = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R92".to_owned());
+        let foreign_con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R9Z".to_owned());
+        let dummy_base = crate::observatory::StarRevisionBase("b".repeat(64));
+
+        let foreign_meta_path = obs.join(format!(".sky/stars/{}.md", foreign_orphan.0));
+        let foreign_meta = render_star_metadata_file(&StarMetadataRecord::Live {
+            star_id: foreign_orphan.clone(),
+            constellation_id: foreign_con_id.clone(),
+            base: dummy_base.clone(),
+            author: StarAuthor::Agent,
+            origin_pulse: Some("pulse_01".to_owned()),
+            last_pulse: Some("pulse_01".to_owned()),
+        });
+        fs::write(&foreign_meta_path, &foreign_meta).unwrap();
+
+        struct CountingPolicyEmbedder {
+            calls: usize,
+        }
+        impl EmbeddingProvider for CountingPolicyEmbedder {
+            fn embed_batch(
+                &mut self,
+                inputs: &[String],
+                _keep_alive: &str,
+            ) -> Result<Vec<Vec<f32>>, IndexError> {
+                self.calls += 1;
+                Ok(inputs.iter().map(|_| vec![1.0_f32, 0.0]).collect())
+            }
+            fn check_model_digest(&mut self) -> Result<String, IndexError> {
+                Ok("digest".to_owned())
+            }
+            fn document_update_keep_alive(&self) -> Option<&str> {
+                Some("15m")
+            }
+        }
+
+        let mut embedder = CountingPolicyEmbedder { calls: 0 };
+        let project = "proj-restart-del";
+        let path = "billing/decisions.md";
+        let mut original_store = HumanEditStore::new();
+        process_human_edit_with_store(
+            &mut original_store,
+            project,
+            checkout.path(),
+            path,
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        let saved_snapshot = serde_json::to_vec(&original_store.snapshot()).unwrap();
+
+        // A live record alone does not establish that the absence came from this edit.
+        let callout_b = format!(
+            "\n\n> [!star] {} · decision\n> Tax rounding applies once per invoice — mode €0.01 → half-even.",
+            star_b.0
+        );
+        let note_without_b = valid_note.replace(&callout_b, "");
+        assert!(!note_without_b.contains(&star_b.0));
+
+        fs::write(&note_path, &note_without_b).unwrap();
+        let orphan_outcome = process_human_edit_with_store(
+            &mut HumanEditStore::new(),
+            project,
+            checkout.path(),
+            path,
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        assert!(orphan_outcome.retired_stars.is_empty());
+        assert!(
+            fs::read_to_string(&meta_b_path)
+                .unwrap()
+                .starts_with("live ")
+        );
+
+        // A fresh store with the host's previous accepted revision proves the deletion,
+        // including when no publication pulse was recorded.
+        let mut cold_store =
+            HumanEditStore::from_snapshot(serde_json::from_slice(&saved_snapshot).unwrap());
+        let first = process_human_edit_with_store(
+            &mut cold_store,
+            "proj-restart-del",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .expect("cold restart deletion must succeed");
+        assert_eq!(first.retired_stars, vec![star_b.clone()]);
+        assert_eq!(embedder.calls, 0);
+        assert!(
+            fs::read_to_string(&meta_b_path)
+                .unwrap()
+                .starts_with(&format!("tombstone {} {}", star_b.0, con_id.0))
+        );
+        assert_eq!(
+            fs::read_to_string(&foreign_meta_path).unwrap(),
+            foreign_meta,
+            "foreign-constellation orphan must NOT be retired"
+        );
+
+        // Second call is idempotent (no duplicate retirements, zero embeddings).
+        let second = process_human_edit_with_store(
+            &mut cold_store,
+            "proj-restart-del",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        assert!(second.retired_stars.is_empty());
+        assert_eq!(embedder.calls, 0);
+
+        // 2. Ambiguous move: Star A removed from decisions.md and moved into another Constellation
+        //    must NOT be retired into a tombstone.
+        let other_note_path = obs.join("billing/moved.md");
+        let moved_note = format!(
+            "---\ntype: decision\nid: {}\ntitle: Moved billing decisions\n---\n## Context\n\nContext.\n\n## Decision\n\n> [!star] {} · decision\n> Billing stores all monetary amounts as integer minor units — tier €50 → zero fee.\n\n## Consequences\n\nConsequences.\n",
+            foreign_con_id.0, star_a.0
+        );
+        fs::write(&other_note_path, &moved_note).unwrap();
+        let note_without_a_and_b = format!(
+            "---\ntype: decision\nid: {}\ntitle: Billing decisions — € policy\n---\n## Context\n\nContext.\n\n## Decision\n\n## Consequences\n\nConsequences.\n",
+            con_id.0
+        );
+        fs::write(&note_path, &note_without_a_and_b).unwrap();
+        let meta_a_path = obs.join(format!(".sky/stars/{}.md", star_a.0));
+        let meta_a_before = fs::read_to_string(&meta_a_path).unwrap();
+
+        let mut move_store =
+            HumanEditStore::from_snapshot(serde_json::from_slice(&saved_snapshot).unwrap());
+        let move_outcome = process_human_edit_with_store(
+            &mut move_store,
+            "proj-restart-del",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        assert!(move_outcome.retired_stars.is_empty());
+        assert_eq!(fs::read_to_string(&meta_a_path).unwrap(), meta_a_before);
+
+        // 3. Duplicate ConstellationId across two notes prevents restart-only retirement.
+        let dup_con_note = format!(
+            "---\ntype: decision\nid: {}\ntitle: Duplicate billing decisions\n---\n## Context\n\nContext.\n\n## Decision\n\n## Consequences\n\nConsequences.\n",
+            con_id.0
+        );
+        fs::write(&other_note_path, &dup_con_note).unwrap();
+        let mut dup_store =
+            HumanEditStore::from_snapshot(serde_json::from_slice(&saved_snapshot).unwrap());
+        let dup_outcome = process_human_edit_with_store(
+            &mut dup_store,
+            "proj-restart-del",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        assert!(dup_outcome.retired_stars.is_empty());
+        assert_eq!(fs::read_to_string(&meta_a_path).unwrap(), meta_a_before);
+        fs::remove_file(&other_note_path).unwrap();
+
+        // 4. Git conflict markers in the note prevent retirement even when Star A is absent.
+        let conflicted_note = format!(
+            "---\ntype: decision\nid: {}\ntitle: Billing decisions — € policy\n---\n## Context\n\nContext.\n\n## Decision\n\n## Consequences\n\nConsequences.\n\n## Human notes\n\n<<<<<<< HEAD\nKeep rule.\n=======\nDrop rule.\n>>>>>>> branch\n",
+            con_id.0
+        );
+        fs::write(&note_path, &conflicted_note).unwrap();
+        let mut conflict_store =
+            HumanEditStore::from_snapshot(serde_json::from_slice(&saved_snapshot).unwrap());
+        let conflict_outcome = process_human_edit_with_store(
+            &mut conflict_store,
+            "proj-restart-del",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        assert!(conflict_outcome.retired_stars.is_empty());
+        assert_eq!(fs::read_to_string(&meta_a_path).unwrap(), meta_a_before);
+
+        // 5. Invalid Star error in the same note prevents restart-only retirement of another missing Star.
+        let star_c = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R93".to_owned());
+        let meta_c_path = obs.join(format!(".sky/stars/{}.md", star_c.0));
+        fs::write(
+            &meta_c_path,
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_c.clone(),
+                constellation_id: con_id.clone(),
+                base: dummy_base.clone(),
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_01".to_owned()),
+                last_pulse: Some("pulse_01".to_owned()),
+            }),
+        )
+        .unwrap();
+        let broken_note_missing_a = format!(
+            "---\ntype: decision\nid: {}\ntitle: Billing decisions — € policy\n---\n## Context\n\nContext.\n\n## Decision\n\n> [!star] {} · decision\n> Broken star C missing terminal punctuation\n\n## Consequences\n\nConsequences.\n",
+            con_id.0, star_c.0
+        );
+        fs::write(&note_path, &broken_note_missing_a).unwrap();
+        let mut invalid_store =
+            HumanEditStore::from_snapshot(serde_json::from_slice(&saved_snapshot).unwrap());
+        let invalid_outcome = process_human_edit_with_store(
+            &mut invalid_store,
+            "proj-restart-del",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+        assert!(invalid_outcome.retired_stars.is_empty());
+        assert_eq!(invalid_outcome.quarantined_stars, vec![star_c]);
+        assert_eq!(fs::read_to_string(&meta_a_path).unwrap(), meta_a_before);
+
+        // 6. 4-Q3 fixture (present Star with dummy 64-hex base) loads and processes cleanly without retiring.
+        let q3_note = format!(
+            "---\ntype: decision\nid: {}\ntitle: Billing decisions — € policy\n---\n## Context\n\nContext.\n\n## Decision\n\n> [!star] {} · decision\n> Billing stores all monetary amounts as integer minor units.\n\n## Consequences\n\nConsequences.\n",
+            con_id.0, star_a.0
+        );
+        fs::write(&note_path, &q3_note).unwrap();
+        fs::write(
+            &meta_a_path,
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_a.clone(),
+                constellation_id: con_id.clone(),
+                base: dummy_base,
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_01".to_owned()),
+                last_pulse: Some("pulse_01".to_owned()),
+            }),
+        )
+        .unwrap();
+        fs::remove_file(&meta_c_path).unwrap();
+        let q3_snap = crate::observatory::load_observatory_snapshot(checkout.path())
+            .expect("4-Q3 fixture loads cleanly");
+        assert_eq!(q3_snap.constellations[0].stars.len(), 1);
+    }
+
+    #[test]
+    fn embedding_provider_runs_outside_locks_uses_declared_policy_or_degrades_without_implicit_keep_alive()
+     {
+        struct PolicyEmbedder {
+            policy: Option<&'static str>,
+            calls: Vec<(Vec<String>, String)>,
+        }
+
+        impl EmbeddingProvider for PolicyEmbedder {
+            fn embed_batch(
+                &mut self,
+                inputs: &[String],
+                keep_alive: &str,
+            ) -> Result<Vec<Vec<f32>>, IndexError> {
+                self.calls.push((inputs.to_vec(), keep_alive.to_owned()));
+                Ok(inputs.iter().map(|_| vec![1.0_f32, 0.0]).collect())
+            }
+
+            fn check_model_digest(&mut self) -> Result<String, IndexError> {
+                Ok("policy-digest".to_owned())
+            }
+
+            fn document_update_keep_alive(&self) -> Option<&str> {
+                self.policy
+            }
+        }
+
+        let cfg = default_human_edits_config();
+
+        // 1. Default provider (document_update_keep_alive() -> None): returns EmbeddingsUnavailable
+        //    WITHOUT calling embed_batch (never passes "" or "0"); valid edit stays accepted on disk.
+        let checkout_none = tempfile::tempdir().unwrap();
+        let (_con_id, star_a, _star_b, valid_note) =
+            seed_two_star_decisions_checkout(checkout_none.path(), "\n");
+        let note_none = checkout_none
+            .path()
+            .join("observatory/billing/decisions.md");
+        let mut store = HumanEditStore::new();
+        let mut no_policy = PolicyEmbedder {
+            policy: None,
+            calls: Vec::new(),
+        };
+        process_human_edit_with_store(
+            &mut store,
+            "proj-policy-none",
+            checkout_none.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut no_policy,
+        )
+        .unwrap();
+        let edit_1 = valid_note.replace(
+            "Billing stores all monetary amounts as integer minor units — tier €50 → zero fee.",
+            "Billing stores all monetary amounts in integer cents.",
+        );
+        fs::write(&note_none, &edit_1).unwrap();
+        let out_none = process_human_edit_with_store(
+            &mut store,
+            "proj-policy-none",
+            checkout_none.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut no_policy,
+        )
+        .expect("missing residency policy degrades gracefully");
+        assert_eq!(out_none.accepted_stars, vec![star_a.clone()]);
+        assert!(out_none.reembedded_stars.is_empty());
+        assert!(
+            no_policy.calls.is_empty(),
+            "default embed_document_updates without policy must never call embed_batch"
+        );
+
+        // 2. Whitespace-only policy also degrades without calling embed_batch.
+        let mut blank_policy = PolicyEmbedder {
+            policy: Some("   "),
+            calls: Vec::new(),
+        };
+        let edit_2 = edit_1.replace(
+            "Billing stores all monetary amounts in integer cents.",
+            "Billing stores all monetary amounts in minor currency units.",
+        );
+        fs::write(&note_none, &edit_2).unwrap();
+        let out_blank = process_human_edit_with_store(
+            &mut store,
+            "proj-policy-none",
+            checkout_none.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut blank_policy,
+        )
+        .unwrap();
+        assert_eq!(out_blank.accepted_stars, vec![star_a.clone()]);
+        assert!(out_blank.reembedded_stars.is_empty());
+        assert!(blank_policy.calls.is_empty());
+
+        // 3. Declared policy Some("15m") forwards "15m" and exact accepted Star text to embed_batch.
+        let mut declared = PolicyEmbedder {
+            policy: Some("15m"),
+            calls: Vec::new(),
+        };
+        let edit_3 = edit_2.replace(
+            "Billing stores all monetary amounts in minor currency units.",
+            "Billing stores all monetary amounts as integer minor units with audits.",
+        );
+        fs::write(&note_none, &edit_3).unwrap();
+        let out_declared = process_human_edit_with_store(
+            &mut store,
+            "proj-policy-none",
+            checkout_none.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut declared,
+        )
+        .unwrap();
+        assert_eq!(out_declared.accepted_stars, vec![star_a.clone()]);
+        assert_eq!(out_declared.reembedded_stars, vec![star_a.clone()]);
+        assert_eq!(declared.calls.len(), 1);
+        assert_eq!(declared.calls[0].1, "15m");
+        assert_eq!(
+            declared.calls[0].0,
+            vec![
+                "Billing decisions — € policy\nDecision\nBilling stores all monetary amounts as integer minor units with audits."
+                    .to_owned()
+            ]
+        );
+
+        // 4. Multi-threaded proof that BOTH checkout_guard AND global human_edit_registry() mutex
+        //    are released BEFORE embedder.embed_document_updates is invoked.
+        let checkout_a = tempfile::tempdir().unwrap();
+        let checkout_b = tempfile::tempdir().unwrap();
+        let (_con_a, star_lock_a, valid_a) = seed_single_star_checkout(checkout_a.path());
+        let (_con_b, _star_lock_b, valid_b) = seed_single_star_checkout(checkout_b.path());
+        let note_a_path = checkout_a.path().join("observatory/billing/order.md");
+        let note_b_path = checkout_b.path().join("observatory/billing/order.md");
+
+        let edited_a = valid_a.replace(
+            "Shipping is added to the subtotal.",
+            "Shipping is added to the subtotal after discount calculation.",
+        );
+        fs::write(&note_a_path, &edited_a).unwrap();
+        let edited_b = valid_b.replace(
+            "Review surcharges.",
+            "Concurrent human note edit in checkout B.",
+        );
+        fs::write(&note_b_path, &edited_b).unwrap();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        struct BlockingEmbedder {
+            entered_tx: std::sync::mpsc::Sender<Vec<String>>,
+            release_rx: std::sync::mpsc::Receiver<()>,
+        }
+        impl EmbeddingProvider for BlockingEmbedder {
+            fn embed_batch(
+                &mut self,
+                inputs: &[String],
+                keep_alive: &str,
+            ) -> Result<Vec<Vec<f32>>, IndexError> {
+                assert_eq!(keep_alive, "10m");
+                self.entered_tx.send(inputs.to_vec()).unwrap();
+                self.release_rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("release signal must arrive promptly");
+                Ok(inputs.iter().map(|_| vec![1.0_f32, 0.0]).collect())
+            }
+            fn check_model_digest(&mut self) -> Result<String, IndexError> {
+                Ok("blocking-digest".to_owned())
+            }
+            fn document_update_keep_alive(&self) -> Option<&str> {
+                Some("10m")
+            }
+        }
+
+        let checkout_a_path = checkout_a.path().to_path_buf();
+        let cfg_clone = cfg.clone();
+        let handle = std::thread::spawn(move || {
+            let mut blocking = BlockingEmbedder {
+                entered_tx,
+                release_rx,
+            };
+            process_human_edit(
+                &checkout_a_path,
+                "billing/order.md",
+                0,
+                &cfg_clone,
+                &mut blocking,
+            )
+        });
+
+        let observed_inputs = entered_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("worker must enter embed_document_updates");
+        assert_eq!(
+            observed_inputs,
+            vec![
+                "Order billing\nStars\nShipping is added to the subtotal after discount calculation."
+                    .to_owned()
+            ]
+        );
+
+        // While worker is blocked inside embed_document_updates:
+        // (a) Same checkout load_observatory_snapshot acquires checkout_guard immediately!
+        let snap_a = crate::observatory::load_observatory_snapshot(checkout_a.path())
+            .expect("same checkout snapshot must not stall on blocked embedder");
+        assert_eq!(
+            snap_a.constellations[0].stars[0].text,
+            "Shipping is added to the subtotal after discount calculation."
+        );
+
+        // (b) Another checkout process_human_edit acquires global human_edit_registry() immediately!
+        let mut other_embedder = PolicyEmbedder {
+            policy: None,
+            calls: Vec::new(),
+        };
+        let out_b = process_human_edit(
+            checkout_b.path(),
+            "billing/order.md",
+            0,
+            &cfg,
+            &mut other_embedder,
+        )
+        .expect("other checkout process_human_edit must not stall on blocked embedder");
+        assert!(out_b.reembedded_stars.is_empty());
+
+        release_tx.send(()).unwrap();
+        let worker_outcome = handle
+            .join()
+            .expect("worker thread joined")
+            .expect("worker edit succeeded");
+        assert_eq!(worker_outcome.accepted_stars, vec![star_lock_a.clone()]);
+        assert_eq!(worker_outcome.reembedded_stars, vec![star_lock_a]);
     }
 }

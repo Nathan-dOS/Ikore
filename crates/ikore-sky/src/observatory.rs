@@ -806,6 +806,7 @@ pub fn delete_star_to_tombstone(
         &observatory_dir,
         RecoveryOperationKind::ObservatoryDelete,
         constellation_path,
+        &original_note_bytes,
         updated_note.as_bytes(),
         &[(star_id.clone(), tombstone.into_bytes())],
     )?;
@@ -1105,6 +1106,7 @@ pub fn publish_star_mutations(
         &observatory_dir,
         RecoveryOperationKind::ObservatoryPublish,
         constellation_path,
+        &original_note_bytes,
         working_doc.as_bytes(),
         &meta_writes,
     )?;
@@ -1329,7 +1331,15 @@ pub fn replace_section_prose(
         updated.push_str(suffix);
     }
 
-    write_file_atomically(&target_path, updated.as_bytes())?;
+    write_file_atomically_checked(&target_path, updated.as_bytes(), || {
+        if read_optional_file_bytes(&target_path)?.as_deref() != Some(bytes.as_slice()) {
+            return Err(observatory_error(
+                ObservatoryErrorCode::SectionConflict,
+                "Section text changed since it was read.",
+            ));
+        }
+        Ok(())
+    })?;
     Ok(compute_section_base(&frontmatter.id, heading, &trimmed_new))
 }
 
@@ -1473,27 +1483,35 @@ pub(crate) fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
 }
 
 pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8]) -> Result<(), ObservatoryError> {
+    write_file_atomically_checked(path, bytes, || Ok(()))
+}
+
+fn write_file_atomically_checked(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: impl FnOnce() -> Result<(), ObservatoryError>,
+) -> Result<(), ObservatoryError> {
     let parent = path.parent().ok_or_else(observatory_io_error)?;
     let tmp_name = format!(".sky-tmp-{}", generate_canonical_ulid());
     let tmp_path = parent.join(tmp_name);
 
-    let write_res = (|| -> std::io::Result<()> {
+    let write_res = (|| {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+            .open(&tmp_path)
+            .map_err(|_| observatory_io_error())?;
+        file.write_all(bytes).map_err(|_| observatory_io_error())?;
+        file.sync_all().map_err(|_| observatory_io_error())?;
         drop(file);
-        fs::rename(&tmp_path, path)?;
-        Ok(())
+        before_rename()?;
+        fs::rename(&tmp_path, path).map_err(|_| observatory_io_error())
     })();
 
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp_path);
-        return Err(observatory_io_error());
     }
-    Ok(())
+    write_res
 }
 
 fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
@@ -4144,6 +4162,7 @@ pub(crate) enum RecoveryTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoverableWrite {
     pub(crate) target: RecoveryTarget,
+    pub(crate) expected_bytes: Option<Vec<u8>>,
     pub(crate) target_bytes: Vec<u8>,
 }
 
@@ -4502,6 +4521,10 @@ fn recover_pending_publications_inner(
                 None => None,
             };
             let target = decode_lower_hex(&op.target_bytes_hex)?;
+            if let Some(original_bytes) = &original {
+                check_bytes_no_secrets(original_bytes).map_err(|_| observatory_io_error())?;
+            }
+            check_bytes_no_secrets(&target).map_err(|_| observatory_io_error())?;
             decoded_ops.push((resolved_path, original, target));
         }
 
@@ -4542,7 +4565,12 @@ fn recover_pending_publications_inner(
                         if let Some(parent) = path.parent() {
                             fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
                         }
-                        write_file_atomically(path, target_bytes)?;
+                        write_file_atomically_checked(path, target_bytes, || {
+                            if read_optional_file_bytes(path)? != current {
+                                return Err(observatory_io_error());
+                            }
+                            Ok(())
+                        })?;
                     }
                 }
             }
@@ -4573,7 +4601,12 @@ fn recover_pending_publications_inner(
                                     fs::create_dir_all(parent)
                                         .map_err(|_| observatory_io_error())?;
                                 }
-                                write_file_atomically(path, orig_bytes)?;
+                                write_file_atomically_checked(path, orig_bytes, || {
+                                    if read_optional_file_bytes(path)? != current {
+                                        return Err(observatory_io_error());
+                                    }
+                                    Ok(())
+                                })?;
                             }
                             None => match fs::remove_file(path) {
                                 Ok(()) => {}
@@ -4809,6 +4842,11 @@ fn execute_recoverable_writes_inner(
             return Err(observatory_io_error());
         }
         let prev = read_optional_file_bytes(&path)?;
+        if let Some(expected) = &write.expected_bytes
+            && prev.as_deref() != Some(expected.as_slice())
+        {
+            return Err(observatory_io_error());
+        }
 
         // HE-R10 defense-in-depth: never copy blocked content into a recovery journal (even hex-encoded).
         if let Some(ref prev_bytes) = prev {
@@ -4859,7 +4897,12 @@ fn execute_recoverable_writes_inner(
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
             }
-            write_file_atomically(path, target_bytes)
+            write_file_atomically_checked(path, target_bytes, || {
+                if read_optional_file_bytes(path)?.as_deref() != prev_opt.as_deref() {
+                    return Err(observatory_io_error());
+                }
+                Ok(())
+            })
         });
 
         if let Err(err) = write_res {
@@ -4899,6 +4942,7 @@ pub(crate) fn write_constellation_and_metadata_with_rollback(
     observatory_dir: &Path,
     operation_kind: RecoveryOperationKind,
     constellation_path: &str,
+    original_note_bytes: &[u8],
     updated_note_bytes: &[u8],
     meta_writes: &[(StarId, Vec<u8>)],
 ) -> Result<(), ObservatoryError> {
@@ -4907,6 +4951,7 @@ pub(crate) fn write_constellation_and_metadata_with_rollback(
         target: RecoveryTarget::ConstellationNote {
             relative_path: constellation_path.to_owned(),
         },
+        expected_bytes: Some(original_note_bytes.to_vec()),
         target_bytes: updated_note_bytes.to_vec(),
     });
     for (star_id, bytes) in meta_writes {
@@ -4914,10 +4959,67 @@ pub(crate) fn write_constellation_and_metadata_with_rollback(
             target: RecoveryTarget::StarMetadata {
                 star_id: star_id.clone(),
             },
+            expected_bytes: None,
             target_bytes: bytes.clone(),
         });
     }
     execute_recoverable_writes(observatory_dir, operation_kind, None, &writes)
+}
+
+pub(crate) struct OtherConstellationsGuard {
+    pub(crate) constellation_ids: HashSet<ConstellationId>,
+    pub(crate) star_ids: HashSet<StarId>,
+    pub(crate) has_unparseable_or_conflicted_other: bool,
+}
+
+pub(crate) fn scan_other_constellations_for_deletion_guard(
+    observatory_dir: &Path,
+    current_norm_path: &str,
+    known_constellations: &[String],
+) -> Result<OtherConstellationsGuard, ObservatoryError> {
+    let mut guard = OtherConstellationsGuard {
+        constellation_ids: HashSet::new(),
+        star_ids: HashSet::new(),
+        has_unparseable_or_conflicted_other: false,
+    };
+
+    for rel_path in known_constellations {
+        if rel_path == current_norm_path {
+            continue;
+        }
+        ensure_no_symlinks_under_observatory(observatory_dir, rel_path)?;
+        let abs_path = observatory_dir.join(rel_path);
+        let bytes = fs::read(&abs_path).map_err(|_| observatory_io_error())?;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            guard.has_unparseable_or_conflicted_other = true;
+            continue;
+        };
+        if text.lines().any(|line| {
+            line.starts_with("<<<<<<<")
+                || line.starts_with("|||||||")
+                || line.starts_with(">>>>>>>")
+        }) {
+            guard.has_unparseable_or_conflicted_other = true;
+            continue;
+        }
+        let Ok((frontmatter, _body)) = parse_constellation_frontmatter(text) else {
+            guard.has_unparseable_or_conflicted_other = true;
+            continue;
+        };
+        guard.constellation_ids.insert(frontmatter.id.clone());
+        match scan_star_callout_spans(text, &frontmatter.id) {
+            Ok(spans) => {
+                for span in spans {
+                    guard.star_ids.insert(span.star_id);
+                }
+            }
+            Err(_) => {
+                guard.has_unparseable_or_conflicted_other = true;
+            }
+        }
+    }
+
+    Ok(guard)
 }
 
 pub(crate) struct PerStarValidation {
@@ -6318,18 +6420,21 @@ Consequences.
                 target: super::RecoveryTarget::ConstellationNote {
                     relative_path: "billing/order.md".to_owned(),
                 },
+                expected_bytes: None,
                 target_bytes: updated_note.as_bytes().to_vec(),
             },
             super::RecoverableWrite {
                 target: super::RecoveryTarget::StarMetadata {
                     star_id: star_a.clone(),
                 },
+                expected_bytes: None,
                 target_bytes: updated_meta_a.as_bytes().to_vec(),
             },
             super::RecoverableWrite {
                 target: super::RecoveryTarget::StarMetadata {
                     star_id: star_b.clone(),
                 },
+                expected_bytes: None,
                 target_bytes: new_meta_b.as_bytes().to_vec(),
             },
         ];
@@ -6478,12 +6583,14 @@ Consequences.
                     target: super::RecoveryTarget::ConstellationNote {
                         relative_path: "billing/order.md".to_owned(),
                     },
+                    expected_bytes: None,
                     target_bytes: note_without_a.as_bytes().to_vec(),
                 },
                 super::RecoverableWrite {
                     target: super::RecoveryTarget::StarMetadata {
                         star_id: star_a.clone(),
                     },
+                    expected_bytes: None,
                     target_bytes: tombstone_a.as_bytes().to_vec(),
                 },
             ],
@@ -6605,12 +6712,14 @@ Consequences.
                 target: super::RecoveryTarget::ConstellationNote {
                     relative_path: "billing/order.md".to_owned(),
                 },
+                expected_bytes: None,
                 target_bytes: target_note.as_bytes().to_vec(),
             },
             super::RecoverableWrite {
                 target: super::RecoveryTarget::StarMetadata {
                     star_id: star_a.clone(),
                 },
+                expected_bytes: None,
                 target_bytes: target_meta_a.as_bytes().to_vec(),
             },
         ];
@@ -6694,12 +6803,14 @@ Consequences.
                 target: super::RecoveryTarget::ConstellationNote {
                     relative_path: "billing/order.md".to_owned(),
                 },
+                expected_bytes: None,
                 target_bytes: target_note.as_bytes().to_vec(),
             },
             super::RecoverableWrite {
                 target: super::RecoveryTarget::StarMetadata {
                     star_id: star_b.clone(),
                 },
+                expected_bytes: None,
                 target_bytes: new_meta_b.as_bytes().to_vec(),
             },
         ];
@@ -6809,6 +6920,35 @@ Consequences.
     }
 
     #[test]
+    fn publication_rejects_a_note_changed_after_its_revision_was_validated() {
+        let checkout = tempfile::tempdir().unwrap();
+        init_manifest(checkout.path()).unwrap();
+        let observatory = checkout.path().join("observatory");
+        let path = observatory.join("review.md");
+        let validated = b"The original revision.";
+        let newer = b"The human saved a newer revision.";
+        fs::write(&path, newer).unwrap();
+
+        let err = super::execute_recoverable_writes(
+            &observatory,
+            super::RecoveryOperationKind::ObservatoryPublish,
+            None,
+            &[super::RecoverableWrite {
+                target: super::RecoveryTarget::ConstellationNote {
+                    relative_path: "review.md".to_owned(),
+                },
+                expected_bytes: Some(validated.to_vec()),
+                target_bytes: b"The stale proposed revision.".to_vec(),
+            }],
+        )
+        .unwrap_err();
+
+        assert_eq!(err.code, ObservatoryErrorCode::ObservatoryIoError);
+        assert_eq!(fs::read(&path).unwrap(), newer);
+        assert!(list_recovery_journals(&observatory).is_empty());
+    }
+
+    #[test]
     fn recovery_transition_rollback_and_journal_removal_failures_never_publish_on_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let obs = dir.path().join("observatory");
@@ -6856,12 +6996,14 @@ Consequences.
                 target: super::RecoveryTarget::ConstellationNote {
                     relative_path: "billing/order.md".to_owned(),
                 },
+                expected_bytes: None,
                 target_bytes: target_note.as_bytes().to_vec(),
             },
             super::RecoverableWrite {
                 target: super::RecoveryTarget::StarMetadata {
                     star_id: star_a.clone(),
                 },
+                expected_bytes: None,
                 target_bytes: target_meta_a.as_bytes().to_vec(),
             },
         ];
@@ -7034,6 +7176,7 @@ Consequences.
                 target: super::RecoveryTarget::ConstellationNote {
                     relative_path: "billing/order.md".to_owned(),
                 },
+                expected_bytes: None,
                 target_bytes: target_note.as_bytes().to_vec(),
             }],
             0,
@@ -7115,12 +7258,14 @@ Consequences.
                         file_name: valid_preserve_name.clone(),
                         preservation_root_sha256: preserve_hash,
                     },
+                    expected_bytes: None,
                     target_bytes: preserve_target.clone(),
                 },
                 super::RecoverableWrite {
                     target: super::RecoveryTarget::ConstellationNote {
                         relative_path: "billing/order.md".to_owned(),
                     },
+                    expected_bytes: None,
                     target_bytes: target_note.as_bytes().to_vec(),
                 },
             ],
