@@ -1762,7 +1762,7 @@ pub(crate) fn parse_constellation_frontmatter(
     ))
 }
 
-fn ensure_no_symlinks_under_observatory(
+pub(crate) fn ensure_no_symlinks_under_observatory(
     observatory_dir: &Path,
     relative_path: &str,
 ) -> Result<(), ObservatoryError> {
@@ -2105,7 +2105,7 @@ pub(crate) fn compute_star_base_internal(
     StarRevisionBase(ikore_text_policy::lower_hex(&digest))
 }
 
-fn is_lower_sha256_hex(value: &str) -> bool {
+pub(crate) fn is_lower_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -2201,7 +2201,7 @@ pub(crate) fn parse_star_metadata_record_internal(
     }
 }
 
-fn load_star_metadata_records(
+pub(crate) fn load_star_metadata_records(
     observatory_dir: &Path,
 ) -> Result<Vec<StarMetadataRecord>, ObservatoryError> {
     let sky_dir = observatory_dir.join(".sky");
@@ -2274,7 +2274,7 @@ fn load_star_metadata_records(
     Ok(records)
 }
 
-fn collect_constellation_markdown_paths(
+pub(crate) fn collect_constellation_markdown_paths(
     dir: &Path,
     rel_prefix: &str,
     out: &mut Vec<String>,
@@ -4160,6 +4160,265 @@ pub(crate) fn write_constellation_and_metadata_with_rollback(
     }
 
     Ok(())
+}
+
+pub(crate) struct PerStarValidation {
+    pub(crate) star_id: Option<StarId>,
+    pub(crate) start_byte: usize,
+    pub(crate) end_byte: usize,
+    pub(crate) start_line: u32,
+    pub(crate) raw_callout: String,
+    pub(crate) parsed_star: Option<Star>,
+    pub(crate) errors: Vec<ObservatoryError>,
+}
+
+pub(crate) struct ConstellationHumanEditScan {
+    pub(crate) frontmatter: ParsedFrontmatter,
+    pub(crate) structural_errors: Vec<ObservatoryError>,
+    pub(crate) section_errors: Vec<ObservatoryError>,
+    pub(crate) human_notes_error: Option<ObservatoryError>,
+    pub(crate) stars: Vec<PerStarValidation>,
+    pub(crate) section_bases: BTreeMap<String, SectionRevisionBase>,
+}
+
+pub(crate) fn scan_constellation_for_human_edit(
+    galaxy_root: &Path,
+    markdown: &str,
+    known_constellations: &[String],
+    config: &ObservatoryConfig,
+) -> Result<ConstellationHumanEditScan, ObservatoryError> {
+    let normalized_doc = markdown.replace("\r\n", "\n");
+    let (frontmatter, body) = parse_constellation_frontmatter(&normalized_doc)?;
+    let body_offset = body_start_offset(&normalized_doc)?;
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+
+    let mut structural_errors: Vec<ObservatoryError> = Vec::new();
+    let mut section_errors: Vec<ObservatoryError> = Vec::new();
+    if let Err(err) = check_no_secrets(&frontmatter.title) {
+        section_errors.push(err);
+    } else if validate_english_prose("constellation title", &frontmatter.title).is_err() {
+        section_errors.push(observatory_error(
+            ObservatoryErrorCode::EnglishRequired,
+            "Observatory content must be in English.",
+        ));
+    }
+
+    let human_notes_opt = match split_body_and_human_notes(&body) {
+        Ok((_main, notes)) => notes,
+        Err(err) => {
+            structural_errors.push(err);
+            None
+        }
+    };
+    let human_notes_error = human_notes_opt
+        .as_deref()
+        .and_then(|notes| validate_human_notes(notes).err());
+
+    let mut h2_headings: Vec<String> = Vec::new();
+    let mut heading_stack: Vec<(usize, String)> = Vec::new();
+    let mut enclosing_h2: Option<String> = None;
+    let mut seen_star_ids: HashSet<StarId> = HashSet::new();
+    let mut line_dedup: HashSet<(String, LineType)> = HashSet::new();
+    let mut dummy_lines: Vec<StarLine> = Vec::new();
+    let mut stars: Vec<PerStarValidation> = Vec::new();
+
+    let mut fence: Option<FenceState> = None;
+    let mut cursor = body_offset;
+    let mut line_number = (normalized_doc[..body_offset]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1) as u32;
+
+    let ctx = ConstellationParseContext {
+        galaxy_root,
+        frontmatter: &frontmatter,
+        known_index: &known_index,
+        config,
+    };
+
+    while cursor < normalized_doc.len() {
+        let next_nl = normalized_doc[cursor..]
+            .find('\n')
+            .map_or(normalized_doc.len(), |off| cursor + off);
+        let line = &normalized_doc[cursor..next_nl];
+        let line_after = if next_nl < normalized_doc.len() {
+            next_nl + 1
+        } else {
+            next_nl
+        };
+
+        if let Some(active) = fence {
+            if is_fence_close(line, active) {
+                fence = None;
+            }
+            cursor = line_after;
+            line_number = line_number.saturating_add(1);
+            continue;
+        }
+        if let Some(opened) = detect_fence_open(line) {
+            fence = Some(opened);
+            cursor = line_after;
+            line_number = line_number.saturating_add(1);
+            continue;
+        }
+
+        if let Some((level, title)) = parse_atx_heading(line) {
+            if level == 2 && title == "Human notes" {
+                break;
+            }
+            if let Err(err) = check_no_secrets(title) {
+                section_errors.push(err);
+            } else if !title.is_empty() && validate_english_prose("heading", title).is_err() {
+                section_errors.push(observatory_error(
+                    ObservatoryErrorCode::EnglishRequired,
+                    "Observatory content must be in English.",
+                ));
+            }
+            while heading_stack
+                .last()
+                .is_some_and(|(top_level, _)| *top_level >= level)
+            {
+                heading_stack.pop();
+            }
+            heading_stack.push((level, title.to_owned()));
+            if level == 2 {
+                h2_headings.push(title.to_owned());
+                enclosing_h2 = Some(title.to_owned());
+            } else if level < 2 {
+                enclosing_h2 = None;
+            }
+            cursor = line_after;
+            line_number = line_number.saturating_add(1);
+            continue;
+        }
+
+        if line.starts_with('>') {
+            let stripped = line
+                .strip_prefix('>')
+                .map(|s| s.strip_prefix(' ').unwrap_or(s))
+                .unwrap_or("");
+            if stripped.starts_with("[!star]") || stripped.starts_with("[!") {
+                let start_byte = cursor;
+                let start_line = line_number;
+                let mut end_byte = next_nl;
+                let mut scan = line_after;
+                let mut consumed_lines = 1_u32;
+
+                while scan < normalized_doc.len() {
+                    let scan_nl = normalized_doc[scan..]
+                        .find('\n')
+                        .map_or(normalized_doc.len(), |off| scan + off);
+                    let scan_line = &normalized_doc[scan..scan_nl];
+                    if !scan_line.starts_with('>') {
+                        break;
+                    }
+                    let scan_stripped = scan_line
+                        .strip_prefix('>')
+                        .map(|s| s.strip_prefix(' ').unwrap_or(s))
+                        .unwrap_or("");
+                    if scan_stripped.starts_with("[!star]") {
+                        break;
+                    }
+                    end_byte = scan_nl;
+                    consumed_lines = consumed_lines.saturating_add(1);
+                    scan = if scan_nl < normalized_doc.len() {
+                        scan_nl + 1
+                    } else {
+                        scan_nl
+                    };
+                }
+
+                let raw_callout = normalized_doc[start_byte..end_byte].to_owned();
+                let raw_lines: Vec<&str> = raw_callout.split('\n').collect();
+                let header_id = stripped
+                    .strip_prefix("[!star]")
+                    .and_then(|rest| rest.split('·').next())
+                    .map(str::trim)
+                    .filter(|cand| is_valid_star_id(cand))
+                    .map(|cand| StarId(cand.to_owned()));
+                let heading_path = heading_stack
+                    .iter()
+                    .map(|(_, t)| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\0");
+
+                let mut per_star_errors = Vec::new();
+                let parsed_star = parse_star_callout(
+                    &ctx,
+                    &heading_path,
+                    enclosing_h2.as_deref(),
+                    &raw_lines,
+                    &mut seen_star_ids,
+                    &mut per_star_errors,
+                );
+                stars.push(PerStarValidation {
+                    star_id: parsed_star.as_ref().map(|s| s.id.clone()).or(header_id),
+                    start_byte,
+                    end_byte,
+                    start_line,
+                    raw_callout,
+                    parsed_star,
+                    errors: per_star_errors,
+                });
+
+                cursor = scan;
+                line_number = line_number.saturating_add(consumed_lines);
+                continue;
+            }
+        }
+
+        if !line.trim().is_empty() {
+            if let Err(err) = check_no_secrets(line) {
+                section_errors.push(err);
+            }
+            let extracted = extract_lines_from_text(line);
+            if !extracted.is_empty() {
+                resolve_extracted_lines(
+                    &extracted,
+                    &known_index,
+                    &mut line_dedup,
+                    &mut dummy_lines,
+                    &mut section_errors,
+                );
+            }
+            let prose_part = strip_spans_with_spaces(line, &extracted);
+            if !prose_part.trim().is_empty()
+                && validate_english_prose("section prose", &prose_part).is_err()
+            {
+                section_errors.push(observatory_error(
+                    ObservatoryErrorCode::EnglishRequired,
+                    "Observatory content must be in English.",
+                ));
+            }
+        }
+
+        cursor = line_after;
+        line_number = line_number.saturating_add(1);
+    }
+
+    validate_required_sections_order(
+        frontmatter.constellation_type,
+        &h2_headings,
+        &mut structural_errors,
+    );
+
+    let mut section_bases = BTreeMap::new();
+    for &req in required_sections_for_type(frontmatter.constellation_type) {
+        if let Ok(span) = locate_section_intro_span(&normalized_doc, req) {
+            let base = compute_section_base(&frontmatter.id, req, &span.current_trimmed_prose);
+            section_bases.insert(req.to_owned(), base);
+        }
+    }
+
+    Ok(ConstellationHumanEditScan {
+        frontmatter,
+        structural_errors,
+        section_errors,
+        human_notes_error,
+        stars,
+        section_bases,
+    })
 }
 
 #[cfg(test)]
