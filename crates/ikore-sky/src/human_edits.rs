@@ -14,12 +14,14 @@ use sha2::{Digest, Sha256};
 use crate::coordinates::{CoordinateSpec, StarState};
 use crate::index::EmbeddingProvider;
 use crate::observatory::{
-    ConstellationId, ObservatoryError, ObservatoryErrorCode, SectionRevisionBase, Star, StarAuthor,
-    StarId, StarMetadataRecord, StarRevisionBase, apply_line_ending, body_start_offset,
-    checkout_guard, collect_constellation_markdown_paths, compute_star_base_internal,
-    default_observatory_config, detect_line_ending, ensure_no_symlinks_under_observatory,
-    ensure_sky_stars_dir_safe, execute_recoverable_writes, format_markdown_code_span,
-    generate_canonical_ulid, is_lower_sha256_hex, load_star_metadata_records, next_raw_line,
+    ConstellationId, ObservatoryError, ObservatoryErrorCode, RecoverableWrite,
+    RecoveryOperationKind, RecoveryTarget, SectionRevisionBase, Star, StarAuthor, StarId,
+    StarMetadataRecord, StarRevisionBase, apply_line_ending, body_start_offset,
+    canonical_path_sha256, check_bytes_no_secrets, checkout_guard,
+    collect_constellation_markdown_paths, compute_star_base_internal, default_observatory_config,
+    detect_line_ending, ensure_no_symlinks_under_observatory, ensure_sky_stars_dir_safe,
+    execute_recoverable_writes, format_markdown_code_span, generate_canonical_ulid,
+    is_lower_sha256_hex, load_star_metadata_records, next_raw_line,
     parse_and_validate_constellation, parse_constellation_frontmatter, read_valid_manifest_only,
     recover_pending_publications, render_star_metadata_file, scan_constellation_for_human_edit,
     scan_star_callout_spans, write_constellation_and_metadata_with_rollback,
@@ -401,7 +403,7 @@ pub fn process_human_edit_with_store(
     ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
         .map_err(map_observatory_error_for_he)?;
     ensure_sky_stars_dir_safe(&observatory_dir).map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir).map_err(map_observatory_error_for_he)?;
+    recover_pending_publications(&observatory_dir, None).map_err(map_observatory_error_for_he)?;
 
     let note_path = observatory_dir.join(constellation_path);
     let original_note_bytes = read_note_bytes(&note_path)?;
@@ -558,7 +560,7 @@ pub fn process_human_edit_with_store(
 
     // HE-R09: detect human Star deletions against last valid observed state and write tombstones.
     let mut retired_stars: Vec<StarId> = Vec::new();
-    let mut tombstone_writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut tombstone_writes: Vec<RecoverableWrite> = Vec::new();
     if let Some(state) = existing_state {
         let deleted_ids: Vec<StarId> = state
             .last_valid_stars
@@ -567,12 +569,16 @@ pub fn process_human_edit_with_store(
             .cloned()
             .collect();
         for del_id in deleted_ids {
-            let meta_path = stars_dir.join(format!("{}.md", del_id.0));
             let content = render_star_metadata_file(&StarMetadataRecord::Tombstone {
                 star_id: del_id.clone(),
                 constellation_id: scan.frontmatter.id.clone(),
             });
-            tombstone_writes.push((meta_path, content.into_bytes()));
+            tombstone_writes.push(RecoverableWrite {
+                target: RecoveryTarget::StarMetadata {
+                    star_id: del_id.clone(),
+                },
+                target_bytes: content.into_bytes(),
+            });
             retired_stars.push(del_id);
         }
     }
@@ -583,7 +589,7 @@ pub fn process_human_edit_with_store(
     let mut searchable_sibling_stars: Vec<StarId> = Vec::new();
     let mut reembedded_stars: Vec<StarId> = Vec::new();
     let mut embed_inputs: Vec<String> = Vec::new();
-    let mut meta_updates: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut meta_updates: Vec<RecoverableWrite> = Vec::new();
     let mut valid_snapshot_updates: Vec<(StarId, ValidStarSnapshot)> = Vec::new();
     let mut pending_incident_updates: Vec<StarIncidentRecord> = Vec::new();
     let mut auto_revert_targets: Vec<(StarId, usize, usize, u32, String, ValidStarSnapshot)> =
@@ -618,7 +624,6 @@ pub fn process_human_edit_with_store(
                     StarMetadataRecord::Live { origin_pulse, .. } => origin_pulse.clone(),
                     StarMetadataRecord::Tombstone { .. } => None,
                 });
-                let meta_path = stars_dir.join(format!("{}.md", star_id.0));
                 let rendered_meta = render_star_metadata_file(&StarMetadataRecord::Live {
                     star_id: star_id.clone(),
                     constellation_id: scan.frontmatter.id.clone(),
@@ -627,7 +632,12 @@ pub fn process_human_edit_with_store(
                     origin_pulse,
                     last_pulse: None,
                 });
-                meta_updates.push((meta_path, rendered_meta.into_bytes()));
+                meta_updates.push(RecoverableWrite {
+                    target: RecoveryTarget::StarMetadata {
+                        star_id: star_id.clone(),
+                    },
+                    target_bytes: rendered_meta.into_bytes(),
+                });
                 accepted_stars.push(star_id.clone());
                 reembedded_stars.push(star_id.clone());
             } else {
@@ -666,6 +676,7 @@ pub fn process_human_edit_with_store(
             let valid_snap = existing_state.and_then(|s| s.last_valid_stars.get(star_id));
             if failures >= config.revert_after_failures
                 && let Some(valid_snap) = valid_snap
+                && !text_contains_or_fails_secret_check(&valid_snap.raw_callout)
                 && is_admissible_for_human_notes(&star_val.raw_callout)
             {
                 auto_revert_targets.push((
@@ -684,7 +695,7 @@ pub fn process_human_edit_with_store(
     }
 
     // Prepare auto-revert note bytes before mutating anything on disk so metadata updates,
-    // tombstones, and note reversion share one indivisible recoverable unit (`4-Q15`, `4-Q18`, `HE-R11`).
+    // tombstones, and note reversion share one indivisible recoverable unit (`4-Q15`, `4-Q18`, `4-Q22`, `HE-R11`).
     let mut notification: Option<HumanEditNotification> = None;
     let mut auto_reverted_ids: Vec<StarId> = Vec::new();
     let mut auto_revert_note_bytes: Option<Vec<u8>> = None;
@@ -741,11 +752,21 @@ pub fn process_human_edit_with_store(
         fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_he_error())?;
     }
     if let Some(reverted_bytes) = auto_revert_note_bytes {
-        writes.push((note_path, reverted_bytes));
+        writes.push(RecoverableWrite {
+            target: RecoveryTarget::ConstellationNote {
+                relative_path: norm_path.clone(),
+            },
+            target_bytes: reverted_bytes,
+        });
     }
     if !writes.is_empty() {
-        execute_recoverable_writes(&observatory_dir, &writes)
-            .map_err(map_observatory_error_for_he)?;
+        execute_recoverable_writes(
+            &observatory_dir,
+            RecoveryOperationKind::HumanEditProcess,
+            None,
+            &writes,
+        )
+        .map_err(map_observatory_error_for_he)?;
     }
 
     // Commit in-memory store updates only after disk writes succeed.
@@ -938,7 +959,7 @@ pub fn apply_companion_fix_with_store(
     ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
         .map_err(map_observatory_error_for_he)?;
     ensure_sky_stars_dir_safe(&observatory_dir).map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir).map_err(map_observatory_error_for_he)?;
+    recover_pending_publications(&observatory_dir, None).map_err(map_observatory_error_for_he)?;
 
     let note_path = observatory_dir.join(constellation_path);
     let original_note_bytes = read_note_bytes(&note_path)?;
@@ -955,6 +976,13 @@ pub fn apply_companion_fix_with_store(
             "The last valid revision is unavailable.",
         )
     })?;
+    // HE-R10: never copy protected content from any part of the note into a recovery journal.
+    if text_contains_or_fails_secret_check(raw_text) {
+        return Err(human_edit_error(
+            HumanEditErrorCode::StarSecret,
+            "Star contains protected content.",
+        ));
+    }
     let (frontmatter, _body) =
         parse_constellation_frontmatter(raw_text).map_err(map_observatory_error_for_he)?;
     let spans =
@@ -1037,7 +1065,6 @@ pub fn apply_companion_fix_with_store(
         compute_star_base_internal(&applied_callout, &frontmatter.id, &target_span.heading_path);
     let stars_dir = observatory_dir.join(".sky").join("stars");
     fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_he_error())?;
-    let meta_path = stars_dir.join(format!("{}.md", star_id.0));
     let rendered_meta = render_star_metadata_file(&StarMetadataRecord::Live {
         star_id: star_id.clone(),
         constellation_id: frontmatter.id.clone(),
@@ -1049,9 +1076,10 @@ pub fn apply_companion_fix_with_store(
 
     write_constellation_and_metadata_with_rollback(
         &observatory_dir,
-        &note_path,
+        RecoveryOperationKind::HumanEditApply,
+        &normalize_constellation_path(constellation_path),
         updated_doc.as_bytes(),
-        &[(meta_path, rendered_meta.into_bytes())],
+        &[(star_id.clone(), rendered_meta.into_bytes())],
     )
     .map_err(map_observatory_error_for_he)?;
 
@@ -1137,7 +1165,8 @@ pub fn revert_human_edit_with_store(
     let observatory_dir = checkout_root.join("observatory");
     ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
         .map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir).map_err(map_observatory_error_for_he)?;
+    recover_pending_publications(&observatory_dir, Some(local_preservation_dir))
+        .map_err(map_observatory_error_for_he)?;
 
     let note_path = observatory_dir.join(constellation_path);
     let current_note_bytes = read_note_bytes(&note_path)?;
@@ -1150,7 +1179,7 @@ pub fn revert_human_edit_with_store(
         star_id.0,
         sanitize_token_for_filename(incident_revision_hash)
     );
-    let preserve_path = local_preservation_dir.join(preserve_name);
+    let preserve_path = local_preservation_dir.join(&preserve_name);
 
     let valid_snap = {
         let Some(state) = store.constellations.get(&state_key) else {
@@ -1224,6 +1253,34 @@ pub fn revert_human_edit_with_store(
         ));
     }
 
+    // HE-R10: never copy protected content from any part of the note, stored snapshot,
+    // or any pre-existing local preservation file into the journal or preservation output.
+    if text_contains_or_fails_secret_check(raw_text)
+        || text_contains_or_fails_secret_check(&valid_snap.raw_callout)
+    {
+        return Err(human_edit_error(
+            HumanEditErrorCode::PreservationBlocked,
+            "The original edit cannot be preserved in Human notes.",
+        ));
+    }
+    match fs::symlink_metadata(&preserve_path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(observatory_io_he_error());
+            }
+            let existing_preserve =
+                fs::read(&preserve_path).map_err(|_| observatory_io_he_error())?;
+            if check_bytes_no_secrets(&existing_preserve).is_err() {
+                return Err(human_edit_error(
+                    HumanEditErrorCode::PreservationBlocked,
+                    "The original edit cannot be preserved in Human notes.",
+                ));
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err(observatory_io_he_error()),
+    }
+
     let (frontmatter, _body) =
         parse_constellation_frontmatter(raw_text).map_err(map_observatory_error_for_he)?;
     let spans =
@@ -1252,14 +1309,30 @@ pub fn revert_human_edit_with_store(
     let final_doc = append_entry_to_human_notes(&restored_doc, &preservation_entry, eol);
 
     fs::create_dir_all(local_preservation_dir).map_err(|_| observatory_io_he_error())?;
+    let preservation_root_sha256 =
+        canonical_path_sha256(local_preservation_dir).map_err(map_observatory_error_for_he)?;
     let writes = vec![
-        (
-            preserve_path.clone(),
-            format!("{preservation_entry}{eol}").into_bytes(),
-        ),
-        (note_path, final_doc.as_bytes().to_vec()),
+        RecoverableWrite {
+            target: RecoveryTarget::LocalPreservation {
+                file_name: preserve_name,
+                preservation_root_sha256,
+            },
+            target_bytes: format!("{preservation_entry}{eol}").into_bytes(),
+        },
+        RecoverableWrite {
+            target: RecoveryTarget::ConstellationNote {
+                relative_path: normalize_constellation_path(constellation_path),
+            },
+            target_bytes: final_doc.as_bytes().to_vec(),
+        },
     ];
-    execute_recoverable_writes(&observatory_dir, &writes).map_err(map_observatory_error_for_he)?;
+    execute_recoverable_writes(
+        &observatory_dir,
+        RecoveryOperationKind::HumanEditRevert,
+        Some(local_preservation_dir),
+        &writes,
+    )
+    .map_err(map_observatory_error_for_he)?;
 
     let post_revert_note_hash = sha256_hex(final_doc.as_bytes());
     let outcome = RevertOutcome {
@@ -1320,6 +1393,12 @@ pub fn reconcile_before_pulsation_with_store(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+    read_valid_manifest_only(checkout_root).map_err(map_observatory_error_for_he)?;
+    let observatory_dir = checkout_root.join("observatory");
+    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
+        .map_err(map_observatory_error_for_he)?;
+    recover_pending_publications(&observatory_dir, None).map_err(map_observatory_error_for_he)?;
+
     let state_key = store_constellation_key(project_id, constellation_path);
     let Some(last_valid_stars) = store
         .constellations
@@ -1328,12 +1407,6 @@ pub fn reconcile_before_pulsation_with_store(
     else {
         return Ok(None);
     };
-
-    read_valid_manifest_only(checkout_root).map_err(map_observatory_error_for_he)?;
-    let observatory_dir = checkout_root.join("observatory");
-    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
-        .map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir).map_err(map_observatory_error_for_he)?;
 
     let note_path = observatory_dir.join(constellation_path);
     let current_note_bytes = read_note_bytes(&note_path)?;
@@ -1370,7 +1443,9 @@ pub fn reconcile_before_pulsation_with_store(
             && let Some(ref star_id) = star_val.star_id
             && let Some(valid_snap) = last_valid_stars.get(star_id)
         {
-            if !is_admissible_for_human_notes(&star_val.raw_callout) {
+            if !is_admissible_for_human_notes(&star_val.raw_callout)
+                || text_contains_or_fails_secret_check(&valid_snap.raw_callout)
+            {
                 return Err(human_edit_error(
                     HumanEditErrorCode::PreservationBlocked,
                     "The original edit cannot be preserved in Human notes.",
@@ -1414,8 +1489,18 @@ pub fn reconcile_before_pulsation_with_store(
         working_doc = append_entry_to_human_notes(&working_doc, entry, eol);
     }
 
-    execute_recoverable_writes(&observatory_dir, &[(note_path, working_doc.into_bytes())])
-        .map_err(map_observatory_error_for_he)?;
+    execute_recoverable_writes(
+        &observatory_dir,
+        RecoveryOperationKind::HumanEditReconcile,
+        None,
+        &[RecoverableWrite {
+            target: RecoveryTarget::ConstellationNote {
+                relative_path: normalize_constellation_path(constellation_path),
+            },
+            target_bytes: working_doc.into_bytes(),
+        }],
+    )
+    .map_err(map_observatory_error_for_he)?;
 
     if let Some(state) = store.constellations.get_mut(&state_key) {
         for (star_id, _, _, _, _) in &invalid_targets {
@@ -2953,11 +3038,32 @@ mod tests {
             super::build_human_notes_preservation_entry(&star_a, &edited_callout, "\n");
         let final_doc = super::append_entry_to_human_notes(&valid_note, &preservation_entry, "\n");
         let preserve_target = format!("{preservation_entry}\n");
-        let _journal = crate::observatory::write_interrupted_committing_journal_for_test(
+        let preserve_name = format!(
+            "{}-{}.md",
+            star_a.0,
+            super::sanitize_token_for_filename(&broken_hash)
+        );
+        let preserve_root_hash =
+            crate::observatory::canonical_path_sha256(preserve_dir.path()).unwrap();
+        let _journal = crate::observatory::write_interrupted_journal_for_test(
             &obs,
+            crate::observatory::RecoveryOperationKind::HumanEditRevert,
+            Some(preserve_dir.path()),
+            crate::observatory::RecoveryPhase::Committing,
             &[
-                (preserve_path.clone(), preserve_target.into_bytes()),
-                (note_path.clone(), final_doc.as_bytes().to_vec()),
+                crate::observatory::RecoverableWrite {
+                    target: crate::observatory::RecoveryTarget::LocalPreservation {
+                        file_name: preserve_name,
+                        preservation_root_sha256: preserve_root_hash,
+                    },
+                    target_bytes: preserve_target.into_bytes(),
+                },
+                crate::observatory::RecoverableWrite {
+                    target: crate::observatory::RecoveryTarget::ConstellationNote {
+                        relative_path: "billing/decisions.md".to_owned(),
+                    },
+                    target_bytes: final_doc.as_bytes().to_vec(),
+                },
             ],
             1,
         )
@@ -2965,9 +3071,22 @@ mod tests {
         // Before recovery: preserve_path updated, note_path still has broken_note.
         assert_eq!(fs::read(&note_path).unwrap(), broken_bytes);
 
-        // Fresh instance recovers interrupted Revert coherently via load_observatory_snapshot.
+        // 4-Q23: load_observatory_snapshot has no host-trusted preservation root and MUST block fail-closed.
+        let blocked = crate::observatory::load_observatory_snapshot(checkout.path()).unwrap_err();
+        assert_eq!(
+            blocked.code,
+            crate::observatory::ObservatoryErrorCode::ObservatoryIoError
+        );
+        assert_eq!(fs::read(&note_path).unwrap(), broken_bytes);
+
+        // Host recovers interrupted Revert coherently using recover_observatory_with_preservation_root.
+        crate::observatory::recover_observatory_with_preservation_root(
+            checkout.path(),
+            preserve_dir.path(),
+        )
+        .expect("trusted preservation root recovers interrupted revert");
         let snapshot = crate::observatory::load_observatory_snapshot(checkout.path())
-            .expect("fresh instance recovers interrupted revert");
+            .expect("load succeeds after authorized revert recovery");
         assert_eq!(snapshot.constellations.len(), 1);
         assert_eq!(fs::read_to_string(&note_path).unwrap(), final_doc);
 
@@ -3016,5 +3135,191 @@ mod tests {
         .unwrap_err();
         assert_eq!(stale.code, HumanEditErrorCode::HumanEditChanged);
         assert_eq!(fs::read_to_string(&note_path).unwrap(), edited_after);
+    }
+
+    #[test]
+    fn secret_outside_selected_star_or_in_existing_preservation_never_enters_journal_or_preservation()
+     {
+        let checkout = tempfile::tempdir().unwrap();
+        let preserve_dir = tempfile::tempdir().unwrap();
+        let (_con_id, star_a, _star_b, valid_note) =
+            seed_two_star_decisions_checkout(checkout.path(), "\n");
+        let obs = checkout.path().join("observatory");
+        let note_path = obs.join("billing/decisions.md");
+        let meta_a_path = obs.join(format!(".sky/stars/{}.md", star_a.0));
+        let cfg = default_human_edits_config();
+        let mut store = HumanEditStore::new();
+        let mut embedder = DummyEmbedder { calls: 0 };
+
+        process_human_edit_with_store(
+            &mut store,
+            "proj-secret-guard",
+            checkout.path(),
+            "billing/decisions.md",
+            &cfg,
+            &mut embedder,
+        )
+        .unwrap();
+
+        let secret = format!("{}_{}_{}", "sk", "live", "9".repeat(24));
+        let secret_hex = ikore_text_policy::lower_hex(secret.as_bytes());
+        let assert_no_recovery_artifacts = |obs_dir: &Path| {
+            let rec_dir = obs_dir.join(".sky/recovery");
+            if !rec_dir.exists() {
+                return;
+            }
+            for entry in fs::read_dir(&rec_dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == ".gitignore" {
+                    continue;
+                }
+                let raw = fs::read_to_string(entry.path()).unwrap_or_default();
+                assert!(!raw.contains(&secret), "secret leaked in {name}");
+                assert!(!raw.contains(&secret_hex), "hex secret leaked in {name}");
+                panic!("unexpected recovery journal created when secret was present: {name}");
+            }
+        };
+
+        // 1. Star A has a clean broken English edit, while Star B in the same note contains a secret.
+        let note_with_sibling_secret = valid_note
+            .replace(
+                "Billing stores all monetary amounts as integer minor units — tier €50 → zero fee.",
+                "Broken star A edit without punctuation",
+            )
+            .replace(
+                "Tax rounding applies once per invoice — mode €0.01 → half-even.",
+                &format!("Tax key leaked {secret}."),
+            );
+        fs::write(&note_path, &note_with_sibling_secret).unwrap();
+        let note_bytes = fs::read(&note_path).unwrap();
+        let note_hash = sha256_hex(&note_bytes);
+        let meta_a_before = fs::read(&meta_a_path).unwrap();
+
+        // Revert targeting Star A MUST block with PreservationBlocked, zero journal, zero preservation file.
+        let rev_err = revert_human_edit_with_store(
+            &mut store,
+            "proj-secret-guard",
+            checkout.path(),
+            preserve_dir.path(),
+            "billing/decisions.md",
+            &star_a,
+            &note_hash,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(rev_err.code, HumanEditErrorCode::PreservationBlocked);
+        assert_eq!(fs::read(&note_path).unwrap(), note_bytes);
+        assert_eq!(fs::read_dir(preserve_dir.path()).unwrap().count(), 0);
+        assert_no_recovery_artifacts(&obs);
+
+        // Apply targeting Star A with clean proposed markdown MUST block with StarSecret and zero journal.
+        let clean_proposed = format!(
+            "> [!star] {} · decision\n> Clean companion fix for star A.",
+            star_a.0
+        );
+        let apply_err = apply_companion_fix_with_store(
+            &mut store,
+            "proj-secret-guard",
+            checkout.path(),
+            "billing/decisions.md",
+            &star_a,
+            &note_hash,
+            &note_hash,
+            &clean_proposed,
+        )
+        .unwrap_err();
+        assert_eq!(apply_err.code, HumanEditErrorCode::StarSecret);
+        assert_eq!(fs::read(&note_path).unwrap(), note_bytes);
+        assert_eq!(fs::read(&meta_a_path).unwrap(), meta_a_before);
+        assert_no_recovery_artifacts(&obs);
+
+        // Reconcile before pulsation MUST block with PreservationBlocked and zero journal.
+        let rec_err = reconcile_before_pulsation_with_store(
+            &mut store,
+            "proj-secret-guard",
+            checkout.path(),
+            "billing/decisions.md",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(rec_err.code, HumanEditErrorCode::PreservationBlocked);
+        assert_eq!(fs::read(&note_path).unwrap(), note_bytes);
+        assert_no_recovery_artifacts(&obs);
+
+        // 2. Clean note with broken Star A, PLUS a pre-existing preservation file containing a secret:
+        //    Revert MUST block with PreservationBlocked without copying pre-existing secret into journal.
+        let clean_broken_note = valid_note.replace(
+            "Billing stores all monetary amounts as integer minor units — tier €50 → zero fee.",
+            "Clean broken star A edit without punctuation",
+        );
+        fs::write(&note_path, &clean_broken_note).unwrap();
+        let clean_broken_bytes = fs::read(&note_path).unwrap();
+        let clean_broken_hash = sha256_hex(&clean_broken_bytes);
+        let preserve_path = preserve_dir.path().join(format!(
+            "{}-{}.md",
+            star_a.0,
+            super::sanitize_token_for_filename(&clean_broken_hash)
+        ));
+        let pre_existing_secret_backup = format!("Pre-existing backup containing {secret}.\n");
+        fs::write(&preserve_path, &pre_existing_secret_backup).unwrap();
+
+        let pre_err = revert_human_edit_with_store(
+            &mut store,
+            "proj-secret-guard",
+            checkout.path(),
+            preserve_dir.path(),
+            "billing/decisions.md",
+            &star_a,
+            &clean_broken_hash,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(pre_err.code, HumanEditErrorCode::PreservationBlocked);
+        assert_eq!(fs::read(&note_path).unwrap(), clean_broken_bytes);
+        assert_eq!(
+            fs::read_to_string(&preserve_path).unwrap(),
+            pre_existing_secret_backup
+        );
+        assert_no_recovery_artifacts(&obs);
+        fs::remove_file(&preserve_path).unwrap();
+
+        // 3. Item 3 gate: reconcile_before_pulsation on a cold/empty HumanEditStore still enforces
+        //    pending recovery when pulsation_uses_constellation == true.
+        let wrong_root_journal = crate::observatory::RecoveryJournal {
+            format_version: 2,
+            tx_id: "tx_cold_gate".to_owned(),
+            observatory_root_sha256: "f".repeat(64),
+            operation_kind: crate::observatory::RecoveryOperationKind::ObservatoryPublish,
+            phase: crate::observatory::RecoveryPhase::Preparing,
+            operations: vec![crate::observatory::RecoveryFileOp {
+                target: crate::observatory::RecoveryTarget::ConstellationNote {
+                    relative_path: "billing/decisions.md".to_owned(),
+                },
+                original_bytes_hex: None,
+                target_bytes_hex: ikore_text_policy::lower_hex(b"ignored"),
+            }],
+        };
+        let rec_dir = obs.join(".sky/recovery");
+        fs::create_dir_all(&rec_dir).unwrap();
+        fs::write(rec_dir.join(".gitignore"), b"*\n").unwrap();
+        let gate_journal_path = rec_dir.join("tx_cold_gate.json");
+        fs::write(
+            &gate_journal_path,
+            serde_json::to_vec(&wrong_root_journal).unwrap(),
+        )
+        .unwrap();
+
+        let mut cold_store = HumanEditStore::new();
+        let cold_err = reconcile_before_pulsation_with_store(
+            &mut cold_store,
+            "proj-secret-guard",
+            checkout.path(),
+            "billing/decisions.md",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(cold_err.code, HumanEditErrorCode::ObservatoryIoError);
+        fs::remove_file(&gate_journal_path).unwrap();
     }
 }
