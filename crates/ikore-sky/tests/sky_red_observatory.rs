@@ -3,6 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "support/published_observatory.rs"]
+mod published;
+
 use ikore_sky::coordinates::CoordinateSpec;
 use ikore_sky::observatory::{
     BootstrapFeatureInput, ConstellationId, ConstellationType, EnsureConstellationInput, LineType,
@@ -216,7 +219,7 @@ fn sky_red_of_r05_validates_sentence_count_abbreviations_length_and_english() {
     let zero = validate_star_prose(&["Orders expire"], &config).expect_err("0 sentences must fail");
     assert_eq!(zero.code, ObservatoryErrorCode::InvalidStarText);
 
-    let non_english = validate_star_prose(&["Pedidos expiram diariamente no sistema."], &config)
+    let non_english = validate_star_prose(&["Os pedidos do projeto expiram diariamente."], &config)
         .expect_err("non-English prose must fail");
     assert_eq!(non_english.code, ObservatoryErrorCode::EnglishRequired);
 }
@@ -332,7 +335,7 @@ implements:: [[MissingTarget]]
 fn sky_red_of_r08_validates_human_notes_in_english_and_ignores_cited_callouts() {
     validate_human_notes("Check carrier rules before changing rates.")
         .expect("English human notes pass");
-    let non_english = validate_human_notes("Verificar regras de frete antes de alterar.")
+    let non_english = validate_human_notes("Verificar as regras de frete do projeto.")
         .expect_err("Portuguese human notes must fail");
     assert_eq!(non_english.code, ObservatoryErrorCode::EnglishRequired);
 }
@@ -392,7 +395,19 @@ fn sky_red_of_r10_issues_canonical_ulid_ids_and_rejects_invented_star_id() {
 fn sky_red_of_r11_deletes_star_into_per_star_tombstone_and_retires_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
-    let base = StarRevisionBase("a".repeat(64));
+    published::seed_checkout(dir.path());
+    let record = fs::read_to_string(
+        dir.path()
+            .join(format!("observatory/.sky/stars/{}.md", star_id.0)),
+    )
+    .expect("read live metadata");
+    let base = StarRevisionBase(
+        record
+            .split_whitespace()
+            .nth(3)
+            .expect("published base")
+            .to_owned(),
+    );
 
     let meta_path = delete_star_to_tombstone(dir.path(), "billing/order.md", &star_id, &base)
         .expect("tombstone written");
@@ -411,6 +426,7 @@ fn sky_red_of_r11_deletes_star_into_per_star_tombstone_and_retires_id() {
 #[ignore = "sky-red:4a:OF-R12"]
 fn sky_red_of_r12_merges_distinct_stars_and_detects_same_star_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
+    published::seed_checkout(dir.path());
     let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
     let base = compute_star_base(
         "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · behavior\n> Original text.",
@@ -424,7 +440,7 @@ fn sky_red_of_r12_merges_distinct_stars_and_detects_same_star_conflict() {
         "billing/order.md",
         &[StarPublishMutation {
             star_id: Some(StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned())),
-            expected_base: Some(StarRevisionBase("0".repeat(64))),
+            expected_base: Some(base),
             heading: "Stars".to_owned(),
             kind: StarKind::Behavior,
             text: "Updated billing rule.".to_owned(),
@@ -548,6 +564,7 @@ fn sky_red_of_r16_bootstraps_brownfield_and_feature_with_english_fallback_title(
 #[ignore = "sky-red:4a:OF-R17"]
 fn sky_red_of_r17_replaces_section_intro_prose_and_checks_section_base() {
     let dir = tempfile::tempdir().expect("tempdir");
+    published::seed_checkout(dir.path());
     let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
     let base = compute_section_base(&con_id, "Purpose", "Calculates totals.");
     assert_eq!(base.0.len(), 64);
@@ -558,7 +575,7 @@ fn sky_red_of_r17_replaces_section_intro_prose_and_checks_section_base() {
         &ReplaceSectionProseInput {
             constellation_id: con_id,
             heading: "Purpose".to_owned(),
-            section_base: SectionRevisionBase("0".repeat(64)),
+            section_base: SectionRevisionBase(base.0),
             new_text: "Calculates totals with shipping.".to_owned(),
         },
     )

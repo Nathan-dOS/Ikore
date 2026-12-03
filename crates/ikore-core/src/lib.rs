@@ -3,7 +3,7 @@
 #![allow(clippy::result_large_err)]
 #![allow(clippy::too_many_arguments)]
 
-pub mod agent_output_language;
+pub use ikore_text_policy::agent_output_language;
 pub mod agent_runtime;
 pub mod agent_timeout;
 pub mod app_core;
@@ -30,6 +30,7 @@ pub mod quota;
 pub mod reports;
 pub mod repository_context;
 pub mod sanitization;
+#[path = "host_redaction.rs"]
 pub mod secret_redactor;
 pub mod sky_host;
 #[cfg(test)]
@@ -46,13 +47,4 @@ pub use agent_timeout::{AgentTimeoutPolicy, ProgressWatchdog, TimeoutReason};
 pub use app_core::{AppCore, AppCoreDependencies, AppPaths, DataDirectoryLock};
 pub use events::{AppEvent, AppEventBus};
 
-/// Lowercase hexadecimal of a digest. sha2 0.11 digests no longer implement `LowerHex`.
-pub(crate) fn lower_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
-}
+pub(crate) use ikore_text_policy::lower_hex;

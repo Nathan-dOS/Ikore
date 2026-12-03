@@ -3,6 +3,9 @@
 use std::fs;
 use std::path::Path;
 
+#[path = "support/published_observatory.rs"]
+mod published;
+
 use ikore_sky::coordinates::StarState;
 use ikore_sky::human_edits::{
     EditorLifecycleEvent, EditorLifecycleObserver, HumanEditActionButton, HumanEditErrorCode,
@@ -20,6 +23,17 @@ fn default_he_cfg() -> HumanEditsConfig {
         quiet_seconds: 30,
         revert_after_failures: 2,
     }
+}
+
+fn observe_publication(checkout: &Path, path: &str) {
+    process_human_edit(
+        checkout,
+        path,
+        0,
+        &default_he_cfg(),
+        &mut RecordingHumanEditEmbedder::new(),
+    )
+    .expect("observe the last valid published revision");
 }
 
 struct RecordingHumanEditEmbedder {
@@ -107,11 +121,15 @@ fn sky_red_he_r02_resets_30s_grace_period_and_flushes_immediately_on_file_switch
 #[ignore = "sky-red:4a:HE-R03"]
 fn sky_red_he_r03_accepts_valid_english_edit_and_rejects_non_english_or_invented_id() {
     let dir = tempfile::tempdir().expect("tempdir");
-    fs::create_dir_all(dir.path().join("observatory/billing")).expect("mkdir");
-    let valid_note =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/observatory/billing/order.md");
-    let content = fs::read_to_string(&valid_note).expect("read fixture note");
-    fs::write(dir.path().join("observatory/billing/order.md"), &content).expect("write note");
+    let valid_note = published::seed_checkout(dir.path());
+    observe_publication(dir.path(), "billing/order.md");
+    let content = fs::read_to_string(&valid_note)
+        .expect("read fixture note")
+        .replace(
+            "Shipping is added to the item subtotal when calculating an order total.",
+            "Shipping is included in the final order total.",
+        );
+    fs::write(&valid_note, &content).expect("write English edit");
     let mut embedder = RecordingHumanEditEmbedder::new();
 
     let outcome = process_human_edit(
@@ -126,8 +144,8 @@ fn sky_red_he_r03_accepts_valid_english_edit_and_rejects_non_english_or_invented
     assert!(outcome.quarantined_stars.is_empty());
 
     let non_english = content.replace(
-        "Shipping is added to the item subtotal when calculating an order total.",
-        "O frete e somado ao subtotal ao calcular o total do pedido.",
+        "Shipping is included in the final order total.",
+        "O frete do projeto é somado ao subtotal do pedido.",
     );
     fs::write(dir.path().join("observatory/billing/order.md"), non_english)
         .expect("write non-english edit");
@@ -146,7 +164,7 @@ fn sky_red_he_r03_accepts_valid_english_edit_and_rejects_non_english_or_invented
 #[ignore = "sky-red:4a:HE-R04"]
 fn sky_red_he_r04_quarantines_only_broken_star_while_siblings_remain_searchable() {
     let dir = tempfile::tempdir().expect("tempdir");
-    fs::create_dir_all(dir.path().join("observatory/billing")).expect("mkdir");
+    published::seed_checkout(dir.path());
     let note = "\
 ---
 type: decision
@@ -169,7 +187,15 @@ Context.
 
 Consequences.
 ";
-    fs::write(dir.path().join("observatory/billing/decisions.md"), note).expect("write note");
+    let valid = note.replace(
+        "Broken star missing terminal punctuation",
+        "The approved rule has terminal punctuation.",
+    );
+    let path = dir.path().join("observatory/billing/decisions.md");
+    fs::write(&path, &valid).expect("write published siblings");
+    published::seed_records(dir.path(), &valid);
+    observe_publication(dir.path(), "billing/decisions.md");
+    fs::write(&path, note).expect("write note");
     let mut embedder = RecordingHumanEditEmbedder::new();
     let outcome = process_human_edit(
         dir.path(),
@@ -253,26 +279,26 @@ fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_
     // out-of-Git local preservation directory.
     let checkout = tempfile::tempdir().expect("checkout tempdir");
     let local_preserve = tempfile::tempdir().expect("out-of-git local preservation tempdir");
-    let note_path = checkout.path().join("observatory/billing/order.md");
-    fs::create_dir_all(note_path.parent().expect("parent")).expect("mkdir");
+    let _ = published::seed_checkout(checkout.path());
+    let note_path = checkout.path().join("observatory/billing/decisions.md");
+    observe_publication(checkout.path(), "billing/decisions.md");
 
-    let valid_text = "Shipping is added to the item subtotal when calculating an order total.";
-    let invalid_human_edit = "Shipping also applies to gift cards without punctuation";
-    let fixture_note =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/observatory/billing/order.md");
-    let broken_note = fs::read_to_string(&fixture_note)
+    let valid_text = "Billing stores all monetary amounts as integer minor units.";
+    let invalid_human_edit = "Billing also handles gift cards without punctuation";
+    let broken_note = fs::read_to_string(&note_path)
         .expect("read fixture note")
         .replace(valid_text, invalid_human_edit);
     fs::write(&note_path, broken_note).expect("write broken human edit");
+    let revision = published::hash(&fs::read(&note_path).expect("read observed revision"));
 
-    let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+    let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0E".to_owned());
 
     let first = revert_human_edit(
         checkout.path(),
         local_preserve.path(),
-        "billing/order.md",
+        "billing/decisions.md",
         &star_id,
-        "rev-1",
+        &revision,
         true,
     )
     .expect("safe English edit reverts into Human notes");
@@ -282,9 +308,9 @@ fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_
     let _replay = revert_human_edit(
         checkout.path(),
         local_preserve.path(),
-        "billing/order.md",
+        "billing/decisions.md",
         &star_id,
-        "rev-1",
+        &revision,
         true,
     )
     .expect("idempotent replay avoids duplicate append");
@@ -330,7 +356,22 @@ fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_
 #[ignore = "sky-red:4a:HE-R08"]
 fn sky_red_he_r08_second_distinct_failure_auto_reverts_with_non_modal_red_banner() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let path = published::seed_checkout(dir.path());
+    observe_publication(dir.path(), "billing/order.md");
+    let valid = fs::read_to_string(&path).expect("read published note");
+    let original = "Shipping is added to the item subtotal when calculating an order total.";
+    fs::write(&path, valid.replace(original, "First unfinished edit")).expect("write invalid edit");
     let mut embedder = RecordingHumanEditEmbedder::new();
+    process_human_edit(
+        dir.path(),
+        "billing/order.md",
+        0,
+        &default_he_cfg(),
+        &mut embedder,
+    )
+    .expect("record the first invalid revision");
+    fs::write(&path, valid.replace(original, "Second unfinished edit"))
+        .expect("write invalid edit");
     let outcome = process_human_edit(
         dir.path(),
         "billing/order.md",
@@ -356,18 +397,13 @@ fn sky_red_he_r09_human_deletion_retires_id_and_human_notes_edit_skips_reembeddi
     // Section 3.9: verify tombstone file written on disk for human Star deletion, and verify via
     // injected fake EmbeddingProvider that editing only ## Human notes triggers zero embeddings.
     let dir = tempfile::tempdir().expect("tempdir");
-    fs::create_dir_all(dir.path().join("observatory/billing")).expect("mkdir billing");
-    fs::create_dir_all(dir.path().join("observatory/.sky/stars")).expect("mkdir stars");
+    published::seed_checkout(dir.path());
+    observe_publication(dir.path(), "billing/order.md");
 
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
     let meta_path = dir
         .path()
         .join("observatory/.sky/stars/star_01JDXK3M9Q7Z4V8B2N6C5T1R0B.md");
-    fs::write(
-        &meta_path,
-        "id=star_01JDXK3M9Q7Z4V8B2N6C5T1R0B constellation=con_01JDXK3M9Q7Z4V8B2N6C5T1R0A status=live author=agent\n",
-    )
-    .expect("seed live star metadata");
 
     // Part 1: human deletes Star callout from Constellation -> tombstone written on disk.
     let deleted_note = "\
@@ -449,12 +485,22 @@ fn sky_red_he_r10_blocks_preservation_for_secret_or_non_english_and_keeps_local_
 
     let dir = tempfile::tempdir().expect("tempdir");
     let local_preserve = tempfile::tempdir().expect("local preserve");
+    let path = published::seed_checkout(dir.path());
+    observe_publication(dir.path(), "billing/order.md");
+    let note = fs::read_to_string(&path)
+        .expect("read published note")
+        .replace(
+            "Shipping is added to the item subtotal when calculating an order total.",
+            &format!("Key {synthetic_secret}."),
+        );
+    fs::write(&path, &note).expect("write protected edit");
+    let revision = published::hash(note.as_bytes());
     let err = revert_human_edit(
         dir.path(),
         local_preserve.path(),
-        "billing/order_with_secret.md",
+        "billing/order.md",
         &star_id,
-        "rev-secret",
+        &revision,
         true,
     )
     .expect_err("Revert on credential edit must fail with preservation_blocked");
@@ -503,6 +549,15 @@ fn sky_red_he_r12_displays_fixed_upfront_english_instruction_before_first_edit()
 #[ignore = "sky-red:4a:HE-R13"]
 fn sky_red_he_r13_direct_purpose_edit_updates_section_base_without_mutating_stars() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let path = published::seed_checkout(dir.path());
+    observe_publication(dir.path(), "billing/order.md");
+    let edited_note = fs::read_to_string(&path)
+        .expect("read published note")
+        .replace(
+            "Order billing calculates the final amount due including shipping.",
+            "Order billing calculates totals with shipping.",
+        );
+    fs::write(path, edited_note).expect("edit section prose");
     let mut embedder = RecordingHumanEditEmbedder::new();
     let outcome = process_human_edit(
         dir.path(),

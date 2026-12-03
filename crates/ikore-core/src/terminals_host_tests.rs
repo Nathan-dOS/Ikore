@@ -342,6 +342,76 @@ impl InputProof for SpoofedGetters {
 }
 
 #[test]
+fn terminal_host_accepts_only_core_prepared_model_input_and_rejects_text_policy_type() {
+    use std::any::TypeId;
+
+    assert_ne!(
+        TypeId::of::<PreparedModelInput>(),
+        TypeId::of::<ikore_text_policy::secret_redactor::PreparedModelInput>(),
+        "core proof wrapper must be a distinct concrete type from ikore-text-policy"
+    );
+
+    let prepared = CoreTerminalHost
+        .prepare_input("system", "user", None)
+        .unwrap();
+    assert_eq!(
+        prepared.as_any().type_id(),
+        TypeId::of::<PreparedModelInput>()
+    );
+    assert!(
+        !prepared
+            .as_any()
+            .is::<ikore_text_policy::secret_redactor::PreparedModelInput>()
+    );
+
+    #[derive(Debug)]
+    struct UnsealedTextPolicyProof(ikore_text_policy::secret_redactor::PreparedModelInput);
+    impl InputProof for UnsealedTextPolicyProof {
+        fn as_any(&self) -> &dyn Any {
+            &self.0
+        }
+        fn system_prompt(&self) -> &str {
+            self.0.system_prompt()
+        }
+        fn user_prompt(&self) -> &str {
+            self.0.user_prompt()
+        }
+        fn policy_identity(&self) -> &str {
+            self.0.policy_identity()
+        }
+        fn redaction_count(&self) -> u64 {
+            self.0.redaction_count()
+        }
+        fn categories(&self) -> &[String] {
+            self.0.categories()
+        }
+        fn original_bytes(&self) -> usize {
+            self.0.original_bytes()
+        }
+    }
+
+    let unsealed = ikore_text_policy::project_model_input(
+        "system",
+        "user",
+        SANITIZATION_POLICY_VERSION,
+        &[],
+        &[],
+    )
+    .unwrap();
+    let err = CoreTerminalHost
+        .prepare_input(
+            "system",
+            "user",
+            Some(Arc::new(UnsealedTextPolicyProof(unsealed))),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Redaction(ref reason) if reason == "invalid_prepared_input_issuer"),
+        "expected invalid_prepared_input_issuer, got {err:?}"
+    );
+}
+
+#[test]
 fn terminal_host_returns_the_validated_concrete_proof_instead_of_candidate_getters() {
     let proof = PreparedModelInput::new("system", "user").unwrap();
     let prepared = CoreTerminalHost

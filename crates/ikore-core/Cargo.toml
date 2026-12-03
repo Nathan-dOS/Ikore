@@ -24,6 +24,7 @@ test-db-template = []
 ikore-contracts.workspace = true
 ikore-sky.workspace = true
 ikore-terminal = { workspace = true, default-features = false }
+ikore-text-policy.workspace = true
 ikore-voice.workspace = true
 anyhow.workspace = true
 # ADR-036: Ed25519 signing of pulsation attestations with `ring`, `base64` for the
