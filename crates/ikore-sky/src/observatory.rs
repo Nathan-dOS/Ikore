@@ -5,9 +5,8 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ikore_text_policy::agent_output_language::validate_english_prose;
 use ikore_text_policy::secret_redactor::detect_secret_spans;
@@ -357,10 +356,7 @@ pub fn load_observatory_snapshot(
     match fs::symlink_metadata(&observatory_dir) {
         Ok(meta) => {
             if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
-                return Err(observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                ));
+                return Err(unsupported_observatory_format_error());
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -377,31 +373,16 @@ pub fn load_observatory_snapshot(
     let manifest = match fs::symlink_metadata(&manifest_path) {
         Ok(meta) => {
             if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
-                return Err(observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                ));
+                return Err(unsupported_observatory_format_error());
             }
             let bytes = fs::read(&manifest_path).map_err(|_| observatory_io_error())?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| {
-                observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                )
-            })?;
-            parse_manifest_strict(text).ok_or_else(|| {
-                observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                )
-            })?
+            let text =
+                std::str::from_utf8(&bytes).map_err(|_| unsupported_observatory_format_error())?;
+            parse_manifest_strict(text).ok_or_else(unsupported_observatory_format_error)?
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             if dir_contains_any_file_or_link(&observatory_dir)? {
-                return Err(observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                ));
+                return Err(unsupported_observatory_format_error());
             }
             return Ok(ObservatorySnapshot {
                 manifest: None,
@@ -770,8 +751,7 @@ pub fn delete_star_to_tombstone(
         )
     })?;
     let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
-    let normalized_doc = raw_text.replace("\r\n", "\n");
-    let spans = scan_star_callout_spans(&normalized_doc, &frontmatter.id)?;
+    let spans = scan_star_callout_spans(raw_text, &frontmatter.id)?;
     let Some(target_span) = spans.iter().find(|s| &s.star_id == star_id) else {
         return Err(observatory_error(
             ObservatoryErrorCode::UnknownStar,
@@ -786,7 +766,7 @@ pub fn delete_star_to_tombstone(
         ));
     }
 
-    let updated_note = remove_callout_span(&normalized_doc, target_span);
+    let updated_note = remove_callout_span(raw_text, target_span);
     let stars_dir = observatory_dir.join(".sky").join("stars");
     fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
 
@@ -876,7 +856,8 @@ pub fn publish_star_mutations(
         });
     }
 
-    let mut working_doc = raw_text.replace("\r\n", "\n");
+    let mut working_doc = raw_text.to_owned();
+    let doc_eol = detect_line_ending(raw_text);
     let mut published_stars: Vec<(StarId, StarRevisionBase)> = Vec::new();
     let mut conflicts: Vec<(StarId, ObservatoryError)> = Vec::new();
     let mut pending_meta_records: BTreeMap<String, StarMetadataRecord> = BTreeMap::new();
@@ -993,9 +974,11 @@ pub fn publish_star_mutations(
                         &known_index,
                         &config,
                     )?;
-                    let mut next = String::with_capacity(working_doc.len() + rendered.len());
+                    let rendered_for_doc = apply_line_ending(&rendered, doc_eol);
+                    let mut next =
+                        String::with_capacity(working_doc.len() + rendered_for_doc.len());
                     next.push_str(&working_doc[..existing_span.start_byte]);
-                    next.push_str(&rendered);
+                    next.push_str(&rendered_for_doc);
                     next.push_str(&working_doc[existing_span.end_byte..]);
                     (next, heading_path, rendered)
                 } else {
@@ -1144,6 +1127,7 @@ pub fn ensure_constellation(
     galaxy_root: &Path,
     input: &EnsureConstellationInput,
 ) -> Result<EnsureConstellationResult, ObservatoryError> {
+    check_no_secrets(&input.title)?;
     ensure_constellation_inner(galaxy_root, input, true)
 }
 
@@ -1174,7 +1158,7 @@ pub fn bootstrap_brownfield_component(
     )
 }
 
-/// Bootstraps a feature Constellation applying the English fallback title rule (`OF-R16`).
+/// Bootstraps a feature Constellation applying the English and secret fallback title rule (`OF-R16`, `4-Q17`).
 pub fn bootstrap_feature_constellation(
     galaxy_root: &Path,
     input: &BootstrapFeatureInput,
@@ -1187,6 +1171,7 @@ pub fn bootstrap_feature_constellation(
     }
     let encoded_id = percent_encode_feature_segment(&input.feature_id);
     let relative_path = format!("features/{encoded_id}.md");
+    let fallback_title = format!("Feature {encoded_id}");
 
     let spans = detect_secret_spans(&input.source_title).map_err(|_| {
         observatory_error(
@@ -1194,21 +1179,18 @@ pub fn bootstrap_feature_constellation(
             "Content could not be checked safely.",
         )
     })?;
-    if !spans.is_empty() {
-        return Err(observatory_error(
-            ObservatoryErrorCode::StarSecret,
-            "Star contains protected content.",
-        ));
-    }
+    check_no_secrets(&fallback_title)?;
 
+    let source_has_secret = !spans.is_empty();
     let trimmed_source = input.source_title.trim();
-    let (chosen_title, validate_title_english) = if !trimmed_source.is_empty()
+    let (chosen_title, validate_title_english) = if !source_has_secret
+        && !trimmed_source.is_empty()
         && !trimmed_source.contains(['\r', '\n'])
         && validate_english_prose("feature title", trimmed_source).is_ok()
     {
         (trimmed_source.to_owned(), true)
     } else {
-        (format!("Feature {encoded_id}"), false)
+        (fallback_title, false)
     };
 
     ensure_constellation_inner(
@@ -1280,8 +1262,7 @@ pub fn replace_section_prose(
         ));
     }
 
-    let normalized_doc = raw_text.replace("\r\n", "\n");
-    let span = locate_section_intro_span(&normalized_doc, heading)?;
+    let span = locate_section_intro_span(raw_text, heading)?;
     let current_base = compute_section_base(&frontmatter.id, heading, &span.current_trimmed_prose);
     if current_base != input.section_base {
         return Err(observatory_error(
@@ -1290,19 +1271,29 @@ pub fn replace_section_prose(
         ));
     }
 
-    let prefix = &normalized_doc[..span.replace_start];
-    let suffix = &normalized_doc[span.replace_end..];
-    let mut updated = String::with_capacity(prefix.len() + trimmed_new.len() + suffix.len() + 4);
+    let prefix = &raw_text[..span.replace_start];
+    let suffix = &raw_text[span.replace_end..];
+    let eol = if prefix.ends_with("\r\n") {
+        "\r\n"
+    } else if prefix.ends_with('\n') {
+        "\n"
+    } else {
+        detect_line_ending(raw_text)
+    };
+    let rendered_new = apply_line_ending(&trimmed_new, eol);
+    let mut updated =
+        String::with_capacity(prefix.len() + rendered_new.len() + suffix.len() + eol.len() * 4);
     updated.push_str(prefix);
     if !prefix.ends_with('\n') {
-        updated.push('\n');
+        updated.push_str(eol);
     }
-    updated.push('\n');
-    updated.push_str(&trimmed_new);
+    updated.push_str(eol);
+    updated.push_str(&rendered_new);
     if suffix.is_empty() {
-        updated.push('\n');
+        updated.push_str(eol);
     } else {
-        updated.push_str("\n\n");
+        updated.push_str(eol);
+        updated.push_str(eol);
         updated.push_str(suffix);
     }
 
@@ -1313,6 +1304,7 @@ pub fn replace_section_prose(
 const SUPPORTED_OBSERVATORY_FORMAT_VERSION: u32 = 1;
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const OBSERVATORY_IO_ERROR_MESSAGE: &str = "The Observatory could not be read or written.";
+const UNSUPPORTED_OBSERVATORY_FORMAT_MESSAGE: &str = "This Observatory format is not supported.";
 
 pub(crate) fn observatory_error(code: ObservatoryErrorCode, message: &str) -> ObservatoryError {
     ObservatoryError {
@@ -1325,6 +1317,13 @@ pub(crate) fn observatory_io_error() -> ObservatoryError {
     observatory_error(
         ObservatoryErrorCode::ObservatoryIoError,
         OBSERVATORY_IO_ERROR_MESSAGE,
+    )
+}
+
+pub(crate) fn unsupported_observatory_format_error() -> ObservatoryError {
+    observatory_error(
+        ObservatoryErrorCode::UnsupportedObservatoryFormat,
+        UNSUPPORTED_OBSERVATORY_FORMAT_MESSAGE,
     )
 }
 
@@ -1342,26 +1341,8 @@ pub(crate) fn checkout_guard(galaxy_root: &Path) -> Arc<Mutex<()>> {
     )
 }
 
-fn generate_canonical_ulid() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
-    static START: OnceLock<Instant> = OnceLock::new();
-
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0_u64, |d| (d.as_millis() as u64) & 0x0000_FFFF_FFFF_FFFF);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let elapsed_nanos = START.get_or_init(Instant::now).elapsed().as_nanos();
-
-    let mut hasher = Sha256::new();
-    hasher.update(ms.to_be_bytes());
-    hasher.update(seq.to_be_bytes());
-    hasher.update(std::process::id().to_be_bytes());
-    hasher.update(elapsed_nanos.to_be_bytes());
-    hasher.update(format!("{:?}", std::thread::current().id()).as_bytes());
-    let stack_marker: usize = &seq as *const u64 as usize;
-    hasher.update(stack_marker.to_be_bytes());
-    let digest = hasher.finalize();
-
+fn encode_canonical_ulid(timestamp_ms: u64, random_bytes: [u8; 10]) -> String {
+    let ms = timestamp_ms & 0x0000_FFFF_FFFF_FFFF;
     let mut out = [0_u8; 26];
     for (idx, slot) in out.iter_mut().take(10).enumerate() {
         let shift = (9 - idx) * 5;
@@ -1369,7 +1350,7 @@ fn generate_canonical_ulid() -> String {
     }
 
     let mut rand_bits: u128 = 0;
-    for &byte in &digest[..10] {
+    for byte in random_bytes {
         rand_bits = (rand_bits << 8) | u128::from(byte);
     }
     for (idx, slot) in out.iter_mut().skip(10).enumerate() {
@@ -1378,6 +1359,15 @@ fn generate_canonical_ulid() -> String {
     }
 
     String::from_utf8(out.to_vec()).unwrap_or_else(|_| "0".repeat(26))
+}
+
+pub(crate) fn generate_canonical_ulid() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u64, |d| (d.as_millis() as u64) & 0x0000_FFFF_FFFF_FFFF);
+    let mut random_bytes = [0_u8; 10];
+    getrandom::fill(&mut random_bytes).expect("OS CSPRNG unavailable for ULID generation");
+    encode_canonical_ulid(ms, random_bytes)
 }
 
 pub(crate) fn is_canonical_ulid(body: &str) -> bool {
@@ -1528,10 +1518,7 @@ pub(crate) fn init_manifest_unlocked(
     match fs::symlink_metadata(&observatory_dir) {
         Ok(meta) => {
             if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
-                return Err(observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                ));
+                return Err(unsupported_observatory_format_error());
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -1549,31 +1536,16 @@ pub(crate) fn init_manifest_unlocked(
     match fs::symlink_metadata(&manifest_path) {
         Ok(meta) => {
             if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
-                return Err(observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                ));
+                return Err(unsupported_observatory_format_error());
             }
             let bytes = fs::read(&manifest_path).map_err(|_| observatory_io_error())?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| {
-                observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                )
-            })?;
-            parse_manifest_strict(text).ok_or_else(|| {
-                observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                )
-            })
+            let text =
+                std::str::from_utf8(&bytes).map_err(|_| unsupported_observatory_format_error())?;
+            parse_manifest_strict(text).ok_or_else(unsupported_observatory_format_error)
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             if dir_contains_any_file_or_link(&observatory_dir)? {
-                return Err(observatory_error(
-                    ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                    "Unsupported observatory format.",
-                ));
+                return Err(unsupported_observatory_format_error());
             }
             write_file_atomically(&manifest_path, b"format_version = 1\n")?;
             Ok(ObservatoryManifest {
@@ -2326,48 +2298,26 @@ pub(crate) fn read_valid_manifest_only(
     let obs_meta = match fs::symlink_metadata(&observatory_dir) {
         Ok(m) => m,
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Err(observatory_error(
-                ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                "Unsupported observatory format.",
-            ));
+            return Err(unsupported_observatory_format_error());
         }
         Err(_) => return Err(observatory_io_error()),
     };
     if is_symlink_or_reparse_point(&obs_meta) || !obs_meta.is_dir() {
-        return Err(observatory_error(
-            ObservatoryErrorCode::UnsupportedObservatoryFormat,
-            "Unsupported observatory format.",
-        ));
+        return Err(unsupported_observatory_format_error());
     }
     let meta = match fs::symlink_metadata(&manifest_path) {
         Ok(m) => m,
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Err(observatory_error(
-                ObservatoryErrorCode::UnsupportedObservatoryFormat,
-                "Unsupported observatory format.",
-            ));
+            return Err(unsupported_observatory_format_error());
         }
         Err(_) => return Err(observatory_io_error()),
     };
     if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
-        return Err(observatory_error(
-            ObservatoryErrorCode::UnsupportedObservatoryFormat,
-            "Unsupported observatory format.",
-        ));
+        return Err(unsupported_observatory_format_error());
     }
     let bytes = fs::read(&manifest_path).map_err(|_| observatory_io_error())?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
-        observatory_error(
-            ObservatoryErrorCode::UnsupportedObservatoryFormat,
-            "Unsupported observatory format.",
-        )
-    })?;
-    parse_manifest_strict(text).ok_or_else(|| {
-        observatory_error(
-            ObservatoryErrorCode::UnsupportedObservatoryFormat,
-            "Unsupported observatory format.",
-        )
-    })
+    let text = std::str::from_utf8(&bytes).map_err(|_| unsupported_observatory_format_error())?;
+    parse_manifest_strict(text).ok_or_else(unsupported_observatory_format_error)
 }
 
 struct KnownConstellationIndex {
@@ -3443,6 +3393,35 @@ fn validate_plain_section_text(trimmed_new: &str) -> Result<(), ObservatoryError
     Ok(())
 }
 
+pub(crate) fn detect_line_ending(doc: &str) -> &'static str {
+    if doc.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+pub(crate) fn apply_line_ending(text: &str, eol: &str) -> String {
+    if eol == "\r\n" {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.replace("\r\n", "\n")
+    }
+}
+
+pub(crate) fn next_raw_line(doc: &str, cursor: usize) -> (&str, usize, usize) {
+    let next_nl = doc[cursor..]
+        .find('\n')
+        .map_or(doc.len(), |off| cursor + off);
+    let content_end = if next_nl > cursor && doc.as_bytes()[next_nl - 1] == b'\r' {
+        next_nl - 1
+    } else {
+        next_nl
+    };
+    let line_after = if next_nl < doc.len() {
+        next_nl + 1
+    } else {
+        next_nl
+    };
+    (&doc[cursor..content_end], content_end, line_after)
+}
+
 pub(crate) struct SectionIntroSpan {
     pub(crate) replace_start: usize,
     pub(crate) replace_end: usize,
@@ -3450,40 +3429,17 @@ pub(crate) struct SectionIntroSpan {
 }
 
 pub(crate) fn locate_section_intro_span(
-    normalized_doc: &str,
+    raw_doc: &str,
     heading: &str,
 ) -> Result<SectionIntroSpan, ObservatoryError> {
-    let rest = normalized_doc.strip_prefix("---\n").ok_or_else(|| {
-        observatory_error(
-            ObservatoryErrorCode::InvalidConstellation,
-            "Invalid constellation metadata.",
-        )
-    })?;
-    let body_offset = if let Some(idx) = rest.find("\n---\n") {
-        4 + idx + 5
-    } else if rest.ends_with("\n---") {
-        normalized_doc.len()
-    } else {
-        return Err(observatory_error(
-            ObservatoryErrorCode::InvalidConstellation,
-            "Invalid constellation metadata.",
-        ));
-    };
+    let body_offset = body_start_offset(raw_doc)?;
 
     let mut fence: Option<FenceState> = None;
     let mut cursor = body_offset;
     let mut heading_end: Option<usize> = None;
 
-    while cursor < normalized_doc.len() {
-        let next_nl = normalized_doc[cursor..]
-            .find('\n')
-            .map_or(normalized_doc.len(), |off| cursor + off);
-        let line = &normalized_doc[cursor..next_nl];
-        let line_after = if next_nl < normalized_doc.len() {
-            next_nl + 1
-        } else {
-            next_nl
-        };
+    while cursor < raw_doc.len() {
+        let (line, _content_end, line_after) = next_raw_line(raw_doc, cursor);
 
         if let Some(active) = fence {
             if is_fence_close(line, active) {
@@ -3519,25 +3475,17 @@ pub(crate) fn locate_section_intro_span(
     };
 
     let mut scan = replace_start;
-    let mut replace_end = normalized_doc.len();
-    while scan < normalized_doc.len() {
-        let next_nl = normalized_doc[scan..]
-            .find('\n')
-            .map_or(normalized_doc.len(), |off| scan + off);
-        let line = &normalized_doc[scan..next_nl];
+    let mut replace_end = raw_doc.len();
+    while scan < raw_doc.len() {
+        let (line, _content_end, line_after) = next_raw_line(raw_doc, scan);
         if is_structural_section_line(line) {
             replace_end = scan;
             break;
         }
-        scan = if next_nl < normalized_doc.len() {
-            next_nl + 1
-        } else {
-            next_nl
-        };
+        scan = line_after;
     }
 
-    let current_trimmed_prose =
-        normalize_section_intro_prose(&normalized_doc[replace_start..replace_end]);
+    let current_trimmed_prose = normalize_section_intro_prose(&raw_doc[replace_start..replace_end]);
     Ok(SectionIntroSpan {
         replace_start,
         replace_end,
@@ -3595,8 +3543,7 @@ fn collect_other_constellation_star_ids(
         let Ok((fm, _)) = parse_constellation_frontmatter(text) else {
             continue;
         };
-        let norm = text.replace("\r\n", "\n");
-        if let Ok(spans) = scan_star_callout_spans(&norm, &fm.id) {
+        if let Ok(spans) = scan_star_callout_spans(text, &fm.id) {
             for span in spans {
                 ids.insert(span.star_id);
             }
@@ -3615,44 +3562,44 @@ pub(crate) struct StarCalloutSpan {
     pub(crate) base: StarRevisionBase,
 }
 
-pub(crate) fn body_start_offset(normalized_doc: &str) -> Result<usize, ObservatoryError> {
+pub(crate) fn body_start_offset(raw_doc: &str) -> Result<usize, ObservatoryError> {
     let invalid = || {
         observatory_error(
             ObservatoryErrorCode::InvalidConstellation,
             "Invalid constellation metadata.",
         )
     };
-    let rest = normalized_doc.strip_prefix("---\n").ok_or_else(invalid)?;
-    if let Some(idx) = rest.find("\n---\n") {
-        Ok(4 + idx + 5)
-    } else if rest.ends_with("\n---") {
-        Ok(normalized_doc.len())
-    } else {
-        Err(invalid())
+    if raw_doc.is_empty() {
+        return Err(invalid());
     }
+    let (first_line, first_content_end, first_after) = next_raw_line(raw_doc, 0);
+    if first_line != "---" || first_after == first_content_end {
+        return Err(invalid());
+    }
+    let mut cursor = first_after;
+    while cursor < raw_doc.len() {
+        let (line, _content_end, line_after) = next_raw_line(raw_doc, cursor);
+        if line == "---" {
+            return Ok(line_after);
+        }
+        cursor = line_after;
+    }
+    Err(invalid())
 }
 
 pub(crate) fn scan_star_callout_spans(
-    normalized_doc: &str,
+    raw_doc: &str,
     constellation_id: &ConstellationId,
 ) -> Result<Vec<StarCalloutSpan>, ObservatoryError> {
-    let body_offset = body_start_offset(normalized_doc)?;
+    let body_offset = body_start_offset(raw_doc)?;
     let mut spans = Vec::new();
     let mut fence: Option<FenceState> = None;
     let mut heading_stack: Vec<(usize, String)> = Vec::new();
     let mut enclosing_h2: Option<String> = None;
     let mut cursor = body_offset;
 
-    while cursor < normalized_doc.len() {
-        let next_nl = normalized_doc[cursor..]
-            .find('\n')
-            .map_or(normalized_doc.len(), |off| cursor + off);
-        let line = &normalized_doc[cursor..next_nl];
-        let line_after = if next_nl < normalized_doc.len() {
-            next_nl + 1
-        } else {
-            next_nl
-        };
+    while cursor < raw_doc.len() {
+        let (line, content_end, line_after) = next_raw_line(raw_doc, cursor);
 
         if let Some(active) = fence {
             if is_fence_close(line, active) {
@@ -3693,13 +3640,10 @@ pub(crate) fn scan_star_callout_spans(
                 .unwrap_or("");
             if let Some(after_tag) = stripped.strip_prefix("[!star]") {
                 let start_byte = cursor;
-                let mut end_byte = next_nl;
+                let mut end_byte = content_end;
                 let mut scan = line_after;
-                while scan < normalized_doc.len() {
-                    let scan_nl = normalized_doc[scan..]
-                        .find('\n')
-                        .map_or(normalized_doc.len(), |off| scan + off);
-                    let scan_line = &normalized_doc[scan..scan_nl];
+                while scan < raw_doc.len() {
+                    let (scan_line, scan_content_end, scan_after) = next_raw_line(raw_doc, scan);
                     if !scan_line.starts_with('>') {
                         break;
                     }
@@ -3710,12 +3654,8 @@ pub(crate) fn scan_star_callout_spans(
                     if scan_stripped.starts_with("[!star]") {
                         break;
                     }
-                    end_byte = scan_nl;
-                    scan = if scan_nl < normalized_doc.len() {
-                        scan_nl + 1
-                    } else {
-                        scan_nl
-                    };
+                    end_byte = scan_content_end;
+                    scan = scan_after;
                 }
 
                 let id_candidate = after_tag.split('·').next().map(str::trim).unwrap_or("");
@@ -3725,7 +3665,7 @@ pub(crate) fn scan_star_callout_spans(
                         .map(|(_, t)| t.as_str())
                         .collect::<Vec<_>>()
                         .join("\0");
-                    let raw_callout = &normalized_doc[start_byte..end_byte];
+                    let raw_callout = &raw_doc[start_byte..end_byte];
                     let base =
                         compute_star_base_internal(raw_callout, constellation_id, &heading_path);
                     spans.push(StarCalloutSpan {
@@ -3749,20 +3689,29 @@ pub(crate) fn scan_star_callout_spans(
     Ok(spans)
 }
 
-pub(crate) fn remove_callout_span(normalized_doc: &str, span: &StarCalloutSpan) -> String {
-    let before = &normalized_doc[..span.start_byte];
-    let after = &normalized_doc[span.end_byte..];
-    let after_no_nl = after.strip_prefix('\n').unwrap_or(after);
+pub(crate) fn remove_callout_span(raw_doc: &str, span: &StarCalloutSpan) -> String {
+    let before = &raw_doc[..span.start_byte];
+    let after = &raw_doc[span.end_byte..];
+    let after_no_nl = after
+        .strip_prefix("\r\n")
+        .or_else(|| after.strip_prefix('\n'))
+        .unwrap_or(after);
 
     if after_no_nl.is_empty() {
-        let trimmed_before = before.trim_end_matches('\n');
-        return format!("{trimmed_before}\n");
+        let eol = detect_line_ending(raw_doc);
+        let trimmed_before = before.trim_end_matches(['\r', '\n']);
+        return format!("{trimmed_before}{eol}");
     }
 
-    if before.ends_with("\n\n") && after_no_nl.starts_with('\n') {
-        let mut out = String::with_capacity(before.len() + after_no_nl.len());
+    let before_has_blank = before.ends_with("\r\n\r\n") || before.ends_with("\n\n");
+    if before_has_blank
+        && let Some(after_trimmed) = after_no_nl
+            .strip_prefix("\r\n")
+            .or_else(|| after_no_nl.strip_prefix('\n'))
+    {
+        let mut out = String::with_capacity(before.len() + after_trimmed.len());
         out.push_str(before);
-        out.push_str(&after_no_nl[1..]);
+        out.push_str(after_trimmed);
         return out;
     }
 
@@ -3773,11 +3722,11 @@ pub(crate) fn remove_callout_span(normalized_doc: &str, span: &StarCalloutSpan) 
 }
 
 pub(crate) fn find_section_insert_offset(
-    normalized_doc: &str,
+    raw_doc: &str,
     constellation_type: ConstellationType,
     target_heading: &str,
 ) -> Result<(usize, String), ObservatoryError> {
-    let body_offset = body_start_offset(normalized_doc)?;
+    let body_offset = body_start_offset(raw_doc)?;
     let required_h2s = required_sections_for_type(constellation_type);
     let target = target_heading.trim();
     if target.is_empty() || target == "Human notes" {
@@ -3793,16 +3742,8 @@ pub(crate) fn find_section_insert_offset(
     let mut matched: Option<(usize, String)> = None;
     let mut cursor = body_offset;
 
-    while cursor < normalized_doc.len() {
-        let next_nl = normalized_doc[cursor..]
-            .find('\n')
-            .map_or(normalized_doc.len(), |off| cursor + off);
-        let line = &normalized_doc[cursor..next_nl];
-        let line_after = if next_nl < normalized_doc.len() {
-            next_nl + 1
-        } else {
-            next_nl
-        };
+    while cursor < raw_doc.len() {
+        let (line, _content_end, line_after) = next_raw_line(raw_doc, cursor);
 
         if let Some(active) = fence {
             if is_fence_close(line, active) {
@@ -3858,7 +3799,7 @@ pub(crate) fn find_section_insert_offset(
     }
 
     if let Some((_, matched_path)) = matched {
-        Ok((normalized_doc.len(), matched_path))
+        Ok((raw_doc.len(), matched_path))
     } else {
         Err(observatory_error(
             ObservatoryErrorCode::MissingSection,
@@ -3868,22 +3809,26 @@ pub(crate) fn find_section_insert_offset(
 }
 
 pub(crate) fn insert_callout_at_section(
-    normalized_doc: &str,
+    raw_doc: &str,
     insert_offset: usize,
     rendered_callout: &str,
 ) -> String {
-    let prefix = normalized_doc[..insert_offset].trim_end_matches('\n');
-    let suffix = &normalized_doc[insert_offset..];
-    let suffix_trimmed = suffix.trim_start_matches('\n');
+    let eol = detect_line_ending(raw_doc);
+    let prefix = raw_doc[..insert_offset].trim_end_matches(['\r', '\n']);
+    let suffix = &raw_doc[insert_offset..];
+    let suffix_trimmed = suffix.trim_start_matches(['\r', '\n']);
+    let rendered = apply_line_ending(rendered_callout, eol);
     let mut out =
-        String::with_capacity(prefix.len() + rendered_callout.len() + suffix_trimmed.len() + 6);
+        String::with_capacity(prefix.len() + rendered.len() + suffix_trimmed.len() + eol.len() * 4);
     out.push_str(prefix);
-    out.push_str("\n\n");
-    out.push_str(rendered_callout);
+    out.push_str(eol);
+    out.push_str(eol);
+    out.push_str(&rendered);
     if suffix_trimmed.is_empty() {
-        out.push('\n');
+        out.push_str(eol);
     } else {
-        out.push_str("\n\n");
+        out.push_str(eol);
+        out.push_str(eol);
         out.push_str(suffix_trimmed);
     }
     out
@@ -4187,9 +4132,8 @@ pub(crate) fn scan_constellation_for_human_edit(
     known_constellations: &[String],
     config: &ObservatoryConfig,
 ) -> Result<ConstellationHumanEditScan, ObservatoryError> {
-    let normalized_doc = markdown.replace("\r\n", "\n");
-    let (frontmatter, body) = parse_constellation_frontmatter(&normalized_doc)?;
-    let body_offset = body_start_offset(&normalized_doc)?;
+    let (frontmatter, body) = parse_constellation_frontmatter(markdown)?;
+    let body_offset = body_start_offset(markdown)?;
     let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
 
     let mut structural_errors: Vec<ObservatoryError> = Vec::new();
@@ -4224,7 +4168,7 @@ pub(crate) fn scan_constellation_for_human_edit(
 
     let mut fence: Option<FenceState> = None;
     let mut cursor = body_offset;
-    let mut line_number = (normalized_doc[..body_offset]
+    let mut line_number = (markdown[..body_offset]
         .bytes()
         .filter(|&b| b == b'\n')
         .count()
@@ -4237,16 +4181,8 @@ pub(crate) fn scan_constellation_for_human_edit(
         config,
     };
 
-    while cursor < normalized_doc.len() {
-        let next_nl = normalized_doc[cursor..]
-            .find('\n')
-            .map_or(normalized_doc.len(), |off| cursor + off);
-        let line = &normalized_doc[cursor..next_nl];
-        let line_after = if next_nl < normalized_doc.len() {
-            next_nl + 1
-        } else {
-            next_nl
-        };
+    while cursor < markdown.len() {
+        let (line, content_end, line_after) = next_raw_line(markdown, cursor);
 
         if let Some(active) = fence {
             if is_fence_close(line, active) {
@@ -4301,15 +4237,12 @@ pub(crate) fn scan_constellation_for_human_edit(
             if stripped.starts_with("[!star]") || stripped.starts_with("[!") {
                 let start_byte = cursor;
                 let start_line = line_number;
-                let mut end_byte = next_nl;
+                let mut end_byte = content_end;
                 let mut scan = line_after;
                 let mut consumed_lines = 1_u32;
 
-                while scan < normalized_doc.len() {
-                    let scan_nl = normalized_doc[scan..]
-                        .find('\n')
-                        .map_or(normalized_doc.len(), |off| scan + off);
-                    let scan_line = &normalized_doc[scan..scan_nl];
+                while scan < markdown.len() {
+                    let (scan_line, scan_content_end, scan_after) = next_raw_line(markdown, scan);
                     if !scan_line.starts_with('>') {
                         break;
                     }
@@ -4320,17 +4253,16 @@ pub(crate) fn scan_constellation_for_human_edit(
                     if scan_stripped.starts_with("[!star]") {
                         break;
                     }
-                    end_byte = scan_nl;
+                    end_byte = scan_content_end;
                     consumed_lines = consumed_lines.saturating_add(1);
-                    scan = if scan_nl < normalized_doc.len() {
-                        scan_nl + 1
-                    } else {
-                        scan_nl
-                    };
+                    scan = scan_after;
                 }
 
-                let raw_callout = normalized_doc[start_byte..end_byte].to_owned();
-                let raw_lines: Vec<&str> = raw_callout.split('\n').collect();
+                let raw_callout = markdown[start_byte..end_byte].to_owned();
+                let raw_lines: Vec<&str> = raw_callout
+                    .split('\n')
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l))
+                    .collect();
                 let header_id = stripped
                     .strip_prefix("[!star]")
                     .and_then(|rest| rest.split('·').next())
@@ -4405,7 +4337,7 @@ pub(crate) fn scan_constellation_for_human_edit(
 
     let mut section_bases = BTreeMap::new();
     for &req in required_sections_for_type(frontmatter.constellation_type) {
-        if let Ok(span) = locate_section_intro_span(&normalized_doc, req) {
+        if let Ok(span) = locate_section_intro_span(markdown, req) {
             let base = compute_section_base(&frontmatter.id, req, &span.current_trimmed_prose);
             section_bases.insert(req.to_owned(), base);
         }
@@ -5202,5 +5134,297 @@ Consequences.
 
         // Also verify `StarRevisionBase` length invariant.
         assert_eq!(StarRevisionBase(base.0).0.len(), 64);
+    }
+
+    #[test]
+    fn unsupported_observatory_format_uses_bs_r12_message_and_preserves_bytes() {
+        let expected_msg = "This Observatory format is not supported.";
+
+        // 1. Incompatible format_version on both init_manifest and load_observatory_snapshot.
+        let bad_ver = tempfile::tempdir().expect("tempdir");
+        let obs = bad_ver.path().join("observatory");
+        fs::create_dir_all(&obs).expect("create obs");
+        let raw_manifest = b"format_version = 99\r\n";
+        fs::write(obs.join("sky.toml"), raw_manifest).expect("write manifest");
+
+        let init_err = init_manifest(bad_ver.path()).expect_err("incompatible version");
+        assert_eq!(
+            init_err.code,
+            ObservatoryErrorCode::UnsupportedObservatoryFormat
+        );
+        assert_eq!(init_err.message, expected_msg);
+        assert_eq!(fs::read(obs.join("sky.toml")).expect("read"), raw_manifest);
+
+        let load_err = load_observatory_snapshot(bad_ver.path()).expect_err("load must fail");
+        assert_eq!(
+            load_err.code,
+            ObservatoryErrorCode::UnsupportedObservatoryFormat
+        );
+        assert_eq!(load_err.message, expected_msg);
+        assert_eq!(fs::read(obs.join("sky.toml")).expect("read"), raw_manifest);
+
+        // 2. Unreadable TOML manifest.
+        let corrupt = tempfile::tempdir().expect("tempdir");
+        let corrupt_obs = corrupt.path().join("observatory");
+        fs::create_dir_all(&corrupt_obs).expect("create obs");
+        let corrupt_bytes = b"not_a_valid_key = abc\n";
+        fs::write(corrupt_obs.join("sky.toml"), corrupt_bytes).expect("write");
+        let corrupt_err = load_observatory_snapshot(corrupt.path()).expect_err("corrupt manifest");
+        assert_eq!(
+            corrupt_err.code,
+            ObservatoryErrorCode::UnsupportedObservatoryFormat
+        );
+        assert_eq!(corrupt_err.message, expected_msg);
+        assert_eq!(
+            fs::read(corrupt_obs.join("sky.toml")).expect("read"),
+            corrupt_bytes
+        );
+
+        // 3. Populated observatory/ without sky.toml.
+        let stray = tempfile::tempdir().expect("tempdir");
+        let stray_obs = stray.path().join("observatory");
+        fs::create_dir_all(&stray_obs).expect("create obs");
+        let stray_bytes = b"# Existing user note\r\n";
+        fs::write(stray_obs.join("orders.md"), stray_bytes).expect("write");
+        for err in [
+            init_manifest(stray.path()).expect_err("init must reject"),
+            load_observatory_snapshot(stray.path()).expect_err("load must reject"),
+        ] {
+            assert_eq!(err.code, ObservatoryErrorCode::UnsupportedObservatoryFormat);
+            assert_eq!(err.message, expected_msg);
+        }
+        assert_eq!(
+            fs::read(stray_obs.join("orders.md")).expect("read"),
+            stray_bytes
+        );
+        assert!(!stray_obs.join("sky.toml").exists());
+    }
+
+    #[test]
+    fn ulid_encoding_uses_canonical_timestamp_and_os_entropy_bits() {
+        let zero = super::encode_canonical_ulid(0, [0_u8; 10]);
+        assert_eq!(zero, "00000000000000000000000000");
+        assert!(super::is_canonical_ulid(&zero));
+
+        let max_ts_max_rand = super::encode_canonical_ulid((1_u64 << 48) - 1, [0xFF_u8; 10]);
+        assert_eq!(max_ts_max_rand, "7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
+        assert!(super::is_canonical_ulid(&max_ts_max_rand));
+
+        // 48-bit overflow masks cleanly so first char always remains within 0..=7.
+        let masked = super::encode_canonical_ulid(u64::MAX, [0x12_u8; 10]);
+        assert!(masked.starts_with("7ZZZZZZZZZ"));
+        assert!(super::is_canonical_ulid(&masked));
+
+        // Distinct OS entropy across rapid consecutive calls.
+        let mut random_suffixes = HashSet::new();
+        for _ in 0..64 {
+            let star = issue_star_id();
+            assert!(is_valid_star_id(&star.0));
+            let ulid = star.0.strip_prefix("star_").expect("star prefix");
+            random_suffixes.insert(ulid[10..].to_owned());
+
+            let con = issue_constellation_id();
+            assert!(is_valid_constellation_id(&con.0));
+        }
+        assert_eq!(random_suffixes.len(), 64);
+    }
+
+    #[test]
+    fn bootstrap_feature_falls_back_on_secret_reopens_intact_and_direct_ensure_still_rejects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secret_one = format!("{}_{}_{}", "sk", "live", "a".repeat(24));
+        let secret_two = format!("{}_{}_{}", "sk", "live", "b".repeat(24));
+
+        // 1. First creation with credential in source_title falls back to `Feature <encoded_id>`.
+        let created = bootstrap_feature_constellation(
+            dir.path(),
+            &BootstrapFeatureInput {
+                feature_id: "ship/42 beta".to_owned(),
+                source_title: format!("Billing key {secret_one}"),
+            },
+        )
+        .expect("bootstrap must fall back safely on secret in source title");
+        assert!(created.created);
+        assert_eq!(created.relative_path, "features/ship%2F42%20beta.md");
+        assert_eq!(created.title, "Feature ship%2F42%20beta");
+
+        let note_path = dir.path().join("observatory").join(&created.relative_path);
+        let initial_bytes = fs::read(&note_path).expect("read created note");
+        let initial_text = String::from_utf8_lossy(&initial_bytes);
+        assert!(initial_text.contains("title: Feature ship%2F42%20beta"));
+        assert!(!initial_text.contains(&secret_one));
+
+        // 2. Reopening with another credential preserves ID, title, and exact bytes on disk.
+        let reopened = bootstrap_feature_constellation(
+            dir.path(),
+            &BootstrapFeatureInput {
+                feature_id: "ship/42 beta".to_owned(),
+                source_title: format!("Rotated token {secret_two}"),
+            },
+        )
+        .expect("reopen must preserve existing note even with secret in source title");
+        assert!(!reopened.created);
+        assert_eq!(reopened.id, created.id);
+        assert_eq!(reopened.title, "Feature ship%2F42%20beta");
+        assert_eq!(fs::read(&note_path).expect("read reopened"), initial_bytes);
+
+        // 3. Direct ensure_constellation still rejects credentials (both on new and existing paths).
+        for path in ["components/direct-new.md", "features/ship%2F42%20beta.md"] {
+            let err = ensure_constellation(
+                dir.path(),
+                &EnsureConstellationInput {
+                    relative_path: path.to_owned(),
+                    constellation_type: ConstellationType::Feature,
+                    title: format!("Direct title {secret_one}"),
+                    region: None,
+                },
+            )
+            .expect_err("direct ensure_constellation must reject credentials");
+            assert_eq!(err.code, ObservatoryErrorCode::StarSecret);
+            assert!(!err.message.contains(&secret_one));
+        }
+        assert_eq!(fs::read(&note_path).expect("still intact"), initial_bytes);
+
+        // 4. Fail-closed when sanitizer returns an error (oversized input > MAX_SANITIZATION_BYTES).
+        let oversized = "x".repeat(ikore_text_policy::secret_redactor::MAX_SANITIZATION_BYTES + 1);
+        let fail_closed = bootstrap_feature_constellation(
+            dir.path(),
+            &BootstrapFeatureInput {
+                feature_id: "oversized-feature".to_owned(),
+                source_title: oversized,
+            },
+        )
+        .expect_err("sanitizer failure must fail closed");
+        assert_eq!(fail_closed.code, ObservatoryErrorCode::SanitizationFailed);
+        assert!(
+            !dir.path()
+                .join("observatory/features/oversized-feature.md")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn observatory_edits_preserve_crlf_utf8_and_untouched_human_notes_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let obs = dir.path().join("observatory");
+        fs::create_dir_all(obs.join("billing")).expect("create billing");
+        fs::create_dir_all(obs.join(".sky/stars")).expect("create stars");
+        fs::write(obs.join("sky.toml"), b"format_version = 1\n").expect("write manifest");
+
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let star_a = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        let star_b = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned());
+        let human_notes_tail = "## Human notes\r\n\r\nOrder note — preserve CRLF & UTF-8 (€ · →).\r\nKeep second line exact.\r\n";
+        let star_a_callout_crlf = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · behavior\r\n\
+> Shipping is added to the subtotal.\r\n\
+> coordinates: pending";
+        let star_b_callout_crlf = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0C · behavior\r\n\
+> Discounts apply before shipping — tier €50 → zero fee.\r\n\
+> coordinates: pending";
+        let initial_note = format!(
+            "---\r\ntype: component\r\nid: {}\r\ntitle: Order billing\r\nregion: src/billing\r\n---\r\n## Purpose\r\n\r\nCalculates totals.\r\n\r\n```text\r\nkeep-fence\r\n```\r\n\r\n## Stars\r\n\r\n{}\r\n\r\n{}\r\n\r\n{}",
+            con_id.0, star_a_callout_crlf, star_b_callout_crlf, human_notes_tail
+        );
+        let note_path = obs.join("billing/order.md");
+        fs::write(&note_path, initial_note.as_bytes()).expect("write crlf note");
+
+        let base_a = compute_star_base(star_a_callout_crlf, &con_id, "Stars");
+        let base_b = compute_star_base(star_b_callout_crlf, &con_id, "Stars");
+        assert_eq!(
+            base_a,
+            compute_star_base(&star_a_callout_crlf.replace("\r\n", "\n"), &con_id, "Stars")
+        );
+        for (id, base) in [(&star_a, &base_a), (&star_b, &base_b)] {
+            fs::write(
+                obs.join(format!(".sky/stars/{}.md", id.0)),
+                render_star_metadata_file(&StarMetadataRecord::Live {
+                    star_id: id.clone(),
+                    constellation_id: con_id.clone(),
+                    base: base.clone(),
+                    author: StarAuthor::Agent,
+                    origin_pulse: Some("pulse_01".to_owned()),
+                    last_pulse: Some("pulse_01".to_owned()),
+                }),
+            )
+            .expect("seed meta");
+        }
+
+        // 1. replace_section_prose edits ONLY Purpose intro; CRLF, fence, Stars, and Human notes remain byte-identical.
+        let purpose_base = compute_section_base(&con_id, "Purpose", "Calculates totals.");
+        let next_purpose_base = replace_section_prose(
+            dir.path(),
+            "billing/order.md",
+            &ReplaceSectionProseInput {
+                constellation_id: con_id.clone(),
+                heading: "Purpose".to_owned(),
+                section_base: purpose_base,
+                new_text: "Calculates totals with regional shipping.".to_owned(),
+            },
+        )
+        .expect("replace Purpose");
+        assert_eq!(
+            next_purpose_base,
+            compute_section_base(
+                &con_id,
+                "Purpose",
+                "Calculates totals with regional shipping."
+            )
+        );
+        let after_purpose = fs::read_to_string(&note_path).expect("read after purpose");
+        assert!(after_purpose.starts_with("---\r\ntype: component\r\n"));
+        assert!(after_purpose.contains("```text\r\nkeep-fence\r\n```\r\n\r\n## Stars\r\n"));
+        assert!(after_purpose.contains(star_a_callout_crlf));
+        assert!(after_purpose.contains(star_b_callout_crlf));
+        assert!(after_purpose.ends_with(human_notes_tail));
+
+        // 2. publish_star_mutations updates Star A and creates Star C without altering Star B or Human notes bytes.
+        let pub_outcome = publish_star_mutations(
+            dir.path(),
+            "billing/order.md",
+            &[
+                StarPublishMutation {
+                    star_id: Some(star_a.clone()),
+                    expected_base: Some(base_a),
+                    heading: "Stars".to_owned(),
+                    kind: StarKind::Behavior,
+                    text: "Shipping and handling are added to the subtotal.".to_owned(),
+                    primary_coordinate: Some(CoordinateSpec::Pending),
+                    also: Vec::new(),
+                    lines: Vec::new(),
+                    author: StarAuthor::Agent,
+                    pulse_id: Some("pulse_02".to_owned()),
+                },
+                StarPublishMutation {
+                    star_id: None,
+                    expected_base: None,
+                    heading: "Stars".to_owned(),
+                    kind: StarKind::Invariant,
+                    text: "Order totals never drop below zero.".to_owned(),
+                    primary_coordinate: Some(CoordinateSpec::Pending),
+                    also: Vec::new(),
+                    lines: Vec::new(),
+                    author: StarAuthor::Agent,
+                    pulse_id: Some("pulse_02".to_owned()),
+                },
+            ],
+        )
+        .expect("publish mutations");
+        assert_eq!(pub_outcome.published_stars.len(), 2);
+        let updated_base_a = pub_outcome.published_stars[0].1.clone();
+        let after_publish = fs::read_to_string(&note_path).expect("read after publish");
+        assert!(after_publish.starts_with("---\r\ntype: component\r\n"));
+        assert!(after_publish.contains(star_b_callout_crlf));
+        assert!(after_publish.ends_with(human_notes_tail));
+
+        // 3. delete_star_to_tombstone deletes Star A while keeping Star B, CRLF, and Human notes byte-identical.
+        delete_star_to_tombstone(dir.path(), "billing/order.md", &star_a, &updated_base_a)
+            .expect("delete star A");
+        let after_delete = fs::read_to_string(&note_path).expect("read after delete");
+        assert!(!after_delete.contains(&star_a.0));
+        assert!(after_delete.starts_with("---\r\ntype: component\r\n"));
+        assert!(after_delete.contains(star_b_callout_crlf));
+        assert!(after_delete.ends_with(human_notes_tail));
     }
 }

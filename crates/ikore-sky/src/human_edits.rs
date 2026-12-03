@@ -514,7 +514,7 @@ pub fn process_human_edit(
     // Apply auto-revert for any Star that hit `config.revert_after_failures` (HE-R08 / HE-R07).
     let mut notification: Option<HumanEditNotification> = None;
     if !auto_revert_targets.is_empty() {
-        let mut working_doc = raw_text.replace("\r\n", "\n");
+        let mut working_doc = raw_text.to_owned();
         // Apply callout replacements from highest byte offset to lowest so earlier offsets stay valid.
         auto_revert_targets.sort_by_key(|a| std::cmp::Reverse(a.1));
         let mut affected_ids: Vec<StarId> = Vec::with_capacity(auto_revert_targets.len());
@@ -1053,7 +1053,7 @@ pub fn reconcile_before_pulsation(
         return Ok(None);
     }
 
-    let mut working_doc = raw_text.replace("\r\n", "\n");
+    let mut working_doc = raw_text.to_owned();
     invalid_targets.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut entries = Vec::with_capacity(invalid_targets.len());
     let mut primary_state = StarState::Verified;
