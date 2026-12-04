@@ -93,6 +93,10 @@ impl EmbeddingProvider for HashingEmbeddingProvider {
 }
 
 /// Counts whitespace-separated words as content tokens.
+///
+/// This is an approximation for [`HashingEmbeddingProvider`] and its tests only. The weight of a
+/// chunk in a document vector is its exact token count, so any run with a real model must bring
+/// the exact tokenizer counter of `4-Q38` instead.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WordTokenCounter;
 
