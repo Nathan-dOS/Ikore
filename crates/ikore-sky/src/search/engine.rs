@@ -245,6 +245,42 @@ pub fn execute_search(inputs: &SearchInputs<'_>) -> Result<SearchOutcome, ToolEr
     })
 }
 
+/// The full public projection of one Star of `source`, as `read_star` delivers it (`ST-R06`).
+///
+/// The Coordinates of changed files are resolved again first. `None` when the Star is not in
+/// the pinned generation, is not eligible (`quarantined`, `tombstone`), or no longer resolves.
+pub fn project_star_hit(
+    context: &HostSearchContext,
+    config: &SearchConfig,
+    source: &SearchSource,
+    star_id: &crate::observatory::StarId,
+) -> Option<StarHit> {
+    let prepared = Prepared {
+        snap: &source.snapshot,
+        overlay: revalidate(source),
+        scale: scale_for(&source.snapshot.rows.metrics, config),
+        executor: true,
+        source,
+    };
+    let index = (0..prepared.count()).find(|index| &prepared.star(*index).id == star_id)?;
+    if !prepared.alive(index) {
+        return None;
+    }
+    let env = Env {
+        context,
+        config,
+        ablations: SearchAblations::default(),
+        multi_source: false,
+        prepared: vec![prepared],
+    };
+    let key = HitKey {
+        id: star_id.clone(),
+        source: 0,
+        star: index,
+    };
+    Some(build_hit(&env, &key, None))
+}
+
 /// Shortcut for a search over an empty Sky with no provider (`4-Q40`).
 ///
 /// It returns an empty group per query, a zero budget, and the degradation notice when any
@@ -424,9 +460,15 @@ fn in_universe(prep: &Prepared<'_>, index: usize, query: &SearchQuery, env: &Env
                     })
                 })
         }
-        SearchQuery::Recent { .. } => prep.source.recent_pulses.iter().any(|pulse| {
-            star.origin_pulse.as_ref() == Some(pulse) || star.last_pulse.as_ref() == Some(pulse)
-        }),
+        // The host lists the project's pulsations newest first; the query takes its window (`ST-R02`).
+        SearchQuery::Recent { pulsations, .. } => prep
+            .source
+            .recent_pulses
+            .iter()
+            .take(*pulsations as usize)
+            .any(|pulse| {
+                star.origin_pulse.as_ref() == Some(pulse) || star.last_pulse.as_ref() == Some(pulse)
+            }),
     }
 }
 

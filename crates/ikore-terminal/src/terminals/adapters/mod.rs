@@ -274,7 +274,7 @@ fn compatibility_rule(backend: CliBackend) -> CliCompatibilityRule {
     }
 }
 
-fn parse_semantic_version(value: &str) -> Option<(u64, u64, u64)> {
+pub(super) fn parse_semantic_version(value: &str) -> Option<(u64, u64, u64)> {
     let bytes = value.as_bytes();
     for start in 0..bytes.len() {
         if !bytes[start].is_ascii_digit()

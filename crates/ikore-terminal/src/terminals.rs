@@ -36,7 +36,7 @@ pub mod model_identity;
 mod observation_report;
 mod plan_usage;
 mod resume_changes;
-pub mod sky_skeleton;
+pub mod sky_mcp;
 pub use handoff::needs_handoff;
 pub use resume_changes::{MAX_RUN_BLOB_BYTES, ResumePreview};
 

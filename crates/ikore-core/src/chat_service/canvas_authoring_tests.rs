@@ -60,6 +60,9 @@ fn canvas_terminal_offer_is_explicit_closed_and_keeps_the_read_allowlist() {
             "read_feature_brief",
             "list_mcp_tools",
             "call_mcp_tool",
+            // Sky reads (1b-Q2, ST-R09): read-only, five queries per message.
+            "sky_search",
+            "sky_read_star",
         ]
     );
     assert!(!is_companion_tool(CANVAS_OFFER_CONTROL));

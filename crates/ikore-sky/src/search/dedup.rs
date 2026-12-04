@@ -1,6 +1,6 @@
 //! Deduplication of Stars across the query groups of one batch (`SS-R14`, `ST-R05`, `4-Q42`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::observatory::StarId;
 
@@ -12,15 +12,28 @@ use super::{QueryResultGroup, ResultOrigin};
 /// `also_found_by`. Each later group drops the hit and records its ID in `shared_star_ids`.
 /// A Star is identified by its origin and its ID, so two sources never merge.
 ///
-/// `shared_star_ids` carries only the ID: two sources that hold the same Star ID (a fork, for
-/// example) make that reference ambiguous. Slice `4e` decides the final format.
+/// `shared_star_ids` carries only the ID, so an ID goes there only when it is unique in the
+/// response (`4-Q51`). When two sources hold the same Star ID (a fork, for example), every
+/// group delivers that Star in full with its `origin`, and no group refers to it by ID.
 pub fn deduplicate_batch_groups(mut groups: Vec<QueryResultGroup>) -> Vec<QueryResultGroup> {
+    let mut origins: HashMap<StarId, HashSet<ResultOrigin>> = HashMap::new();
+    for star in groups.iter().flat_map(|group| &group.stars) {
+        origins
+            .entry(star.id.clone())
+            .or_default()
+            .insert(star.origin.clone());
+    }
+    let ambiguous = |id: &StarId| origins.get(id).is_some_and(|set| set.len() > 1);
     let mut first: HashMap<(ResultOrigin, StarId), (usize, usize)> = HashMap::new();
     for position in 0..groups.len() {
         let query_index = groups[position].query_index;
         let candidates = std::mem::take(&mut groups[position].stars);
         let mut kept = Vec::with_capacity(candidates.len());
         for star in candidates {
+            if ambiguous(&star.id) {
+                kept.push(star);
+                continue;
+            }
             let key = (star.origin.clone(), star.id.clone());
             if let Some(&(owner, slot)) = first.get(&key) {
                 let holder = &mut groups[owner].stars[slot];
@@ -106,18 +119,36 @@ mod tests {
     }
 
     #[test]
-    fn the_same_star_id_from_two_origins_is_two_different_hits() {
+    fn an_id_held_by_two_origins_is_always_delivered_in_full_and_never_shared() {
         let deduped = deduplicate_batch_groups(vec![
-            group(0, vec![hit("S1", "project-a")]),
-            group(1, vec![hit("S1", "project-b"), hit("S1", "project-a")]),
+            group(0, vec![hit("S1", "project-a"), hit("S2", "project-a")]),
+            group(
+                1,
+                vec![
+                    hit("S1", "project-b"),
+                    hit("S1", "project-a"),
+                    hit("S2", "project-a"),
+                ],
+            ),
         ]);
-        assert_eq!(ids(&deduped[1]), ["S1"]);
+        let origins: Vec<&str> = deduped[1]
+            .stars
+            .iter()
+            .map(|star| star.origin.id.as_str())
+            .collect();
         assert_eq!(
-            deduped[1].stars[0].origin,
-            ResultOrigin::project("project-b")
+            ids(&deduped[1]),
+            ["S1", "S1"],
+            "ambiguous ID stays full (4-Q51)"
         );
-        assert_eq!(deduped[0].stars[0].also_found_by, [1]);
-        assert!(deduped[1].stars[0].also_found_by.is_empty());
+        assert_eq!(origins, ["project-b", "project-a"]);
+        assert_eq!(deduped[1].shared_star_ids, [StarId("S2".to_owned())]);
+        assert!(deduped[0].stars[0].also_found_by.is_empty());
+        assert_eq!(
+            deduped[0].stars[1].also_found_by,
+            [1],
+            "a unique ID is still shared"
+        );
     }
 
     #[test]

@@ -9,6 +9,8 @@ use crate::observatory::{
 };
 
 mod attempts;
+
+pub use attempts::{FpAttemptRecord, discard_fp_attempts, export_fp_attempts, import_fp_attempts};
 mod cache;
 mod configuration;
 mod fingerprints;

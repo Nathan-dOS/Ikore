@@ -1,25 +1,25 @@
 //! Layer 3 red tests — Group 7: Tool contract (`4.0` skeleton, `ST-R01`–`ST-R09`, `ST-R13` both cases, `ST-R14`–`ST-R16`).
 
-use std::path::{Path, PathBuf};
+#[path = "support/published_observatory.rs"]
+mod published;
 
 use ikore_sky::coordinates::LanguageProfile;
 use ikore_sky::observatory::{
-    ConstellationId, ConstellationType, SectionRevisionBase, StarId, StarKind, StarRevisionBase,
+    ConstellationId, ConstellationType, StarId, StarKind, StarRevisionBase,
 };
-use ikore_sky::search::{HostSearchContext, SearchQuery, SearchQueryType, SearchRequest};
+use ikore_sky::search::{
+    HostSearchContext, SearchQuery, SearchQueryType, SearchRequest, SearchResponse,
+};
+use ikore_sky::tools::mcp::roundtrip_in_process;
 use ikore_sky::tools::{
-    CliTransportCapabilities, CliTransportDecision, ExecutorSkyPolicy, IpcCallAdmission,
-    IpcConnectionAdmission, IpcListenerLimits, ProposeConstellationRequest, ProposeStarItem,
-    ProposeStarsRequest, QueryBudget, ReadStarRequest, SkyCapability, ToolErrorCode,
-    admit_ipc_call, admit_ipc_connection, authorize_sky_capability, default_companion_sky_policy,
+    CliTransportCapabilities, CliTransportDecision, ExecutionId, ExecutorSkyPolicy,
+    IpcCallAdmission, IpcConnectionAdmission, IpcListenerLimits, ProjectSkySetup,
+    ProposeConstellationRequest, ProposeStarItem, ProposeStarsRequest, QueryBudget,
+    ReadStarRequest, SkyCapability, SkyToolHost, StepRegistration, ToolErrorCode, admit_ipc_call,
+    admit_ipc_connection, authorize_sky_capability, default_companion_sky_policy,
     dispatch_api_tool_call, negotiate_cli_transport, reject_edit_set_touching_observatory,
-    run_layer_4_0_skeleton_e2e, sky_propose_constellation, sky_propose_stars, sky_read_star,
-    sky_search,
+    sky_propose_constellation, sky_propose_stars, sky_read_star, sky_search,
 };
-
-fn fixtures_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
 
 fn host_ctx() -> HostSearchContext {
     HostSearchContext {
@@ -32,6 +32,31 @@ fn host_ctx() -> HostSearchContext {
         active_stage_role: None,
         stage_allowed_kinds: None,
     }
+}
+
+/// 4-T6 (4-Q49): the explicit host holding the published fixture as `proj-1` and step `exec-1`.
+fn tool_host() -> (tempfile::TempDir, SkyToolHost) {
+    let dir = tempfile::tempdir().expect("temp Sky host");
+    let checkout = dir.path().join("checkout");
+    published::seed_checkout(&checkout);
+    let host = SkyToolHost::new();
+    host.attach_project(ProjectSkySetup {
+        project_id: "proj-1".to_owned(),
+        checkout_root: checkout,
+        index_data_dir: dir.path().join("index"),
+        branch_ref: "main".to_owned(),
+        head_oid: "aaaa1111".to_owned(),
+        recent_pulsations: vec!["pulse_initial".to_owned()],
+    })
+    .expect("attach the published fixture as proj-1");
+    host.open_step(StepRegistration::own_project(
+        ExecutionId("exec-1".to_owned()),
+        "proj-1",
+        3,
+        12,
+    ))
+    .expect("open step exec-1");
+    (dir, host)
 }
 
 fn read_policy(capabilities: Vec<SkyCapability>, limit: u32) -> ExecutorSkyPolicy {
@@ -47,8 +72,24 @@ fn read_policy(capabilities: Vec<SkyCapability>, limit: u32) -> ExecutorSkyPolic
 #[test]
 #[ignore = "sky-red:4.0:ST-R01"]
 fn sky_red_4_0_skeleton_minimal_constellation_to_mcp_project_search_e2e() {
-    let resp = run_layer_4_0_skeleton_e2e(&fixtures_root(), "how shipping is added")
-        .expect("layer 4.0 skeleton end-to-end search");
+    // 4-T7 (4-Q49): the definitive host and an MCP round trip in process.
+    let (_dir, host) = tool_host();
+    let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 3);
+    let replies = roundtrip_in_process(
+        &host,
+        &host_ctx(),
+        &policy,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"queries":[{"type":"project","query":"how shipping is added"}]}}}"#,
+        ],
+    );
+    let resp: SearchResponse = serde_json::from_str(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("search tool output"),
+    )
+    .expect("layer 4.0 end-to-end search");
     assert_eq!(resp.results.len(), 1);
     assert!(!resp.results[0].stars.is_empty());
 }
@@ -56,6 +97,7 @@ fn sky_red_4_0_skeleton_minimal_constellation_to_mcp_project_search_e2e() {
 #[test]
 #[ignore = "sky-red:4e:ST-R01"]
 fn sky_red_st_r01_rejects_empty_kinds_extra_fields_and_missing_feature_context() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(
         vec![
             SkyCapability::Search(SearchQueryType::Kind),
@@ -64,6 +106,7 @@ fn sky_red_st_r01_rejects_empty_kinds_extra_fields_and_missing_feature_context()
         3,
     );
     let empty_kinds = sky_search(
+        &host,
         &host_ctx(),
         &policy,
         &SearchRequest {
@@ -78,6 +121,7 @@ fn sky_red_st_r01_rejects_empty_kinds_extra_fields_and_missing_feature_context()
     assert_eq!(empty_kinds.error.code, ToolErrorCode::InvalidQuery);
 
     let missing_feature = sky_search(
+        &host,
         &host_ctx(),
         &policy,
         &SearchRequest {
@@ -97,6 +141,7 @@ fn sky_red_st_r01_rejects_empty_kinds_extra_fields_and_missing_feature_context()
 #[test]
 #[ignore = "sky-red:4e:ST-R02"]
 fn sky_red_st_r02_enforces_exact_path_component_matching_and_all_nine_selectors() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(
         vec![
             SkyCapability::Search(SearchQueryType::Path),
@@ -108,6 +153,7 @@ fn sky_red_st_r02_enforces_exact_path_component_matching_and_all_nine_selectors(
         5,
     );
     let resp = sky_search(
+        &host,
         &host_ctx(),
         &policy,
         &SearchRequest {
@@ -160,10 +206,12 @@ fn sky_red_st_r03_denies_ungranted_search_type_and_read_or_write_capability() {
 #[test]
 #[ignore = "sky-red:4e:ST-R04"]
 fn sky_red_st_r04_admits_batch_atomically_replays_idempotently_and_charges_inspect_only() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 2);
     let ctx = host_ctx();
 
     let over_budget = sky_search(
+        &host,
         &ctx,
         &policy,
         &SearchRequest {
@@ -185,6 +233,7 @@ fn sky_red_st_r04_admits_batch_atomically_replays_idempotently_and_charges_inspe
     assert_eq!(over_budget.error.code, ToolErrorCode::BudgetExhausted);
 
     let first = sky_search(
+        &host,
         &ctx,
         &policy,
         &SearchRequest {
@@ -198,6 +247,7 @@ fn sky_red_st_r04_admits_batch_atomically_replays_idempotently_and_charges_inspe
     assert_eq!(first.budget.used, 1);
 
     let replay = sky_search(
+        &host,
         &ctx,
         &policy,
         &SearchRequest {
@@ -214,8 +264,10 @@ fn sky_red_st_r04_admits_batch_atomically_replays_idempotently_and_charges_inspe
 #[test]
 #[ignore = "sky-red:4e:ST-R05"]
 fn sky_red_st_r05_returns_grouped_response_with_constellation_id_base_and_no_fp() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 3);
     let resp = sky_search(
+        &host,
         &host_ctx(),
         &policy,
         &SearchRequest {
@@ -237,8 +289,10 @@ fn sky_red_st_r05_returns_grouped_response_with_constellation_id_base_and_no_fp(
 #[test]
 #[ignore = "sky-red:4e:ST-R06"]
 fn sky_red_st_r06_read_star_allows_host_context_only_without_code_and_hides_unknown_ids() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(vec![SkyCapability::ReadStar], 3);
     let resp = sky_read_star(
+        &host,
         &host_ctx(),
         &policy,
         &ReadStarRequest {
@@ -250,6 +304,7 @@ fn sky_red_st_r06_read_star_allows_host_context_only_without_code_and_hides_unkn
     assert!(resp.star.also_found_by.is_empty());
 
     let missing = sky_read_star(
+        &host,
         &host_ctx(),
         &policy,
         &ReadStarRequest {
@@ -263,11 +318,13 @@ fn sky_red_st_r06_read_star_allows_host_context_only_without_code_and_hides_unkn
 #[test]
 #[ignore = "sky-red:4e:ST-R07"]
 fn sky_red_st_r07_propose_stars_upsert_issues_host_id_and_rejects_ungranted_kind() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(
         vec![SkyCapability::ProposeStarsUpsert(StarKind::Decision)],
         3,
     );
     let accepted = sky_propose_stars(
+        &host,
         &host_ctx(),
         &policy,
         &ProposeStarsRequest {
@@ -300,6 +357,7 @@ fn sky_red_st_r07_propose_stars_upsert_issues_host_id_and_rejects_ungranted_kind
 #[test]
 #[ignore = "sky-red:4e:ST-R08"]
 fn sky_red_st_r08_isolates_prepared_items_and_enforces_proposal_volume_ceiling() {
+    let (_dir, host) = tool_host();
     let policy = ExecutorSkyPolicy {
         executor_id: "writer".to_owned(),
         host_context_only: false,
@@ -308,6 +366,7 @@ fn sky_red_st_r08_isolates_prepared_items_and_enforces_proposal_volume_ceiling()
         proposal_limit: 1,
     };
     let over_limit = sky_propose_stars(
+        &host,
         &host_ctx(),
         &policy,
         &ProposeStarsRequest {
@@ -347,6 +406,7 @@ fn sky_red_st_r08_isolates_prepared_items_and_enforces_proposal_volume_ceiling()
 #[test]
 #[ignore = "sky-red:4e:ST-R09"]
 fn sky_red_st_r09_companion_defaults_to_read_only_sky_and_api_executors_use_same_core() {
+    let (_dir, host) = tool_host();
     // Covers 1b-Q2 Companion default Sky read policy + C28 basic API tool loop.
     let companion = default_companion_sky_policy();
     assert!(companion.enabled_by_default);
@@ -367,6 +427,7 @@ fn sky_red_st_r09_companion_defaults_to_read_only_sky_and_api_executors_use_same
 
     let api_policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 3);
     let api_out = dispatch_api_tool_call(
+        &host,
         &host_ctx(),
         &api_policy,
         "api-call-1",
@@ -512,6 +573,7 @@ fn sky_red_st_r13_excess_connections_above_max_connections_closes_before_handsha
 #[test]
 #[ignore = "sky-red:4e:ST-R14"]
 fn sky_red_st_r14_propose_constellation_ensure_prepares_id_and_inspect_hides_ungranted_type() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(
         vec![
             SkyCapability::ProposeConstellationEnsure(ConstellationType::Component),
@@ -520,6 +582,7 @@ fn sky_red_st_r14_propose_constellation_ensure_prepares_id_and_inspect_hides_ung
         3,
     );
     let ensured = sky_propose_constellation(
+        &host,
         &host_ctx(),
         &policy,
         &ProposeConstellationRequest::Ensure {
@@ -536,6 +599,7 @@ fn sky_red_st_r14_propose_constellation_ensure_prepares_id_and_inspect_hides_ung
     assert!(ensured.constellation.0.starts_with("con_"));
 
     let missing_inspect = sky_propose_constellation(
+        &host,
         &host_ctx(),
         &policy,
         &ProposeConstellationRequest::Inspect {
@@ -554,20 +618,36 @@ fn sky_red_st_r14_propose_constellation_ensure_prepares_id_and_inspect_hides_ung
 #[test]
 #[ignore = "sky-red:4e:ST-R15"]
 fn sky_red_st_r15_propose_constellation_set_prose_validates_section_base_and_prepares() {
+    let (_dir, host) = tool_host();
     let policy = read_policy(
-        vec![SkyCapability::ProposeConstellationSetProse(
-            ConstellationType::Component,
-        )],
+        vec![
+            SkyCapability::ProposeConstellationSetProse(ConstellationType::Component),
+            SkyCapability::ProposeConstellationInspect(ConstellationType::Component),
+        ],
         3,
     );
+    let section_base = sky_propose_constellation(
+        &host,
+        &host_ctx(),
+        &policy,
+        &ProposeConstellationRequest::Inspect {
+            path: "billing/order.md".to_owned(),
+            heading: Some("Purpose".to_owned()),
+        },
+        "inspect-purpose",
+    )
+    .expect("inspect returns the Purpose sectionBase")
+    .section_base
+    .expect("eligible Purpose heading has a sectionBase");
     let resp = sky_propose_constellation(
+        &host,
         &host_ctx(),
         &policy,
         &ProposeConstellationRequest::SetProse {
             key: "billing-purpose".to_owned(),
             constellation: ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned()),
             heading: "Purpose".to_owned(),
-            section_base: SectionRevisionBase("d".repeat(64)),
+            section_base,
             text: "Calculates totals with shipping.".to_owned(),
         },
         "prose-1",
@@ -579,9 +659,11 @@ fn sky_red_st_r15_propose_constellation_set_prose_validates_section_base_and_pre
 #[test]
 #[ignore = "sky-red:4e:ST-R16"]
 fn sky_red_st_r16_delete_star_requires_dedicated_delete_grant_on_stored_kind() {
+    let (_dir, host) = tool_host();
     // Upsert grant alone must NOT authorize op: "delete".
     let upsert_only = read_policy(vec![SkyCapability::ProposeStarsUpsert(StarKind::Test)], 3);
     let denied = sky_propose_stars(
+        &host,
         &host_ctx(),
         &upsert_only,
         &ProposeStarsRequest {

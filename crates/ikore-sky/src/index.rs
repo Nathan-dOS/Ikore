@@ -22,6 +22,7 @@ mod projection;
 mod rebuild;
 mod reconcile;
 mod snapshot;
+mod wordpiece;
 
 pub use database::{open_sky_index, sky_index_artifact_paths};
 pub use lexical::fts5_search_stars;
@@ -35,6 +36,7 @@ pub use snapshot::{
     GenerationRows, SnapshotConstellation, SnapshotCoordinate, SnapshotLine, SnapshotStar,
     read_generation_rows,
 };
+pub use wordpiece::{VOCABULARY_SHA256, WordPieceTokenCounter, wordpiece_tokens};
 
 #[cfg(test)]
 mod tests;
