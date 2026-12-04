@@ -235,8 +235,8 @@ fn write_star(
     let row_id: i64 = connection.query_row(
         "INSERT INTO stars(id, constellation_id, heading, kind, text, text_hash, state, author,
                            origin_pulse, last_pulse, embedding_text, cache_key_sha256,
-                           branch_ref, from_generation)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                           branch_ref, from_generation, base)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          RETURNING row_id",
         params![
             star.id.0,
@@ -252,7 +252,8 @@ fn write_star(
             projection.embedding.normalized_text,
             projection.embedding.cache_key_sha256,
             generation.branch_ref,
-            generation.seq
+            generation.seq,
+            star.base.0
         ],
         |row| row.get(0),
     )?;

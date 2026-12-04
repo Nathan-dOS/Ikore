@@ -727,3 +727,52 @@ fn symbol_rows_share_ranges_across_deltas_and_close_when_a_definition_disappears
     );
     assert_eq!(ready_rows(open_symbols(&handle, &removed)), before);
 }
+
+#[test]
+fn every_live_star_stores_its_revision_base_and_old_indexes_gain_the_column() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "proj-bases").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("index");
+    let parsed = crate::observatory::load_observatory_snapshot(root.path()).expect("parse notes");
+    let database = Connection::open(&handle.sqlite_path).expect("read index");
+    let mut checked = 0;
+    for star in parsed.constellations.iter().flat_map(|c| &c.stars) {
+        let stored: Option<String> = database
+            .query_row(
+                "SELECT base FROM stars WHERE id = ?1 AND from_generation = ?2",
+                rusqlite::params![star.id.0, generation.seq],
+                |row| row.get(0),
+            )
+            .expect("stored star");
+        assert_eq!(stored.as_deref(), Some(star.base.0.as_str()));
+        checked += 1;
+    }
+    assert!(checked >= 3);
+
+    database
+        .execute("ALTER TABLE stars DROP COLUMN base", [])
+        .expect("simulate an index created before the column existed");
+    let reopened = open_sky_index(data.path(), "proj-bases").expect("reopening adds the column");
+    let missing: usize = database
+        .query_row(
+            "SELECT count(*) FROM stars WHERE base IS NULL AND state <> 'tombstone'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("old rows have no base");
+    assert_eq!(missing, checked);
+    let mut reopened = reopened;
+    let rebuilt = rebuild_index(&mut reopened, root.path(), "docs-trunk", "second")
+        .expect("rebuild fills it");
+    let unfilled: usize = database
+        .query_row(
+            "SELECT count(*) FROM stars WHERE base IS NULL AND state <> 'tombstone'
+               AND from_generation = ?1",
+            [rebuilt.seq],
+            |row| row.get(0),
+        )
+        .expect("rebuilt rows");
+    assert_eq!(unfilled, 0);
+}

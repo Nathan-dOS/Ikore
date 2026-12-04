@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS stars (
     kind TEXT,
     text TEXT,
     text_hash TEXT,
+    base TEXT,
     state TEXT NOT NULL CHECK(state IN ('verified','unverified','pending','stale','quarantined','tombstone')),
     author TEXT,
     origin_pulse TEXT,
