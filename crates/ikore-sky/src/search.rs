@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod ann;
 mod coverage;
 mod dedup;
 mod expansion;
@@ -12,6 +13,7 @@ mod params;
 mod routing;
 mod trace;
 
+pub use ann::{HnswIndex, HnswParams, search_flat_with_ann_fallback};
 pub use coverage::{check_coverage_milestone, compute_sky_coverage, coverage_percent};
 pub use dedup::deduplicate_batch_groups;
 pub use expansion::expand_constellations;
@@ -319,15 +321,6 @@ pub struct ExpansionInput {
     pub weights: LineWeightTable,
     pub constellation_cap: usize,
     pub max_depth: usize,
-}
-
-/// Runs flat ANN (`HNSW`) search when population exceeds `flat_exact_max_stars`, verifying `V4`/`V5` and candidate Lines remain off (`SS-R12`).
-pub fn search_flat_with_ann_fallback(
-    _population_size: usize,
-    _eligible_subset_size: usize,
-    _config: &SearchConfig,
-) -> (bool, usize, bool) {
-    todo!("sky:4d")
 }
 
 /// Executes degraded lexical-only search when Ollama/vectors are unavailable (`SS-R13`, `D12`).
