@@ -354,3 +354,182 @@ fn reconciliation_embeds_only_changed_projection_and_replaces_old_digest() {
         assert_eq!(digests, std::slice::from_ref(&new_pin.manifest_sha256));
     }
 }
+
+#[test]
+fn relabel_delta_and_prune_preserve_visibility_ranges_and_strict_paths() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let note = published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "project-delta").expect("index");
+    let original =
+        rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("generation");
+    let db = Connection::open(&handle.sqlite_path).expect("read index");
+    let counts = || -> Vec<i64> {
+        [
+            "constellations",
+            "stars",
+            "star_coordinates",
+            "lines",
+            "stars_fts",
+        ]
+        .iter()
+        .map(|table| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("read row count")
+        })
+        .collect()
+    };
+    let original_rows = counts();
+    let (labeled, reindexed) =
+        relabel_generation_same_tree(&mut handle, &original, "same-tree").expect("relabel");
+    assert!(!reindexed);
+    assert_eq!(counts(), original_rows);
+
+    let changed = crate::observatory::ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+    let old_text = fs::read_to_string(&note).expect("load note");
+    fs::write(
+        &note,
+        old_text.replace("Verifies that an order total", "Verifies that total zest"),
+    )
+    .expect("change one file");
+    db.execute(
+        "UPDATE sky_generations SET source_root = NULL WHERE generation_seq = ?1",
+        [labeled.seq],
+    )
+    .expect("legacy generation without a saved path");
+    let err = publish_generation_delta(
+        &mut handle,
+        &labeled,
+        "third",
+        std::slice::from_ref(&changed),
+    )
+    .expect_err("missing source root is explicit");
+    assert_eq!(err.code, IndexErrorCode::IndexUnavailable);
+    let new = publish_generation_delta_from_root(
+        &mut handle,
+        root.path(),
+        &labeled,
+        "third",
+        std::slice::from_ref(&changed),
+    )
+    .expect("delta supplies root on docs-trunk");
+    assert_eq!(new.branch_ref, "docs-trunk");
+    let preserved: (usize, u64, Option<u64>) = db.query_row(
+        "SELECT count(*), from_generation, to_generation FROM constellations WHERE path = 'billing/decisions.md'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).expect("validate shared decisions");
+    assert_eq!(preserved, (1, original.seq, None));
+    let changed_ranges: Vec<(u64, Option<u64>)> = db.prepare(
+        "SELECT from_generation, to_generation FROM constellations WHERE id = ?1 ORDER BY from_generation",
+    ).expect("query changed ranges").query_map([&changed.0], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("iterate ranges").collect::<Result<_, _>>().expect("read ranges");
+    assert_eq!(
+        changed_ranges,
+        [(original.seq, Some(new.seq)), (new.seq, None)]
+    );
+    assert!(
+        fts5_search_stars(&handle, &original, "zest", None)
+            .expect("old generation")
+            .is_empty()
+    );
+    assert!(
+        !fts5_search_stars(&handle, &new, "zest", None)
+            .expect("new generation")
+            .is_empty()
+    );
+    assert_eq!(
+        prune_retired_generations(&mut handle, "docs-trunk", 1, &[original.seq])
+            .expect("retain pinned"),
+        [original.seq, new.seq]
+    );
+    assert_eq!(
+        prune_retired_generations(&mut handle, "docs-trunk", 1, &[]).expect("remove unpinned"),
+        [new.seq]
+    );
+    let previous_projection_rows: usize = db
+        .query_row(
+            "SELECT count(*) FROM constellations WHERE to_generation = ?1",
+            [new.seq],
+            |row| row.get(0),
+        )
+        .expect("prune closed projection");
+    assert_eq!(previous_projection_rows, 0);
+    let shared_rows: usize = db.query_row(
+        "SELECT count(*) FROM constellations WHERE path = 'billing/decisions.md' AND from_generation = ?1",
+        [original.seq], |row| row.get(0),
+    ).expect("shared projection survives deletion of its first generation");
+    assert_eq!(shared_rows, 1);
+    assert!(fts5_search_stars(&handle, &original, "shipping", None).is_err());
+}
+
+#[test]
+fn explicit_delta_creates_moves_and_deletes_without_reading_unrelated_markdown() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let note = published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "explicit-delta").expect("index");
+    let original =
+        rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("generation");
+    let unrelated_file = root.path().join("observatory/billing/ignored.md");
+    fs::write(unrelated_file, [0xff]).expect("unrelated unreadable document");
+    let moved = root.path().join("observatory/billing/moved.md");
+    fs::rename(note, &moved).expect("move existing note");
+    let changed = crate::observatory::ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+    let new_id = crate::observatory::ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0H".to_owned());
+    fs::write(root.path().join("observatory/billing/new.md"), format!(
+        "---\ntype: decision\nid: {}\ntitle: New decision\n---\n\n## Context\n\nIntroduction.\n\n## Decision\n\nKeep the existing flow.\n\n## Consequences\n\nTeam remains informed.\n",
+        new_id.0,
+    )).expect("add note");
+    let moved_gen = publish_generation_delta_with_paths(
+        &mut handle,
+        root.path(),
+        &original,
+        "new-head",
+        &[
+            ConstellationDelta::Upsert {
+                id: changed.clone(),
+                relative_path: "billing/moved.md".to_owned(),
+            },
+            ConstellationDelta::Upsert {
+                id: new_id.clone(),
+                relative_path: "billing/new.md".to_owned(),
+            },
+        ],
+    )
+    .expect("only read the supplied notes");
+    assert!(moved_gen.seq > original.seq);
+    let database = Connection::open(&handle.sqlite_path).expect("read the range");
+    let active: Vec<String> = database
+        .prepare("SELECT path FROM constellations WHERE to_generation IS NULL ORDER BY path")
+        .expect("prepare projection query")
+        .query_map([], |row| row.get(0))
+        .expect("get active ranges")
+        .collect::<Result<_, _>>()
+        .expect("collect paths");
+    assert_eq!(
+        active,
+        ["billing/decisions.md", "billing/moved.md", "billing/new.md"]
+    );
+    fs::remove_file(moved).expect("delete note");
+    let removed = publish_generation_delta_with_paths(
+        &mut handle,
+        root.path(),
+        &moved_gen,
+        "removed",
+        &[ConstellationDelta::Remove { id: changed }],
+    )
+    .expect("explicit deletion");
+    assert!(
+        fts5_search_stars(&handle, &removed, "shipping", None)
+            .expect("search after removal")
+            .is_empty()
+    );
+    assert!(
+        !fts5_search_stars(&handle, &moved_gen, "shipping", None)
+            .expect("pin before removal")
+            .is_empty()
+    );
+}

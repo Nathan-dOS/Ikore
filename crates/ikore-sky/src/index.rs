@@ -6,10 +6,16 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::coordinates::LanguageProfile;
-use crate::observatory::{ConstellationId, StarId};
+use crate::observatory::StarId;
 
 mod database;
 mod embeddings;
+mod generations;
+pub use generations::{
+    ConstellationDelta, prune_retired_generations, publish_generation_delta,
+    publish_generation_delta_from_root, publish_generation_delta_with_paths,
+    relabel_generation_same_tree,
+};
 mod lexical;
 mod metrics;
 mod projection;
@@ -205,33 +211,4 @@ pub enum IndexErrorCode {
 pub struct IndexError {
     pub code: IndexErrorCode,
     pub message: String,
-}
-
-/// Publishes an incremental generation using `(from_generation, to_generation)` ranges (`E9`).
-pub fn publish_generation_delta(
-    _handle: &mut SkyIndexHandle,
-    _previous: &GenerationIdentity,
-    _new_head_oid: &str,
-    _changed_constellations: &[ConstellationId],
-) -> Result<GenerationIdentity, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Relabels a generation after a host commit whose tree bytes did not change, without reindexing (`E9`).
-pub fn relabel_generation_same_tree(
-    _handle: &mut SkyIndexHandle,
-    _previous: &GenerationIdentity,
-    _new_head_oid: &str,
-) -> Result<(GenerationIdentity, bool), IndexError> {
-    todo!("sky:4c")
-}
-
-/// Prunes retired generations while keeping `keep_per_branch` plus any pinned active reads (`E9`).
-pub fn prune_retired_generations(
-    _handle: &mut SkyIndexHandle,
-    _branch_ref: &str,
-    _keep_per_branch: usize,
-    _pinned_generations: &[u64],
-) -> Result<Vec<u64>, IndexError> {
-    todo!("sky:4c")
 }

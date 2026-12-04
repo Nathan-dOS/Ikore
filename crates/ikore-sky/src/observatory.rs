@@ -539,6 +539,49 @@ pub fn parse_and_validate_constellation(
         Err(err) => return Err(vec![err]),
     };
 
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    validate_constellation_body(
+        galaxy_root,
+        relative_path,
+        frontmatter,
+        body,
+        &known_index,
+        config,
+    )
+}
+
+pub(crate) fn parse_constellation_against_index_paths(
+    galaxy_root: &Path,
+    relative_path: &str,
+    markdown: &str,
+    paths: &HashMap<String, ConstellationId>,
+    config: &ObservatoryConfig,
+) -> Result<Constellation, Vec<ObservatoryError>> {
+    validate_constellation_relative_path(relative_path).map_err(|error| vec![error])?;
+    let (frontmatter, body) =
+        parse_constellation_frontmatter(markdown).map_err(|error| vec![error])?;
+    let index = KnownConstellationIndex {
+        paths: paths.keys().cloned().collect(),
+        ids_by_path: paths.clone(),
+    };
+    validate_constellation_body(
+        galaxy_root,
+        relative_path,
+        frontmatter,
+        body,
+        &index,
+        config,
+    )
+}
+
+fn validate_constellation_body(
+    galaxy_root: &Path,
+    relative_path: &str,
+    frontmatter: ParsedFrontmatter,
+    body: String,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<Constellation, Vec<ObservatoryError>> {
     let mut errors: Vec<ObservatoryError> = Vec::new();
     if let Err(err) = check_no_secrets(&frontmatter.title) {
         errors.push(err);
@@ -549,7 +592,6 @@ pub fn parse_and_validate_constellation(
         ));
     }
 
-    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
     let (main_body, human_notes) = match split_body_and_human_notes(&body) {
         Ok(parts) => parts,
         Err(err) => {
@@ -568,7 +610,7 @@ pub fn parse_and_validate_constellation(
         galaxy_root,
         &frontmatter,
         &main_body,
-        &known_index,
+        known_index,
         config,
     );
     errors.append(&mut parsed_body.errors);

@@ -115,3 +115,10 @@ CREATE TABLE IF NOT EXISTS sky_metrics (
     p95_degree INTEGER NOT NULL,
     max_degree INTEGER NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS live_constellation_id ON constellations(branch_ref, id)
+    WHERE to_generation IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS live_constellation_path ON constellations(branch_ref, path)
+    WHERE to_generation IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS live_star_id ON stars(branch_ref, id)
+    WHERE to_generation IS NULL;
