@@ -26,7 +26,7 @@ pub struct ProjectDeletionPreview {
 pub struct ProjectDeletionOutcome {
     /// The project row and original repository path have both been removed.
     pub deleted: bool,
-    /// A quarantined directory or historical backup needs another cleanup pass.
+    /// Remaining index files, quarantine, or backups need another cleanup pass.
     pub cleanup_pending: bool,
 }
 
@@ -529,6 +529,65 @@ fn delete_project_graph(tx: &Transaction<'_>, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn delete_sky_index_artifacts(data_dir: &Path, id: &str) -> Result<(), Error> {
+    let data_dir = fs::canonicalize(data_dir)?;
+    let artifacts = ikore_sky::index::sky_index_artifact_paths(&data_dir, id)
+        .map_err(|error| Error::Validation(error.message))?;
+    let sky_directory = data_dir.join("sky");
+    #[cfg(windows)]
+    let (_data_guard, _sky_guard) = (
+        pin_deletion_directory(&data_dir)?,
+        match pin_deletion_directory(&sky_directory) {
+            Ok(guard) => guard,
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        },
+    );
+    for artifact in artifacts {
+        // Recheck immediately before removing a leaf. The Windows directory
+        // handles deny replacement while this cleanup is in progress.
+        match reject_reparse(&sky_directory) {
+            Ok(()) => {}
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        match reject_reparse(&artifact) {
+            Ok(()) => {}
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        match fs::remove_file(artifact) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn pin_deletion_directory(directory: &Path) -> Result<fs::File, Error> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(directory)?;
+    let metadata = handle.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Error::Validation(
+            "Sky index cleanup requires a regular directory.".to_owned(),
+        ));
+    }
+    Ok(handle)
+}
+
 fn finish_purged(db: &Connection, data_dir: &Path, id: &str) -> Result<(), Error> {
     let record:Option<(String,String)>=db.query_row("SELECT root_path,quarantine_path FROM project_deletion_journal WHERE project_id=?1 AND phase='purged'",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let Some((root, quarantine)) = record else {
@@ -537,6 +596,7 @@ fn finish_purged(db: &Connection, data_dir: &Path, id: &str) -> Result<(), Error
     let root = PathBuf::from(root);
     let quarantine = PathBuf::from(quarantine);
     valid_quarantine(&root, &quarantine)?;
+    delete_sky_index_artifacts(data_dir, id)?;
     if quarantine.exists() {
         for entry in WalkDir::new(&quarantine).follow_links(false) {
             let entry = entry.map_err(|e| Error::Validation(e.to_string()))?;
@@ -618,6 +678,172 @@ mod tests {
     use rusqlite::params;
     use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn permanent_deletion_purges_only_the_deleted_project_sky_index_and_traces() {
+        let fixture = tempfile::tempdir().expect("deletion fixture");
+        let data = fixture.path().join("data");
+        let service = PersistenceService::initialize(&data).expect("start persistence");
+        let create_project = |name: &str| {
+            let root = fixture.path().join(name);
+            fs::create_dir_all(&root).expect("create workspace");
+            service
+                .ensure_project_for_workspace(EnsureProjectForWorkspaceRequest {
+                    workspace_path: root.to_string_lossy().into_owned(),
+                    preferred_name: Some(name.to_owned()),
+                })
+                .expect("register project")
+                .project
+        };
+        let deleted = create_project("deleting");
+        let retained = create_project("retaining");
+
+        let sky = data.join("sky");
+        fs::create_dir_all(&sky).expect("Sky index directory");
+        let removed = ["sqlite", "sqlite-wal", "sqlite-shm"]
+            .map(|suffix| sky.join(format!("{}.{suffix}", deleted.id)));
+        for path in &removed {
+            fs::write(path, "reconstructible index").expect("seed index artifact");
+        }
+        let preserved = sky.join(format!("{}.sqlite", retained.id));
+        fs::write(&preserved, "other project index").expect("seed distinct project's index");
+        let nebula = data.join("nebulas/shared/observatory/keep.md");
+        fs::create_dir_all(nebula.parent().expect("Nebula parent")).expect("Nebula directory");
+        fs::write(&nebula, "shared documentation").expect("seed Nebula");
+
+        let conn = service.connection().expect("database");
+        for project_id in [&deleted.id, &retained.id] {
+            conn.execute(
+                "INSERT INTO sky_search_traces(project_id,execution_id,query_index,query_type,head_oid,model_digest)
+                 VALUES(?1,'skyrun',0,'project','head','digest')",
+                [project_id],
+            ).expect("seed project trace");
+        }
+        drop(conn);
+
+        let result = service
+            .delete_project_permanently(&deleted.id, &deleted.name)
+            .expect("delete project");
+        assert!(result.deleted);
+        assert!(!result.cleanup_pending);
+        assert!(removed.iter().all(|path| !path.exists()));
+        assert_eq!(
+            fs::read_to_string(&preserved).expect("preserved index"),
+            "other project index"
+        );
+        assert_eq!(
+            fs::read_to_string(&nebula).expect("preserved Nebula"),
+            "shared documentation"
+        );
+
+        let conn = service.connection().expect("database after deletion");
+        let project_id = conn
+            .query_row("SELECT project_id FROM sky_search_traces", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .expect("retained trace");
+        assert_eq!(project_id, retained.id);
+        let count = conn
+            .query_row("SELECT count(*) FROM sky_search_traces", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .expect("trace count");
+        assert_eq!(count, 1);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn refuses_a_sky_artifact_link_and_retries_the_purged_journal() {
+        let fixture = tempfile::tempdir().expect("deletion fixture");
+        let workspace = fixture.path().join("repository");
+        let data = fixture.path().join("data");
+        fs::create_dir_all(&workspace).expect("workspace directory");
+        let service = PersistenceService::initialize(&data).expect("start persistence");
+        let project = service
+            .ensure_project_for_workspace(EnsureProjectForWorkspaceRequest {
+                workspace_path: workspace.to_string_lossy().into_owned(),
+                preferred_name: Some("Deletion test".to_owned()),
+            })
+            .expect("register project")
+            .project;
+        let sky = data.join("sky");
+        fs::create_dir_all(&sky).expect("Sky index directory");
+        let index = sky.join(format!("{}.sqlite", project.id));
+        let link = sky.join(format!("{}.sqlite-wal", project.id));
+        fs::write(&index, "the local index").expect("seed regular artifact");
+
+        let outside = fixture.path().join("outside");
+        fs::create_dir_all(&outside).expect("outside directory");
+        let sentinel = outside.join("preserve");
+        fs::write(&sentinel, "external content").expect("seed outside file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sentinel, &link).expect("artifact symlink");
+        #[cfg(windows)]
+        {
+            let result = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside)
+                .output()
+                .expect("junction command");
+            assert!(
+                result.status.success(),
+                "could not create the test reparse point"
+            );
+        }
+
+        let result = service
+            .delete_project_permanently(&project.id, &project.name)
+            .expect("commit project purge");
+        assert!(result.deleted && result.cleanup_pending);
+        assert_eq!(
+            service
+                .pending_project_deletion_count()
+                .expect("durable journal"),
+            1
+        );
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(
+            fs::read_to_string(&index).expect("preserve index on invalid artifact"),
+            "the local index"
+        );
+        assert_eq!(
+            fs::read_to_string(&sentinel).expect("external file survived"),
+            "external content"
+        );
+
+        #[cfg(unix)]
+        fs::remove_file(&link).expect("remove the test symlink");
+        #[cfg(windows)]
+        fs::remove_dir(&link).expect("remove the test junction");
+        let conn = service.connection().expect("restart connection");
+        super::recover_project_deletions(&conn, &data).expect("retry cleanup");
+        assert!(!index.exists());
+        assert_eq!(
+            service
+                .pending_project_deletion_count()
+                .expect("journal cleared"),
+            0
+        );
+        assert_eq!(
+            fs::read_to_string(&sentinel).expect("external file survived retry"),
+            "external content"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sky_index_directory_cannot_be_replaced_while_its_cleanup_handle_is_open() {
+        let fixture = tempfile::tempdir().expect("pinning fixture");
+        let sky = fixture.path().join("sky");
+        let moved = fixture.path().join("moved");
+        fs::create_dir(&sky).expect("Sky index directory");
+
+        let guard = super::pin_deletion_directory(&sky).expect("pin Sky directory");
+        assert!(fs::rename(&sky, &moved).is_err());
+        drop(guard);
+        fs::rename(&sky, &moved).expect("rename after cleanup releases the handle");
+    }
 
     #[test]
     fn deletes_one_repository_and_its_history_but_retains_attributed_usage() {
