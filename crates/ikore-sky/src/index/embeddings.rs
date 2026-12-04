@@ -373,15 +373,28 @@ fn valid_norm(vector: &[f32], expected_dimension: usize) -> Result<f64, IndexErr
     if vector.len() != expected_dimension {
         return Err(invalid_vector());
     }
-    let norm = vector
-        .iter()
-        .map(|&value| f64::from(value).powi(2))
-        .sum::<f64>()
-        .sqrt();
+    let norm = vector_norm(vector.iter().copied());
     if !norm.is_finite() || norm <= 0.0 {
         return Err(invalid_vector());
     }
     Ok(norm)
+}
+
+fn vector_norm(values: impl Iterator<Item = f32>) -> f64 {
+    values
+        .map(|value| f64::from(value).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+pub(super) fn is_valid_cached_vector(bytes: &[u8], dimension: usize) -> bool {
+    let (values, remainder) = bytes.as_chunks::<{ size_of::<f32>() }>();
+    if dimension == 0 || values.len() != dimension || !remainder.is_empty() {
+        return false;
+    }
+    // The encoder rounds each component to f32 after unit normalization.
+    let norm = vector_norm(values.iter().copied().map(f32::from_le_bytes));
+    (norm - 1.0).abs() <= f64::from(f32::EPSILON)
 }
 
 pub(super) fn validate_embedding_batch(

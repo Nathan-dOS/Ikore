@@ -226,6 +226,111 @@ fn fts_quotes_operators_obeys_eligibility_and_breaks_ties_by_id() {
     );
 }
 
+fn seed_lexical_star(
+    database: &Connection,
+    generation: &GenerationIdentity,
+    id: &str,
+    columns: [&str; 3],
+) {
+    let row_id: i64 = database
+        .query_row(
+            "INSERT INTO stars(id, constellation_id, state, branch_ref, from_generation)
+             VALUES (?1, 'con_test', 'verified', ?2, ?3) RETURNING row_id",
+            rusqlite::params![id, generation.branch_ref, generation.seq],
+            |row| row.get(0),
+        )
+        .expect("insert Star");
+    database
+        .execute(
+            "INSERT INTO stars_fts(rowid, title, heading, text) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![row_id, columns[0], columns[1], columns[2]],
+        )
+        .expect("index lexical columns");
+}
+
+#[test]
+fn fts_scores_depend_only_on_the_pinned_generation_and_eligible_stars() {
+    for population in ["branch", "generation", "scope"] {
+        let root = tempfile::tempdir().expect("checkout");
+        let data = tempfile::tempdir().expect("app data");
+        let mut handle = open_sky_index(data.path(), "project-fts").expect("index");
+        let pinned = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+        let database = Connection::open(&handle.sqlite_path).expect("seed lexical rows");
+        seed_lexical_star(&database, &pinned, "star_a", ["alpha", "alpha", ""]);
+        seed_lexical_star(&database, &pinned, "star_b", ["", "", "beta filler"]);
+        let ids = [StarId("star_a".into()), StarId("star_b".into())];
+        let scope = (population == "scope").then_some(ids.as_slice());
+        let before =
+            fts5_search_stars(&handle, &pinned, "alpha beta", scope).expect("fixed corpus");
+        assert_eq!(before[0].star_id, ids[0]);
+
+        let other = match population {
+            "branch" => rebuild_index(&mut handle, root.path(), "topic", "topic-head")
+                .expect("publish branch"),
+            "generation" => rebuild_index(&mut handle, root.path(), "main", "next")
+                .expect("publish next generation"),
+            _ => pinned.clone(),
+        };
+        for index in 0..10 {
+            seed_lexical_star(
+                &database,
+                &other,
+                &format!("star_pollution_{index}"),
+                ["", "", "alpha"],
+            );
+        }
+        assert_eq!(
+            fts5_search_stars(&handle, &pinned, "alpha beta", scope).expect("pinned corpus"),
+            before,
+            "{population} must preserve both scores and order"
+        );
+        assert_eq!(
+            fts5_search_stars(&handle, &other, "alpha", None)
+                .expect("other corpus")
+                .len(),
+            if population == "scope" { 11 } else { 10 }
+        );
+    }
+}
+
+#[test]
+fn fts_tokenizes_literal_or_queries_like_the_index() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let mut handle = open_sky_index(data.path(), "project-fts").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+    let database = Connection::open(&handle.sqlite_path).expect("seed lexical rows");
+    for (id, text) in [
+        ("star_adjacent", "shipping total"),
+        ("star_distant", "shipping for order total"),
+        ("star_only", "shipping"),
+        ("star_accent", "CAFÉ"),
+        ("star_operator", "not near"),
+        ("star_unrelated", "elsewhere"),
+    ] {
+        seed_lexical_star(&database, &generation, id, ["", "", text]);
+    }
+    let plain = fts5_search_stars(&handle, &generation, "shipping total cafe NOT NEAR", None)
+        .expect("literal OR");
+    assert_eq!(plain.len(), 5);
+    assert_eq!(
+        fts5_search_stars(
+            &handle,
+            &generation,
+            "\"SHIPPING_total\" Shipping TOTAL café CAFE NOT NEAR",
+            None,
+        )
+        .expect("normalized distinct terms"),
+        plain
+    );
+    assert_eq!(
+        fts5_search_stars(&handle, &generation, "shipping_total", None)
+            .expect("underscore separates tokens")
+            .len(),
+        3
+    );
+}
+
 struct FakeTokenizer;
 impl DocumentTokenCounter for FakeTokenizer {
     fn count_content_tokens(
@@ -353,6 +458,337 @@ fn reconciliation_embeds_only_changed_projection_and_replaces_old_digest() {
             .expect("read digests");
         assert_eq!(digests, std::slice::from_ref(&new_pin.manifest_sha256));
     }
+}
+
+#[test]
+fn reconciliation_repairs_invalid_star_and_constellation_vectors_and_reuses_valid_ones() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "project-emb").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+    let pin = EmbeddingModelPin {
+        dimension: 3,
+        ..pinned_embedding_model()
+    };
+    let mut provider = FixtureProvider {
+        pin: pin.clone(),
+        context_bytes: usize::MAX,
+        seen: Vec::new(),
+        context_errors: 0,
+    };
+    assert_eq!(
+        reconcile_pending_embeddings(
+            &handle,
+            &generation,
+            &pin,
+            &mut FakeTokenizer,
+            &mut provider
+        )
+        .expect("seed valid cache"),
+        5
+    );
+    let database = Connection::open(&handle.sqlite_path).expect("read stored vectors");
+    let original = embedding_cache_snapshot(&database);
+    let targets = [
+        (
+            "constellation_embeddings",
+            "constellations",
+            "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
+        ),
+        ("star_embeddings", "stars", ORDER_STAR),
+    ];
+    let inputs = targets.map(|(_, table, id)| {
+        let content: String = database
+            .query_row(
+                &format!("SELECT embedding_text FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .expect("document input");
+        build_document_embedding_input(&content)
+    });
+    for invalid in [
+        vec![0; 12],
+        [1.0_f32, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        [1.0_f32, 0.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_be_bytes)
+            .collect(),
+        [1.0_f32, 0.0, f32::NAN]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        [1.0_f32, f32::INFINITY, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        [0.0_f32, 2.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    ] {
+        for (table, _, id) in targets {
+            assert_eq!(
+                database
+                    .execute(
+                        &format!("UPDATE {table} SET vector = ?1 WHERE id = ?2"),
+                        rusqlite::params![invalid, id]
+                    )
+                    .expect("damage stored vector"),
+                1
+            );
+        }
+        provider.seen.clear();
+        assert_eq!(
+            reconcile_pending_embeddings(
+                &handle,
+                &generation,
+                &pin,
+                &mut FakeTokenizer,
+                &mut provider
+            )
+            .expect("repair only the damaged pair"),
+            2
+        );
+        assert_eq!(provider.seen, inputs);
+        assert_eq!(embedding_cache_snapshot(&database), original);
+    }
+}
+
+fn embedding_cache_snapshot(database: &Connection) -> Vec<String> {
+    database
+        .prepare(
+            "SELECT 'constellation ' || id || ' ' || model || ' ' || model_digest || ' ' ||
+                cache_key_sha256 || ' ' || hex(vector) AS entry FROM constellation_embeddings
+             UNION ALL
+             SELECT 'star ' || id || ' ' || model || ' ' || model_digest || ' ' ||
+                cache_key_sha256 || ' ' || hex(vector) FROM star_embeddings
+             ORDER BY entry",
+        )
+        .expect("prepare cache snapshot")
+        .query_map([], |row| row.get(0))
+        .expect("query cache snapshot")
+        .collect::<Result<_, _>>()
+        .expect("read cache snapshot")
+}
+
+fn unavailable_fixture() -> IndexError {
+    IndexError {
+        code: IndexErrorCode::EmbeddingsUnavailable,
+        message: "Fixture unavailable.".into(),
+    }
+}
+
+struct AtomicReconciliationProvider<'a> {
+    database: &'a Connection,
+    root: &'a std::path::Path,
+    digest: Option<&'a str>,
+    fail_on_batch: Option<usize>,
+    batches: usize,
+}
+
+impl AtomicReconciliationProvider<'_> {
+    fn check_guards_are_free(&self) {
+        self.database
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+            .expect("writer is free");
+        let guard = crate::observatory::checkout_guard(self.root);
+        assert!(guard.try_lock().is_ok(), "checkout must be free");
+    }
+}
+
+impl EmbeddingProvider for AtomicReconciliationProvider<'_> {
+    fn check_model_digest(&mut self) -> Result<String, IndexError> {
+        self.check_guards_are_free();
+        self.digest
+            .map(str::to_owned)
+            .ok_or_else(unavailable_fixture)
+    }
+
+    fn embed_batch(
+        &mut self,
+        inputs: &[String],
+        keep_alive: &str,
+    ) -> Result<Vec<Vec<f32>>, IndexError> {
+        self.check_guards_are_free();
+        assert_eq!(keep_alive, "30m");
+        assert!(inputs.len() <= 16);
+        self.batches += 1;
+        if self.fail_on_batch == Some(self.batches) {
+            return Err(unavailable_fixture());
+        }
+        Ok(inputs
+            .iter()
+            .map(|input| match input.as_str() {
+                "search_document: beta" => vec![0.0, 1.0],
+                "search_document: alpha " | "search_document: star" => vec![1.0, 0.0],
+                _ => panic!("unexpected prefixed input: {input}"),
+            })
+            .collect())
+    }
+}
+
+struct ExactFixtureTokenizer<'a> {
+    pin: &'a EmbeddingModelPin,
+    unavailable: bool,
+}
+
+impl DocumentTokenCounter for ExactFixtureTokenizer<'_> {
+    fn count_content_tokens(
+        &mut self,
+        pin: &EmbeddingModelPin,
+        content: &str,
+    ) -> Result<usize, IndexError> {
+        assert_eq!(pin, self.pin);
+        if self.unavailable {
+            return Err(unavailable_fixture());
+        }
+        match content {
+            "alpha " => Ok(3),
+            "beta" | "star" => Ok(1),
+            _ => panic!("expected unprefixed content chunk: {content}"),
+        }
+    }
+}
+
+#[test]
+fn reconciliation_replaces_a_model_only_after_all_batches_and_exact_counts_succeed() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let mut handle = open_sky_index(data.path(), "project-emb").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+    let database = Connection::open(&handle.sqlite_path).expect("seed generation");
+    database
+        .execute(
+            "INSERT INTO constellations(id, path, type, title, hash, section_bases_json,
+                                    embedding_text, branch_ref, from_generation)
+         VALUES ('con_test', 'test.md', 'decision', '', '', '{}', 'alpha beta', 'main', ?1)",
+            [generation.seq],
+        )
+        .expect("seed a two-chunk document");
+    for i in 0..17 {
+        database.execute(
+            "INSERT INTO stars(id, constellation_id, state, embedding_text, branch_ref, from_generation)
+             VALUES (?1, 'con_test', 'verified', 'star', 'main', ?2)",
+            rusqlite::params![format!("star_{i:02}"), generation.seq],
+        ).expect("seed enough Stars for a second batch");
+    }
+    let old_pin = EmbeddingModelPin {
+        dimension: 2,
+        ..pinned_embedding_model()
+    };
+    let mut old_provider = FixtureProvider {
+        pin: old_pin.clone(),
+        context_bytes: usize::MAX,
+        seen: Vec::new(),
+        context_errors: 0,
+    };
+    assert_eq!(
+        reconcile_pending_embeddings(
+            &handle,
+            &generation,
+            &old_pin,
+            &mut FakeTokenizer,
+            &mut old_provider
+        )
+        .expect("cache previous model"),
+        18
+    );
+    let old = embedding_cache_snapshot(&database);
+    let pin = EmbeddingModelPin {
+        tag: "new-fixture-model".into(),
+        manifest_sha256: "f".repeat(64),
+        max_context_tokens: 25,
+        ..old_pin
+    };
+    for (digest, counter_unavailable, fail_on_batch, expected_batches, code) in [
+        (
+            Some("wrong"),
+            false,
+            None,
+            0,
+            IndexErrorCode::ModelDigestMismatch,
+        ),
+        (None, false, None, 0, IndexErrorCode::EmbeddingsUnavailable),
+        (
+            Some(pin.manifest_sha256.as_str()),
+            true,
+            None,
+            1,
+            IndexErrorCode::EmbeddingsUnavailable,
+        ),
+        (
+            Some(pin.manifest_sha256.as_str()),
+            false,
+            Some(2),
+            2,
+            IndexErrorCode::EmbeddingsUnavailable,
+        ),
+    ] {
+        let mut provider = AtomicReconciliationProvider {
+            database: &database,
+            root: root.path(),
+            digest,
+            fail_on_batch,
+            batches: 0,
+        };
+        let mut tokenizer = ExactFixtureTokenizer {
+            pin: &pin,
+            unavailable: counter_unavailable,
+        };
+        assert_eq!(
+            reconcile_pending_embeddings(&handle, &generation, &pin, &mut tokenizer, &mut provider)
+                .expect_err("reject incomplete model replacement")
+                .code,
+            code
+        );
+        assert_eq!(provider.batches, expected_batches);
+        assert_eq!(embedding_cache_snapshot(&database), old);
+        assert_eq!(handle.active_generation.as_ref(), Some(&generation));
+    }
+
+    let mut provider = AtomicReconciliationProvider {
+        database: &database,
+        root: root.path(),
+        digest: Some(&pin.manifest_sha256),
+        fail_on_batch: None,
+        batches: 0,
+    };
+    let mut tokenizer = ExactFixtureTokenizer {
+        pin: &pin,
+        unavailable: false,
+    };
+    assert_eq!(
+        reconcile_pending_embeddings(&handle, &generation, &pin, &mut tokenizer, &mut provider)
+            .expect("replace the old model"),
+        18
+    );
+    assert_eq!(provider.batches, 2);
+    let new = embedding_cache_snapshot(&database);
+    assert_eq!(new.len(), old.len());
+    assert!(new.iter().all(|entry| entry.contains(&pin.manifest_sha256)));
+    let bytes: Vec<u8> = database
+        .query_row(
+            "SELECT vector FROM constellation_embeddings WHERE id = 'con_test'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read weighted little-endian vector");
+    let expected: Vec<_> = [3.0_f64, 1.0]
+        .into_iter()
+        .flat_map(|weight| ((weight / 10.0_f64.sqrt()) as f32).to_le_bytes())
+        .collect();
+    assert_eq!(bytes, expected);
+    assert_eq!(
+        reconcile_pending_embeddings(&handle, &generation, &pin, &mut tokenizer, &mut provider)
+            .expect("reuse the new cache"),
+        0
+    );
+    assert_eq!(provider.batches, 2);
 }
 
 #[test]
@@ -532,4 +968,113 @@ fn explicit_delta_creates_moves_and_deletes_without_reading_unrelated_markdown()
             .expect("pin before removal")
             .is_empty()
     );
+}
+
+#[test]
+fn remove_delta_preserves_canonical_tombstones_through_rebuild_and_prune() {
+    use crate::observatory::{ConstellationId, ObservatoryErrorCode, load_observatory_snapshot};
+
+    for explicit in [true, false] {
+        let root = tempfile::tempdir().expect("checkout");
+        let data = tempfile::tempdir().expect("app data");
+        let note = published_observatory::seed_checkout(root.path());
+        let original_note = fs::read_to_string(&note).expect("original note");
+        let mut handle = open_sky_index(data.path(), "project-delta").expect("index");
+        let original = rebuild_index(&mut handle, root.path(), "main", "first").expect("original");
+        let database = Connection::open(&handle.sqlite_path).expect("read projection");
+        let visible_stars = |generation: &GenerationIdentity| -> Vec<(String, String, String)> {
+            database
+                .prepare(
+                    "SELECT id, constellation_id, state FROM stars
+                     WHERE branch_ref = ?1 AND from_generation <= ?2
+                       AND (to_generation IS NULL OR to_generation > ?2) ORDER BY id",
+                )
+                .expect("visible projection")
+                .query_map(
+                    rusqlite::params![generation.branch_ref, generation.seq],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .expect("query visible Stars")
+                .collect::<Result<_, _>>()
+                .expect("read visible Stars")
+        };
+        let changed = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".into());
+        let tombstone = (
+            TOMBSTONE.to_owned(),
+            changed.0.clone(),
+            "tombstone".to_owned(),
+        );
+        let original_stars = visible_stars(&original);
+        assert!(original_stars.contains(&tombstone));
+        let original_hits = fts5_search_stars(&handle, &original, "shipping", None).expect("first");
+        assert!(!original_hits.is_empty());
+
+        fs::remove_file(&note).expect("remove the Constellation");
+        let unrelated = root.path().join("observatory/billing/ignored.md");
+        fs::write(&unrelated, [0xff]).expect("unrelated invalid Markdown");
+        let removed = if explicit {
+            publish_generation_delta_with_paths(
+                &mut handle,
+                root.path(),
+                &original,
+                "removed",
+                &[ConstellationDelta::Remove { id: changed }],
+            )
+        } else {
+            publish_generation_delta(&mut handle, &original, "removed", &[changed])
+        }
+        .expect("publish removal without reading unrelated notes");
+        let delta_stars = visible_stars(&removed);
+        assert!(
+            delta_stars.contains(&tombstone),
+            "explicit removal: {explicit}"
+        );
+        assert!(!delta_stars.iter().any(|(id, _, _)| id == ORDER_STAR));
+        assert!(
+            fts5_search_stars(&handle, &removed, "shipping", None)
+                .expect("after removal")
+                .is_empty()
+        );
+
+        fs::remove_file(unrelated).expect("allow complete reconstruction");
+        let rebuilt = rebuild_index(&mut handle, root.path(), "main", "rebuilt").expect("rebuild");
+        assert_eq!(visible_stars(&rebuilt), delta_stars);
+        assert_eq!(
+            prune_retired_generations(&mut handle, "main", 1, &[original.seq])
+                .expect("prune with a pin"),
+            [original.seq, rebuilt.seq]
+        );
+        assert_eq!(visible_stars(&original), original_stars);
+        assert_eq!(
+            fts5_search_stars(&handle, &original, "shipping", None).expect("pinned old reads"),
+            original_hits
+        );
+        assert_eq!(visible_stars(&rebuilt), delta_stars);
+        assert_eq!(
+            prune_retired_generations(&mut handle, "main", 1, &[]).expect("release pin and prune"),
+            [rebuilt.seq]
+        );
+        assert!(fts5_search_stars(&handle, &original, "shipping", None).is_err());
+        assert!(visible_stars(&rebuilt).contains(&tombstone));
+
+        fs::write(&note, original_note.replace(ORDER_STAR, TOMBSTONE)).expect("reuse retired ID");
+        let errors = load_observatory_snapshot(root.path()).expect_err("canonical ID was retired");
+        assert_eq!(errors.code, ObservatoryErrorCode::RetiredStar);
+        let reused = ConstellationId(tombstone.1.clone());
+        assert!(
+            publish_generation_delta_with_paths(
+                &mut handle,
+                root.path(),
+                &rebuilt,
+                "reuse",
+                &[ConstellationDelta::Upsert {
+                    id: reused,
+                    relative_path: "billing/order.md".into(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(rebuild_index(&mut handle, root.path(), "main", "reuse").is_err());
+        assert_eq!(handle.active_generation, Some(rebuilt));
+    }
 }

@@ -120,7 +120,7 @@ fn sky_red_ss_r04_fts5_searches_clean_star_fields_with_or_semantics_excluding_fp
     );
 
     let fp_only_hits =
-        fts5_search_stars(&handle, &generation, "subtotal_cents", None).expect("fts5 fp probe");
+        fts5_search_stars(&handle, &generation, "self", None).expect("fts5 fp probe");
     assert!(
         fp_only_hits.is_empty(),
         "tokens present only in fp must not produce lexical hits"
