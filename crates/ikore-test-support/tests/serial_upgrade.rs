@@ -4458,3 +4458,77 @@ fn v78_to_v79_adds_default_agent_pipelines_and_domain_outbox() {
     )
     .unwrap();
 }
+
+#[test]
+fn v79_to_v80_adds_project_scoped_search_traces_and_preserves_projects() {
+    let root = tempfile::tempdir().expect("database root");
+    let db_path = root.path().join("ikore.db");
+    let mut db = Connection::open(&db_path).expect("open fixture");
+    cli_migrations::migrations::runner()
+        .set_target(refinery::Target::Version(79))
+        .run(&mut db)
+        .expect("migrate fixture to V79");
+    db.execute(
+        "INSERT INTO projects(id,name,workspace_path,created_at,updated_at)
+         VALUES('executor','Executing project','C:/v79-fixture','now','now')",
+        [],
+    )
+    .expect("seed project");
+    drop(db);
+
+    PersistenceService::initialize(root.path()).expect("upgrade existing database");
+    let conn = Connection::open(&db_path).expect("open upgraded database");
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .expect("enable foreign keys");
+    let version = conn
+        .query_row(
+            "SELECT max(version) FROM refinery_schema_history",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("schema version");
+    assert_eq!(version, latest_migration_version());
+    assert!(version >= 80);
+    let name = conn
+        .query_row(
+            "SELECT name FROM projects WHERE id = 'executor'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("original project survived");
+    assert_eq!(name, "Executing project");
+
+    let foreign_key: (String, String, String) = conn
+        .query_row(
+            "SELECT \"table\", \"to\", on_delete FROM pragma_foreign_key_list('sky_search_traces')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("trace ownership foreign key");
+    assert_eq!(
+        foreign_key,
+        ("projects".to_owned(), "id".to_owned(), "CASCADE".to_owned())
+    );
+    conn.execute(
+        "INSERT INTO sky_search_traces(project_id,execution_id,query_index,query_type,head_oid,model_digest)
+         VALUES('executor','exec-1',0,'project','head','digest')", [],
+    ).expect("insert trace from upgraded database");
+    let metadata: (Option<String>, bool, String) = conn
+        .query_row(
+            "SELECT sources_json,truncated,created_at FROM sky_search_traces",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("trace defaults");
+    assert!(metadata.0.is_none());
+    assert!(!metadata.1);
+    assert!(!metadata.2.is_empty());
+    conn.execute("DELETE FROM projects WHERE id = 'executor'", [])
+        .expect("remove executing project");
+    let traces: i64 = conn
+        .query_row("SELECT count(*) FROM sky_search_traces", [], |row| {
+            row.get(0)
+        })
+        .expect("trace count after cascading deletion");
+    assert_eq!(traces, 0);
+}
