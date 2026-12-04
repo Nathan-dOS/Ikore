@@ -4,15 +4,25 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod coverage;
+mod dedup;
 mod expansion;
 mod fusion;
 mod params;
 mod routing;
+mod trace;
 
+pub use coverage::{check_coverage_milestone, compute_sky_coverage, coverage_percent};
+pub use dedup::deduplicate_batch_groups;
 pub use expansion::expand_constellations;
 pub use fusion::{apply_similarity_cuts, fuse_three_lists_rrf};
 pub use params::{SearchAblations, default_search_config, line_weights_for_stage};
 pub use routing::{route_constellations, route_constellations_with_paths};
+pub use trace::{
+    STRATEGY_BM25, STRATEGY_EXACT, STRATEGY_FLAT, STRATEGY_HNSW, STRATEGY_ROUTED,
+    SearchTraceMetrics, SearchTraceParameters, SearchTraceRecord, SourceScaleTrace,
+    build_search_trace,
+};
 
 use crate::coordinates::{CoordinateState, LanguageProfile, StarState};
 use crate::observatory::{ConstellationId, LineType, StarId, StarKind, StarRevisionBase};
@@ -291,23 +301,6 @@ pub struct CoverageReport {
     pub guidance_message: String,
 }
 
-/// Local search trace persisted without query text, `fp`, or code (`SS-R16`, `D21`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SearchTraceRecord {
-    pub execution_id: String,
-    pub query_index: usize,
-    pub query_type: SearchQueryType,
-    pub head_oid: String,
-    pub model_digest: String,
-    pub strategies: Vec<String>,
-    pub seeds_count: usize,
-    pub expanded_count: usize,
-    pub before_cuts: usize,
-    pub after_cuts: usize,
-    pub degraded: Option<DegradedReason>,
-    pub truncated: bool,
-}
-
 /// Initial free feature package delivered in the prompt (`SS-R17`, `D22`, `2-Q6`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitialFeaturePackage {
@@ -343,36 +336,6 @@ pub fn search_degraded_lexical(
     _context: &HostSearchContext,
     _config: &SearchConfig,
 ) -> SearchResponse {
-    todo!("sky:4d")
-}
-
-/// Deduplicates Stars across batch query groups keeping full Star in first match and `alsoFoundBy`/`sharedStarIds` (`SS-R14`).
-pub fn deduplicate_batch_groups(_groups: Vec<QueryResultGroup>) -> Vec<QueryResultGroup> {
-    todo!("sky:4d")
-}
-
-/// Computes line-weighted public-symbol coverage overall and per Region (`SS-R15`).
-pub fn compute_sky_coverage(_spans: &[PublicSymbolSpan]) -> CoverageReport {
-    todo!("sky:4d")
-}
-
-/// Checks whether crossing from `previous_pct` to `current_pct` emits a milestone notice (`SS-R16`).
-pub fn check_coverage_milestone(
-    _previous_pct: u8,
-    _current_pct: u8,
-    _milestones: &[u8],
-) -> Option<String> {
-    todo!("sky:4d")
-}
-
-/// Records a local search trace ensuring query text, `fp`, and code are excluded (`SS-R16`).
-pub fn build_search_trace(
-    _context: &HostSearchContext,
-    _query_index: usize,
-    _query: &SearchQuery,
-    _raw_query_secret_probe: &str,
-    _degraded: Option<DegradedReason>,
-) -> SearchTraceRecord {
     todo!("sky:4d")
 }
 
