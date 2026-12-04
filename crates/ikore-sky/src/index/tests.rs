@@ -226,6 +226,111 @@ fn fts_quotes_operators_obeys_eligibility_and_breaks_ties_by_id() {
     );
 }
 
+fn seed_lexical_star(
+    database: &Connection,
+    generation: &GenerationIdentity,
+    id: &str,
+    columns: [&str; 3],
+) {
+    let row_id: i64 = database
+        .query_row(
+            "INSERT INTO stars(id, constellation_id, state, branch_ref, from_generation)
+             VALUES (?1, 'con_test', 'verified', ?2, ?3) RETURNING row_id",
+            rusqlite::params![id, generation.branch_ref, generation.seq],
+            |row| row.get(0),
+        )
+        .expect("insert Star");
+    database
+        .execute(
+            "INSERT INTO stars_fts(rowid, title, heading, text) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![row_id, columns[0], columns[1], columns[2]],
+        )
+        .expect("index lexical columns");
+}
+
+#[test]
+fn fts_scores_depend_only_on_the_pinned_generation_and_eligible_stars() {
+    for population in ["branch", "generation", "scope"] {
+        let root = tempfile::tempdir().expect("checkout");
+        let data = tempfile::tempdir().expect("app data");
+        let mut handle = open_sky_index(data.path(), "project-fts").expect("index");
+        let pinned = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+        let database = Connection::open(&handle.sqlite_path).expect("seed lexical rows");
+        seed_lexical_star(&database, &pinned, "star_a", ["alpha", "alpha", ""]);
+        seed_lexical_star(&database, &pinned, "star_b", ["", "", "beta filler"]);
+        let ids = [StarId("star_a".into()), StarId("star_b".into())];
+        let scope = (population == "scope").then_some(ids.as_slice());
+        let before =
+            fts5_search_stars(&handle, &pinned, "alpha beta", scope).expect("fixed corpus");
+        assert_eq!(before[0].star_id, ids[0]);
+
+        let other = match population {
+            "branch" => rebuild_index(&mut handle, root.path(), "topic", "topic-head")
+                .expect("publish branch"),
+            "generation" => rebuild_index(&mut handle, root.path(), "main", "next")
+                .expect("publish next generation"),
+            _ => pinned.clone(),
+        };
+        for index in 0..10 {
+            seed_lexical_star(
+                &database,
+                &other,
+                &format!("star_pollution_{index}"),
+                ["", "", "alpha"],
+            );
+        }
+        assert_eq!(
+            fts5_search_stars(&handle, &pinned, "alpha beta", scope).expect("pinned corpus"),
+            before,
+            "{population} must preserve both scores and order"
+        );
+        assert_eq!(
+            fts5_search_stars(&handle, &other, "alpha", None)
+                .expect("other corpus")
+                .len(),
+            if population == "scope" { 11 } else { 10 }
+        );
+    }
+}
+
+#[test]
+fn fts_tokenizes_literal_or_queries_like_the_index() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let mut handle = open_sky_index(data.path(), "project-fts").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+    let database = Connection::open(&handle.sqlite_path).expect("seed lexical rows");
+    for (id, text) in [
+        ("star_adjacent", "shipping total"),
+        ("star_distant", "shipping for order total"),
+        ("star_only", "shipping"),
+        ("star_accent", "CAFÉ"),
+        ("star_operator", "not near"),
+        ("star_unrelated", "elsewhere"),
+    ] {
+        seed_lexical_star(&database, &generation, id, ["", "", text]);
+    }
+    let plain = fts5_search_stars(&handle, &generation, "shipping total cafe NOT NEAR", None)
+        .expect("literal OR");
+    assert_eq!(plain.len(), 5);
+    assert_eq!(
+        fts5_search_stars(
+            &handle,
+            &generation,
+            "\"SHIPPING_total\" Shipping TOTAL café CAFE NOT NEAR",
+            None,
+        )
+        .expect("normalized distinct terms"),
+        plain
+    );
+    assert_eq!(
+        fts5_search_stars(&handle, &generation, "shipping_total", None)
+            .expect("underscore separates tokens")
+            .len(),
+        3
+    );
+}
+
 struct FakeTokenizer;
 impl DocumentTokenCounter for FakeTokenizer {
     fn count_content_tokens(
