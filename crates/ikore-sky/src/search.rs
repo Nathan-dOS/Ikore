@@ -30,7 +30,9 @@ pub use engine::{
     SearchInputs, SearchOutcome, execute_scoped_search, execute_search, search_degraded_lexical,
 };
 pub use expansion::expand_constellations;
-pub use fusion::{apply_similarity_cuts, fuse_three_lists_rrf};
+pub use fusion::{
+    apply_similarity_cuts, apply_similarity_cuts_with_reference, fuse_three_lists_rrf,
+};
 pub use params::{SearchAblations, default_search_config, line_weights_for_stage};
 pub use routing::{route_constellations, route_constellations_with_paths};
 pub use source::{GenerationSnapshot, SearchSource};

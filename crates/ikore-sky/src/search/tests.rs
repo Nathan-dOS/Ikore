@@ -1375,6 +1375,10 @@ A note of the ablation graph.
 
 /// R (hub) contracts Y and is tested by Z. W links back to R. X only shares title words.
 fn graph_project(data: &Path) -> Project {
+    graph_project_named(data, "graph")
+}
+
+fn graph_project_named(data: &Path, project_id: &str) -> Project {
     let root = tempfile::tempdir().expect("checkout");
     write_file(root.path(), "observatory/sky.toml", "format_version = 1\n");
     let notes = [
@@ -1394,11 +1398,11 @@ fn graph_project(data: &Path) -> Project {
         write_file(root.path(), path, note);
         published_observatory::seed_records(root.path(), note);
     }
-    index_project(data, "graph", root)
+    index_project(data, project_id, root)
 }
 
-/// Replaces the Constellation vectors so each has the requested cosine with `query`.
-fn force_cosines(project: &Project, query: &str, cosines: &[(char, f64)]) {
+/// A unit vector whose cosine with the unit vector of `query` is `cosine`.
+fn vector_with_cosine(query: &str, cosine: f64) -> Vec<u8> {
     let provider = HashingEmbeddingProvider::new();
     let q: Vec<f64> = provider
         .vector_for(&format!("search_query: {query}"))
@@ -1414,22 +1418,39 @@ fn force_cosines(project: &Project, query: &str, cosines: &[(char, f64)]) {
     let mut ortho: Vec<f64> = basis.iter().zip(&q).map(|(a, b)| a - along * b).collect();
     let norm = ortho.iter().map(|v| v * v).sum::<f64>().sqrt();
     ortho.iter_mut().for_each(|v| *v /= norm);
+    let side = (1.0 - cosine * cosine).sqrt();
+    q.iter()
+        .zip(&ortho)
+        .flat_map(|(a, b)| ((cosine * a + side * b) as f32).to_le_bytes())
+        .collect()
+}
+
+/// Replaces the Constellation vectors so each has the requested cosine with `query`.
+fn force_cosines(project: &Project, query: &str, cosines: &[(char, f64)]) {
     let database = project.database();
     for (letter, cosine) in cosines {
-        let side = (1.0 - cosine * cosine).sqrt();
-        let blob: Vec<u8> = q
-            .iter()
-            .zip(&ortho)
-            .flat_map(|(a, b)| ((cosine * a + side * b) as f32).to_le_bytes())
-            .collect();
         let id = format!("con_01JDXK3M9Q7Z4V8B2N6C5T1R1{letter}");
         let changed = database
             .execute(
                 "UPDATE constellation_embeddings SET vector = ?1 WHERE id = ?2",
-                rusqlite::params![blob, id],
+                rusqlite::params![vector_with_cosine(query, *cosine), id],
             )
             .expect("replace vector");
         assert_eq!(changed, 1, "{id}");
+    }
+}
+
+/// Replaces Star vectors so each Star (by the suffix of its ID) has the requested cosine with `query`.
+fn force_star_cosines(project: &Project, query: &str, cosines: &[(&str, f64)]) {
+    let database = project.database();
+    for (suffix, cosine) in cosines {
+        let changed = database
+            .execute(
+                "UPDATE star_embeddings SET vector = ?1 WHERE id LIKE ?2",
+                rusqlite::params![vector_with_cosine(query, *cosine), format!("%{suffix}")],
+            )
+            .expect("replace vector");
+        assert_eq!(changed, 1, "star {suffix}");
     }
 }
 
@@ -1658,4 +1679,416 @@ fn each_list_switch_removes_its_strategy_and_changes_the_result() {
     assert_eq!(no_lexical.traces[0].metrics.lexical_list, 0);
     assert_eq!(only_routed_and_flat, set("ABCDE"));
     assert!(full.traces[0].metrics.lexical_list >= 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The relative cut follows the best eligible Star, not only the retrieved ones (SS-R10, 4-Q42)
+// ---------------------------------------------------------------------------------------------
+
+/// Star cosines of the graph project: the hub Star (note A) is the one a single seed retrieves.
+const GRAPH_STARS: [&str; 5] = ["T2R1A", "T2R1B", "T2R1C", "T2R1D", "T2R1E"];
+
+fn graph_star_cosines(hub: f64, others: f64, zebra: f64) -> Vec<(&'static str, f64)> {
+    GRAPH_STARS
+        .iter()
+        .map(|suffix| {
+            let cosine = match *suffix {
+                "T2R1A" => hub,
+                "T2R1E" => zebra,
+                _ => others,
+            };
+            (*suffix, cosine)
+        })
+        .collect()
+}
+
+/// One seed, no Line expansion: only the hub note is reached, so the routed list holds only the hub Star.
+fn single_seed_config() -> SearchConfig {
+    SearchConfig {
+        seeds: 1,
+        neighbor_min_cosine: -1.0,
+        ..default_search_config()
+    }
+}
+
+fn without_flat_list() -> SearchAblations {
+    SearchAblations {
+        flat_list: false,
+        line_expansion: false,
+        ..SearchAblations::default()
+    }
+}
+
+#[test]
+fn the_relative_cut_follows_the_best_eligible_star_when_the_flat_list_is_off() {
+    let data = tempfile::tempdir().expect("data");
+    let project = graph_project(data.path());
+    let query = "unrelated phrase";
+    force_cosines(
+        &project,
+        query,
+        &[('A', 0.90), ('B', 0.5), ('C', 0.5), ('D', 0.5), ('E', 0.4)],
+    );
+    // The routed list retrieves the hub Star at 0.75. Star E, in a note no seed reaches, is the
+    // best eligible Star at 0.95, so the floor is 0.85 × 0.95 = 0.8075 and 0.75 does not pass.
+    force_star_cosines(&project, query, &graph_star_cosines(0.75, 0.2, 0.95));
+    let ctx = context("graph");
+    let config = single_seed_config();
+    let (letters_kept, outcome) = graph_letters(
+        &project,
+        &ctx,
+        project_query(query),
+        &config,
+        without_flat_list(),
+    );
+    assert!(
+        letters_kept.is_empty(),
+        "0.75 is below 0.85 of the best eligible Star (0.95): {letters_kept:?}"
+    );
+    let group = &outcome.response.results[0];
+    assert_eq!(
+        group.below_threshold, 1,
+        "the one retrieved candidate was cut"
+    );
+    assert!(!group.truncated);
+    assert_eq!(outcome.traces[0].before_cuts, 1);
+    assert_eq!(outcome.traces[0].after_cuts, 0);
+    assert_eq!(outcome.traces[0].strategies, ["routed", "bm25"]);
+
+    // With the flat list on, Star E is retrieved: it stays, and the hub Star is cut by the same floor.
+    let (with_flat, full) = graph_letters(
+        &project,
+        &ctx,
+        project_query(query),
+        &config,
+        SearchAblations::default(),
+    );
+    assert_eq!(with_flat, set("E"));
+    assert_eq!(full.response.results[0].below_threshold, 4);
+
+    // The floor is inclusive: 0.95 × 0.85 = 0.8075 keeps a retrieved Star right at the line.
+    force_star_cosines(&project, query, &graph_star_cosines(0.8075, 0.2, 0.95));
+    let (at_the_line, _) = graph_letters(
+        &project,
+        &ctx,
+        project_query(query),
+        &config,
+        without_flat_list(),
+    );
+    assert!(
+        at_the_line.len() <= 1,
+        "only the hub Star can be retrieved: {at_the_line:?}"
+    );
+}
+
+#[test]
+fn the_reference_is_the_best_eligible_star_of_every_participating_source() {
+    let data = tempfile::tempdir().expect("data");
+    let first = graph_project_named(data.path(), "graph1");
+    let second = graph_project_named(data.path(), "graph2");
+    let query = "unrelated phrase";
+    for project in [&first, &second] {
+        force_cosines(
+            project,
+            query,
+            &[('A', 0.90), ('B', 0.5), ('C', 0.5), ('D', 0.5), ('E', 0.4)],
+        );
+    }
+    // First source: its retrieved hub Star is at 0.75 and nothing better exists there.
+    force_star_cosines(&first, query, &graph_star_cosines(0.75, 0.2, 0.2));
+    // Second source: its retrieved hub Star is at 0.60, and an unreached Star is at 0.95.
+    force_star_cosines(&second, query, &graph_star_cosines(0.60, 0.2, 0.95));
+    let config = single_seed_config();
+    let ctx = context("graph1");
+    let mut provider = HashingEmbeddingProvider::new();
+    let alone = run_with(
+        &[first.source()],
+        &ctx,
+        vec![project_query(query)],
+        &config,
+        without_flat_list(),
+        Some(&mut provider),
+    )
+    .expect("search");
+    assert_eq!(
+        origins(&alone.response.results[0]),
+        BTreeSet::from([("graph1".to_owned(), 'A')]),
+        "by itself the first source keeps its Star"
+    );
+    let both = run_with(
+        &[first.source(), second.source()],
+        &ctx,
+        vec![project_query(query)],
+        &config,
+        without_flat_list(),
+        Some(&mut provider),
+    )
+    .expect("search");
+    let group = &both.response.results[0];
+    assert!(
+        group.stars.is_empty(),
+        "0.75 is below 0.85 of the best eligible Star of the other source (0.95): {:?}",
+        origins(group)
+    );
+    assert_eq!(group.below_threshold, 2, "both retrieved Stars were cut");
+    assert_eq!(both.traces[0].before_cuts, 2);
+}
+
+#[test]
+fn the_reference_covers_only_the_filtered_universe() {
+    let data = tempfile::tempdir().expect("data");
+    let project = fixture_project(data.path(), "p1");
+    let query = "shipping order total";
+    // The `behavior` Star B is the best of the whole Sky; the `test` Star C is the best `test` Star.
+    force_star_cosines(
+        &project,
+        query,
+        &[
+            ("T1R0B", 0.95),
+            ("T1R0C", 0.75),
+            ("T1R0E", 0.2),
+            ("T1R0G", 0.2),
+            ("T1R0H", 0.2),
+            ("T1R0J", 0.2),
+        ],
+    );
+    let config = default_search_config();
+    let outcome = single(
+        &project,
+        vec![
+            project_query(query),
+            SearchQuery::Kind {
+                kinds: vec![StarKind::Test],
+                query: query.to_owned(),
+            },
+        ],
+        &config,
+    );
+    let groups = &outcome.response.results;
+    assert_eq!(letters(&groups[0]), set("B"), "project: 0.75 < 0.85 × 0.95");
+    assert_eq!(
+        letters(&groups[1]),
+        set("C"),
+        "kind test: the best `test` Star is the reference, not the best of the Sky"
+    );
+    assert_eq!(groups[1].below_threshold, 0);
+}
+
+#[test]
+fn equal_cosines_still_present_by_rrf_and_identifier_under_a_reference() {
+    let data = tempfile::tempdir().expect("data");
+    let project = graph_project(data.path());
+    let query = "unrelated phrase";
+    force_cosines(
+        &project,
+        query,
+        &[('A', 0.90), ('B', 0.5), ('C', 0.5), ('D', 0.5), ('E', 0.4)],
+    );
+    force_star_cosines(&project, query, &graph_star_cosines(0.9, 0.9, 0.9));
+    let ctx = context("graph");
+    let config = SearchConfig {
+        max_stars: 3,
+        ..single_seed_config()
+    };
+    let (_, outcome) = graph_letters(
+        &project,
+        &ctx,
+        project_query(query),
+        &config,
+        SearchAblations::default(),
+    );
+    let group = &outcome.response.results[0];
+    assert_eq!(group.stars.len(), 3);
+    assert!(group.truncated);
+    let ids: Vec<&str> = group.stars.iter().map(|s| s.id.0.as_str()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        group
+            .stars
+            .iter()
+            .map(|s| s.similarity)
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|pair| pair[0] == pair[1])
+            .count(),
+        2,
+        "all three delivered Stars tie on cosine"
+    );
+    assert_eq!(ids.len(), sorted.len());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The approximate case: the best eligible Star is not among the HNSW candidates
+// ---------------------------------------------------------------------------------------------
+
+const BASE_ULID: &str = "01JDXK3M9Q7Z4V8B2N6C5T";
+const MANY_NOTES: usize = 8;
+const STARS_PER_NOTE: usize = 5;
+
+/// An index of `MANY_NOTES × STARS_PER_NOTE` Stars with no Coordinates, in Star ID order.
+fn many_star_project(data: &Path) -> Project {
+    let root = tempfile::tempdir().expect("checkout");
+    write_file(root.path(), "observatory/sky.toml", "format_version = 1\n");
+    for note in 0..MANY_NOTES {
+        let mut text = format!(
+            "---\ntype: component\nid: con_{BASE_ULID}C{note:03}\ntitle: Note {note}\n---\n## Purpose\n\nA note of the approximate search.\n\n## Stars\n"
+        );
+        for star in 0..STARS_PER_NOTE {
+            let number = note * STARS_PER_NOTE + star;
+            text.push_str(&format!(
+                "\n> [!star] star_{BASE_ULID}S{number:03} · gotcha\n> Star number {number} holds one fact.\n"
+            ));
+        }
+        write_file(root.path(), &format!("observatory/many/n{note}.md"), &text);
+        published_observatory::seed_records(root.path(), &text);
+    }
+    index_project(data, "many", root)
+}
+
+/// A small deterministic generator of unit vectors.
+struct Unit(u64);
+
+impl Unit {
+    fn next(&mut self, dimension: usize) -> Vec<f32> {
+        let mut raw = Vec::with_capacity(dimension);
+        for _ in 0..dimension {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            raw.push((((self.0 >> 33) as f64) / f64::from(u32::MAX >> 1)) * 2.0 - 1.0);
+        }
+        let norm = raw.iter().map(|v| v * v).sum::<f64>().sqrt();
+        raw.into_iter().map(|v| (v / norm) as f32).collect()
+    }
+}
+
+fn dot_f64(a: &[f32], b: &[f32]) -> f64 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| f64::from(*x) * f64::from(*y))
+        .sum()
+}
+
+/// Star vectors and a query for which the greedy single-candidate HNSW search misses the best Star
+/// and lands on a Star whose cosine passes the absolute floor but not the relative one.
+struct Trap {
+    vectors: Vec<Vec<f32>>,
+    query: Vec<f32>,
+    best: f64,
+    found: f64,
+}
+
+fn find_trap(params: HnswParams, count: usize, dimension: usize) -> Trap {
+    for seed in 1..400_u64 {
+        let mut generator = Unit(seed);
+        let vectors: Vec<Vec<f32>> = (0..count).map(|_| generator.next(dimension)).collect();
+        let flat: Vec<f32> = vectors.iter().flatten().copied().collect();
+        let index = HnswIndex::build(dimension, std::sync::Arc::new(flat), params)
+            .expect("index over the vectors");
+        for _ in 0..40 {
+            let query = generator.next(dimension);
+            let best = vectors
+                .iter()
+                .map(|v| dot_f64(&query, v))
+                .fold(f64::MIN, f64::max);
+            let Some(&(_, found)) = index.search(&query, 1).first() else {
+                continue;
+            };
+            if (found - best).abs() > 1e-9 && found >= 0.40 && found < 0.85 * best - 0.02 {
+                return Trap {
+                    vectors,
+                    query,
+                    best,
+                    found,
+                };
+            }
+        }
+    }
+    panic!("no vector set makes the greedy search miss the best Star by enough");
+}
+
+#[test]
+fn the_best_eligible_star_outside_the_hnsw_candidates_still_sets_the_floor() {
+    let data = tempfile::tempdir().expect("data");
+    let project = many_star_project(data.path());
+    let config = SearchConfig {
+        flat_exact_max_stars: 1,
+        ann_candidates: 1,
+        hnsw_m: 2,
+        hnsw_ef_construction: 2,
+        hnsw_ef_search: 1,
+        hnsw_seed: 42,
+        neighbor_min_cosine: -1.0,
+        ..default_search_config()
+    };
+    let trap = find_trap(
+        HnswParams::from_config(&config),
+        MANY_NOTES * STARS_PER_NOTE,
+        8,
+    );
+    assert!(trap.found >= 0.40 && trap.found < 0.85 * trap.best);
+
+    // Give each Star one of the vectors, in Star ID order, which is the order of the graph rows.
+    let database = project.database();
+    let ids: Vec<String> = database
+        .prepare("SELECT id FROM stars WHERE state <> 'tombstone' ORDER BY id")
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("ids");
+    assert_eq!(ids.len(), trap.vectors.len());
+    for (id, vector) in ids.iter().zip(&trap.vectors) {
+        let blob: Vec<u8> = vector.iter().flat_map(|v| v.to_le_bytes()).collect();
+        database
+            .execute(
+                "UPDATE star_embeddings SET vector = ?1 WHERE id = ?2",
+                rusqlite::params![blob, id],
+            )
+            .expect("replace vector");
+    }
+    let request = SearchRequest {
+        queries: vec![project_query("any words")],
+    };
+    let vectors = QueryEmbeddings::new(vec![QueryVector::Ready(trap.query.clone())]);
+    let run_with_config = |config: &SearchConfig| {
+        execute_search(&SearchInputs {
+            context: &context("many"),
+            request: &request,
+            config,
+            ablations: SearchAblations {
+                routed_list: false,
+                lexical_list: false,
+                ..SearchAblations::default()
+            },
+            sources: &[project.source()],
+            query_vectors: &vectors,
+            budget: SearchBudget { used: 1, limit: 1 },
+        })
+        .expect("search")
+    };
+
+    let approximate = run_with_config(&config);
+    assert_eq!(approximate.traces[0].strategies, ["hnsw"]);
+    let group = &approximate.response.results[0];
+    assert!(
+        group.stars.is_empty(),
+        "the one candidate ({:.3}) is below 0.85 of the best eligible Star ({:.3})",
+        trap.found,
+        trap.best
+    );
+    assert_eq!(group.below_threshold, 1);
+    assert_eq!(approximate.traces[0].before_cuts, 1);
+
+    // The exact search retrieves the best Star, which is the one that stays.
+    let exact_config = SearchConfig {
+        flat_exact_max_stars: 50_000,
+        ..config.clone()
+    };
+    let exact = run_with_config(&exact_config);
+    assert_eq!(exact.traces[0].strategies, ["flat"]);
+    let top = exact.response.results[0].stars.first().expect("best Star");
+    assert!((top.similarity.expect("similarity") - trap.best).abs() < 1e-5);
 }

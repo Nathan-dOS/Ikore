@@ -582,6 +582,8 @@ fn rank_semantic(
     let mut routed_all: Vec<(HitKey, f64)> = Vec::new();
     let mut flat_all: Vec<(HitKey, f64)> = Vec::new();
     let mut lexical_lists: Vec<Vec<HitKey>> = Vec::new();
+    // The highest cosine over the eligible universe of every participating source (`SS-R10`).
+    let mut universe_best: Option<f64> = None;
 
     for &position in participants {
         let prep = &env.prepared[position];
@@ -631,6 +633,15 @@ fn rank_semantic(
         {
             return Ok(None);
         }
+        // Every member of the universe has a vector (`L6`), so each one has a cosine. The best of
+        // them is the reference of the relative cut, whether or not any list retrieves it.
+        let scored: Vec<(usize, f64)> = members
+            .iter()
+            .filter_map(|index| prep.cosine(*index, qvec).map(|cosine| (*index, cosine)))
+            .collect();
+        for (_, cosine) in &scored {
+            universe_best = Some(universe_best.map_or(*cosine, |best| best.max(*cosine)));
+        }
         let routable: Vec<(ConstellationId, String, f64)> = candidates
             .into_iter()
             .filter(|(id, _, _)| scope.as_ref().is_none_or(|set| set.contains(id)))
@@ -677,13 +688,12 @@ fn rank_semantic(
 
         let lists_started = Instant::now();
         if env.ablations.routed_list {
-            routed_all.extend(members.iter().filter_map(|index| {
-                reached
-                    .contains(&prep.star(*index).constellation_id)
-                    .then(|| prep.cosine(*index, qvec))
-                    .flatten()
-                    .map(|cosine| (key(position, prep, *index), cosine))
-            }));
+            routed_all.extend(
+                scored
+                    .iter()
+                    .filter(|(index, _)| reached.contains(&prep.star(*index).constellation_id))
+                    .map(|(index, cosine)| (key(position, prep, *index), *cosine)),
+            );
         }
         if env.ablations.flat_list {
             let (use_hnsw, _, _) =
@@ -704,10 +714,11 @@ fn rank_semantic(
                         .map(|(star, cosine)| (key(position, prep, star), cosine)),
                 );
             } else {
-                flat_all.extend(members.iter().filter_map(|index| {
-                    prep.cosine(*index, qvec)
-                        .map(|cosine| (key(position, prep, *index), cosine))
-                }));
+                flat_all.extend(
+                    scored
+                        .iter()
+                        .map(|(index, cosine)| (key(position, prep, *index), *cosine)),
+                );
             }
         }
         if env.ablations.lexical_list {
@@ -748,7 +759,7 @@ fn rank_semantic(
 
     let cut_started = Instant::now();
     ranked.before_cuts = items.len();
-    let cut = cut_candidates(items, env.config);
+    let cut = cut_candidates(items, env.config, universe_best);
     ranked.below_threshold = cut.below_threshold;
     ranked.truncated = cut.truncated;
     ranked.hits = cut

@@ -56,8 +56,27 @@ pub(super) struct Cut<K> {
 /// A candidate stays when its cosine reaches both `absolute_cosine_nomic` and
 /// `relative_cut × highest cosine`. Both comparisons are inclusive and use no tolerance:
 /// `0.8 × 0.85` is exactly `0.68` in `f64`, so `0.68` stays and `0.67` goes.
+///
+/// Here the highest cosine is the best of the candidates given. The search uses
+/// [`apply_similarity_cuts_with_reference`], whose reference is the best eligible Star.
 pub fn apply_similarity_cuts(
     candidates: &[RankedStarCandidate],
+    config: &SearchConfig,
+) -> CutOutcome {
+    apply_similarity_cuts_with_reference(candidates, None, config)
+}
+
+/// Like [`apply_similarity_cuts`], with the cosine of the best eligible Star as the reference
+/// of the relative cut (`SS-R10`).
+///
+/// `universe_best` is the highest cosine over the whole eligible universe of the query, which
+/// can exceed every candidate: a list that was switched off, or an approximate search, may not
+/// retrieve the best Star. The reference never lowers the floor below the best candidate, and
+/// the absolute cut, the cap, the ties and the order do not change. The best Star is not added to
+/// the candidates, so it takes no position in the fusion.
+pub fn apply_similarity_cuts_with_reference(
+    candidates: &[RankedStarCandidate],
+    universe_best: Option<f64>,
     config: &SearchConfig,
 ) -> CutOutcome {
     let items: Vec<CutItem<StarId>> = candidates
@@ -68,7 +87,7 @@ pub fn apply_similarity_cuts(
             rrf_score: candidate.rrf_score,
         })
         .collect();
-    let cut = cut_candidates(items, config);
+    let cut = cut_candidates(items, config, universe_best);
     CutOutcome {
         selected: cut
             .selected
@@ -87,16 +106,18 @@ pub fn apply_similarity_cuts(
 pub(super) fn cut_candidates<K: Ord + Clone + std::hash::Hash>(
     candidates: Vec<CutItem<K>>,
     config: &SearchConfig,
+    universe_best: Option<f64>,
 ) -> Cut<K> {
     let mut seen: HashSet<K> = HashSet::new();
     let unique: Vec<CutItem<K>> = candidates
         .into_iter()
         .filter(|item| seen.insert(item.key.clone()))
         .collect();
-    let best = unique
+    let best_candidate = unique
         .iter()
         .map(|item| item.cosine)
         .fold(f64::NEG_INFINITY, f64::max);
+    let best = universe_best.map_or(best_candidate, |reference| reference.max(best_candidate));
     let relative_floor = config.relative_cut * best;
     let (mut kept, dropped): (Vec<_>, Vec<_>) = unique.into_iter().partition(|item| {
         item.cosine >= config.absolute_cosine_nomic && item.cosine >= relative_floor
@@ -244,5 +265,77 @@ mod tests {
             &config,
         );
         assert_eq!(cut.below_threshold, 1);
+    }
+
+    fn kept(outcome: &CutOutcome) -> Vec<StarId> {
+        outcome.selected.iter().map(|c| c.star_id.clone()).collect()
+    }
+
+    #[test]
+    fn a_reference_above_every_candidate_raises_the_relative_floor() {
+        let config = default_search_config();
+        let candidates = [candidate("1", 0.75, 0.04), candidate("2", 0.60, 0.05)];
+        let plain = apply_similarity_cuts(&candidates, &config);
+        assert_eq!(
+            kept(&plain),
+            [star("1")],
+            "the best candidate sets the floor alone"
+        );
+        // The best eligible Star was not retrieved: 0.85 × 0.95 = 0.8075 cuts both.
+        let referenced = apply_similarity_cuts_with_reference(&candidates, Some(0.95), &config);
+        assert!(referenced.selected.is_empty());
+        assert_eq!(referenced.below_threshold, 2);
+        assert!(!referenced.truncated);
+    }
+
+    #[test]
+    fn the_reference_floor_is_inclusive_and_the_absolute_cut_still_applies() {
+        let config = default_search_config();
+        let candidates = [
+            candidate("1", 0.68, 0.04),
+            candidate("2", 0.67, 0.05),
+            candidate("3", 0.30, 0.06),
+        ];
+        // 0.8 × 0.85 is exactly 0.68: the reference keeps it and drops 0.67.
+        let outcome = apply_similarity_cuts_with_reference(&candidates, Some(0.8), &config);
+        assert_eq!(kept(&outcome), [star("1")]);
+        assert_eq!(outcome.below_threshold, 2);
+        // A low reference changes nothing below the absolute floor of 0.35.
+        let low = apply_similarity_cuts_with_reference(&candidates, Some(0.3), &config);
+        assert_eq!(kept(&low), [star("1"), star("2")]);
+    }
+
+    #[test]
+    fn a_reference_below_the_best_candidate_never_lowers_the_floor() {
+        let config = default_search_config();
+        let candidates = [candidate("1", 0.90, 0.04), candidate("2", 0.70, 0.05)];
+        let outcome = apply_similarity_cuts_with_reference(&candidates, Some(0.50), &config);
+        assert_eq!(kept(&outcome), [star("1")]);
+        let missing = apply_similarity_cuts_with_reference(&candidates, None, &config);
+        assert_eq!(kept(&missing), kept(&outcome));
+        let not_a_number =
+            apply_similarity_cuts_with_reference(&candidates, Some(f64::NAN), &config);
+        assert_eq!(kept(&not_a_number), kept(&outcome));
+    }
+
+    #[test]
+    fn the_cap_the_ties_and_the_order_do_not_change_under_a_reference() {
+        let mut config = default_search_config();
+        config.max_stars = 2;
+        let candidates = [
+            candidate("C", 0.90, 0.03),
+            candidate("B", 0.90, 0.03),
+            candidate("A", 0.90, 0.04),
+            candidate("D", 0.86, 0.09),
+        ];
+        let plain = apply_similarity_cuts(&candidates, &config);
+        let referenced = apply_similarity_cuts_with_reference(&candidates, Some(0.90), &config);
+        assert_eq!(kept(&plain), kept(&referenced));
+        assert_eq!(plain.truncated, referenced.truncated);
+        assert_eq!(plain.below_threshold, referenced.below_threshold);
+        // D (0.86) has the best RRF and 0.86 ≥ 0.765, so it and A fill the two places;
+        // they present by cosine, A first.
+        assert_eq!(kept(&referenced), [star("A"), star("D")]);
+        assert!(referenced.truncated);
     }
 }
