@@ -3214,6 +3214,7 @@ struct ParsedMainBody {
 }
 
 struct ConstellationParseContext<'a> {
+    check_coordinate_sources: bool,
     galaxy_root: &'a Path,
     frontmatter: &'a ParsedFrontmatter,
     known_index: &'a KnownConstellationIndex,
@@ -3394,7 +3395,7 @@ fn parse_star_callout(
 
     if let Err(err) = validate_star_secrets(&star, true) {
         errors.push(err);
-    } else {
+    } else if ctx.check_coordinate_sources {
         if let Some(ref primary) = star.primary_coordinate
             && let Err(err) = check_source_lines_for_fp_secrets(ctx.galaxy_root, primary)
         {
@@ -3495,6 +3496,7 @@ fn parse_main_body_sections_and_stars(
                     .collect::<Vec<_>>()
                     .join("\0");
                 let ctx = ConstellationParseContext {
+                    check_coordinate_sources: true,
                     galaxy_root,
                     frontmatter,
                     known_index,
@@ -5274,6 +5276,34 @@ pub(crate) struct ConstellationHumanEditScan {
     pub(crate) section_bases: BTreeMap<String, SectionRevisionBase>,
 }
 
+/// Reads syntactically valid Coordinate slots, even when the surrounding
+/// callout is malformed. Human edits use this to protect source lines before
+/// accepting, rejecting, or preserving the prose.
+pub(crate) fn callout_coordinate_specs(
+    raw_callout: &str,
+) -> Vec<(crate::coordinates::CoordinateSlot, CoordinateSpec)> {
+    use crate::coordinates::CoordinateSlot;
+
+    let mut coordinates = Vec::new();
+    let mut secondary = 0;
+    for line in raw_callout.lines() {
+        let Some(content) = line.strip_prefix('>').map(str::trim) else {
+            continue;
+        };
+        if let Some(rhs) = content.strip_prefix("coordinates:") {
+            if let Ok(spec) = parse_coordinate_rhs(rhs, true) {
+                coordinates.push((CoordinateSlot::Primary, spec));
+            }
+        } else if let Some(rhs) = content.strip_prefix("also:") {
+            if let Ok(spec) = parse_coordinate_rhs(rhs, false) {
+                coordinates.push((CoordinateSlot::Also(secondary), spec));
+            }
+            secondary += 1;
+        }
+    }
+    coordinates
+}
+
 pub(crate) fn scan_constellation_for_human_edit(
     galaxy_root: &Path,
     markdown: &str,
@@ -5323,6 +5353,7 @@ pub(crate) fn scan_constellation_for_human_edit(
         + 1) as u32;
 
     let ctx = ConstellationParseContext {
+        check_coordinate_sources: false,
         galaxy_root,
         frontmatter: &frontmatter,
         known_index: &known_index,
