@@ -269,6 +269,7 @@ fn agent(id: &str, backend: &str, marker: &str, output: StepOutput) -> PipelineS
         },
         instructions: format!("Follow the fixture. pipeline-step-fixture:{marker}"),
         output,
+        sky: None,
     })
 }
 

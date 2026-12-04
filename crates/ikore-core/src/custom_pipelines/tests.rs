@@ -53,6 +53,7 @@ pub(super) fn agent(id: &str) -> PipelineStep {
         },
         instructions: "Review the change.".into(),
         output: StepOutput::Text,
+        sky: None,
     })
 }
 

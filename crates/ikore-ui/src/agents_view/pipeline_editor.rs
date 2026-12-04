@@ -8,11 +8,11 @@
 
 use gpui::{AnyElement, Context, Entity, FontWeight, IntoElement, SharedString, div, prelude::*};
 use ikore_core::custom_pipelines::{
-    AgentStep, CUSTOM_PIPELINE_SCHEMA_VERSION, CanonicalPipelineRole, CanonicalStep,
-    CustomPipelineDefinitionV1, CustomPipelineView, DecidePipelineGateRequest, DefaultEvent,
-    DomainEvent, GateStep, HostTool, HostToolStep, MAX_STEPS, PipelineStep, PipelineTrigger,
-    PipelineValidationError, STAGE_VALUES, SaveCustomPipelineOutcome, SaveCustomPipelineRequest,
-    StepAgent, StepOutput, StepTransport,
+    AgentSkyGrantV1, AgentStep, CUSTOM_PIPELINE_SCHEMA_VERSION, CanonicalPipelineRole,
+    CanonicalStep, CustomPipelineDefinitionV1, CustomPipelineView, DecidePipelineGateRequest,
+    DefaultEvent, DomainEvent, GateStep, HostTool, HostToolStep, MAX_STEPS, PipelineStep,
+    PipelineTrigger, PipelineValidationError, STAGE_VALUES, SaveCustomPipelineOutcome,
+    SaveCustomPipelineRequest, StepAgent, StepOutput, StepTransport,
 };
 use ikore_core::terminals::{CliBackend, ThinkingLevel};
 
@@ -63,6 +63,7 @@ pub(crate) struct StepDraft {
     pub(crate) thinking: ThinkingLevel,
     pub(crate) route_id: Option<String>,
     pub(crate) output: StepOutput,
+    pub(crate) sky: Option<Box<AgentSkyGrantV1>>,
     pub(crate) host_tool: HostTool,
     pub(crate) canonical_role: CanonicalPipelineRole,
 }
@@ -182,6 +183,7 @@ impl PipelineEditor {
                             },
                             instructions: text,
                             output: draft.output,
+                            sky: draft.sky.clone(),
                         }),
                     }
                 })
@@ -1166,6 +1168,7 @@ impl AppModel {
             thinking: ThinkingLevel::Default,
             route_id: None,
             output: StepOutput::Text,
+            sky: None,
             host_tool: HostTool::GitCommit,
             canonical_role: CanonicalPipelineRole::NotesScribe,
         }
@@ -1235,6 +1238,7 @@ impl AppModel {
                         .unwrap_or(ThinkingLevel::Default),
                     route_id: agent.agent.api_route_id.clone(),
                     output: agent.output,
+                    sky: agent.sky.clone(),
                     host_tool: HostTool::GitCommit,
                     canonical_role: CanonicalPipelineRole::NotesScribe,
                 },
@@ -1250,6 +1254,7 @@ impl AppModel {
                     thinking: ThinkingLevel::Default,
                     route_id: None,
                     output: StepOutput::Text,
+                    sky: None,
                     host_tool: HostTool::GitCommit,
                     canonical_role: CanonicalPipelineRole::NotesScribe,
                 },
@@ -1265,6 +1270,7 @@ impl AppModel {
                     thinking: ThinkingLevel::Default,
                     route_id: None,
                     output: StepOutput::Text,
+                    sky: None,
                     host_tool: tool_step.tool,
                     canonical_role: CanonicalPipelineRole::NotesScribe,
                 },
@@ -1285,6 +1291,7 @@ impl AppModel {
                     thinking: ThinkingLevel::Default,
                     route_id: None,
                     output: StepOutput::Text,
+                    sky: None,
                     host_tool: HostTool::GitCommit,
                     canonical_role: canonical.role,
                 },

@@ -10327,6 +10327,7 @@ fn global_and_child_pipelines_show_their_badges_and_actions(cx: &mut TestAppCont
                 },
                 instructions: "Review.".into(),
                 output: StepOutput::Text,
+                sky: None,
             })],
         },
         run_count: 0,

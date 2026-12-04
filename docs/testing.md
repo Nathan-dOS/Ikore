@@ -202,6 +202,10 @@ The frozen suite stays at `148fceb1e8ec1a98d29d6e753674fda5abc6b83e`.
 Ordinary tests cover event batching with duplicate and successive transitions,
 omitted no-op transitions, deterministic ordering, empty batches, and an initial
 feature package that preserves document order and leaves an already-used budget intact.
+Grant tests cover byte-for-byte serialization of stored definitions without `sky`,
+validation codes and bounds, inheritance and clearing of a parent grant, and the
+seven role presets. Core tests cover transport enum names in both directions, exact
+authorization by operation and kind, and removal of feature search without an active feature.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
