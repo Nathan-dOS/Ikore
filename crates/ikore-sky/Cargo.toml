@@ -10,6 +10,7 @@ description = "Public contract surface for the Sky knowledge layer (Layer 3 red 
 [dependencies]
 getrandom = "0.4"
 ikore-text-policy.workspace = true
+rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -23,7 +24,6 @@ tree-sitter-rust = "=0.24.2"
 tree-sitter-typescript = "=0.23.2"
 
 [dev-dependencies]
-rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 tempfile = "3"
 
 [lints]
