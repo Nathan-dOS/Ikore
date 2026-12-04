@@ -1,9 +1,10 @@
-//! Shared deterministic English output policy and secret redaction.
+//! Shared English output policy, secret redaction, and sensitive paths.
 
 use std::ops::Range;
 
 pub mod agent_output_language;
 pub mod secret_redactor;
+pub mod sensitive_paths;
 
 /// Lowercase hexadecimal of a digest. `sha2` 0.11 digests no longer implement `LowerHex`.
 pub fn lower_hex(bytes: &[u8]) -> String {

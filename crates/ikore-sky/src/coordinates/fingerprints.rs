@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ikore_text_policy::secret_redactor::detect_secret_spans;
+use ikore_text_policy::sensitive_paths::{is_sensitive_directory_name, is_sensitive_file_name};
 use tree_sitter::Tree;
 
 use super::profiles::{self, Symbol};
@@ -22,39 +23,8 @@ pub(super) fn checked_file(root: &Path, path: &str) -> Result<PathBuf, Coordinat
     {
         return Err(forbidden());
     }
-    let basename = segments
-        .clone()
-        .last()
-        .expect("validated path")
-        .to_ascii_lowercase();
-    // The shared redactor checks content, while RepositoryContext defines the
-    // file-name exclusions for that content policy. Keep the same exclusions
-    // here, including the basename patterns required by CO-R10.
-    if basename.starts_with(".env")
-        || basename.starts_with("credentials.")
-        || basename.starts_with("secrets.")
-        || matches!(
-            basename.as_str(),
-            ".npmrc"
-                | ".pypirc"
-                | ".netrc"
-                | "credentials"
-                | "id_rsa"
-                | "id_dsa"
-                | "id_ecdsa"
-                | "id_ed25519"
-        )
-        || basename.contains("service-account")
-        || basename.contains("private-key")
-        || [".pem", ".key", ".p12", ".pfx", ".crt", ".cer"]
-            .iter()
-            .any(|suffix| basename.ends_with(suffix))
-        || segments.clone().any(|name| {
-            [".git", ".ssh", ".aws"]
-                .iter()
-                .any(|excluded| name.eq_ignore_ascii_case(excluded))
-        })
-    {
+    let basename = path.rsplit('/').next().unwrap_or_default();
+    if is_sensitive_file_name(basename) || segments.clone().any(is_sensitive_directory_name) {
         return Err(forbidden());
     }
 

@@ -384,7 +384,109 @@ impl SourceFile {
     }
 }
 
-fn is_windows_device(component: &str) -> bool {
+/// The exact source revision used to validate a human edit. Rechecking it does
+/// not parse the source or resolve a fingerprint.
+pub(crate) struct EditCoordinateSource {
+    path_error: Option<CoordinateError>,
+    file: Result<Arc<SourceFile>, CoordinateError>,
+    source_digest: Option<sha2::digest::Output<sha2::Sha256>>,
+}
+
+impl EditCoordinateSource {
+    pub(crate) fn capture(root: &Path, path: &str, config: &CoordinatesConfig) -> Self {
+        use sha2::Digest;
+        let path_error = check_f5_forbidden_file(root, path).err();
+        let file = match &path_error {
+            Some(error) => Err(error.clone()),
+            None => SourceFile::load(root, path, config),
+        };
+        let source_digest = file
+            .as_ref()
+            .ok()
+            .map(|file| sha2::Sha256::digest(file.source.as_bytes()));
+        Self {
+            path_error,
+            file,
+            source_digest,
+        }
+    }
+
+    pub(crate) fn matches(&self, root: &Path, path: &str) -> bool {
+        use sha2::Digest;
+        match (fingerprints::read_source(root, path), &self.file) {
+            (Ok(current), Ok(_)) => {
+                self.source_digest == Some(sha2::Sha256::digest(current.as_bytes()))
+            }
+            (Err(current), Err(before)) => current.code == before.code,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn check_safety(
+        &self,
+        fp: &str,
+        config: &CoordinatesConfig,
+    ) -> Result<(), CoordinateError> {
+        check_fingerprint_safety(fp)?;
+        if let Ok(file) = &self.file {
+            check_loaded_coordinate_safety(file, fp, config)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn coordinate_state(
+        &self,
+        symbol: Option<&str>,
+        fp: &str,
+        config: &CoordinatesConfig,
+        relocate: bool,
+        allow_stale: bool,
+    ) -> Result<CoordinateState, CoordinateError> {
+        let evaluated = self.evaluate(symbol, fp, config, relocate, allow_stale);
+        match evaluated {
+            Err(error)
+                if allow_stale
+                    && !matches!(
+                        error.code,
+                        CoordinateErrorCode::FpSecret | CoordinateErrorCode::SanitizationFailed
+                    ) =>
+            {
+                Ok(CoordinateState::Stale)
+            }
+            other => other,
+        }
+    }
+
+    fn evaluate(
+        &self,
+        symbol: Option<&str>,
+        fp: &str,
+        config: &CoordinatesConfig,
+        relocate: bool,
+        allow_stale: bool,
+    ) -> Result<CoordinateState, CoordinateError> {
+        if let Some(error) = &self.path_error {
+            return Err(error.clone());
+        }
+        validate_fp_shape(fp, config)?;
+        let file = self.file.as_ref().map_err(Clone::clone)?;
+        if !relocate {
+            return resolution::validate(file, symbol, fp, config).map(|result| result.state);
+        }
+        let result = cache::SHARED.resolution(file, symbol, fp, config, || {
+            resolution::resolve(file, symbol, fp, config)
+        })?;
+        if result.state == CoordinateState::Verified || allow_stale {
+            return Ok(result.state);
+        }
+        Err(file
+            .checked_occurrence(fp, 0..file.source.len(), config)
+            .err()
+            .unwrap_or_else(|| error(CoordinateErrorCode::FpNotFound)))
+    }
+}
+
+pub(crate) fn is_windows_device(component: &str) -> bool {
     let stem = component
         .split('.')
         .next()
@@ -486,6 +588,64 @@ pub fn resolve_coordinate(
         }
         Err(err) => Err(err),
     }
+}
+
+pub(crate) fn validate_coordinate_source_safety(
+    root: &Path,
+    spec: &CoordinateSpec,
+    config: &CoordinatesConfig,
+) -> Result<(), CoordinateError> {
+    let CoordinateSpec::Concrete { path, fp, .. } = spec else {
+        return Ok(());
+    };
+    check_fingerprint_safety(fp)?;
+    match SourceFile::load(root, path, config) {
+        Ok(file) => check_loaded_coordinate_safety(&file, fp, config),
+        Err(err)
+            if matches!(
+                err.code,
+                CoordinateErrorCode::FpNotFound | CoordinateErrorCode::FpForbiddenFile
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn check_fingerprint_safety(fp: &str) -> Result<(), CoordinateError> {
+    let spans = ikore_text_policy::secret_redactor::detect_secret_spans(fp)
+        .map_err(|_| error(CoordinateErrorCode::SanitizationFailed))?;
+    if spans.is_empty() {
+        Ok(())
+    } else {
+        Err(error(CoordinateErrorCode::FpSecret))
+    }
+}
+
+fn check_loaded_coordinate_safety(
+    file: &SourceFile,
+    fp: &str,
+    config: &CoordinatesConfig,
+) -> Result<(), CoordinateError> {
+    if fp.is_empty() {
+        return Ok(());
+    }
+    for found in fingerprints::occurrences(&file.source, &file.lines, fp, 0..file.source.len()) {
+        if let Err(err) = fingerprints::check_source_line(
+            fp,
+            file.lines[found.row].clone(),
+            &file.source,
+            file.analysis.tree.as_ref(),
+            config,
+        ) && matches!(
+            err.code,
+            CoordinateErrorCode::FpSecret | CoordinateErrorCode::SanitizationFailed
+        ) {
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 /// Applies the user-confirmed `"Apply symbol update"` action using `OF-R12` concurrency checks (`CO-R12`).

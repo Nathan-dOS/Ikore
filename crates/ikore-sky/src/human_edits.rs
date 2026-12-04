@@ -7,26 +7,32 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use ikore_text_policy::agent_output_language::validate_english_prose;
-use ikore_text_policy::secret_redactor::detect_secret_spans;
+use ikore_text_policy::secret_redactor::{SANITIZATION_POLICY_VERSION, detect_secret_spans};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::coordinates::{CoordinateSpec, StarState};
-use crate::index::EmbeddingProvider;
+use crate::coordinates::StarState;
+use crate::index::{
+    EmbeddingProvider, IndexErrorCode, build_star_embedding_input, pinned_embedding_model,
+};
 use crate::observatory::{
-    ConstellationId, ObservatoryError, ObservatoryErrorCode, RecoverableWrite,
-    RecoveryOperationKind, RecoveryTarget, SectionRevisionBase, Star, StarAuthor, StarId,
-    StarMetadataRecord, StarRevisionBase, apply_line_ending, body_start_offset,
+    ConstellationHumanEditScan, ConstellationId, ObservatoryError, ObservatoryErrorCode,
+    RecoverableWrite, RecoveryOperationKind, RecoveryTarget, SectionRevisionBase, StarAuthor,
+    StarId, StarMetadataRecord, StarRevisionBase, apply_line_ending, body_start_offset,
     canonical_path_sha256, check_bytes_no_secrets, checkout_guard,
     collect_constellation_markdown_paths, compute_star_base_internal, default_observatory_config,
     detect_line_ending, ensure_no_symlinks_under_observatory, ensure_sky_stars_dir_safe,
     execute_recoverable_writes, format_markdown_code_span, generate_canonical_ulid,
     is_lower_sha256_hex, load_star_metadata_records, next_raw_line,
-    parse_and_validate_constellation, parse_constellation_frontmatter, read_valid_manifest_only,
-    recover_pending_publications, render_star_metadata_file, scan_constellation_for_human_edit,
+    parse_constellation_frontmatter, read_valid_manifest_only, recover_pending_publications,
+    render_star_metadata_file, scan_constellation_for_human_edit,
     scan_other_constellations_for_deletion_guard, scan_star_callout_spans,
     write_constellation_and_metadata_with_rollback,
 };
+
+mod coordinate_sources;
+
+use coordinate_sources::HumanCoordinateSources;
 
 /// Classification of an observed local change (`HE-R01`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -123,6 +129,14 @@ pub enum HumanEditErrorCode {
     ValidBaseUnavailable,
     StarSecret,
     ObservatoryIoError,
+    InvalidCoordinates,
+    FpForbiddenFile,
+    FpShape,
+    FpNotFound,
+    FpNotUnique,
+    SymbolNotFound,
+    FpSecret,
+    SanitizationFailed,
 }
 
 /// Structured human edit error.
@@ -376,7 +390,7 @@ pub fn process_human_edit(
         let mut store = registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        process_human_edit_commit_locked(
+        process_human_edit_with_retries(
             &mut store,
             &project_id,
             checkout_root,
@@ -397,7 +411,7 @@ pub fn process_human_edit_with_store(
     config: &HumanEditsConfig,
     embedder: &mut dyn EmbeddingProvider,
 ) -> Result<HumanEditOutcome, HumanEditError> {
-    let (mut outcome, embed_inputs) = process_human_edit_commit_locked(
+    let (mut outcome, embed_inputs) = process_human_edit_with_retries(
         store,
         project_id,
         checkout_root,
@@ -420,24 +434,40 @@ fn dispatch_embedding_updates(
     }
 }
 
-fn process_human_edit_commit_locked(
+fn process_human_edit_with_retries(
     store: &mut HumanEditStore,
     project_id: &str,
     checkout_root: &Path,
     constellation_path: &str,
     config: &HumanEditsConfig,
 ) -> Result<(HumanEditOutcome, Vec<String>), HumanEditError> {
-    let lock = checkout_guard(checkout_root);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut retries = 2;
+    loop {
+        let result = process_human_edit_attempt(
+            store,
+            project_id,
+            checkout_root,
+            constellation_path,
+            config,
+        );
+        if retries == 0
+            || !matches!(&result, Err(error) if error.code == HumanEditErrorCode::HumanEditChanged)
+        {
+            return result;
+        }
+        retries -= 1;
+    }
+}
 
-    read_valid_manifest_only(checkout_root).map_err(map_observatory_error_for_he)?;
-    let observatory_dir = checkout_root.join("observatory");
-    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
-        .map_err(map_observatory_error_for_he)?;
+fn process_human_edit_attempt(
+    store: &mut HumanEditStore,
+    project_id: &str,
+    checkout_root: &Path,
+    constellation_path: &str,
+    config: &HumanEditsConfig,
+) -> Result<(HumanEditOutcome, Vec<String>), HumanEditError> {
+    let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
     ensure_sky_stars_dir_safe(&observatory_dir).map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir, None).map_err(map_observatory_error_for_he)?;
 
     let note_path = observatory_dir.join(constellation_path);
     let original_note_bytes = read_note_bytes(&note_path)?;
@@ -449,12 +479,7 @@ fn process_human_edit_commit_locked(
     })?;
 
     // HE-R10: protect secrets before preparing any output or updating any projection.
-    if text_contains_or_fails_secret_check(raw_text) {
-        return Err(human_edit_error(
-            HumanEditErrorCode::StarSecret,
-            "Star contains protected content.",
-        ));
-    }
+    check_human_edit_text_safety(raw_text)?;
 
     let existing_metadata =
         load_star_metadata_records(&observatory_dir).map_err(map_observatory_error_for_he)?;
@@ -477,6 +502,8 @@ fn process_human_edit_commit_locked(
     known_constellations.sort();
 
     let obs_config = default_observatory_config();
+    #[cfg(test)]
+    invoke_prepared_edit_hook(HumanEditCheckpoint::Scan);
     let scan = scan_constellation_for_human_edit(
         checkout_root,
         raw_text,
@@ -484,6 +511,9 @@ fn process_human_edit_commit_locked(
         &obs_config,
     )
     .map_err(map_observatory_error_for_he)?;
+
+    let mut code = HumanCoordinateSources::new(checkout_root);
+    check_scan_source_safety(&mut code, &scan)?;
 
     if let Some(ref hn_err) = scan.human_notes_error {
         match hn_err.code {
@@ -593,6 +623,24 @@ fn process_human_edit_commit_locked(
         ));
     }
 
+    let coordinate_states: HashMap<_, _> = scan
+        .stars
+        .iter()
+        .filter(|star| star.errors.is_empty())
+        .filter_map(|validation| validation.parsed_star.as_ref())
+        .map(|star| {
+            let prior = existing_state.and_then(|state| state.last_valid_stars.get(&star.id));
+            let base = published_base(live_meta_by_id.get(&star.id), &scan.frontmatter.id);
+            let state = code.star_state(star, prior, base);
+            if state
+                .as_ref()
+                .is_err_and(|error| protected_edit_error(error.code))
+            {
+                return state.map(|state| (star.id.clone(), state));
+            }
+            Ok((star.id.clone(), state.unwrap_or(StarState::Quarantined)))
+        })
+        .collect::<Result<_, _>>()?;
     let stars_dir = observatory_dir.join(".sky").join("stars");
 
     // HE-R09: only a previous accepted revision proves an ID disappeared in this
@@ -627,6 +675,9 @@ fn process_human_edit_commit_locked(
         && scan.section_errors.is_empty()
         && scan.human_notes_error.is_none()
         && scan.stars.iter().all(|s| s.errors.is_empty())
+        && coordinate_states
+            .values()
+            .all(|&state| state != StarState::Quarantined)
     {
         let other_guard = scan_other_constellations_for_deletion_guard(
             &observatory_dir,
@@ -676,25 +727,33 @@ fn process_human_edit_commit_locked(
             continue;
         };
 
-        if star_val.errors.is_empty()
-            && let Some(ref star) = star_val.parsed_star
+        if let Some(star) = &star_val.parsed_star
+            && let Some(&star_state) = coordinate_states.get(star_id)
+            && star_state != StarState::Quarantined
         {
-            let star_state = star_state_without_4b_resolution(star);
             let prev_base = existing_state
-                .and_then(|s| s.last_valid_stars.get(star_id))
-                .map(|snap| &snap.base)
-                .or_else(|| {
-                    live_meta_by_id.get(star_id).and_then(|rec| match rec {
-                        StarMetadataRecord::Live { base, .. } => Some(base),
-                        StarMetadataRecord::Tombstone { .. } => None,
-                    })
-                });
+                .and_then(|state| state.last_valid_stars.get(star_id))
+                .map(|snapshot| &snapshot.base)
+                .or_else(|| published_base(live_meta_by_id.get(star_id), &scan.frontmatter.id));
 
             if prev_base != Some(&star.base) {
-                embed_inputs.push(format!(
-                    "{}\n{}\n{}",
-                    scan.frontmatter.title, star.heading, star.text
-                ));
+                let projection = build_star_embedding_input(
+                    &scan.frontmatter.title,
+                    star,
+                    project_id,
+                    &pinned_embedding_model(),
+                    SANITIZATION_POLICY_VERSION,
+                )
+                .map_err(|err| match err.code {
+                    IndexErrorCode::StarSecret => {
+                        human_edit_error(HumanEditErrorCode::StarSecret, &err.message)
+                    }
+                    _ => human_edit_error(HumanEditErrorCode::SanitizationFailed, &err.message),
+                })?;
+                if !projection.normalized_text.is_empty() {
+                    embed_inputs.push(projection.prefixed_text);
+                    reembedded_stars.push(star_id.clone());
+                }
                 let origin_pulse = live_meta_by_id.get(star_id).and_then(|rec| match rec {
                     StarMetadataRecord::Live { origin_pulse, .. } => origin_pulse.clone(),
                     StarMetadataRecord::Tombstone { .. } => None,
@@ -715,7 +774,6 @@ fn process_human_edit_commit_locked(
                     target_bytes: rendered_meta.into_bytes(),
                 });
                 accepted_stars.push(star_id.clone());
-                reembedded_stars.push(star_id.clone());
             } else {
                 searchable_sibling_stars.push(star_id.clone());
                 if !had_state {
@@ -755,6 +813,8 @@ fn process_human_edit_commit_locked(
                 && !text_contains_or_fails_secret_check(&valid_snap.raw_callout)
                 && is_admissible_for_human_notes(&star_val.raw_callout)
             {
+                code.check_safety(&valid_snap.raw_callout)
+                    .map_err(|_| preservation_blocked())?;
                 auto_revert_targets.push((
                     star_id.clone(),
                     star_val.start_byte,
@@ -821,6 +881,19 @@ fn process_human_edit_commit_locked(
             auto_opened_file: false,
         });
     }
+
+    #[cfg(test)]
+    invoke_prepared_edit_hook(HumanEditCheckpoint::Commit);
+    let lock = checkout_guard(checkout_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recheck_prepared_edit(
+        &observatory_dir,
+        constellation_path,
+        &sha256_hex(&original_note_bytes),
+        &code,
+    )?;
 
     let mut writes = tombstone_writes;
     writes.extend(meta_updates);
@@ -918,8 +991,8 @@ pub fn prepare_companion_fix_context(
     edited_markdown: &str,
     error_code: HumanEditErrorCode,
 ) -> Result<CompanionFixContext, HumanEditError> {
-    let edited_has_secret = error_code == HumanEditErrorCode::StarSecret
-        || text_contains_or_fails_secret_check(edited_markdown);
+    let edited_has_secret =
+        protected_edit_error(error_code) || text_contains_or_fails_secret_check(edited_markdown);
     let last_valid_has_secret = text_contains_or_fails_secret_check(last_valid_markdown);
 
     if edited_has_secret || last_valid_has_secret {
@@ -1010,12 +1083,7 @@ pub fn apply_companion_fix_with_store(
         ));
     }
 
-    if text_contains_or_fails_secret_check(proposed_markdown) {
-        return Err(human_edit_error(
-            HumanEditErrorCode::StarSecret,
-            "Star contains protected content.",
-        ));
-    }
+    check_human_edit_text_safety(proposed_markdown)?;
     if validate_english_prose("proposed star", proposed_markdown).is_err() {
         return Err(human_edit_error(
             HumanEditErrorCode::EnglishRequired,
@@ -1023,17 +1091,8 @@ pub fn apply_companion_fix_with_store(
         ));
     }
 
-    let lock = checkout_guard(checkout_root);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    read_valid_manifest_only(checkout_root).map_err(map_observatory_error_for_he)?;
-    let observatory_dir = checkout_root.join("observatory");
-    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
-        .map_err(map_observatory_error_for_he)?;
+    let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
     ensure_sky_stars_dir_safe(&observatory_dir).map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir, None).map_err(map_observatory_error_for_he)?;
 
     let note_path = observatory_dir.join(constellation_path);
     let original_note_bytes = read_note_bytes(&note_path)?;
@@ -1051,12 +1110,7 @@ pub fn apply_companion_fix_with_store(
         )
     })?;
     // HE-R10: never copy protected content from any part of the note into a recovery journal.
-    if text_contains_or_fails_secret_check(raw_text) {
-        return Err(human_edit_error(
-            HumanEditErrorCode::StarSecret,
-            "Star contains protected content.",
-        ));
-    }
+    check_human_edit_text_safety(raw_text)?;
     let (frontmatter, _body) =
         parse_constellation_frontmatter(raw_text).map_err(map_observatory_error_for_he)?;
     let spans =
@@ -1094,26 +1148,44 @@ pub fn apply_companion_fix_with_store(
     collect_constellation_markdown_paths(&observatory_dir, "", &mut known_constellations)
         .map_err(map_observatory_error_for_he)?;
     known_constellations.sort();
-    let validated = parse_and_validate_constellation(
+    #[cfg(test)]
+    invoke_prepared_edit_hook(HumanEditCheckpoint::Scan);
+    let validated = scan_constellation_for_human_edit(
         checkout_root,
-        constellation_path,
         &updated_doc,
         &known_constellations,
         &default_observatory_config(),
     )
-    .map_err(|errs| {
-        errs.into_iter()
-            .next()
-            .map(map_observatory_error_for_he)
-            .unwrap_or_else(|| {
-                human_edit_error(
-                    HumanEditErrorCode::ValidBaseUnavailable,
-                    "The last valid revision is unavailable.",
-                )
-            })
-    })?;
-
-    let Some(updated_star) = validated.stars.iter().find(|s| &s.id == star_id) else {
+    .map_err(map_observatory_error_for_he)?;
+    let mut code = HumanCoordinateSources::new(checkout_root);
+    for span in &spans {
+        code.check_safety(&raw_text[span.start_byte..span.end_byte])?;
+    }
+    check_scan_source_safety(&mut code, &validated)?;
+    let mut errors = validated
+        .structural_errors
+        .iter()
+        .chain(&validated.section_errors)
+        .chain(&validated.human_notes_error)
+        .chain(validated.stars.iter().flat_map(|item| &item.errors));
+    if let Some(error) = errors
+        .clone()
+        .find(|error| {
+            matches!(
+                error.code,
+                ObservatoryErrorCode::StarSecret | ObservatoryErrorCode::SanitizationFailed
+            )
+        })
+        .or_else(|| errors.next())
+    {
+        return Err(map_observatory_error_for_he(error.clone()));
+    }
+    let Some(updated_star) = validated
+        .stars
+        .iter()
+        .filter_map(|item| item.parsed_star.as_ref())
+        .find(|star| &star.id == star_id)
+    else {
         return Err(human_edit_error(
             HumanEditErrorCode::UnknownStar,
             "Unknown star reference.",
@@ -1125,6 +1197,20 @@ pub fn apply_companion_fix_with_store(
             "Unknown star reference.",
         ));
     }
+    let state_key = store_constellation_key(project_id, constellation_path);
+    let previous = store
+        .constellations
+        .get(&state_key)
+        .and_then(|state| state.last_valid_stars.get(star_id));
+    let base = published_base(
+        existing_metadata.iter().find(|record| {
+            matches!(
+                record, StarMetadataRecord::Live { star_id: id, .. } if id == star_id
+            )
+        }),
+        &frontmatter.id,
+    );
+    let star_state = code.star_state(updated_star, previous, base)?;
 
     let origin_pulse = existing_metadata.iter().find_map(|rec| match rec {
         StarMetadataRecord::Live {
@@ -1137,6 +1223,18 @@ pub fn apply_companion_fix_with_store(
 
     let new_base =
         compute_star_base_internal(&applied_callout, &frontmatter.id, &target_span.heading_path);
+    #[cfg(test)]
+    invoke_prepared_edit_hook(HumanEditCheckpoint::Commit);
+    let lock = checkout_guard(checkout_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recheck_prepared_edit(
+        &observatory_dir,
+        constellation_path,
+        expected_edit_hash,
+        &code,
+    )?;
     let stars_dir = observatory_dir.join(".sky").join("stars");
     fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_he_error())?;
     let rendered_meta = render_star_metadata_file(&StarMetadataRecord::Live {
@@ -1158,8 +1256,6 @@ pub fn apply_companion_fix_with_store(
     )
     .map_err(map_observatory_error_for_he)?;
 
-    let star_state = star_state_without_4b_resolution(updated_star);
-    let state_key = store_constellation_key(project_id, constellation_path);
     let state = store
         .constellations
         .entry(state_key)
@@ -1231,17 +1327,11 @@ pub fn revert_human_edit_with_store(
         ));
     }
 
-    let lock = checkout_guard(checkout_root);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    read_valid_manifest_only(checkout_root).map_err(map_observatory_error_for_he)?;
-    let observatory_dir = checkout_root.join("observatory");
-    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
-        .map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir, Some(local_preservation_dir))
-        .map_err(map_observatory_error_for_he)?;
+    let observatory_dir = prepare_human_edit_checkout(
+        checkout_root,
+        constellation_path,
+        Some(local_preservation_dir),
+    )?;
 
     let note_path = observatory_dir.join(constellation_path);
     let current_note_bytes = read_note_bytes(&note_path)?;
@@ -1367,6 +1457,13 @@ pub fn revert_human_edit_with_store(
         ));
     };
 
+    let mut code = HumanCoordinateSources::new(checkout_root);
+    for span in &spans {
+        code.check_safety(&raw_text[span.start_byte..span.end_byte])
+            .map_err(|_| preservation_blocked())?;
+    }
+    code.check_safety(&valid_snap.raw_callout)
+        .map_err(|_| preservation_blocked())?;
     let edited_callout = &raw_text[current_span.start_byte..current_span.end_byte];
     if !is_admissible_for_human_notes(edited_callout) {
         return Err(human_edit_error(
@@ -1383,6 +1480,16 @@ pub fn revert_human_edit_with_store(
     restored_doc.push_str(&raw_text[current_span.end_byte..]);
     let final_doc = append_entry_to_human_notes(&restored_doc, &preservation_entry, eol);
 
+    let lock = checkout_guard(checkout_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recheck_prepared_edit(
+        &observatory_dir,
+        constellation_path,
+        &current_note_hash,
+        &code,
+    )?;
     fs::create_dir_all(local_preservation_dir).map_err(|_| observatory_io_he_error())?;
     let preservation_root_sha256 =
         canonical_path_sha256(local_preservation_dir).map_err(map_observatory_error_for_he)?;
@@ -1465,16 +1572,7 @@ pub fn reconcile_before_pulsation_with_store(
         return Ok(None);
     }
 
-    let lock = checkout_guard(checkout_root);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    read_valid_manifest_only(checkout_root).map_err(map_observatory_error_for_he)?;
-    let observatory_dir = checkout_root.join("observatory");
-    ensure_no_symlinks_under_observatory(&observatory_dir, constellation_path)
-        .map_err(map_observatory_error_for_he)?;
-    recover_pending_publications(&observatory_dir, None).map_err(map_observatory_error_for_he)?;
+    let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
 
     let state_key = store_constellation_key(project_id, constellation_path);
     let Some(last_valid_stars) = store
@@ -1506,6 +1604,8 @@ pub fn reconcile_before_pulsation_with_store(
         .map_err(map_observatory_error_for_he)?;
     known_constellations.sort();
 
+    #[cfg(test)]
+    invoke_prepared_edit_hook(HumanEditCheckpoint::Scan);
     let scan = scan_constellation_for_human_edit(
         checkout_root,
         raw_text,
@@ -1514,12 +1614,20 @@ pub fn reconcile_before_pulsation_with_store(
     )
     .map_err(map_observatory_error_for_he)?;
 
+    let mut code = HumanCoordinateSources::new(checkout_root);
+    check_scan_source_safety(&mut code, &scan).map_err(|_| preservation_blocked())?;
     let mut invalid_targets: Vec<(StarId, usize, usize, String, ValidStarSnapshot)> = Vec::new();
     for star_val in &scan.stars {
-        if !star_val.errors.is_empty()
-            && let Some(ref star_id) = star_val.star_id
+        if let Some(ref star_id) = star_val.star_id
             && let Some(valid_snap) = last_valid_stars.get(star_id)
+            && (!star_val.errors.is_empty()
+                || star_val
+                    .parsed_star
+                    .as_ref()
+                    .is_some_and(|star| code.star_state(star, Some(valid_snap), None).is_err()))
         {
+            code.check_safety(&valid_snap.raw_callout)
+                .map_err(|_| preservation_blocked())?;
             if !is_admissible_for_human_notes(&star_val.raw_callout)
                 || text_contains_or_fails_secret_check(&valid_snap.raw_callout)
             {
@@ -1566,6 +1674,16 @@ pub fn reconcile_before_pulsation_with_store(
         working_doc = append_entry_to_human_notes(&working_doc, entry, eol);
     }
 
+    let lock = checkout_guard(checkout_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recheck_prepared_edit(
+        &observatory_dir,
+        constellation_path,
+        &sha256_hex(&current_note_bytes),
+        &code,
+    )?;
     execute_recoverable_writes(
         &observatory_dir,
         RecoveryOperationKind::HumanEditReconcile,
@@ -1673,15 +1791,124 @@ fn store_constellation_key(project_id: &str, constellation_path: &str) -> (Strin
     )
 }
 
-fn star_state_without_4b_resolution(star: &Star) -> StarState {
-    if !star.also.is_empty() {
-        return StarState::Unverified;
+fn published_base<'a>(
+    record: Option<&'a StarMetadataRecord>,
+    expected_constellation: &ConstellationId,
+) -> Option<&'a StarRevisionBase> {
+    match record {
+        Some(StarMetadataRecord::Live {
+            constellation_id,
+            base,
+            ..
+        }) if constellation_id == expected_constellation => Some(base),
+        _ => None,
     }
-    match star.primary_coordinate {
-        None => StarState::Verified,
-        Some(CoordinateSpec::Pending) => StarState::Pending,
-        Some(CoordinateSpec::Concrete { .. }) => StarState::Unverified,
+}
+
+fn protected_edit_error(code: HumanEditErrorCode) -> bool {
+    matches!(
+        code,
+        HumanEditErrorCode::StarSecret
+            | HumanEditErrorCode::FpSecret
+            | HumanEditErrorCode::SanitizationFailed
+    )
+}
+
+fn check_human_edit_text_safety(text: &str) -> Result<(), HumanEditError> {
+    match detect_secret_spans(text) {
+        Ok(spans) if spans.is_empty() => Ok(()),
+        Ok(_) => Err(human_edit_error(
+            HumanEditErrorCode::StarSecret,
+            "Star contains protected content.",
+        )),
+        Err(_) => Err(human_edit_error(
+            HumanEditErrorCode::SanitizationFailed,
+            "Content could not be checked safely.",
+        )),
     }
+}
+
+fn preservation_blocked() -> HumanEditError {
+    human_edit_error(
+        HumanEditErrorCode::PreservationBlocked,
+        "The original edit cannot be preserved in Human notes.",
+    )
+}
+
+fn check_scan_source_safety(
+    sources: &mut HumanCoordinateSources<'_>,
+    scan: &ConstellationHumanEditScan,
+) -> Result<(), HumanEditError> {
+    for star in &scan.stars {
+        sources.check_safety(&star.raw_callout)?;
+    }
+    Ok(())
+}
+
+fn prepare_human_edit_checkout(
+    root: &Path,
+    relative_note: &str,
+    preservation_root: Option<&Path>,
+) -> Result<PathBuf, HumanEditError> {
+    read_valid_manifest_only(root).map_err(map_observatory_error_for_he)?;
+    let observatory_dir = root.join("observatory");
+    ensure_no_symlinks_under_observatory(&observatory_dir, relative_note)
+        .map_err(map_observatory_error_for_he)?;
+    let lock = checkout_guard(root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recover_pending_publications(&observatory_dir, preservation_root)
+        .map_err(map_observatory_error_for_he)?;
+    Ok(observatory_dir)
+}
+
+fn recheck_prepared_edit(
+    observatory_dir: &Path,
+    relative_note: &str,
+    expected_note_hash: &str,
+    sources: &HumanCoordinateSources<'_>,
+) -> Result<(), HumanEditError> {
+    ensure_no_symlinks_under_observatory(observatory_dir, relative_note)
+        .map_err(map_observatory_error_for_he)?;
+    if !read_note_bytes(&observatory_dir.join(relative_note))
+        .is_ok_and(|bytes| sha256_hex(&bytes) == expected_note_hash)
+        || !sources.matches_checkout()
+    {
+        return Err(human_edit_error(
+            HumanEditErrorCode::HumanEditChanged,
+            "The file changed. Review the latest edit.",
+        ));
+    }
+    Ok(())
+}
+
+/// Points in a human edit where tests may run a hook: right before the note scan,
+/// the code capture and the commit.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HumanEditCheckpoint {
+    Scan,
+    Code,
+    Commit,
+}
+
+#[cfg(test)]
+type HumanEditHook = Box<dyn FnMut(HumanEditCheckpoint)>;
+
+#[cfg(test)]
+thread_local! {
+    static PREPARED_EDIT_HOOK: std::cell::RefCell<Option<HumanEditHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn invoke_prepared_edit_hook(checkpoint: HumanEditCheckpoint) {
+    PREPARED_EDIT_HOOK.with(|hook| {
+        if let Some(callback) = hook.borrow_mut().as_mut() {
+            callback(checkpoint);
+        }
+    });
 }
 
 fn human_edit_error(code: HumanEditErrorCode, message: &str) -> HumanEditError {
@@ -1705,11 +1932,14 @@ fn map_observatory_error_for_he(err: ObservatoryError) -> HumanEditError {
             HumanEditErrorCode::EnglishRequired,
             "Observatory content must be in English.",
         ),
-        ObservatoryErrorCode::StarSecret | ObservatoryErrorCode::SanitizationFailed => {
-            human_edit_error(
-                HumanEditErrorCode::StarSecret,
-                "Star contains protected content.",
-            )
+        ObservatoryErrorCode::StarSecret => {
+            human_edit_error(HumanEditErrorCode::StarSecret, &err.message)
+        }
+        ObservatoryErrorCode::SanitizationFailed => {
+            human_edit_error(HumanEditErrorCode::SanitizationFailed, &err.message)
+        }
+        ObservatoryErrorCode::InvalidCoordinates => {
+            human_edit_error(HumanEditErrorCode::InvalidCoordinates, &err.message)
         }
         ObservatoryErrorCode::UnknownStar | ObservatoryErrorCode::RetiredStar => {
             human_edit_error(HumanEditErrorCode::UnknownStar, "Unknown star reference.")
@@ -1953,6 +2183,7 @@ mod tests {
         reconcile_before_pulsation_with_store, revert_human_edit, revert_human_edit_with_store,
         sha256_hex,
     };
+    mod coordinate_tests;
     use crate::coordinates::StarState;
     use crate::index::{EmbeddingProvider, IndexError, IndexErrorCode};
     use crate::observatory::{
@@ -2736,6 +2967,15 @@ mod tests {
         fs::create_dir_all(obs.join(".sky/stars")).unwrap();
         fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
 
+        fs::create_dir_all(checkout.path().join("src/billing")).unwrap();
+        fs::write(checkout.path().join("src/billing/order.rs"),
+            "pub fn calculate_total(subtotal: i32, shipping: i32) -> i32 {\n    subtotal + shipping\n}\n").unwrap();
+        fs::write(
+            checkout.path().join("src/billing/tax.rs"),
+            "pub fn compute_tax(amount: i32, tax_bps: i32) -> i32 {\n    amount * tax_bps\n}\n",
+        )
+        .unwrap();
+
         let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
         let star_none = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R01".to_owned());
         let star_pending = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R02".to_owned());
@@ -2751,11 +2991,11 @@ mod tests {
             star_pending.0
         );
         let c_concrete = format!(
-            "> [!star] {} · behavior\n> Concrete shipping calculation.\n> coordinates: `src/billing/order.rs` · symbol: `crate::billing::calculate_total` · fp: `subtotal + shipping`",
+            "> [!star] {} · behavior\n> Concrete shipping calculation.\n> coordinates: `src/billing/order.rs` · symbol: `crate::billing::order::calculate_total` · fp: `subtotal + shipping`",
             star_concrete.0
         );
         let c_also = format!(
-            "> [!star] {} · behavior\n> Secondary coordinate rule.\n> coordinates: `src/billing/order.rs` · symbol: `crate::billing::calculate_total` · fp: `subtotal + shipping`\n> also: `src/billing/tax.rs` · symbol: `crate::billing::compute_tax` · fp: `amount * tax_bps`",
+            "> [!star] {} · behavior\n> Secondary coordinate rule.\n> coordinates: `src/billing/order.rs` · symbol: `crate::billing::order::calculate_total` · fp: `subtotal + shipping`\n> also: `src/billing/tax.rs` · symbol: `crate::billing::tax::compute_tax` · fp: `amount * tax_bps`",
             star_also.0
         );
 
@@ -2795,7 +3035,7 @@ mod tests {
             fail_updates: false,
         };
 
-        // Observe initial publication and verify strict CO-R15 states without 4b resolution.
+        // Observe publication and resolve each concrete Coordinate.
         process_human_edit_with_store(
             &mut store,
             "proj-co",
@@ -2824,18 +3064,18 @@ mod tests {
                 .last_valid_star("proj-co", "billing/order.md", &star_concrete)
                 .unwrap()
                 .star_state,
-            StarState::Unverified
+            StarState::Verified
         );
         assert_eq!(
             store
                 .last_valid_star("proj-co", "billing/order.md", &star_also)
                 .unwrap()
                 .star_state,
-            StarState::Unverified
+            StarState::Verified
         );
         assert!(embedder.doc_update_calls.is_empty());
 
-        // Revert on Concrete Star must return Unverified (not Verified).
+        // Revert restores the last verified Star.
         let broken_concrete = note.replace(
             "Concrete shipping calculation.",
             "Broken concrete edit without period",
@@ -2853,12 +3093,12 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(reverted.star_state, StarState::Unverified);
+        assert_eq!(reverted.star_state, StarState::Verified);
 
-        // Apply on Concrete Star keeps state Unverified.
+        // Apply with a proven unchanged Coordinate keeps the Star verified.
         let disk_hash = sha256_hex(&fs::read(&note_path).unwrap());
         let applied_concrete = format!(
-            "> [!star] {} · behavior\n> Updated concrete shipping calculation.\n> coordinates: `src/billing/order.rs` · symbol: `crate::billing::calculate_total` · fp: `subtotal + shipping`",
+            "> [!star] {} · behavior\n> Updated concrete shipping calculation.\n> coordinates: `src/billing/order.rs` · symbol: `crate::billing::order::calculate_total` · fp: `subtotal + shipping`",
             star_concrete.0
         );
         apply_companion_fix_with_store(
@@ -2877,7 +3117,7 @@ mod tests {
                 .last_valid_star("proj-co", "billing/order.md", &star_concrete)
                 .unwrap()
                 .star_state,
-            StarState::Unverified
+            StarState::Verified
         );
 
         // Valid human edit delegates to embed_document_updates (never embed_batch with "0").
@@ -3780,7 +4020,7 @@ mod tests {
         assert!(out_blank.reembedded_stars.is_empty());
         assert!(blank_policy.calls.is_empty());
 
-        // 3. Declared policy Some("15m") forwards "15m" and exact accepted Star text to embed_batch.
+        // 3. Declared policy Some("15m") forwards "15m" and the prefixed Star projection (SS-R02, SS-R03) to embed_batch.
         let mut declared = PolicyEmbedder {
             policy: Some("15m"),
             calls: Vec::new(),
@@ -3806,7 +4046,7 @@ mod tests {
         assert_eq!(
             declared.calls[0].0,
             vec![
-                "Billing decisions — € policy\nDecision\nBilling stores all monetary amounts as integer minor units with audits."
+                "search_document: Billing decisions — € policy\nDecision\nBilling stores all monetary amounts as integer minor units with audits."
                     .to_owned()
             ]
         );
@@ -3881,7 +4121,7 @@ mod tests {
         assert_eq!(
             observed_inputs,
             vec![
-                "Order billing\nStars\nShipping is added to the subtotal after discount calculation."
+                "search_document: Order billing\nStars\nShipping is added to the subtotal after discount calculation."
                     .to_owned()
             ]
         );

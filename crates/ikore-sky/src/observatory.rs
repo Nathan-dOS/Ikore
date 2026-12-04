@@ -1,5 +1,9 @@
 //! Observatory format contract (`OF-R01`–`OF-R17`).
 
+mod embedding_text;
+
+pub(crate) use embedding_text::{clean_embedding_text, embedding_markdown_text};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -370,6 +374,14 @@ pub fn recover_observatory_with_preservation_root(
 pub fn load_observatory_snapshot(
     galaxy_root: &Path,
 ) -> Result<ObservatorySnapshot, ObservatoryError> {
+    load_observatory_snapshot_with_markdown(galaxy_root).map(|(snapshot, _)| snapshot)
+}
+
+type SnapshotAndMarkdown = (ObservatorySnapshot, Vec<(String, String)>);
+
+pub(crate) fn load_observatory_snapshot_with_markdown(
+    galaxy_root: &Path,
+) -> Result<SnapshotAndMarkdown, ObservatoryError> {
     let lock = checkout_guard(galaxy_root);
     let _guard = lock
         .lock()
@@ -383,11 +395,14 @@ pub fn load_observatory_snapshot(
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Ok(ObservatorySnapshot {
-                manifest: None,
-                constellations: Vec::new(),
-                metadata: Vec::new(),
-            });
+            return Ok((
+                ObservatorySnapshot {
+                    manifest: None,
+                    constellations: Vec::new(),
+                    metadata: Vec::new(),
+                },
+                Vec::new(),
+            ));
         }
         Err(_) => return Err(observatory_io_error()),
     }
@@ -407,11 +422,14 @@ pub fn load_observatory_snapshot(
             if dir_contains_any_file_or_link(&observatory_dir)? {
                 return Err(unsupported_observatory_format_error());
             }
-            return Ok(ObservatorySnapshot {
-                manifest: None,
-                constellations: Vec::new(),
-                metadata: Vec::new(),
-            });
+            return Ok((
+                ObservatorySnapshot {
+                    manifest: None,
+                    constellations: Vec::new(),
+                    metadata: Vec::new(),
+                },
+                Vec::new(),
+            ));
         }
         Err(_) => return Err(observatory_io_error()),
     };
@@ -495,11 +513,14 @@ pub fn load_observatory_snapshot(
         constellations.push(parsed);
     }
 
-    Ok(ObservatorySnapshot {
-        manifest: Some(manifest),
-        constellations,
-        metadata,
-    })
+    Ok((
+        ObservatorySnapshot {
+            manifest: Some(manifest),
+            constellations,
+            metadata,
+        },
+        raw_constellations,
+    ))
 }
 
 /// Parses and validates a single Constellation Markdown document (`OF-R02`–`OF-R09`).
@@ -518,6 +539,49 @@ pub fn parse_and_validate_constellation(
         Err(err) => return Err(vec![err]),
     };
 
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    validate_constellation_body(
+        galaxy_root,
+        relative_path,
+        frontmatter,
+        body,
+        &known_index,
+        config,
+    )
+}
+
+pub(crate) fn parse_constellation_against_index_paths(
+    galaxy_root: &Path,
+    relative_path: &str,
+    markdown: &str,
+    paths: &HashMap<String, ConstellationId>,
+    config: &ObservatoryConfig,
+) -> Result<Constellation, Vec<ObservatoryError>> {
+    validate_constellation_relative_path(relative_path).map_err(|error| vec![error])?;
+    let (frontmatter, body) =
+        parse_constellation_frontmatter(markdown).map_err(|error| vec![error])?;
+    let index = KnownConstellationIndex {
+        paths: paths.keys().cloned().collect(),
+        ids_by_path: paths.clone(),
+    };
+    validate_constellation_body(
+        galaxy_root,
+        relative_path,
+        frontmatter,
+        body,
+        &index,
+        config,
+    )
+}
+
+fn validate_constellation_body(
+    galaxy_root: &Path,
+    relative_path: &str,
+    frontmatter: ParsedFrontmatter,
+    body: String,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<Constellation, Vec<ObservatoryError>> {
     let mut errors: Vec<ObservatoryError> = Vec::new();
     if let Err(err) = check_no_secrets(&frontmatter.title) {
         errors.push(err);
@@ -528,7 +592,6 @@ pub fn parse_and_validate_constellation(
         ));
     }
 
-    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
     let (main_body, human_notes) = match split_body_and_human_notes(&body) {
         Ok(parts) => parts,
         Err(err) => {
@@ -547,7 +610,7 @@ pub fn parse_and_validate_constellation(
         galaxy_root,
         &frontmatter,
         &main_body,
-        &known_index,
+        known_index,
         config,
     );
     errors.append(&mut parsed_body.errors);
@@ -3151,6 +3214,7 @@ struct ParsedMainBody {
 }
 
 struct ConstellationParseContext<'a> {
+    check_coordinate_sources: bool,
     galaxy_root: &'a Path,
     frontmatter: &'a ParsedFrontmatter,
     known_index: &'a KnownConstellationIndex,
@@ -3331,7 +3395,7 @@ fn parse_star_callout(
 
     if let Err(err) = validate_star_secrets(&star, true) {
         errors.push(err);
-    } else {
+    } else if ctx.check_coordinate_sources {
         if let Some(ref primary) = star.primary_coordinate
             && let Err(err) = check_source_lines_for_fp_secrets(ctx.galaxy_root, primary)
         {
@@ -3432,6 +3496,7 @@ fn parse_main_body_sections_and_stars(
                     .collect::<Vec<_>>()
                     .join("\0");
                 let ctx = ConstellationParseContext {
+                    check_coordinate_sources: true,
                     galaxy_root,
                     frontmatter,
                     known_index,
@@ -5211,6 +5276,34 @@ pub(crate) struct ConstellationHumanEditScan {
     pub(crate) section_bases: BTreeMap<String, SectionRevisionBase>,
 }
 
+/// Reads syntactically valid Coordinate slots, even when the surrounding
+/// callout is malformed. Human edits use this to protect source lines before
+/// accepting, rejecting, or preserving the prose.
+pub(crate) fn callout_coordinate_specs(
+    raw_callout: &str,
+) -> Vec<(crate::coordinates::CoordinateSlot, CoordinateSpec)> {
+    use crate::coordinates::CoordinateSlot;
+
+    let mut coordinates = Vec::new();
+    let mut secondary = 0;
+    for line in raw_callout.lines() {
+        let Some(content) = line.strip_prefix('>').map(str::trim) else {
+            continue;
+        };
+        if let Some(rhs) = content.strip_prefix("coordinates:") {
+            if let Ok(spec) = parse_coordinate_rhs(rhs, true) {
+                coordinates.push((CoordinateSlot::Primary, spec));
+            }
+        } else if let Some(rhs) = content.strip_prefix("also:") {
+            if let Ok(spec) = parse_coordinate_rhs(rhs, false) {
+                coordinates.push((CoordinateSlot::Also(secondary), spec));
+            }
+            secondary += 1;
+        }
+    }
+    coordinates
+}
+
 pub(crate) fn scan_constellation_for_human_edit(
     galaxy_root: &Path,
     markdown: &str,
@@ -5260,6 +5353,7 @@ pub(crate) fn scan_constellation_for_human_edit(
         + 1) as u32;
 
     let ctx = ConstellationParseContext {
+        check_coordinate_sources: false,
         galaxy_root,
         frontmatter: &frontmatter,
         known_index: &known_index,
