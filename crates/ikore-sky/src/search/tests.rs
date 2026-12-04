@@ -150,6 +150,35 @@ fn context(project_id: &str) -> HostSearchContext {
     }
 }
 
+#[test]
+fn small_initial_feature_package_preserves_document_order_and_budget() {
+    let feature_id = ConstellationId("con_feature".to_owned());
+    let mut context = context("project");
+    context.active_feature_constellation = Some(feature_id.clone());
+    let stars = ["star_z", "star_a"].map(|id| StarHit {
+        id: StarId(id.to_owned()),
+        origin: ResultOrigin::project("project"),
+        base: StarRevisionBase("base".to_owned()),
+        kind: StarKind::Behavior,
+        state: StarState::Pending,
+        constellation: "observatory/features/feature.md".to_owned(),
+        constellation_id: feature_id.clone(),
+        heading: "Stars".to_owned(),
+        text: "The feature has pending documentation.".to_owned(),
+        coordinates: None,
+        also: Vec::new(),
+        lines: Vec::new(),
+        similarity: None,
+        also_found_by: Vec::new(),
+    });
+    let budget = SearchBudget { used: 2, limit: 3 };
+    let package =
+        build_initial_feature_package(&context, &stars, &budget, &default_search_config());
+    assert_eq!(package.constellation_id, feature_id);
+    assert_eq!(package.stars, stars);
+    assert_eq!(package.budget_after, budget);
+}
+
 /// No cosine cuts and no neighbor filter, so a test sees the whole universe.
 fn relaxed() -> SearchConfig {
     SearchConfig {

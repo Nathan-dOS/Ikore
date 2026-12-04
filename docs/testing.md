@@ -194,6 +194,15 @@ killed, or a `TempDir` whose removal fails because of a Windows file lock,
 leaves its `.tmp*` directory behind. On 2026-12-02 there were 2,036 of them,
 5.6 GiB in total. They are safe to delete when no test is running.
 
+## Sky agent mechanisms
+
+Slice 4f marks `CO-R16`, `E10`, `SS-R17`, and `ST-R03` green in
+`scripts/sky-gates.ps1 -Set quick -GreenSlices '4.0,4a,4b,4c,4d,4e,4f'`.
+The frozen suite stays at `148fceb1e8ec1a98d29d6e753674fda5abc6b83e`.
+Ordinary tests cover event batching with duplicate and successive transitions,
+omitted no-op transitions, deterministic ordering, empty batches, and an initial
+feature package that preserves document order and leaves an already-used budget intact.
+
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
 The MCP regression tests send JSON-RPC failures through anonymous pipes and the
