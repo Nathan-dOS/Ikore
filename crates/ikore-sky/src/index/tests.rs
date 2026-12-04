@@ -638,3 +638,112 @@ fn explicit_delta_creates_moves_and_deletes_without_reading_unrelated_markdown()
             .is_empty()
     );
 }
+
+#[test]
+fn remove_delta_preserves_canonical_tombstones_through_rebuild_and_prune() {
+    use crate::observatory::{ConstellationId, ObservatoryErrorCode, load_observatory_snapshot};
+
+    for explicit in [true, false] {
+        let root = tempfile::tempdir().expect("checkout");
+        let data = tempfile::tempdir().expect("app data");
+        let note = published_observatory::seed_checkout(root.path());
+        let original_note = fs::read_to_string(&note).expect("original note");
+        let mut handle = open_sky_index(data.path(), "project-delta").expect("index");
+        let original = rebuild_index(&mut handle, root.path(), "main", "first").expect("original");
+        let database = Connection::open(&handle.sqlite_path).expect("read projection");
+        let visible_stars = |generation: &GenerationIdentity| -> Vec<(String, String, String)> {
+            database
+                .prepare(
+                    "SELECT id, constellation_id, state FROM stars
+                     WHERE branch_ref = ?1 AND from_generation <= ?2
+                       AND (to_generation IS NULL OR to_generation > ?2) ORDER BY id",
+                )
+                .expect("visible projection")
+                .query_map(
+                    rusqlite::params![generation.branch_ref, generation.seq],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .expect("query visible Stars")
+                .collect::<Result<_, _>>()
+                .expect("read visible Stars")
+        };
+        let changed = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".into());
+        let tombstone = (
+            TOMBSTONE.to_owned(),
+            changed.0.clone(),
+            "tombstone".to_owned(),
+        );
+        let original_stars = visible_stars(&original);
+        assert!(original_stars.contains(&tombstone));
+        let original_hits = fts5_search_stars(&handle, &original, "shipping", None).expect("first");
+        assert!(!original_hits.is_empty());
+
+        fs::remove_file(&note).expect("remove the Constellation");
+        let unrelated = root.path().join("observatory/billing/ignored.md");
+        fs::write(&unrelated, [0xff]).expect("unrelated invalid Markdown");
+        let removed = if explicit {
+            publish_generation_delta_with_paths(
+                &mut handle,
+                root.path(),
+                &original,
+                "removed",
+                &[ConstellationDelta::Remove { id: changed }],
+            )
+        } else {
+            publish_generation_delta(&mut handle, &original, "removed", &[changed])
+        }
+        .expect("publish removal without reading unrelated notes");
+        let delta_stars = visible_stars(&removed);
+        assert!(
+            delta_stars.contains(&tombstone),
+            "explicit removal: {explicit}"
+        );
+        assert!(!delta_stars.iter().any(|(id, _, _)| id == ORDER_STAR));
+        assert!(
+            fts5_search_stars(&handle, &removed, "shipping", None)
+                .expect("after removal")
+                .is_empty()
+        );
+
+        fs::remove_file(unrelated).expect("allow complete reconstruction");
+        let rebuilt = rebuild_index(&mut handle, root.path(), "main", "rebuilt").expect("rebuild");
+        assert_eq!(visible_stars(&rebuilt), delta_stars);
+        assert_eq!(
+            prune_retired_generations(&mut handle, "main", 1, &[original.seq])
+                .expect("prune with a pin"),
+            [original.seq, rebuilt.seq]
+        );
+        assert_eq!(visible_stars(&original), original_stars);
+        assert_eq!(
+            fts5_search_stars(&handle, &original, "shipping", None).expect("pinned old reads"),
+            original_hits
+        );
+        assert_eq!(visible_stars(&rebuilt), delta_stars);
+        assert_eq!(
+            prune_retired_generations(&mut handle, "main", 1, &[]).expect("release pin and prune"),
+            [rebuilt.seq]
+        );
+        assert!(fts5_search_stars(&handle, &original, "shipping", None).is_err());
+        assert!(visible_stars(&rebuilt).contains(&tombstone));
+
+        fs::write(&note, original_note.replace(ORDER_STAR, TOMBSTONE)).expect("reuse retired ID");
+        let errors = load_observatory_snapshot(root.path()).expect_err("canonical ID was retired");
+        assert_eq!(errors.code, ObservatoryErrorCode::RetiredStar);
+        let reused = ConstellationId(tombstone.1.clone());
+        assert!(
+            publish_generation_delta_with_paths(
+                &mut handle,
+                root.path(),
+                &rebuilt,
+                "reuse",
+                &[ConstellationDelta::Upsert {
+                    id: reused,
+                    relative_path: "billing/order.md".into(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(rebuild_index(&mut handle, root.path(), "main", "reuse").is_err());
+        assert_eq!(handle.active_generation, Some(rebuilt));
+    }
+}

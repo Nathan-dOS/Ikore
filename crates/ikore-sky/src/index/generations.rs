@@ -219,8 +219,8 @@ pub fn publish_generation_delta_with_paths(
             constellation_id,
         } = record
             && changed.contains(constellation_id)
-            && paths.contains_key(constellation_id)
         {
+            // The canonical metadata retires the ID even if its note was removed.
             write_tombstone(&transaction, &generation, star_id, constellation_id)?;
         }
     }
