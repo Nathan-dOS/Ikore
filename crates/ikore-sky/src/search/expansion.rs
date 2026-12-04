@@ -339,13 +339,6 @@ fn admit_neighbors(
 }
 
 /// Degree of each Constellation: distinct neighbors in any direction, without self-links (`SS-R11`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by the full scoped search in the next commits"
-    )
-)]
 pub(super) fn constellation_degrees<'a>(
     ids: impl IntoIterator<Item = &'a ConstellationId>,
     edges: &[DirectedLineEdge],
@@ -373,13 +366,6 @@ pub(super) fn constellation_degrees<'a>(
 }
 
 /// Constellations that expand as a Cluster: type `hub`, or a degree above the threshold (`SS-R08`, `SS-R11`).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by the full scoped search in the next commits"
-    )
-)]
 pub(super) fn cluster_constellations(
     degrees: &HashMap<ConstellationId, usize>,
     hubs: &HashSet<ConstellationId>,
@@ -398,13 +384,6 @@ pub(super) fn cluster_constellations(
 ///
 /// The cap comes from the index computation. The depth and the Cluster threshold follow the
 /// effective configuration, which equals the index computation with the default parameters.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by the full scoped search in the next commits"
-    )
-)]
 pub(super) fn scale_for(metrics: &SkyMetrics, config: &SearchConfig) -> ScaleParameters {
     let from_index = compute_scale_parameters(metrics);
     ScaleParameters {

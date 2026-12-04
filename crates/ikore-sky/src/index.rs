@@ -21,12 +21,20 @@ mod metrics;
 mod projection;
 mod rebuild;
 mod reconcile;
+mod snapshot;
 
 pub use database::{open_sky_index, sky_index_artifact_paths};
 pub use lexical::fts5_search_stars;
-pub use metrics::{compute_scale_parameters, compute_sky_metrics};
+pub(crate) use metrics::symbol_region;
+pub use metrics::{
+    PublicSymbolRow, PublicSymbolTable, compute_scale_parameters, compute_sky_metrics,
+};
 pub use rebuild::rebuild_index;
 pub use reconcile::{DocumentTokenCounter, reconcile_pending_embeddings};
+pub use snapshot::{
+    GenerationRows, SnapshotConstellation, SnapshotCoordinate, SnapshotLine, SnapshotStar,
+    read_generation_rows,
+};
 
 #[cfg(test)]
 mod tests;

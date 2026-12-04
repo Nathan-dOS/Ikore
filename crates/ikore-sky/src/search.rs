@@ -7,19 +7,33 @@ use serde::{Deserialize, Serialize};
 mod ann;
 mod coverage;
 mod dedup;
+mod deterministic;
+mod embed;
+mod engine;
 mod expansion;
 mod fusion;
 mod params;
+mod revalidate;
 mod routing;
+mod source;
 mod trace;
+
+#[cfg(test)]
+mod tests;
 
 pub use ann::{HnswIndex, HnswParams, search_flat_with_ann_fallback};
 pub use coverage::{check_coverage_milestone, compute_sky_coverage, coverage_percent};
 pub use dedup::deduplicate_batch_groups;
+pub use deterministic::{HashingEmbeddingProvider, WordTokenCounter};
+pub use embed::{QueryEmbeddings, QueryVector, embed_search_queries};
+pub use engine::{
+    SearchInputs, SearchOutcome, execute_scoped_search, execute_search, search_degraded_lexical,
+};
 pub use expansion::expand_constellations;
 pub use fusion::{apply_similarity_cuts, fuse_three_lists_rrf};
 pub use params::{SearchAblations, default_search_config, line_weights_for_stage};
 pub use routing::{route_constellations, route_constellations_with_paths};
+pub use source::{GenerationSnapshot, SearchSource};
 pub use trace::{
     STRATEGY_BM25, STRATEGY_EXACT, STRATEGY_FLAT, STRATEGY_HNSW, STRATEGY_ROUTED,
     SearchTraceMetrics, SearchTraceParameters, SearchTraceRecord, SourceScaleTrace,
@@ -323,15 +337,6 @@ pub struct ExpansionInput {
     pub max_depth: usize,
 }
 
-/// Executes degraded lexical-only search when Ollama/vectors are unavailable (`SS-R13`, `D12`).
-pub fn search_degraded_lexical(
-    _query: &SearchQuery,
-    _context: &HostSearchContext,
-    _config: &SearchConfig,
-) -> SearchResponse {
-    todo!("sky:4d")
-}
-
 /// Builds the free initial feature Star package without consuming query budget (`SS-R17`, `2-Q6`).
 pub fn build_initial_feature_package(
     _context: &HostSearchContext,
@@ -340,13 +345,4 @@ pub fn build_initial_feature_package(
     _config: &SearchConfig,
 ) -> InitialFeaturePackage {
     todo!("sky:4f")
-}
-
-/// Executes a full authorized search comparing `feature`/`stage` (with pins/package) vs `project` scope (`2-Q6`, `SS-R05`, `SS-R09`).
-pub fn execute_scoped_search(
-    _context: &HostSearchContext,
-    _request: &SearchRequest,
-    _config: &SearchConfig,
-) -> SearchResponse {
-    todo!("sky:4d")
 }

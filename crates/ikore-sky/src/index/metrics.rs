@@ -173,7 +173,7 @@ pub(super) fn measure_checkout(
 /// file, or else the folder of the file itself (`SS-R15`, `4-Q46`).
 ///
 /// A file in the checkout root belongs to the region `.`.
-pub(super) fn symbol_region(path: &str, regions: &[String]) -> String {
+pub(crate) fn symbol_region(path: &str, regions: &[String]) -> String {
     let ancestor = regions
         .iter()
         .map(|region| region.trim_end_matches('/'))
@@ -281,25 +281,17 @@ pub(super) fn write_public_symbols(
 
 /// One public definition stored for a generation, with its Region.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the search snapshot in the next commits")
-)]
-pub(super) struct PublicSymbolRow {
-    pub(super) path: String,
-    pub(super) locator: String,
-    pub(super) start_line: u32,
-    pub(super) end_line: u32,
-    pub(super) region: String,
+pub struct PublicSymbolRow {
+    pub path: String,
+    pub locator: String,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub region: String,
 }
 
 /// Public definitions of a generation, or a marker that the index predates the table.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the search snapshot in the next commits")
-)]
-pub(super) enum PublicSymbolTable {
+pub enum PublicSymbolTable {
     Ready(Vec<PublicSymbolRow>),
     /// The stored rows do not match `sky_metrics.public_symbols`: the index was built before
     /// the table existed. Coverage is then unknown (never zero) and the index needs a rebuild.
@@ -307,10 +299,6 @@ pub(super) enum PublicSymbolTable {
 }
 
 /// Reads the public definitions live at `generation` and checks them against the metrics row.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the search snapshot in the next commits")
-)]
 pub(super) fn load_public_symbols(
     connection: &Connection,
     generation: &GenerationIdentity,
