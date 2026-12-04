@@ -6,7 +6,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::coordinates::LanguageProfile;
-use crate::observatory::{Constellation, ConstellationId, Star, StarId};
+use crate::observatory::{ConstellationId, StarId};
+
+mod embeddings;
+
+pub use embeddings::{
+    bisect_document_chunk, build_constellation_embedding_input,
+    build_constellation_embedding_input_from_markdown, build_document_embedding_input,
+    build_query_embedding_input, build_star_embedding_input, encode_and_validate_vector,
+    pinned_embedding_model, ratified_embedding_prefixes, run_embedding_scheduler,
+    split_document_chunks, verify_model_digest,
+};
 
 /// Journal mode of `sky/<project_id>.sqlite` (`2-Q5`, `2-Q3`, `E8`).
 ///
@@ -170,6 +180,9 @@ pub enum IndexErrorCode {
     InvalidVector,
     ModelDigestMismatch,
     EmbeddingsUnavailable,
+    ContextLimitExceeded,
+    StarSecret,
+    SanitizationFailed,
 }
 
 /// Structured index error.
@@ -177,16 +190,6 @@ pub enum IndexErrorCode {
 pub struct IndexError {
     pub code: IndexErrorCode,
     pub message: String,
-}
-
-/// Returns the ratified Nomic embedding prefixes (`2-Q2`: `"search_query: "` and `"search_document: "`).
-pub fn ratified_embedding_prefixes() -> EmbeddingPrefixes {
-    todo!("sky:4c")
-}
-
-/// Returns the pinned default embedding model identity (`SS`, `D11`).
-pub fn pinned_embedding_model() -> EmbeddingModelPin {
-    todo!("sky:4c")
 }
 
 /// Opens `sky/<project_id>.sqlite` enforcing `journal_mode=wal` with no `DELETE` option (`2-Q5`, `E8`).
@@ -201,48 +204,6 @@ pub fn rebuild_index(
     _branch_ref: &str,
     _head_oid: &str,
 ) -> Result<GenerationIdentity, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Builds the Constellation embedding projection excluding title, Coordinates, `fp`, Lines, and `Human notes` (`SS-R02`, `CO-R11`).
-pub fn build_constellation_embedding_input(
-    _constellation: &Constellation,
-    _project_id: &str,
-    _model_pin: &EmbeddingModelPin,
-    _sanitization_policy_version: &str,
-) -> Result<Option<EmbeddingProjection>, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Builds the Star embedding projection (`title + heading + text`) excluding ID, `fp`, code, and Lines (`SS-R02`, `CO-R11`).
-pub fn build_star_embedding_input(
-    _constellation_title: &str,
-    _star: &Star,
-    _project_id: &str,
-    _model_pin: &EmbeddingModelPin,
-    _sanitization_policy_version: &str,
-) -> Result<EmbeddingProjection, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Builds the query embedding input using the ratified query prefix (`SS-R03`, `2-Q2`).
-pub fn build_query_embedding_input(_sanitized_query: &str) -> String {
-    todo!("sky:4c")
-}
-
-/// Splits long document content into non-overlapping token chunks, averages weighted unit vectors, and encodes `f32` LE bytes (`SS-R03`).
-pub fn encode_and_validate_vector(
-    _chunk_vectors: &[(usize, Vec<f32>)],
-    _expected_dimension: usize,
-) -> Result<BinaryVector, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Validates local model manifest digest against the pinned SHA-256 (`SS-R03`, `SS-R13`).
-pub fn verify_model_digest(
-    _pin: &EmbeddingModelPin,
-    _observed_sha256: &str,
-) -> Result<(), IndexError> {
     todo!("sky:4c")
 }
 
@@ -296,15 +257,5 @@ pub fn prune_retired_generations(
     _keep_per_branch: usize,
     _pinned_generations: &[u64],
 ) -> Result<Vec<u64>, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Runs the asynchronous embedding batch scheduler over interactive and background queues via `provider` (`E7`).
-pub fn run_embedding_scheduler(
-    _jobs: &[ScheduledEmbeddingJob],
-    _query_cache_entries: usize,
-    _batch_max_inputs: usize,
-    _provider: &mut dyn EmbeddingProvider,
-) -> Result<EmbeddingSchedulerReport, IndexError> {
     todo!("sky:4c")
 }

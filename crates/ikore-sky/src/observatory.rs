@@ -1,5 +1,9 @@
 //! Observatory format contract (`OF-R01`–`OF-R17`).
 
+mod embedding_text;
+
+pub(crate) use embedding_text::{clean_embedding_text, embedding_markdown_text};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
