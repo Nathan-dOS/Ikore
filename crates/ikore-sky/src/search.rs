@@ -4,6 +4,44 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod ann;
+mod coverage;
+mod dedup;
+mod deterministic;
+mod embed;
+mod engine;
+mod expansion;
+mod fusion;
+mod params;
+mod revalidate;
+mod routing;
+mod source;
+mod trace;
+
+#[cfg(test)]
+mod tests;
+
+pub use ann::{HnswIndex, HnswParams, search_flat_with_ann_fallback};
+pub use coverage::{check_coverage_milestone, compute_sky_coverage, coverage_percent};
+pub use dedup::deduplicate_batch_groups;
+pub use deterministic::{HashingEmbeddingProvider, WordTokenCounter};
+pub use embed::{QueryEmbeddings, QueryVector, embed_search_queries};
+pub use engine::{
+    SearchInputs, SearchOutcome, execute_scoped_search, execute_search, search_degraded_lexical,
+};
+pub use expansion::expand_constellations;
+pub use fusion::{
+    apply_similarity_cuts, apply_similarity_cuts_with_reference, fuse_three_lists_rrf,
+};
+pub use params::{SearchAblations, default_search_config, line_weights_for_stage};
+pub use routing::{route_constellations, route_constellations_with_paths};
+pub use source::{GenerationSnapshot, SearchSource};
+pub use trace::{
+    STRATEGY_BM25, STRATEGY_EXACT, STRATEGY_FLAT, STRATEGY_HNSW, STRATEGY_ROUTED,
+    SearchTraceMetrics, SearchTraceParameters, SearchTraceRecord, SourceScaleTrace,
+    build_search_trace,
+};
+
 use crate::coordinates::{CoordinateState, LanguageProfile, StarState};
 use crate::observatory::{ConstellationId, LineType, StarId, StarKind, StarRevisionBase};
 
@@ -78,6 +116,36 @@ pub struct HostSearchContext {
     pub stage_allowed_kinds: Option<Vec<StarKind>>,
 }
 
+/// Kind of source a search result came from (`FD1`, Nebula direction of Feature 30).
+///
+/// Only `Project` exists for now. A `Nebula` variant joins it when Feature 30 lands, without
+/// changing the wire format of `origin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultOriginKind {
+    Project,
+}
+
+/// Where a Star hit came from: `{"kind":"project","id":"<project_id>"}` (`FD1`, `4-Q41`).
+///
+/// The field is named `origin` rather than `source` because `source` is the provenance field
+/// of Nebula Stars (`N27`, Feature 30).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ResultOrigin {
+    pub kind: ResultOriginKind,
+    pub id: String,
+}
+
+impl ResultOrigin {
+    /// Builds the origin of a result that came from a project's own Observatory.
+    pub fn project(id: impl Into<String>) -> Self {
+        Self {
+            kind: ResultOriginKind::Project,
+            id: id.into(),
+        }
+    }
+}
+
 /// Public Coordinate projection delivered by `search` and `read_star` (omits `fp` and code, `C6`, `ST-R05`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +170,7 @@ pub struct StarLineProjection {
 #[serde(rename_all = "camelCase")]
 pub struct StarHit {
     pub id: StarId,
+    pub origin: ResultOrigin,
     pub base: StarRevisionBase,
     pub kind: StarKind,
     pub state: StarState,
@@ -250,50 +319,12 @@ pub struct CoverageReport {
     pub guidance_message: String,
 }
 
-/// Local search trace persisted without query text, `fp`, or code (`SS-R16`, `D21`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SearchTraceRecord {
-    pub execution_id: String,
-    pub query_index: usize,
-    pub query_type: SearchQueryType,
-    pub head_oid: String,
-    pub model_digest: String,
-    pub strategies: Vec<String>,
-    pub seeds_count: usize,
-    pub expanded_count: usize,
-    pub before_cuts: usize,
-    pub after_cuts: usize,
-    pub degraded: Option<DegradedReason>,
-    pub truncated: bool,
-}
-
 /// Initial free feature package delivered in the prompt (`SS-R17`, `D22`, `2-Q6`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitialFeaturePackage {
     pub constellation_id: ConstellationId,
     pub stars: Vec<StarHit>,
     pub budget_after: SearchBudget,
-}
-
-/// Returns provisional default search parameters (`SS` table, `C37`).
-pub fn default_search_config() -> SearchConfig {
-    todo!("sky:4d")
-}
-
-/// Returns the static Line weight table for default or stage-role override (`SS-R07`, `D14`).
-pub fn line_weights_for_stage(_stage_role: Option<&str>) -> LineWeightTable {
-    todo!("sky:4d")
-}
-
-/// Stage 1 routing: cosine + lexical `title_boost` -> top-3 ordinary seeds + conditional pins (`SS-R05`, `2-Q6`).
-pub fn route_constellations(
-    _query_type: SearchQueryType,
-    _query_tokens: &[&str],
-    _candidates: &[(ConstellationId, String, f64)],
-    _context: &HostSearchContext,
-    _config: &SearchConfig,
-) -> RoutingResult {
-    todo!("sky:4d")
 }
 
 /// Input bundle for Stage 2 Line expansion (`SS-R06`–`SS-R08`).
@@ -308,80 +339,6 @@ pub struct ExpansionInput {
     pub max_depth: usize,
 }
 
-/// Stage 2 expansion (`V1` simple paths + backlinks, `V2` neighbor cosine filter, `V3` stage weights, `Cluster` fanout, `SS-R06`–`SS-R08`).
-pub fn expand_constellations(
-    _input: &ExpansionInput,
-    _config: &SearchConfig,
-) -> Vec<ExpandedConstellation> {
-    todo!("sky:4d")
-}
-
-/// Stage 3 `RRF` fusion across routed, flat, and BM25 lists (`SS-R09`, `D10`).
-pub fn fuse_three_lists_rrf(
-    _routed: &[StarId],
-    _flat: &[StarId],
-    _lexical: &[StarId],
-    _rrf_k: usize,
-) -> Vec<(StarId, f64)> {
-    todo!("sky:4d")
-}
-
-/// Applies real cosine absolute + relative cuts, selects top `max_stars` by `RRF`, and sorts by cosine desc (`SS-R10`, `C7`).
-pub fn apply_similarity_cuts(
-    _candidates: &[RankedStarCandidate],
-    _config: &SearchConfig,
-) -> CutOutcome {
-    todo!("sky:4d")
-}
-
-/// Runs flat ANN (`HNSW`) search when population exceeds `flat_exact_max_stars`, verifying `V4`/`V5` and candidate Lines remain off (`SS-R12`).
-pub fn search_flat_with_ann_fallback(
-    _population_size: usize,
-    _eligible_subset_size: usize,
-    _config: &SearchConfig,
-) -> (bool, usize, bool) {
-    todo!("sky:4d")
-}
-
-/// Executes degraded lexical-only search when Ollama/vectors are unavailable (`SS-R13`, `D12`).
-pub fn search_degraded_lexical(
-    _query: &SearchQuery,
-    _context: &HostSearchContext,
-    _config: &SearchConfig,
-) -> SearchResponse {
-    todo!("sky:4d")
-}
-
-/// Deduplicates Stars across batch query groups keeping full Star in first match and `alsoFoundBy`/`sharedStarIds` (`SS-R14`).
-pub fn deduplicate_batch_groups(_groups: Vec<QueryResultGroup>) -> Vec<QueryResultGroup> {
-    todo!("sky:4d")
-}
-
-/// Computes line-weighted public-symbol coverage overall and per Region (`SS-R15`).
-pub fn compute_sky_coverage(_spans: &[PublicSymbolSpan]) -> CoverageReport {
-    todo!("sky:4d")
-}
-
-/// Checks whether crossing from `previous_pct` to `current_pct` emits a milestone notice (`SS-R16`).
-pub fn check_coverage_milestone(
-    _previous_pct: u8,
-    _current_pct: u8,
-    _milestones: &[u8],
-) -> Option<String> {
-    todo!("sky:4d")
-}
-
-/// Records a local search trace ensuring query text, `fp`, and code are excluded (`SS-R16`).
-pub fn build_search_trace(
-    _context: &HostSearchContext,
-    _query_index: usize,
-    _query: &SearchQuery,
-    _raw_query_secret_probe: &str,
-    _degraded: Option<DegradedReason>,
-) -> SearchTraceRecord {
-    todo!("sky:4d")
-}
-
 /// Builds the free initial feature Star package without consuming query budget (`SS-R17`, `2-Q6`).
 pub fn build_initial_feature_package(
     _context: &HostSearchContext,
@@ -390,13 +347,4 @@ pub fn build_initial_feature_package(
     _config: &SearchConfig,
 ) -> InitialFeaturePackage {
     todo!("sky:4f")
-}
-
-/// Executes a full authorized search comparing `feature`/`stage` (with pins/package) vs `project` scope (`2-Q6`, `SS-R05`, `SS-R09`).
-pub fn execute_scoped_search(
-    _context: &HostSearchContext,
-    _request: &SearchRequest,
-    _config: &SearchConfig,
-) -> SearchResponse {
-    todo!("sky:4d")
 }

@@ -108,6 +108,7 @@ pub fn open_sky_index(data_dir: &Path, project_id: &str) -> Result<SkyIndexHandl
     require_wal(&connection, "PRAGMA journal_mode = WAL")?;
     connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
     connection.execute_batch(SCHEMA)?;
+    ensure_star_base_column(&connection)?;
     let active_generation = connection
         .query_row(
             "SELECT project_id, branch_ref, head_oid, format_version, generation_seq
@@ -122,6 +123,22 @@ pub fn open_sky_index(data_dir: &Path, project_id: &str) -> Result<SkyIndexHandl
         journal_mode: IndexJournalMode::Wal,
         active_generation,
     })
+}
+
+/// Adds the Star `base` column to an index created before it existed (`4-Q47`).
+///
+/// Rows written earlier keep a null `base`. The search reads that as an index that needs a
+/// rebuild, never as an empty token.
+fn ensure_star_base_column(connection: &Connection) -> Result<(), IndexError> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('stars') WHERE name = 'base')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        connection.execute_batch("ALTER TABLE stars ADD COLUMN base TEXT")?;
+    }
+    Ok(())
 }
 
 fn require_wal(connection: &Connection, sql: &str) -> Result<(), IndexError> {

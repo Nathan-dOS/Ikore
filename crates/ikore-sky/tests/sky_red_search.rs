@@ -6,11 +6,12 @@ use ikore_sky::coordinates::{CoordinateState, StarState};
 use ikore_sky::observatory::{ConstellationId, LineType, StarId, StarKind, StarRevisionBase};
 use ikore_sky::search::{
     CoordinateProjection, DegradedReason, DirectedLineEdge, ExpansionInput, HostSearchContext,
-    QueryResultGroup, RankedStarCandidate, RoutingResult, SearchBudget, SearchConfig, SearchQuery,
-    SearchQueryType, SearchRequest, StarHit, apply_similarity_cuts, build_initial_feature_package,
-    build_search_trace, deduplicate_batch_groups, default_search_config, execute_scoped_search,
-    expand_constellations, fuse_three_lists_rrf, line_weights_for_stage, route_constellations,
-    search_degraded_lexical, search_flat_with_ann_fallback,
+    QueryResultGroup, RankedStarCandidate, ResultOrigin, RoutingResult, SearchBudget, SearchConfig,
+    SearchQuery, SearchQueryType, SearchRequest, StarHit, apply_similarity_cuts,
+    build_initial_feature_package, build_search_trace, deduplicate_batch_groups,
+    default_search_config, execute_scoped_search, expand_constellations, fuse_three_lists_rrf,
+    line_weights_for_stage, route_constellations, search_degraded_lexical,
+    search_flat_with_ann_fallback,
 };
 
 fn sample_context() -> HostSearchContext {
@@ -31,6 +32,7 @@ fn sample_context() -> HostSearchContext {
 fn sample_star_hit(id: &str) -> StarHit {
     StarHit {
         id: StarId(id.to_owned()),
+        origin: ResultOrigin::project("proj-1"),
         base: StarRevisionBase("a".repeat(64)),
         kind: StarKind::Behavior,
         state: StarState::Verified,

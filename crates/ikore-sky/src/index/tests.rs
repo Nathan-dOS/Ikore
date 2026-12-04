@@ -970,6 +970,249 @@ fn explicit_delta_creates_moves_and_deletes_without_reading_unrelated_markdown()
     );
 }
 
+fn open_symbols(
+    handle: &SkyIndexHandle,
+    generation: &GenerationIdentity,
+) -> metrics::PublicSymbolTable {
+    let database = Connection::open(&handle.sqlite_path).expect("read index");
+    metrics::load_public_symbols(&database, generation).expect("load public symbols")
+}
+
+fn ready_rows(table: metrics::PublicSymbolTable) -> Vec<metrics::PublicSymbolRow> {
+    match table {
+        metrics::PublicSymbolTable::Ready(rows) => rows,
+        metrics::PublicSymbolTable::Missing => panic!("the public symbol table is missing"),
+    }
+}
+
+#[test]
+fn public_symbol_rows_match_the_metric_count_and_take_the_most_specific_region() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "proj-symbols").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("index");
+    let database = Connection::open(&handle.sqlite_path).expect("read index");
+    let counted: usize = database
+        .query_row(
+            "SELECT public_symbols FROM sky_metrics WHERE generation_seq = ?1",
+            [generation.seq],
+            |row| row.get(0),
+        )
+        .expect("metric count");
+    let rows = ready_rows(open_symbols(&handle, &generation));
+    assert!(counted > 0);
+    assert_eq!(
+        rows.len(),
+        counted,
+        "stored definitions and the metric agree"
+    );
+    assert!(rows.iter().all(|row| row.start_line <= row.end_line));
+    assert!(rows.iter().any(|row| row.path == "src/billing/order.rs"));
+    for row in &rows {
+        let expected = if row.path.starts_with("src/billing/") {
+            "src/billing".to_owned()
+        } else {
+            row.path
+                .rsplit_once('/')
+                .map_or_else(|| ".".to_owned(), |(folder, _)| folder.to_owned())
+        };
+        assert_eq!(row.region, expected, "region of {}", row.path);
+    }
+}
+
+#[test]
+fn region_is_the_longest_ancestor_region_else_the_own_folder() {
+    let regions = vec![
+        "src".to_owned(),
+        "src/billing".to_owned(),
+        "src/billing/tax".to_owned(),
+        "docs/".to_owned(),
+    ];
+    let region = |path| metrics::symbol_region(path, &regions);
+    assert_eq!(region("src/billing/tax/rate.rs"), "src/billing/tax");
+    assert_eq!(region("src/billing/order.rs"), "src/billing");
+    assert_eq!(region("src/main.rs"), "src");
+    assert_eq!(region("docs/guide/index.md"), "docs");
+    // A region that only shares a prefix is not an ancestor folder.
+    assert_eq!(region("src/billing-extra/order.rs"), "src");
+    assert_eq!(region("tools/gen/run.py"), "tools/gen");
+    assert_eq!(region("build.rs"), ".");
+    assert_eq!(metrics::symbol_region("lib/a.rs", &[]), "lib");
+    assert_eq!(metrics::symbol_region("lib/a.rs", &[".".to_owned()]), ".");
+}
+
+#[test]
+fn an_index_without_symbol_rows_is_missing_never_zero_percent() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "proj-old-index").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("index");
+    assert!(!ready_rows(open_symbols(&handle, &generation)).is_empty());
+    let database = Connection::open(&handle.sqlite_path).expect("write index");
+    database
+        .execute("DELETE FROM sky_public_symbols", [])
+        .expect("simulate an index built before the table existed");
+    assert_eq!(
+        open_symbols(&handle, &generation),
+        metrics::PublicSymbolTable::Missing
+    );
+    database
+        .execute("DROP TABLE sky_public_symbols", [])
+        .expect("drop the table");
+    let reopened = open_sky_index(data.path(), "proj-old-index").expect("reopen creates the table");
+    assert_eq!(
+        open_symbols(&reopened, &generation),
+        metrics::PublicSymbolTable::Missing
+    );
+}
+
+#[test]
+fn a_checkout_without_public_symbols_is_ready_and_empty() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let mut handle = open_sky_index(data.path(), "proj-no-code").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("empty");
+    assert_eq!(
+        open_symbols(&handle, &generation),
+        metrics::PublicSymbolTable::Ready(Vec::new())
+    );
+}
+
+#[test]
+fn symbol_rows_share_ranges_across_deltas_and_close_when_a_definition_disappears() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "proj-symbol-delta").expect("index");
+    let original =
+        rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("generation");
+    let before = ready_rows(open_symbols(&handle, &original));
+    let changed = crate::observatory::ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+
+    let code = root.path().join("src/billing/order.rs");
+    let original_code = fs::read_to_string(&code).expect("read code");
+    fs::write(
+        &code,
+        format!("{original_code}\npub fn shipping_surcharge() -> i64 {{\n    7\n}}\n"),
+    )
+    .expect("add a public definition");
+    let added = publish_generation_delta_from_root(
+        &mut handle,
+        root.path(),
+        &original,
+        "second",
+        std::slice::from_ref(&changed),
+    )
+    .expect("delta with a new definition");
+    let with_extra = ready_rows(open_symbols(&handle, &added));
+    assert_eq!(with_extra.len(), before.len() + 1);
+    let new_row = with_extra
+        .iter()
+        .find(|row| row.locator.ends_with("shipping_surcharge"))
+        .expect("the new public symbol");
+    assert_eq!(new_row.region, "src/billing");
+    assert_eq!(
+        ready_rows(open_symbols(&handle, &original)),
+        before,
+        "the previous generation still sees its own definitions"
+    );
+    let database = Connection::open(&handle.sqlite_path).expect("read ranges");
+    let shared: usize = database
+        .query_row(
+            "SELECT count(*) FROM sky_public_symbols
+             WHERE from_generation = ?1 AND to_generation IS NULL",
+            [original.seq],
+            |row| row.get(0),
+        )
+        .expect("unchanged definitions keep their first generation");
+    assert_eq!(shared, before.len());
+
+    fs::write(&code, &original_code).expect("remove the definition again");
+    let removed = publish_generation_delta_from_root(
+        &mut handle,
+        root.path(),
+        &added,
+        "third",
+        std::slice::from_ref(&changed),
+    )
+    .expect("delta without the definition");
+    assert_eq!(ready_rows(open_symbols(&handle, &removed)), before);
+    let closed: Option<u64> = database
+        .query_row(
+            "SELECT to_generation FROM sky_public_symbols WHERE locator LIKE '%shipping_surcharge'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("closed range");
+    assert_eq!(closed, Some(removed.seq));
+    assert_eq!(ready_rows(open_symbols(&handle, &added)), with_extra);
+
+    prune_retired_generations(&mut handle, "docs-trunk", 1, &[]).expect("prune");
+    let leftovers: usize = database
+        .query_row(
+            "SELECT count(*) FROM sky_public_symbols WHERE locator LIKE '%shipping_surcharge'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count pruned rows");
+    assert_eq!(
+        leftovers, 0,
+        "a definition no live generation sees is deleted"
+    );
+    assert_eq!(ready_rows(open_symbols(&handle, &removed)), before);
+}
+
+#[test]
+fn every_live_star_stores_its_revision_base_and_old_indexes_gain_the_column() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "proj-bases").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "docs-trunk", "first").expect("index");
+    let parsed = crate::observatory::load_observatory_snapshot(root.path()).expect("parse notes");
+    let database = Connection::open(&handle.sqlite_path).expect("read index");
+    let mut checked = 0;
+    for star in parsed.constellations.iter().flat_map(|c| &c.stars) {
+        let stored: Option<String> = database
+            .query_row(
+                "SELECT base FROM stars WHERE id = ?1 AND from_generation = ?2",
+                rusqlite::params![star.id.0, generation.seq],
+                |row| row.get(0),
+            )
+            .expect("stored star");
+        assert_eq!(stored.as_deref(), Some(star.base.0.as_str()));
+        checked += 1;
+    }
+    assert!(checked >= 3);
+
+    database
+        .execute("ALTER TABLE stars DROP COLUMN base", [])
+        .expect("simulate an index created before the column existed");
+    let reopened = open_sky_index(data.path(), "proj-bases").expect("reopening adds the column");
+    let missing: usize = database
+        .query_row(
+            "SELECT count(*) FROM stars WHERE base IS NULL AND state <> 'tombstone'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("old rows have no base");
+    assert_eq!(missing, checked);
+    let mut reopened = reopened;
+    let rebuilt = rebuild_index(&mut reopened, root.path(), "docs-trunk", "second")
+        .expect("rebuild fills it");
+    let unfilled: usize = database
+        .query_row(
+            "SELECT count(*) FROM stars WHERE base IS NULL AND state <> 'tombstone'
+               AND from_generation = ?1",
+            [rebuilt.seq],
+            |row| row.get(0),
+        )
+        .expect("rebuilt rows");
+    assert_eq!(unfilled, 0);
+}
+
 #[test]
 fn remove_delta_preserves_canonical_tombstones_through_rebuild_and_prune() {
     use crate::observatory::{ConstellationId, ObservatoryErrorCode, load_observatory_snapshot};
