@@ -32,6 +32,9 @@ fn main() -> Result<()> {
         "retrieval" => legacy::run(&corpus, None)?,
         "legacy-graph-cost" => bench::diagnosis::run_legacy_graph_cost(&corpus)?,
         "retrieval-ablation" => legacy::run_ablation(&corpus)?,
+        // The Sky search with the deterministic provider, with and without each ablation.
+        // Layer 5 injects the real model and pairs these rows with the legacy phases.
+        "sky-search" => bench::search::run_deterministic(&corpus, 1)?,
         "mutations" => legacy::mutations(&corpus)?,
         "pulsations" | "live" => legacy::pulsations(&corpus, phase == "live")?,
         scale_off if scale_off.starts_with("scale-") && scale_off.ends_with("-off") => {

@@ -3041,6 +3041,7 @@ dependencies = [
  "chrono",
  "ikore-contracts",
  "ikore-core",
+ "ikore-sky",
  "ikore-voice",
  "keyring",
  "refinery",

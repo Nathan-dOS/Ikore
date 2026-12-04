@@ -5,6 +5,7 @@ pub mod experiments;
 pub mod legacy;
 pub mod metrics;
 pub mod scale;
+pub mod search;
 mod vault;
 use serde::{Deserialize, Serialize};
 use std::{
