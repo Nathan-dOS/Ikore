@@ -1,12 +1,12 @@
-use std::collections::HashSet;
-
 use ikore_text_policy::secret_redactor::SANITIZATION_POLICY_VERSION;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::database::{connect, index_unavailable, project_id, require_generation};
 use super::embeddings::{
     BACKGROUND_BATCH_LIMIT, EMBEDDING_KEEP_ALIVE, bisect_document_chunk,
-    build_document_embedding_input, projection, split_document_chunks, validate_embedding_batch,
+    build_document_embedding_input, is_valid_cached_vector, projection, split_document_chunks,
+    validate_embedding_batch,
 };
 use super::{
     BinaryVector, EmbeddingModelPin, EmbeddingProvider, GenerationIdentity, IndexError,
@@ -51,7 +51,7 @@ struct PendingDocument {
     cache_key: String,
 }
 
-/// Fills missing embeddings for the generation with short write transactions and background batches.
+/// Repairs the generation's embedding cache in background batches before publishing it atomically.
 pub fn reconcile_pending_embeddings(
     handle: &SkyIndexHandle,
     generation: &GenerationIdentity,
@@ -60,16 +60,14 @@ pub fn reconcile_pending_embeddings(
     provider: &mut dyn EmbeddingProvider,
 ) -> Result<usize, IndexError> {
     let project = project_id(handle)?;
-    let mut connection = connect(handle, true)?;
     let mut documents = Vec::new();
     {
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut connection = connect(handle, false)?;
+        let transaction = connection.transaction()?;
         require_generation(&transaction, project, generation)?;
         for entity in [Entity::Constellation, Entity::Star] {
-            invalidate_other_models(&transaction, entity, pin)?;
             collect_pending_documents(&transaction, entity, generation, pin, &mut documents)?;
         }
-        transaction.commit()?;
     }
     if documents.is_empty() {
         return Ok(0);
@@ -94,6 +92,7 @@ pub fn reconcile_pending_embeddings(
         .map(|chunks| encode_and_validate_vector(chunks, pin.dimension))
         .collect::<Result<Vec<_>, _>>()?;
 
+    let mut connection = connect(handle, true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_generation(&transaction, project, generation)?;
     for entity in [Entity::Constellation, Entity::Star] {
@@ -129,14 +128,10 @@ fn collect_pending_documents(
     work: &mut Vec<PendingDocument>,
 ) -> Result<(), IndexError> {
     let mut cached = connection.prepare(&format!(
-        "SELECT id, cache_key_sha256 FROM {} WHERE model = ?1 AND model_digest = ?2",
+        "SELECT vector FROM {} WHERE id = ?1 AND cache_key_sha256 = ?2
+           AND model = ?3 AND model_digest = ?4",
         entity.table(),
     ))?;
-    let cached = cached
-        .query_map(params![pin.tag, pin.manifest_sha256], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<HashSet<_>, _>>()?;
     let state = match entity {
         Entity::Constellation => "",
         Entity::Star => " AND state IN ('verified','unverified','pending','stale')",
@@ -163,7 +158,19 @@ fn collect_pending_documents(
             SANITIZATION_POLICY_VERSION,
         )?;
         let cache_key = prepared.cache_key_sha256;
-        if !cached.contains(&(id.clone(), cache_key.clone())) {
+        let valid = cached
+            .query_row(
+                params![id, cache_key, pin.tag, pin.manifest_sha256],
+                |row| {
+                    Ok(match row.get_ref(0)? {
+                        ValueRef::Blob(bytes) => is_valid_cached_vector(bytes, pin.dimension),
+                        _ => false,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !valid {
             work.push(PendingDocument {
                 entity,
                 id,
