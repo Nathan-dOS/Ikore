@@ -4,6 +4,16 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod expansion;
+mod fusion;
+mod params;
+mod routing;
+
+pub use expansion::expand_constellations;
+pub use fusion::{apply_similarity_cuts, fuse_three_lists_rrf};
+pub use params::{SearchAblations, default_search_config, line_weights_for_stage};
+pub use routing::{route_constellations, route_constellations_with_paths};
+
 use crate::coordinates::{CoordinateState, LanguageProfile, StarState};
 use crate::observatory::{ConstellationId, LineType, StarId, StarKind, StarRevisionBase};
 
@@ -306,27 +316,6 @@ pub struct InitialFeaturePackage {
     pub budget_after: SearchBudget,
 }
 
-/// Returns provisional default search parameters (`SS` table, `C37`).
-pub fn default_search_config() -> SearchConfig {
-    todo!("sky:4d")
-}
-
-/// Returns the static Line weight table for default or stage-role override (`SS-R07`, `D14`).
-pub fn line_weights_for_stage(_stage_role: Option<&str>) -> LineWeightTable {
-    todo!("sky:4d")
-}
-
-/// Stage 1 routing: cosine + lexical `title_boost` -> top-3 ordinary seeds + conditional pins (`SS-R05`, `2-Q6`).
-pub fn route_constellations(
-    _query_type: SearchQueryType,
-    _query_tokens: &[&str],
-    _candidates: &[(ConstellationId, String, f64)],
-    _context: &HostSearchContext,
-    _config: &SearchConfig,
-) -> RoutingResult {
-    todo!("sky:4d")
-}
-
 /// Input bundle for Stage 2 Line expansion (`SS-R06`–`SS-R08`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExpansionInput {
@@ -337,32 +326,6 @@ pub struct ExpansionInput {
     pub weights: LineWeightTable,
     pub constellation_cap: usize,
     pub max_depth: usize,
-}
-
-/// Stage 2 expansion (`V1` simple paths + backlinks, `V2` neighbor cosine filter, `V3` stage weights, `Cluster` fanout, `SS-R06`–`SS-R08`).
-pub fn expand_constellations(
-    _input: &ExpansionInput,
-    _config: &SearchConfig,
-) -> Vec<ExpandedConstellation> {
-    todo!("sky:4d")
-}
-
-/// Stage 3 `RRF` fusion across routed, flat, and BM25 lists (`SS-R09`, `D10`).
-pub fn fuse_three_lists_rrf(
-    _routed: &[StarId],
-    _flat: &[StarId],
-    _lexical: &[StarId],
-    _rrf_k: usize,
-) -> Vec<(StarId, f64)> {
-    todo!("sky:4d")
-}
-
-/// Applies real cosine absolute + relative cuts, selects top `max_stars` by `RRF`, and sorts by cosine desc (`SS-R10`, `C7`).
-pub fn apply_similarity_cuts(
-    _candidates: &[RankedStarCandidate],
-    _config: &SearchConfig,
-) -> CutOutcome {
-    todo!("sky:4d")
 }
 
 /// Runs flat ANN (`HNSW`) search when population exceeds `flat_exact_max_stars`, verifying `V4`/`V5` and candidate Lines remain off (`SS-R12`).
