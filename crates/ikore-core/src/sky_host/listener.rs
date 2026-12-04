@@ -152,6 +152,12 @@ pub enum ListenerEvent {
     FrameTooLarge {
         execution: String,
     },
+    /// A call ran through the core; `ok` is false when the tool answered with an error envelope.
+    CallServed {
+        execution: String,
+        tool: String,
+        ok: bool,
+    },
     ConnectionClosed {
         execution: String,
     },
@@ -342,6 +348,9 @@ pub async fn serve_connection<S>(
                 let replies = replies.clone();
                 let in_flight = Arc::clone(&in_flight);
                 let call_key = format!("{sequence}:{id}");
+                let served_events = Arc::clone(&events);
+                let served_label = label.clone();
+                let served_tool: String = tool.chars().take(64).collect();
                 tokio::spawn(async move {
                     let result = tokio::task::spawn_blocking(move || {
                         dispatch_api_tool_call(
@@ -364,6 +373,14 @@ pub async fn serve_connection<S>(
                     {
                         *count = count.saturating_sub(1);
                     }
+                    served_events
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(ListenerEvent::CallServed {
+                            execution: served_label,
+                            tool: served_tool,
+                            ok: result.is_ok(),
+                        });
                     let _ = replies.send(call_result(id, &result)).await;
                 });
             }

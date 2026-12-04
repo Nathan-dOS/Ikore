@@ -16,9 +16,10 @@ use ikore_sky::index::{
 };
 use ikore_sky::search::HostSearchContext;
 use ikore_sky::tools::{
-    ExecutionId, ExecutorSkyPolicy, ProjectSkySetup, SkyCapability, SkyToolHost, StepRegistration,
-    TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode, ToolErrorEnvelope, default_companion_sky_policy,
-    dispatch_api_tool_call,
+    ExecutionId, ExecutorSkyPolicy, ProjectSkySetup, SkyCapability, SkyToolHost,
+    StagePublicationReport, StepRegistration, TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode,
+    ToolErrorEnvelope, default_companion_sky_policy, dispatch_api_tool_call,
+    publish_prepared_stage,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -257,6 +258,62 @@ impl SkyApp {
     }
 }
 
+impl SkyApp {
+    /// Publishes the prepared proposals of a step whose stage ended, as
+    /// `WriteSource::SkyPublication`, then rebuilds the project's index so the published Stars
+    /// become searchable in a new coherent generation (`ST-R08`, `1b-Q3`, `E9`, `E11`).
+    pub fn publish_stage(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        execution: &ExecutionId,
+    ) -> Result<
+        (
+            crate::orchestration::mandate::guard::WriteSource,
+            StagePublicationReport,
+        ),
+        ToolErrorEnvelope,
+    > {
+        let tools = self.transport.tools();
+        let report = publish_prepared_stage(tools, execution, &mut NoProbe)?;
+        if !report.notes.is_empty() {
+            self.attached
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(project_id);
+            self.ensure_project(project_id, workspace_root)?;
+        }
+        self.writer.flush();
+        Ok((
+            crate::orchestration::mandate::guard::WriteSource::SkyPublication,
+            report,
+        ))
+    }
+
+    /// Saves a pausing step inside the caller's pause transaction after flushing the `E8`
+    /// writer, and revokes its token (`FD2`, `4-Q55`).
+    pub fn pause_step(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        execution: &ExecutionId,
+    ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
+        self.writer.flush();
+        match self.transport.pause_step(execution) {
+            Some(snapshot) => {
+                super::step_state::save_paused_step(transaction, &snapshot)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+}
+
+struct NoProbe;
+
+impl ikore_sky::tools::PublicationProbe for NoProbe {
+    fn record(&mut self, _event: ikore_sky::tools::PublicationPhaseEvent) {}
+}
+
 /// The project's pulsations, newest first, ID ascending on ties (`ST-R02`).
 fn recent_pulsations(db_path: &Path, project_id: &str) -> Vec<String> {
     let Ok(db) = Connection::open(db_path) else {
@@ -463,5 +520,110 @@ mod tests {
             )
             .expect("count");
         assert!(uses >= 5, "{uses}");
+    }
+
+    #[test]
+    fn a_published_stage_is_searchable_next_and_a_pause_saves_the_step() {
+        use ikore_sky::observatory::StarKind;
+        use ikore_sky::tools::{ProposeStarItem, ProposeStarsRequest, sky_propose_stars};
+
+        use super::super::listener::StepBinding;
+
+        let data = tempfile::tempdir().expect("data");
+        let service = PersistenceService::initialize(data.path()).expect("db");
+        let db_path = data.path().join(crate::app_names::DATABASE_FILE_NAME);
+        let app = SkyApp::new_with(&db_path, None, false);
+        let root = workspace("Totals are stored in integer cents.");
+        let project = project(&service, root.path());
+        app.ensure_project(&project, root.path()).expect("attach");
+        let execution = ExecutionId("writer-step".to_owned());
+        let policy = ExecutorSkyPolicy {
+            executor_id: "writer".to_owned(),
+            host_context_only: false,
+            capabilities: vec![SkyCapability::ProposeStarsUpsert(StarKind::Decision)],
+            query_limit: 3,
+            proposal_limit: 3,
+        };
+        let generation = app
+            .transport()
+            .tools()
+            .binding(&project)
+            .expect("binding")
+            .generation();
+        let context = HostSearchContext {
+            project_id: project.clone(),
+            branch_ref: generation.branch_ref,
+            head_oid: generation.head_oid,
+            execution_id: execution.0.clone(),
+            active_feature_constellation: None,
+            required_context_paths: Vec::new(),
+            active_stage_role: None,
+            stage_allowed_kinds: None,
+        };
+        app.transport()
+            .open_step(
+                StepRegistration::own_project(execution.clone(), project.clone(), 3, 3),
+                StepBinding {
+                    context: context.clone(),
+                    policy: policy.clone(),
+                },
+            )
+            .expect("token");
+        let receipt = sky_propose_stars(
+            app.transport().tools(),
+            &context,
+            &policy,
+            &ProposeStarsRequest {
+                items: vec![ProposeStarItem::Upsert {
+                    key: "rounding".to_owned(),
+                    constellation: ikore_sky::observatory::ConstellationId(NOTE_ID.to_owned()),
+                    heading: "Decision".to_owned(),
+                    kind: StarKind::Decision,
+                    text: "Discounts never exceed the order subtotal.".to_owned(),
+                    coordinates: None,
+                    also: Vec::new(),
+                    lines: Vec::new(),
+                    id: None,
+                    base: None,
+                }],
+            },
+            "p1",
+        )
+        .expect("prepare");
+        assert_eq!(receipt.accepted.len(), 1, "{:?}", receipt.rejected);
+
+        let mut db = service.connection().expect("db");
+        let transaction = db.transaction().expect("tx");
+        assert!(app.pause_step(&transaction, &execution).expect("pause"));
+        transaction.commit().expect("commit");
+        let saved = super::super::step_state::load_paused_step(&db, &execution)
+            .expect("load")
+            .expect("saved");
+        assert_eq!(saved.proposals.len(), 1);
+        app.transport()
+            .resume_step(saved, StepBinding { context, policy });
+
+        let (source, report) = app
+            .publish_stage(&project, root.path(), &execution)
+            .expect("publish");
+        assert_eq!(
+            source,
+            crate::orchestration::mandate::guard::WriteSource::SkyPublication
+        );
+        assert_eq!(report.published, ["rounding"]);
+        let found = app
+            .run_companion_tool(
+                &project,
+                root.path(),
+                "after",
+                "c1",
+                COMPANION_SKY_SEARCH,
+                &json!({"queries": [{"type": "docs", "query": "discounts subtotal"}]}),
+            )
+            .expect("search");
+        assert!(
+            texts(&found).contains(&"Discounts never exceed the order subtotal.".to_owned()),
+            "{found}"
+        );
     }
 }

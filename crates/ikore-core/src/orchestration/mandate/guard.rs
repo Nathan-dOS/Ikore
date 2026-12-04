@@ -31,10 +31,13 @@ pub enum WriteSource {
     DeveloperEdit,
     /// Workspace bootstrap and stage-folder repair.
     HostBootstrap,
+    /// Agent proposals the Sky publishes into `observatory/` under the checkout guard when a
+    /// stage ends (`1b-Q3`, `E11`); authorized by the Sky grants, not by the stage mandate.
+    SkyPublication,
 }
 
 impl WriteSource {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::PipelineStage,
         Self::BackgroundLearning,
         Self::BackgroundComponent,
@@ -42,6 +45,7 @@ impl WriteSource {
         Self::DocReconciliation,
         Self::DeveloperEdit,
         Self::HostBootstrap,
+        Self::SkyPublication,
     ];
 
     pub const fn checked_by_mandate(self) -> bool {
@@ -52,7 +56,8 @@ impl WriteSource {
             | Self::ForgePublication
             | Self::DocReconciliation
             | Self::DeveloperEdit
-            | Self::HostBootstrap => false,
+            | Self::HostBootstrap
+            | Self::SkyPublication => false,
         }
     }
 
