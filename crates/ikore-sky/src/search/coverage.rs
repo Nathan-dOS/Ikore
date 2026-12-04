@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use super::{CoverageReport, PublicSymbolSpan};
 
 const GUIDANCE_MESSAGE: &str = "The more of your Sky is charted, the better Ikore works.";
-const UNAVAILABLE_LABEL: &str = "Sky: coverage unavailable";
 
 /// Documented and total physical lines of a set of public symbols.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -64,12 +63,14 @@ pub fn compute_sky_coverage(spans: &[PublicSymbolSpan]) -> CoverageReport {
     }
 }
 
-/// `"Sky: N% charted"` from the integer line counts, or an unavailable label without a denominator.
+/// `"Sky: N% charted"` from the integer line counts, or no text without a denominator.
+///
+/// An empty denominator has no percentage, so the label is empty and the interface (slice `4h`)
+/// decides how to show the absence. The search response keeps `coverage: null` for it.
 pub(super) fn coverage_label(documented_lines: u64, total_lines: u64) -> String {
-    match coverage_percent(documented_lines, total_lines) {
-        Some(percent) => format!("Sky: {percent}% charted"),
-        None => UNAVAILABLE_LABEL.to_owned(),
-    }
+    coverage_percent(documented_lines, total_lines)
+        .map(|percent| format!("Sky: {percent}% charted"))
+        .unwrap_or_default()
 }
 
 /// Checks whether crossing from `previous_pct` to `current_pct` emits a milestone notice (`SS-R16`).
@@ -132,9 +133,13 @@ mod tests {
         let report = compute_sky_coverage(&[]);
         assert_eq!(report.overall, None);
         assert!(report.by_region.is_empty());
-        assert_eq!(report.ui_label, "Sky: coverage unavailable");
+        // Without a denominator there is no percentage and no text: the interface (slice 4h)
+        // decides how to present the absence.
+        assert_eq!(report.ui_label, "");
         assert_eq!(coverage_percent(0, 0), None);
-        assert_eq!(coverage_label(0, 0), "Sky: coverage unavailable");
+        assert_eq!(coverage_label(0, 0), "");
+        // Measured lines with nothing documented are 0%, a number, not an absence.
+        assert_eq!(coverage_label(0, 12), "Sky: 0% charted");
     }
 
     #[test]
