@@ -461,6 +461,337 @@ fn reconciliation_embeds_only_changed_projection_and_replaces_old_digest() {
 }
 
 #[test]
+fn reconciliation_repairs_invalid_star_and_constellation_vectors_and_reuses_valid_ones() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    published_observatory::seed_checkout(root.path());
+    let mut handle = open_sky_index(data.path(), "project-emb").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+    let pin = EmbeddingModelPin {
+        dimension: 3,
+        ..pinned_embedding_model()
+    };
+    let mut provider = FixtureProvider {
+        pin: pin.clone(),
+        context_bytes: usize::MAX,
+        seen: Vec::new(),
+        context_errors: 0,
+    };
+    assert_eq!(
+        reconcile_pending_embeddings(
+            &handle,
+            &generation,
+            &pin,
+            &mut FakeTokenizer,
+            &mut provider
+        )
+        .expect("seed valid cache"),
+        5
+    );
+    let database = Connection::open(&handle.sqlite_path).expect("read stored vectors");
+    let original = embedding_cache_snapshot(&database);
+    let targets = [
+        (
+            "constellation_embeddings",
+            "constellations",
+            "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
+        ),
+        ("star_embeddings", "stars", ORDER_STAR),
+    ];
+    let inputs = targets.map(|(_, table, id)| {
+        let content: String = database
+            .query_row(
+                &format!("SELECT embedding_text FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .expect("document input");
+        build_document_embedding_input(&content)
+    });
+    for invalid in [
+        vec![0; 12],
+        [1.0_f32, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        [1.0_f32, 0.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_be_bytes)
+            .collect(),
+        [1.0_f32, 0.0, f32::NAN]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        [1.0_f32, f32::INFINITY, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+        [0.0_f32, 2.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect(),
+    ] {
+        for (table, _, id) in targets {
+            assert_eq!(
+                database
+                    .execute(
+                        &format!("UPDATE {table} SET vector = ?1 WHERE id = ?2"),
+                        rusqlite::params![invalid, id]
+                    )
+                    .expect("damage stored vector"),
+                1
+            );
+        }
+        provider.seen.clear();
+        assert_eq!(
+            reconcile_pending_embeddings(
+                &handle,
+                &generation,
+                &pin,
+                &mut FakeTokenizer,
+                &mut provider
+            )
+            .expect("repair only the damaged pair"),
+            2
+        );
+        assert_eq!(provider.seen, inputs);
+        assert_eq!(embedding_cache_snapshot(&database), original);
+    }
+}
+
+fn embedding_cache_snapshot(database: &Connection) -> Vec<String> {
+    database
+        .prepare(
+            "SELECT 'constellation ' || id || ' ' || model || ' ' || model_digest || ' ' ||
+                cache_key_sha256 || ' ' || hex(vector) AS entry FROM constellation_embeddings
+             UNION ALL
+             SELECT 'star ' || id || ' ' || model || ' ' || model_digest || ' ' ||
+                cache_key_sha256 || ' ' || hex(vector) FROM star_embeddings
+             ORDER BY entry",
+        )
+        .expect("prepare cache snapshot")
+        .query_map([], |row| row.get(0))
+        .expect("query cache snapshot")
+        .collect::<Result<_, _>>()
+        .expect("read cache snapshot")
+}
+
+fn unavailable_fixture() -> IndexError {
+    IndexError {
+        code: IndexErrorCode::EmbeddingsUnavailable,
+        message: "Fixture unavailable.".into(),
+    }
+}
+
+struct AtomicReconciliationProvider<'a> {
+    database: &'a Connection,
+    root: &'a std::path::Path,
+    digest: Option<&'a str>,
+    fail_on_batch: Option<usize>,
+    batches: usize,
+}
+
+impl AtomicReconciliationProvider<'_> {
+    fn check_guards_are_free(&self) {
+        self.database
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+            .expect("writer is free");
+        let guard = crate::observatory::checkout_guard(self.root);
+        assert!(guard.try_lock().is_ok(), "checkout must be free");
+    }
+}
+
+impl EmbeddingProvider for AtomicReconciliationProvider<'_> {
+    fn check_model_digest(&mut self) -> Result<String, IndexError> {
+        self.check_guards_are_free();
+        self.digest
+            .map(str::to_owned)
+            .ok_or_else(unavailable_fixture)
+    }
+
+    fn embed_batch(
+        &mut self,
+        inputs: &[String],
+        keep_alive: &str,
+    ) -> Result<Vec<Vec<f32>>, IndexError> {
+        self.check_guards_are_free();
+        assert_eq!(keep_alive, "30m");
+        assert!(inputs.len() <= 16);
+        self.batches += 1;
+        if self.fail_on_batch == Some(self.batches) {
+            return Err(unavailable_fixture());
+        }
+        Ok(inputs
+            .iter()
+            .map(|input| match input.as_str() {
+                "search_document: beta" => vec![0.0, 1.0],
+                "search_document: alpha " | "search_document: star" => vec![1.0, 0.0],
+                _ => panic!("unexpected prefixed input: {input}"),
+            })
+            .collect())
+    }
+}
+
+struct ExactFixtureTokenizer<'a> {
+    pin: &'a EmbeddingModelPin,
+    unavailable: bool,
+}
+
+impl DocumentTokenCounter for ExactFixtureTokenizer<'_> {
+    fn count_content_tokens(
+        &mut self,
+        pin: &EmbeddingModelPin,
+        content: &str,
+    ) -> Result<usize, IndexError> {
+        assert_eq!(pin, self.pin);
+        if self.unavailable {
+            return Err(unavailable_fixture());
+        }
+        match content {
+            "alpha " => Ok(3),
+            "beta" | "star" => Ok(1),
+            _ => panic!("expected unprefixed content chunk: {content}"),
+        }
+    }
+}
+
+#[test]
+fn reconciliation_replaces_a_model_only_after_all_batches_and_exact_counts_succeed() {
+    let root = tempfile::tempdir().expect("checkout");
+    let data = tempfile::tempdir().expect("app data");
+    let mut handle = open_sky_index(data.path(), "project-emb").expect("index");
+    let generation = rebuild_index(&mut handle, root.path(), "main", "first").expect("generation");
+    let database = Connection::open(&handle.sqlite_path).expect("seed generation");
+    database
+        .execute(
+            "INSERT INTO constellations(id, path, type, title, hash, section_bases_json,
+                                    embedding_text, branch_ref, from_generation)
+         VALUES ('con_test', 'test.md', 'decision', '', '', '{}', 'alpha beta', 'main', ?1)",
+            [generation.seq],
+        )
+        .expect("seed a two-chunk document");
+    for i in 0..17 {
+        database.execute(
+            "INSERT INTO stars(id, constellation_id, state, embedding_text, branch_ref, from_generation)
+             VALUES (?1, 'con_test', 'verified', 'star', 'main', ?2)",
+            rusqlite::params![format!("star_{i:02}"), generation.seq],
+        ).expect("seed enough Stars for a second batch");
+    }
+    let old_pin = EmbeddingModelPin {
+        dimension: 2,
+        ..pinned_embedding_model()
+    };
+    let mut old_provider = FixtureProvider {
+        pin: old_pin.clone(),
+        context_bytes: usize::MAX,
+        seen: Vec::new(),
+        context_errors: 0,
+    };
+    assert_eq!(
+        reconcile_pending_embeddings(
+            &handle,
+            &generation,
+            &old_pin,
+            &mut FakeTokenizer,
+            &mut old_provider
+        )
+        .expect("cache previous model"),
+        18
+    );
+    let old = embedding_cache_snapshot(&database);
+    let pin = EmbeddingModelPin {
+        tag: "new-fixture-model".into(),
+        manifest_sha256: "f".repeat(64),
+        max_context_tokens: 25,
+        ..old_pin
+    };
+    for (digest, counter_unavailable, fail_on_batch, expected_batches, code) in [
+        (
+            Some("wrong"),
+            false,
+            None,
+            0,
+            IndexErrorCode::ModelDigestMismatch,
+        ),
+        (None, false, None, 0, IndexErrorCode::EmbeddingsUnavailable),
+        (
+            Some(pin.manifest_sha256.as_str()),
+            true,
+            None,
+            1,
+            IndexErrorCode::EmbeddingsUnavailable,
+        ),
+        (
+            Some(pin.manifest_sha256.as_str()),
+            false,
+            Some(2),
+            2,
+            IndexErrorCode::EmbeddingsUnavailable,
+        ),
+    ] {
+        let mut provider = AtomicReconciliationProvider {
+            database: &database,
+            root: root.path(),
+            digest,
+            fail_on_batch,
+            batches: 0,
+        };
+        let mut tokenizer = ExactFixtureTokenizer {
+            pin: &pin,
+            unavailable: counter_unavailable,
+        };
+        assert_eq!(
+            reconcile_pending_embeddings(&handle, &generation, &pin, &mut tokenizer, &mut provider)
+                .expect_err("reject incomplete model replacement")
+                .code,
+            code
+        );
+        assert_eq!(provider.batches, expected_batches);
+        assert_eq!(embedding_cache_snapshot(&database), old);
+        assert_eq!(handle.active_generation.as_ref(), Some(&generation));
+    }
+
+    let mut provider = AtomicReconciliationProvider {
+        database: &database,
+        root: root.path(),
+        digest: Some(&pin.manifest_sha256),
+        fail_on_batch: None,
+        batches: 0,
+    };
+    let mut tokenizer = ExactFixtureTokenizer {
+        pin: &pin,
+        unavailable: false,
+    };
+    assert_eq!(
+        reconcile_pending_embeddings(&handle, &generation, &pin, &mut tokenizer, &mut provider)
+            .expect("replace the old model"),
+        18
+    );
+    assert_eq!(provider.batches, 2);
+    let new = embedding_cache_snapshot(&database);
+    assert_eq!(new.len(), old.len());
+    assert!(new.iter().all(|entry| entry.contains(&pin.manifest_sha256)));
+    let bytes: Vec<u8> = database
+        .query_row(
+            "SELECT vector FROM constellation_embeddings WHERE id = 'con_test'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read weighted little-endian vector");
+    let expected: Vec<_> = [3.0_f64, 1.0]
+        .into_iter()
+        .flat_map(|weight| ((weight / 10.0_f64.sqrt()) as f32).to_le_bytes())
+        .collect();
+    assert_eq!(bytes, expected);
+    assert_eq!(
+        reconcile_pending_embeddings(&handle, &generation, &pin, &mut tokenizer, &mut provider)
+            .expect("reuse the new cache"),
+        0
+    );
+    assert_eq!(provider.batches, 2);
+}
+
+#[test]
 fn relabel_delta_and_prune_preserve_visibility_ranges_and_strict_paths() {
     let root = tempfile::tempdir().expect("checkout");
     let data = tempfile::tempdir().expect("app data");
