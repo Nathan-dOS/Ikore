@@ -2,3 +2,4 @@ crates/ikore-core/migrations/*.sql text eol=lf
 crates/ikore-core/src/reports/fixtures/*.html text eol=lf
 crates/ikore-core/src/reports/*.css text eol=lf
 crates/ikore-core/src/attestation/fixtures/* -text
+crates/ikore-sky/assets/*.vocab.txt -text

@@ -694,6 +694,10 @@ impl RepositoryContext {
                 continue;
             }
             let relative_path = self.relative_display(entry.path())?;
+            // C25/FD3: the root Observatory never reaches a CLI; agents read it through the Sky.
+            if ikore_sky::observatory::is_excluded_from_cli_snapshot(&relative_path) {
+                continue;
+            }
             let Ok(content) = self.read_safe_text(entry.path()) else {
                 continue;
             };
@@ -1239,5 +1243,30 @@ mod tests {
                 .unwrap(),
             raw
         );
+    }
+
+    #[test]
+    fn the_cli_snapshot_leaves_out_the_root_observatory_only() {
+        let dir = tempfile::tempdir().expect("workspace");
+        for (path, text) in [
+            ("observatory/sky.toml", "format_version = 1\n"),
+            ("observatory/billing/order.md", "# Order\n"),
+            ("observatory/.sky/stars/star_x.md", "live star_x\n"),
+            ("src/observatory/notes.md", "# Nested notes\n"),
+            ("src/lib.rs", "pub fn total() {}\n"),
+        ] {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
+            std::fs::write(full, text).expect("write");
+        }
+        let context = RepositoryContext::new(dir.path()).expect("context");
+        let mut paths: Vec<String> = context
+            .safe_snapshot_files(100, 1_000_000)
+            .expect("snapshot")
+            .into_iter()
+            .map(|file| file.relative_path.replace('\\', "/"))
+            .collect();
+        paths.sort();
+        assert_eq!(paths, ["src/lib.rs", "src/observatory/notes.md"]);
     }
 }

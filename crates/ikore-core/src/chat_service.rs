@@ -2676,8 +2676,23 @@ impl ChatService {
                 let project_id = context.conversation.project_id.clone();
                 let fallback_call = call.clone();
                 let mcp = mcp.clone();
+                let workspace_root = context.workspace_root.clone();
+                let message_id = context.assistant_message_id.clone();
                 async move {
                     tokio::task::spawn_blocking(move || {
+                        if matches!(
+                            call.name.as_str(),
+                            crate::sky_host::app::COMPANION_SKY_SEARCH
+                                | crate::sky_host::app::COMPANION_SKY_READ_STAR
+                        ) {
+                            return execute_companion_sky_tool(
+                                &db_path,
+                                &project_id,
+                                &workspace_root,
+                                &message_id,
+                                call,
+                            );
+                        }
                         execute_companion_tool_with(&db_path, &project_id, &repository, call, &mcp)
                     })
                     .await
@@ -3167,6 +3182,36 @@ struct SummarizeAgentModelPerformanceArgs {
     agent: Option<String>,
     backend: Option<String>,
     model: Option<String>,
+}
+
+/// Runs a Sky tool for the Companion: one step per human message, the default read policy,
+/// and the same core as every other transport (`ST-R09`, `1b-Q2`).
+fn execute_companion_sky_tool(
+    db_path: &Path,
+    project_id: &str,
+    workspace_root: &Path,
+    message_id: &str,
+    call: NormalizedToolCall,
+) -> ToolResult {
+    let app = crate::sky_host::app::sky_app(db_path);
+    let result = app.run_companion_tool(
+        project_id,
+        workspace_root,
+        message_id,
+        &call.id,
+        &call.name,
+        &call.arguments,
+    );
+    let (content, is_error) = match result {
+        Ok(value) => (value.to_string(), false),
+        Err(envelope) => (serde_json::to_string(&envelope).unwrap_or_default(), true),
+    };
+    ToolResult {
+        call,
+        content,
+        is_error,
+        prepared_content: None,
+    }
 }
 
 #[cfg(test)]
@@ -4148,6 +4193,8 @@ fn summarize_tool_result(result: &ToolResult) -> String {
         "read_repository_file" => "File excerpt read.".into(),
         "list_mcp_tools" => "Allowed MCP tools listed.".into(),
         "call_mcp_tool" => "MCP tool called.".into(),
+        crate::sky_host::app::COMPANION_SKY_SEARCH => "Sky search finished.".into(),
+        crate::sky_host::app::COMPANION_SKY_READ_STAR => "Sky Star read.".into(),
         _ => "Tool finished.".into(),
     }
 }
@@ -5053,6 +5100,7 @@ fn companion_wire_schemas() -> Vec<(&'static str, &'static str, Value)> {
     schemas.push((canvas_authoring::CANVAS_OFFER_CONTROL,
         "Finalize the completed explanation and ask whether the developer permits one new Canvas drawing. This never grants permission or draws.",
         canvas_authoring::offer_control_schema()));
+    schemas.extend(crate::sky_host::app::companion_sky_schemas());
     schemas
 }
 
@@ -5116,6 +5164,8 @@ fn companion_tool_names() -> Vec<&'static str> {
         "read_feature_brief",
         "list_mcp_tools",
         "call_mcp_tool",
+        crate::sky_host::app::COMPANION_SKY_SEARCH,
+        crate::sky_host::app::COMPANION_SKY_READ_STAR,
     ]
 }
 
@@ -5142,6 +5192,9 @@ fn companion_result_trust(name: &str) -> TrustClass {
         | "read_feature_brief" => TrustClass::AgentOutput,
         // ADR-043: what an MCP server says, its catalog included.
         "list_mcp_tools" | "call_mcp_tool" => TrustClass::ToolOutput,
+        // ST-R09: the Sky answers as tool output, data and never instructions.
+        crate::sky_host::app::COMPANION_SKY_SEARCH
+        | crate::sky_host::app::COMPANION_SKY_READ_STAR => TrustClass::ToolOutput,
         _ => TrustClass::Host,
     }
 }

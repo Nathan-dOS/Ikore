@@ -23,9 +23,9 @@ use super::*;
 // The fixture helper is shared by file with the index tests, as the integration tests do.
 #[allow(clippy::duplicate_mod)]
 #[path = "../../tests/support/published_observatory.rs"]
-mod published_observatory;
+pub(crate) mod published_observatory;
 
-const FEATURE_NOTE: &str = "---
+pub(crate) const FEATURE_NOTE: &str = "---
 type: component
 id: con_01JDXK3M9Q7Z4V8B2N6C5T1R0F
 title: Shipping rates
@@ -47,7 +47,7 @@ link:: [[billing/order]]
 > Weight above the threshold doubles the rate.
 ";
 
-const REFUND_NOTE: &str = "---
+pub(crate) const REFUND_NOTE: &str = "---
 type: component
 id: con_01JDXK3M9Q7Z4V8B2N6C5T1R0P
 title: Payment refunds
@@ -64,8 +64,9 @@ Refunds return the amount minus the processing fee.
 > coordinates: `src/payment/refund.py` · symbol: `payment.refund.refund_amount` · fp: `return amount - fee`
 ";
 
-const CHARGE_CODE: &str = "def charge_total(amount, fee):\n    return amount + fee + 100\n";
-const REFUND_CODE: &str = "def refund_amount(amount, fee):\n    return amount - fee\n";
+pub(crate) const CHARGE_CODE: &str =
+    "def charge_total(amount, fee):\n    return amount + fee + 100\n";
+pub(crate) const REFUND_CODE: &str = "def refund_amount(amount, fee):\n    return amount - fee\n";
 
 const ORDER_NOTE_ID: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
 
@@ -1252,22 +1253,23 @@ fn hits_carry_their_origin_and_regions_are_prefixed_with_the_project_when_there_
             "p2:src/billing"
         ]
     );
-    // The same Star ID in two origins is two hits, each referenced by the later group.
+    // The same Star ID in two origins is two hits. An ID held by two origins is never
+    // referenced by ID: every group delivers both Stars in full (`4-Q51`).
     for star in group
         .stars
         .iter()
         .filter(|s| matches!(s.id.0.chars().last(), Some('B' | 'C')))
     {
-        assert_eq!(
-            star.also_found_by,
-            [1],
+        assert!(
+            star.also_found_by.is_empty(),
             "{} of {}",
             star.id.0,
             star.origin.id
         );
     }
-    assert!(outcome.response.results[1].stars.is_empty());
-    assert_eq!(outcome.response.results[1].shared_star_ids.len(), 2);
+    let later = origins(&outcome.response.results[1]);
+    assert_eq!(later.len(), 4, "{later:?}");
+    assert!(outcome.response.results[1].shared_star_ids.is_empty());
 }
 
 #[test]

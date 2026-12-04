@@ -9,6 +9,8 @@ description = "Public contract surface for the Sky knowledge layer (Layer 3 red 
 
 [dependencies]
 getrandom = "0.4"
+# Exact WordPiece count of the pinned model (4-Q58): NFD for accent stripping and categories.
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 ikore-text-policy.workspace = true
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 serde.workspace = true
@@ -22,6 +24,7 @@ tree-sitter-javascript = "=0.25.0"
 tree-sitter-python = "=0.25.0"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-typescript = "=0.23.2"
+unicode-general-category = "1.1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -19,7 +19,7 @@ mod source;
 mod trace;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use ann::{HnswIndex, HnswParams, search_flat_with_ann_fallback};
 pub use coverage::{check_coverage_milestone, compute_sky_coverage, coverage_percent};
@@ -27,7 +27,8 @@ pub use dedup::deduplicate_batch_groups;
 pub use deterministic::{HashingEmbeddingProvider, WordTokenCounter};
 pub use embed::{QueryEmbeddings, QueryVector, embed_search_queries};
 pub use engine::{
-    SearchInputs, SearchOutcome, execute_scoped_search, execute_search, search_degraded_lexical,
+    SearchInputs, SearchOutcome, execute_scoped_search, execute_search, project_star_hit,
+    search_degraded_lexical,
 };
 pub use expansion::expand_constellations;
 pub use fusion::{

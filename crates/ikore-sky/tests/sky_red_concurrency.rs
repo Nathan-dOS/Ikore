@@ -6,6 +6,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+#[path = "support/published_observatory.rs"]
+mod published;
+
 use ikore_sky::coordinates::{StarState, StarStateTransition};
 use ikore_sky::events::{
     SkyEventCause, SkyEventCauseKind, SkyEventKind, build_generation_event_envelopes,
@@ -240,11 +243,16 @@ fn sky_red_e11_publication_guard_runs_validation_and_ollama_outside_guard_with_m
     let exec_id = ExecutionId("exec-pub-1".to_owned());
 
     // Scenario 1: rename fails twice; 3rd attempt (2nd retry) succeeds and writes final bytes on disk.
+    // 4-T6 (4-Q50): the checkout holds the published fixture and the prepared note is a valid edit.
     let dir_ok = tempfile::tempdir().expect("tempdir ok");
     let target_rel = "observatory/billing/order.md";
-    let target_ok = dir_ok.path().join(target_rel);
-    fs::create_dir_all(target_ok.parent().expect("parent")).expect("mkdir");
-    fs::write(&target_ok, "# Original\n").expect("seed initial constellation");
+    let target_ok = published::seed_checkout(dir_ok.path());
+    let published_after_retries = fs::read_to_string(&target_ok)
+        .expect("read published constellation")
+        .replace(
+            "Order billing calculates the final amount due including shipping.",
+            "Order billing calculates the final amount due including shipping and taxes.",
+        );
 
     let mut probe_ok = RecordingProbe::new();
     let mut renamer_ok = FailingThenRealRenamer::new(2);
@@ -252,7 +260,7 @@ fn sky_red_e11_publication_guard_runs_validation_and_ollama_outside_guard_with_m
         dir_ok.path(),
         &exec_id,
         target_rel,
-        "# Published after 2 retries\n",
+        &published_after_retries,
         &mut probe_ok,
         &mut renamer_ok,
     )
@@ -264,14 +272,18 @@ fn sky_red_e11_publication_guard_runs_validation_and_ollama_outside_guard_with_m
     assert_valid_guard_phase_order(&probe_ok.events);
     assert_eq!(
         fs::read_to_string(&target_ok).expect("read final published file"),
-        "# Published after 2 retries\n"
+        published_after_retries
     );
 
     // Scenario 2: rename fails 3 times; fails after exactly 2 retries and leaves disk untouched.
     let dir_fail = tempfile::tempdir().expect("tempdir fail");
-    let target_fail = dir_fail.path().join(target_rel);
-    fs::create_dir_all(target_fail.parent().expect("parent")).expect("mkdir");
-    fs::write(&target_fail, "# Untouched original\n").expect("seed original constellation");
+    let target_fail = published::seed_checkout(dir_fail.path());
+    let untouched_original =
+        fs::read_to_string(&target_fail).expect("read published constellation");
+    let should_never_land = untouched_original.replace(
+        "Order billing calculates the final amount due including shipping.",
+        "Order billing calculates the final amount due before shipping.",
+    );
 
     let mut probe_fail = RecordingProbe::new();
     let mut renamer_fail = FailingThenRealRenamer::new(3);
@@ -279,7 +291,7 @@ fn sky_red_e11_publication_guard_runs_validation_and_ollama_outside_guard_with_m
         dir_fail.path(),
         &exec_id,
         target_rel,
-        "# Should never land\n",
+        &should_never_land,
         &mut probe_fail,
         &mut renamer_fail,
     )
@@ -291,7 +303,7 @@ fn sky_red_e11_publication_guard_runs_validation_and_ollama_outside_guard_with_m
     assert_valid_guard_phase_order(&probe_fail.events);
     assert_eq!(
         fs::read_to_string(&target_fail).expect("read untouched file"),
-        "# Untouched original\n",
+        untouched_original,
         "failed publication must leave disk exactly as it was before"
     );
 }

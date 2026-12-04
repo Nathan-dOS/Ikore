@@ -1,5 +1,6 @@
 //! Observatory format contract (`OF-R01`–`OF-R17`).
 
+pub mod agent_stage;
 mod embedding_text;
 
 pub(crate) use embedding_text::{clean_embedding_text, embedding_markdown_text};
@@ -263,8 +264,39 @@ pub fn default_observatory_config() -> ObservatoryConfig {
 }
 
 /// Checks whether a checkout-relative path must be excluded from CLI workspace snapshots (`OF-R01`, `C25`).
-pub fn is_excluded_from_cli_snapshot(_relative_path: &str) -> bool {
-    todo!("sky:4e")
+pub fn is_excluded_from_cli_snapshot(relative_path: &str) -> bool {
+    is_root_observatory_path(relative_path)
+}
+
+/// Whether a checkout-relative path lies under the root `observatory/` directory, compared by
+/// path component after lexical normalization (`C25`, `FD3`, `OF-R01`, `1b-Q3`).
+///
+/// Separators may be `/` or `\`, `.` components are ignored, and `..` is resolved lexically.
+/// The comparison ignores ASCII case and trailing dots or spaces, because Windows opens
+/// `Observatory.` and `OBSERVATORY` as the same directory. A nested `src/observatory/` is not
+/// the root Observatory, and an absolute path or one that climbs above the root is not either.
+pub fn is_root_observatory_path(relative_path: &str) -> bool {
+    let normalized = relative_path.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.as_bytes().get(1) == Some(&b':') {
+        return false;
+    }
+    let mut components: Vec<&str> = Vec::new();
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                if components.pop().is_none() {
+                    return false;
+                }
+            }
+            other => components.push(other),
+        }
+    }
+    components.first().is_some_and(|first| {
+        first
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(OBSERVATORY_DIR)
+    })
 }
 
 /// Checks whether a project-local source belongs to the Observatory versus personal Companion notes (`OF-R01`, `C30`).
@@ -841,32 +873,11 @@ pub fn delete_star_to_tombstone(
             "Invalid constellation metadata.",
         )
     })?;
-    check_no_secrets(raw_text)?;
-    let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
-    let spans = scan_star_callout_spans(raw_text, &frontmatter.id)?;
-    let Some(target_span) = spans.iter().find(|s| &s.star_id == star_id) else {
-        return Err(observatory_error(
-            ObservatoryErrorCode::UnknownStar,
-            "Unknown star reference.",
-        ));
-    };
-
-    if target_span.base != *expected_base {
-        return Err(observatory_error(
-            ObservatoryErrorCode::StarConflict,
-            "Star changed since it was read.",
-        ));
-    }
-
-    let updated_note = remove_callout_span(raw_text, target_span);
+    let (updated_note, tombstone) = plan_star_tombstone_text(raw_text, star_id, expected_base)?;
     let stars_dir = observatory_dir.join(".sky").join("stars");
     fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
 
     let meta_path = stars_dir.join(format!("{}.md", star_id.0));
-    let tombstone = render_star_metadata_file(&StarMetadataRecord::Tombstone {
-        star_id: star_id.clone(),
-        constellation_id: frontmatter.id,
-    });
     write_constellation_and_metadata_with_rollback(
         &observatory_dir,
         RecoveryOperationKind::ObservatoryDelete,
@@ -917,7 +928,6 @@ pub fn publish_star_mutations(
     let mut known_constellations = Vec::new();
     collect_constellation_markdown_paths(&observatory_dir, "", &mut known_constellations)?;
     known_constellations.sort();
-    let known_index = KnownConstellationIndex::new(galaxy_root, &known_constellations);
     let other_active_ids = collect_other_constellation_star_ids(
         &observatory_dir,
         constellation_path,
@@ -952,6 +962,93 @@ pub fn publish_star_mutations(
         });
     }
 
+    let StarMutationPlan {
+        text: working_doc,
+        published_stars,
+        conflicts,
+        meta_records: pending_meta_records,
+    } = plan_star_mutation_batch(
+        galaxy_root,
+        constellation_path,
+        raw_text,
+        &frontmatter,
+        mutations,
+        &[],
+        &StarMutationIdentities {
+            retired: &retired_ids,
+            other_active: &other_active_ids,
+            existing_metadata: &existing_meta_by_id,
+        },
+        &known_constellations,
+        &config,
+    )?;
+
+    if published_stars.is_empty() {
+        return Ok(PublishOutcome {
+            published_stars,
+            conflicts,
+        });
+    }
+
+    let stars_dir = observatory_dir.join(".sky").join("stars");
+    fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
+
+    let meta_writes: Vec<(StarId, Vec<u8>)> = pending_meta_records
+        .into_iter()
+        .map(|(id_str, record)| {
+            let rendered = render_star_metadata_file(&record);
+            (StarId(id_str), rendered.into_bytes())
+        })
+        .collect();
+
+    write_constellation_and_metadata_with_rollback(
+        &observatory_dir,
+        RecoveryOperationKind::ObservatoryPublish,
+        constellation_path,
+        &original_note_bytes,
+        working_doc.as_bytes(),
+        &meta_writes,
+    )?;
+
+    Ok(PublishOutcome {
+        published_stars,
+        conflicts,
+    })
+}
+
+/// The IDs a batch of Star mutations must respect (`OF-R11`, `OF-R13`).
+pub(crate) struct StarMutationIdentities<'a> {
+    pub(crate) retired: &'a HashSet<StarId>,
+    pub(crate) other_active: &'a HashSet<StarId>,
+    pub(crate) existing_metadata: &'a HashMap<StarId, StarMetadataRecord>,
+}
+
+/// A note after a batch of Star mutations, computed in memory (`OF-R12`, `E11`).
+pub(crate) struct StarMutationPlan {
+    pub(crate) text: String,
+    pub(crate) published_stars: Vec<(StarId, StarRevisionBase)>,
+    pub(crate) conflicts: Vec<(StarId, ObservatoryError)>,
+    pub(crate) meta_records: BTreeMap<String, StarMetadataRecord>,
+}
+
+/// Applies Star mutations to a note's current text without writing anything (`OF-R12`, `E11`).
+///
+/// A new Star takes the ID reserved for its position in `reserved`, when there is one, or a
+/// fresh ID otherwise; a reserved ID already in use is refused. The result is validated as a
+/// whole note when any Star changed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_star_mutation_batch(
+    galaxy_root: &Path,
+    constellation_path: &str,
+    raw_text: &str,
+    frontmatter: &ParsedFrontmatter,
+    mutations: &[StarPublishMutation],
+    reserved: &[Option<StarId>],
+    identities: &StarMutationIdentities<'_>,
+    known_constellations: &[String],
+    config: &ObservatoryConfig,
+) -> Result<StarMutationPlan, ObservatoryError> {
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
     let mut working_doc = raw_text.to_owned();
     let doc_eol = detect_line_ending(raw_text);
     let mut published_stars: Vec<(StarId, StarRevisionBase)> = Vec::new();
@@ -959,7 +1056,7 @@ pub fn publish_star_mutations(
     let mut pending_meta_records: BTreeMap<String, StarMetadataRecord> = BTreeMap::new();
     let mut issued_in_batch: HashSet<StarId> = HashSet::new();
 
-    for mutation in mutations {
+    for (position, mutation) in mutations.iter().enumerate() {
         let current_spans = scan_star_callout_spans(&working_doc, &frontmatter.id)?;
         match &mutation.star_id {
             None => {
@@ -969,14 +1066,28 @@ pub fn publish_star_mutations(
                         "Invalid star format.",
                     ));
                 }
-                let mut new_id = issue_star_id();
-                while retired_ids.contains(&new_id)
-                    || other_active_ids.contains(&new_id)
-                    || issued_in_batch.contains(&new_id)
-                    || current_spans.iter().any(|s| s.star_id == new_id)
-                {
-                    new_id = issue_star_id();
-                }
+                let taken = |id: &StarId| {
+                    identities.retired.contains(id)
+                        || identities.other_active.contains(id)
+                        || issued_in_batch.contains(id)
+                        || current_spans.iter().any(|s| &s.star_id == id)
+                };
+                let new_id = match reserved.get(position).cloned().flatten() {
+                    Some(id) if is_valid_star_id(&id.0) && !taken(&id) => id,
+                    Some(_) => {
+                        return Err(observatory_error(
+                            ObservatoryErrorCode::InvalidStar,
+                            "Invalid star format.",
+                        ));
+                    }
+                    None => {
+                        let mut new_id = issue_star_id();
+                        while taken(&new_id) {
+                            new_id = issue_star_id();
+                        }
+                        new_id
+                    }
+                };
 
                 let (insert_offset, heading_path) = find_section_insert_offset(
                     &working_doc,
@@ -985,12 +1096,12 @@ pub fn publish_star_mutations(
                 )?;
                 let rendered_callout = validate_and_render_star_mutation(
                     galaxy_root,
-                    &frontmatter,
+                    frontmatter,
                     &new_id,
                     &heading_path,
                     mutation,
                     &known_index,
-                    &config,
+                    config,
                 )?;
                 working_doc =
                     insert_callout_at_section(&working_doc, insert_offset, &rendered_callout);
@@ -1016,7 +1127,7 @@ pub fn publish_star_mutations(
                 published_stars.push((new_id, new_base));
             }
             Some(target_id) => {
-                if retired_ids.contains(target_id) {
+                if identities.retired.contains(target_id) {
                     return Err(observatory_error(
                         ObservatoryErrorCode::RetiredStar,
                         "Star identifier is retired.",
@@ -1063,12 +1174,12 @@ pub fn publish_star_mutations(
                     let heading_path = existing_span.heading_path.clone();
                     let rendered = validate_and_render_star_mutation(
                         galaxy_root,
-                        &frontmatter,
+                        frontmatter,
                         target_id,
                         &heading_path,
                         mutation,
                         &known_index,
-                        &config,
+                        config,
                     )?;
                     let rendered_for_doc = apply_line_ending(&rendered, doc_eol);
                     let mut next =
@@ -1086,12 +1197,12 @@ pub fn publish_star_mutations(
                     )?;
                     let rendered = validate_and_render_star_mutation(
                         galaxy_root,
-                        &frontmatter,
+                        frontmatter,
                         target_id,
                         &heading_path,
                         mutation,
                         &known_index,
-                        &config,
+                        config,
                     )?;
                     let next = insert_callout_at_section(&without_old, insert_offset, &rendered);
                     (next, heading_path, rendered)
@@ -1105,7 +1216,7 @@ pub fn publish_star_mutations(
                 );
                 let origin_pulse = match pending_meta_records
                     .get(&target_id.0)
-                    .or_else(|| existing_meta_by_id.get(target_id))
+                    .or_else(|| identities.existing_metadata.get(target_id))
                 {
                     Some(StarMetadataRecord::Live { origin_pulse, .. }) => origin_pulse.clone(),
                     _ => match mutation.author {
@@ -1133,53 +1244,126 @@ pub fn publish_star_mutations(
         }
     }
 
-    if published_stars.is_empty() {
-        return Ok(PublishOutcome {
-            published_stars,
-            conflicts,
-        });
+    if !published_stars.is_empty() {
+        parse_and_validate_constellation(
+            galaxy_root,
+            constellation_path,
+            &working_doc,
+            known_constellations,
+            config,
+        )
+        .map_err(|errs| {
+            errs.into_iter().next().unwrap_or_else(|| {
+                observatory_error(
+                    ObservatoryErrorCode::InvalidConstellation,
+                    "Invalid constellation metadata.",
+                )
+            })
+        })?;
     }
-
-    parse_and_validate_constellation(
-        galaxy_root,
-        constellation_path,
-        &working_doc,
-        &known_constellations,
-        &config,
-    )
-    .map_err(|errs| {
-        errs.into_iter().next().unwrap_or_else(|| {
-            observatory_error(
-                ObservatoryErrorCode::InvalidConstellation,
-                "Invalid constellation metadata.",
-            )
-        })
-    })?;
-
-    let stars_dir = observatory_dir.join(".sky").join("stars");
-    fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
-
-    let meta_writes: Vec<(StarId, Vec<u8>)> = pending_meta_records
-        .into_iter()
-        .map(|(id_str, record)| {
-            let rendered = render_star_metadata_file(&record);
-            (StarId(id_str), rendered.into_bytes())
-        })
-        .collect();
-
-    write_constellation_and_metadata_with_rollback(
-        &observatory_dir,
-        RecoveryOperationKind::ObservatoryPublish,
-        constellation_path,
-        &original_note_bytes,
-        working_doc.as_bytes(),
-        &meta_writes,
-    )?;
-
-    Ok(PublishOutcome {
+    Ok(StarMutationPlan {
+        text: working_doc,
         published_stars,
         conflicts,
+        meta_records: pending_meta_records,
     })
+}
+
+/// The intro prose of an eligible section replaced in memory, with its new `sectionBase` (`OF-R17`).
+pub(crate) fn plan_section_prose_text(
+    raw_text: &str,
+    input: &ReplaceSectionProseInput,
+) -> Result<(String, SectionRevisionBase), ObservatoryError> {
+    check_no_secrets(&input.new_text)?;
+    let trimmed_new = normalize_section_intro_prose(&input.new_text);
+    validate_plain_section_text(&trimmed_new)?;
+    check_no_secrets(raw_text)?;
+    let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
+    if frontmatter.id != input.constellation_id {
+        return Err(observatory_error(
+            ObservatoryErrorCode::InvalidConstellation,
+            "Invalid constellation metadata.",
+        ));
+    }
+
+    let heading = input.heading.trim();
+    if heading == "Human notes"
+        || !required_sections_for_type(frontmatter.constellation_type).contains(&heading)
+    {
+        return Err(observatory_error(
+            ObservatoryErrorCode::InvalidSectionText,
+            "Expected plain English section text.",
+        ));
+    }
+
+    let span = locate_section_intro_span(raw_text, heading)?;
+    let current_base = compute_section_base(&frontmatter.id, heading, &span.current_trimmed_prose);
+    if current_base != input.section_base {
+        return Err(observatory_error(
+            ObservatoryErrorCode::SectionConflict,
+            "Section text changed since it was read.",
+        ));
+    }
+
+    let prefix = &raw_text[..span.replace_start];
+    let suffix = &raw_text[span.replace_end..];
+    let eol = if prefix.ends_with("\r\n") {
+        "\r\n"
+    } else if prefix.ends_with('\n') {
+        "\n"
+    } else {
+        detect_line_ending(raw_text)
+    };
+    let rendered_new = apply_line_ending(&trimmed_new, eol);
+    let mut updated =
+        String::with_capacity(prefix.len() + rendered_new.len() + suffix.len() + eol.len() * 4);
+    updated.push_str(prefix);
+    if !prefix.ends_with('\n') {
+        updated.push_str(eol);
+    }
+    updated.push_str(eol);
+    updated.push_str(&rendered_new);
+    if suffix.is_empty() {
+        updated.push_str(eol);
+    } else {
+        updated.push_str(eol);
+        updated.push_str(eol);
+        updated.push_str(suffix);
+    }
+
+    let new_base = compute_section_base(&frontmatter.id, heading, &trimmed_new);
+    Ok((updated, new_base))
+}
+
+/// A note without one Star and the tombstone of that Star, computed in memory (`OF-R11`).
+pub(crate) fn plan_star_tombstone_text(
+    raw_text: &str,
+    star_id: &StarId,
+    expected_base: &StarRevisionBase,
+) -> Result<(String, String), ObservatoryError> {
+    check_no_secrets(raw_text)?;
+    let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
+    let spans = scan_star_callout_spans(raw_text, &frontmatter.id)?;
+    let Some(target_span) = spans.iter().find(|s| &s.star_id == star_id) else {
+        return Err(observatory_error(
+            ObservatoryErrorCode::UnknownStar,
+            "Unknown star reference.",
+        ));
+    };
+
+    if target_span.base != *expected_base {
+        return Err(observatory_error(
+            ObservatoryErrorCode::StarConflict,
+            "Star changed since it was read.",
+        ));
+    }
+
+    let updated_note = remove_callout_span(raw_text, target_span);
+    let tombstone = render_star_metadata_file(&StarMetadataRecord::Tombstone {
+        star_id: star_id.clone(),
+        constellation_id: frontmatter.id,
+    });
+    Ok((updated_note, tombstone))
 }
 
 /// Publishes a confirmed change to one Coordinate's symbol using the existing OF-R12 writer.
@@ -1471,9 +1655,7 @@ pub fn replace_section_prose(
 ) -> Result<SectionRevisionBase, ObservatoryError> {
     validate_constellation_relative_path(constellation_path)?;
     check_no_secrets(&input.new_text)?;
-
-    let trimmed_new = normalize_section_intro_prose(&input.new_text);
-    validate_plain_section_text(&trimmed_new)?;
+    validate_plain_section_text(&normalize_section_intro_prose(&input.new_text))?;
 
     let lock = checkout_guard(galaxy_root);
     let _guard = lock
@@ -1503,59 +1685,7 @@ pub fn replace_section_prose(
             "Invalid constellation metadata.",
         )
     })?;
-    check_no_secrets(raw_text)?;
-    let (frontmatter, _body) = parse_constellation_frontmatter(raw_text)?;
-    if frontmatter.id != input.constellation_id {
-        return Err(observatory_error(
-            ObservatoryErrorCode::InvalidConstellation,
-            "Invalid constellation metadata.",
-        ));
-    }
-
-    let heading = input.heading.trim();
-    if heading == "Human notes"
-        || !required_sections_for_type(frontmatter.constellation_type).contains(&heading)
-    {
-        return Err(observatory_error(
-            ObservatoryErrorCode::InvalidSectionText,
-            "Expected plain English section text.",
-        ));
-    }
-
-    let span = locate_section_intro_span(raw_text, heading)?;
-    let current_base = compute_section_base(&frontmatter.id, heading, &span.current_trimmed_prose);
-    if current_base != input.section_base {
-        return Err(observatory_error(
-            ObservatoryErrorCode::SectionConflict,
-            "Section text changed since it was read.",
-        ));
-    }
-
-    let prefix = &raw_text[..span.replace_start];
-    let suffix = &raw_text[span.replace_end..];
-    let eol = if prefix.ends_with("\r\n") {
-        "\r\n"
-    } else if prefix.ends_with('\n') {
-        "\n"
-    } else {
-        detect_line_ending(raw_text)
-    };
-    let rendered_new = apply_line_ending(&trimmed_new, eol);
-    let mut updated =
-        String::with_capacity(prefix.len() + rendered_new.len() + suffix.len() + eol.len() * 4);
-    updated.push_str(prefix);
-    if !prefix.ends_with('\n') {
-        updated.push_str(eol);
-    }
-    updated.push_str(eol);
-    updated.push_str(&rendered_new);
-    if suffix.is_empty() {
-        updated.push_str(eol);
-    } else {
-        updated.push_str(eol);
-        updated.push_str(eol);
-        updated.push_str(suffix);
-    }
+    let (updated, new_base) = plan_section_prose_text(raw_text, input)?;
 
     write_file_atomically_checked(&target_path, updated.as_bytes(), || {
         if read_optional_file_bytes(&target_path)?.as_deref() != Some(bytes.as_slice()) {
@@ -1566,10 +1696,12 @@ pub fn replace_section_prose(
         }
         Ok(())
     })?;
-    Ok(compute_section_base(&frontmatter.id, heading, &trimmed_new))
+    Ok(new_base)
 }
 
 const SUPPORTED_OBSERVATORY_FORMAT_VERSION: u32 = 1;
+/// Name of the Observatory directory at the root of a checkout (`OF-R01`).
+pub const OBSERVATORY_DIR: &str = "observatory";
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const OBSERVATORY_IO_ERROR_MESSAGE: &str = "The Observatory could not be read or written.";
 const UNSUPPORTED_OBSERVATORY_FORMAT_MESSAGE: &str = "This Observatory format is not supported.";

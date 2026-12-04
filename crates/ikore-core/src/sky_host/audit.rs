@@ -80,44 +80,52 @@ pub fn flush_search_trace_writer(
     }
     for batch in records.chunks(flush_rows) {
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        {
-            let mut insert = transaction.prepare_cached(
-                "INSERT INTO sky_search_traces(project_id, execution_id, query_index, query_type,
-                                               head_oid, model_digest, sources_json, branch_ref,
-                                               generation_seq, strategies_json, metrics_json,
-                                               parameters_json, seeds_count, expanded_count,
-                                               before_cuts, after_cuts, degraded, truncated)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                         ?17, ?18)",
-            )?;
-            for record in batch {
-                let encoded = EncodedTrace::new(record)?;
-                insert.execute(params![
-                    record.project_id,
-                    record.execution_id,
-                    record.query_index,
-                    query_type_name(record.query_type),
-                    record.head_oid,
-                    record.model_digest,
-                    encoded.sources,
-                    record.branch_ref,
-                    record
-                        .generation_seq
-                        .and_then(|sequence| i64::try_from(sequence).ok()),
-                    encoded.strategies,
-                    encoded.metrics,
-                    encoded.parameters,
-                    record.seeds_count,
-                    record.expanded_count,
-                    record.before_cuts,
-                    record.after_cuts,
-                    record.degraded.map(degraded_name),
-                    i64::from(record.truncated),
-                ])?;
-            }
-        }
+        insert_search_traces(&transaction, batch)?;
         transaction.commit()?;
         observer.on_batch_committed(batch.len());
+    }
+    Ok(())
+}
+
+/// Inserts full trace rows inside a transaction the caller owns, so the `E8` writer can store
+/// them in the same transaction as the capability uses of the same calls (`4-Q46`).
+pub(crate) fn insert_search_traces(
+    transaction: &rusqlite::Transaction<'_>,
+    batch: &[SearchTraceRecord],
+) -> Result<(), PersistenceServiceError> {
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO sky_search_traces(project_id, execution_id, query_index, query_type,
+                                           head_oid, model_digest, sources_json, branch_ref,
+                                           generation_seq, strategies_json, metrics_json,
+                                           parameters_json, seeds_count, expanded_count,
+                                           before_cuts, after_cuts, degraded, truncated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17, ?18)",
+    )?;
+    for record in batch {
+        let encoded = EncodedTrace::new(record)?;
+        insert.execute(params![
+            record.project_id,
+            record.execution_id,
+            record.query_index,
+            query_type_name(record.query_type),
+            record.head_oid,
+            record.model_digest,
+            encoded.sources,
+            record.branch_ref,
+            record
+                .generation_seq
+                .and_then(|sequence| i64::try_from(sequence).ok()),
+            encoded.strategies,
+            encoded.metrics,
+            encoded.parameters,
+            record.seeds_count,
+            record.expanded_count,
+            record.before_cuts,
+            record.after_cuts,
+            record.degraded.map(degraded_name),
+            i64::from(record.truncated),
+        ])?;
     }
     Ok(())
 }

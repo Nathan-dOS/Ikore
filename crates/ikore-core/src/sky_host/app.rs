@@ -1,0 +1,467 @@
+//! The Sky runtime of one Ikore database: tool host, Ollama provider, exact token counter, the
+//! `E8` writer, and the Companion's reading of the Sky (`1b-Q2`, `ST-R09`, `4-Q57`).
+//!
+//! Projects attach on first use: the host opens `sky/<project_id>.sqlite`, rebuilds it from the
+//! Observatory, and repairs the embeddings in the background, so a search right after the first
+//! attach may still degrade to lexical results (`SS-R13`). Watching HEAD and reindexing on
+//! change belong to slice `4g`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use ikore_sky::index::{
+    EmbeddingProvider, WordPieceTokenCounter, pinned_embedding_model, reconcile_pending_embeddings,
+};
+use ikore_sky::search::HostSearchContext;
+use ikore_sky::tools::{
+    ExecutionId, ExecutorSkyPolicy, ProjectSkySetup, SkyCapability, SkyToolHost, StepRegistration,
+    TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode, ToolErrorEnvelope, default_companion_sky_policy,
+    dispatch_api_tool_call,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+
+use super::listener::SkyTransportHost;
+use super::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
+use super::writer::{SkyAuditWriter, WriterSettings};
+
+/// Companion tool names; they call `search` and `read_star` of the Sky core.
+pub const COMPANION_SKY_SEARCH: &str = "sky_search";
+pub const COMPANION_SKY_READ_STAR: &str = "sky_read_star";
+
+/// The Sky of one database.
+pub struct SkyApp {
+    db_path: PathBuf,
+    index_dir: PathBuf,
+    transport: Arc<SkyTransportHost>,
+    writer: Arc<SkyAuditWriter>,
+    attached: Mutex<BTreeSet<String>>,
+    background_embeddings: bool,
+}
+
+impl std::fmt::Debug for SkyApp {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SkyApp")
+            .field("db_path", &self.db_path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The Sky of the database at `db_path`, created on first use.
+pub fn sky_app(db_path: &Path) -> Arc<SkyApp> {
+    static APPS: OnceLock<Mutex<HashMap<PathBuf, Arc<SkyApp>>>> = OnceLock::new();
+    let mut apps = APPS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(apps.entry(db_path.to_path_buf()).or_insert_with(|| {
+        let provider = OllamaEmbeddingProvider::new(OLLAMA_BASE_URL, pinned_embedding_model().tag)
+            .ok()
+            .map(|provider| Box::new(provider) as Box<dyn EmbeddingProvider + Send>);
+        Arc::new(SkyApp::new_with(db_path, provider, true))
+    }))
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(super::mcp_bridge::CREATE_NO_WINDOW_FLAG);
+    }
+    let output = command.output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+impl SkyApp {
+    /// A Sky over `db_path` with `provider` for queries; `background_embeddings` repairs the
+    /// document embeddings through Ollama after each attach.
+    pub fn new_with(
+        db_path: &Path,
+        provider: Option<Box<dyn EmbeddingProvider + Send>>,
+        background_embeddings: bool,
+    ) -> Self {
+        let data_dir = db_path
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf);
+        let writer = Arc::new(
+            SkyAuditWriter::start(db_path.to_path_buf(), WriterSettings::default())
+                .expect("the Sky audit writer thread starts"),
+        );
+        let mut tools = SkyToolHost::new();
+        if let Some(provider) = provider {
+            tools.set_embedding_provider(provider);
+        }
+        tools.set_tool_use_sink(writer.clone());
+        Self {
+            db_path: db_path.to_path_buf(),
+            index_dir: data_dir.join("sky"),
+            transport: SkyTransportHost::new(Arc::new(tools)),
+            writer,
+            attached: Mutex::new(BTreeSet::new()),
+            background_embeddings,
+        }
+    }
+
+    pub fn transport(&self) -> &Arc<SkyTransportHost> {
+        &self.transport
+    }
+
+    pub fn writer(&self) -> &Arc<SkyAuditWriter> {
+        &self.writer
+    }
+
+    /// Attaches the project's Sky once per app session and repairs embeddings in the background.
+    pub fn ensure_project(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+    ) -> Result<(), ToolErrorEnvelope> {
+        let mut attached = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
+        if attached.contains(project_id) {
+            return Ok(());
+        }
+        let branch = git(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap_or_else(|| "HEAD".to_owned());
+        let head =
+            git(workspace_root, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+        let generation = self.transport.tools().attach_project(ProjectSkySetup {
+            project_id: project_id.to_owned(),
+            checkout_root: workspace_root.to_path_buf(),
+            index_data_dir: self.index_dir.clone(),
+            branch_ref: branch,
+            head_oid: head,
+            recent_pulsations: recent_pulsations(&self.db_path, project_id),
+        })?;
+        attached.insert(project_id.to_owned());
+        if !self.background_embeddings {
+            return Ok(());
+        }
+        let tools = Arc::clone(self.transport.tools());
+        let project = project_id.to_owned();
+        std::thread::spawn(move || {
+            let Ok(binding) = tools.binding(&project) else {
+                return;
+            };
+            let Ok(mut provider) =
+                OllamaEmbeddingProvider::new(OLLAMA_BASE_URL, pinned_embedding_model().tag)
+            else {
+                return;
+            };
+            if reconcile_pending_embeddings(
+                binding.handle(),
+                &generation,
+                &pinned_embedding_model(),
+                &mut WordPieceTokenCounter,
+                &mut provider,
+            )
+            .is_ok()
+            {
+                let _ = tools.publish_generation(&project, &generation);
+            }
+        });
+        Ok(())
+    }
+
+    /// Whether the Companion reads the Sky of the project: on unless turned off (`1b-Q2`).
+    pub fn companion_enabled(&self, project_id: &str) -> bool {
+        Connection::open(&self.db_path)
+            .ok()
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT companion_sky_enabled FROM sky_project_settings WHERE project_id = ?1",
+                    [project_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .is_none_or(|enabled| enabled != 0)
+    }
+
+    /// Turns the Companion's reading of the Sky on or off for a project (`1b-Q2`).
+    pub fn set_companion_enabled(&self, project_id: &str, enabled: bool) -> rusqlite::Result<()> {
+        Connection::open(&self.db_path)?.execute(
+            "INSERT INTO sky_project_settings(project_id, companion_sky_enabled) VALUES (?1, ?2)
+             ON CONFLICT(project_id) DO UPDATE SET companion_sky_enabled = excluded.companion_sky_enabled",
+            params![project_id, i64::from(enabled)],
+        )?;
+        Ok(())
+    }
+
+    /// Runs one Companion Sky tool. Each human message is one step with the default Companion
+    /// policy: seven search types and `read_star`, five queries, never a proposal (`ST-R09`).
+    pub fn run_companion_tool(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        message_id: &str,
+        call_id: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<Value, ToolErrorEnvelope> {
+        if !self.companion_enabled(project_id) {
+            return Err(ToolErrorEnvelope::of(ToolErrorCode::ToolNotGranted));
+        }
+        self.ensure_project(project_id, workspace_root)?;
+        let defaults = default_companion_sky_policy();
+        let mut capabilities: Vec<SkyCapability> = defaults
+            .allowed_search_types
+            .iter()
+            .map(|kind| SkyCapability::Search(*kind))
+            .collect();
+        if defaults.allow_read_star {
+            capabilities.push(SkyCapability::ReadStar);
+        }
+        let policy = ExecutorSkyPolicy {
+            executor_id: "companion".to_owned(),
+            host_context_only: false,
+            capabilities,
+            query_limit: defaults.query_limit_per_message,
+            proposal_limit: 0,
+        };
+        let execution = ExecutionId(format!("companion:{message_id}"));
+        let tools = self.transport.tools();
+        let generation = tools.binding(project_id)?.generation();
+        tools.open_step(StepRegistration::own_project(
+            execution.clone(),
+            project_id,
+            policy.query_limit,
+            0,
+        ))?;
+        let context = HostSearchContext {
+            project_id: project_id.to_owned(),
+            branch_ref: generation.branch_ref,
+            head_oid: generation.head_oid,
+            execution_id: execution.0,
+            active_feature_constellation: None,
+            required_context_paths: Vec::new(),
+            active_stage_role: None,
+            stage_allowed_kinds: None,
+        };
+        let name = match tool {
+            COMPANION_SKY_SEARCH => TOOL_SEARCH,
+            COMPANION_SKY_READ_STAR => TOOL_READ_STAR,
+            _ => return Err(ToolErrorEnvelope::of(ToolErrorCode::ToolNotGranted)),
+        };
+        dispatch_api_tool_call(tools, &context, &policy, call_id, name, arguments)
+    }
+}
+
+/// The project's pulsations, newest first, ID ascending on ties (`ST-R02`).
+fn recent_pulsations(db_path: &Path, project_id: &str) -> Vec<String> {
+    let Ok(db) = Connection::open(db_path) else {
+        return Vec::new();
+    };
+    let Ok(mut statement) = db.prepare(
+        "SELECT id FROM pulsations WHERE project_id = ?1 ORDER BY created_at DESC, id ASC LIMIT 64",
+    ) else {
+        return Vec::new();
+    };
+    statement
+        .query_map([project_id], |row| row.get::<_, String>(0))
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+/// The Companion's wire schemas of the Sky tools.
+pub fn companion_sky_schemas() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            COMPANION_SKY_SEARCH,
+            "Search the project's Sky documentation (Stars and Constellations) for facts about the code. At most five queries per message; results never contain source code.",
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["queries"],
+                "properties": {
+                    "queries": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["type"],
+                            "properties": {
+                                "type": {"enum": ["project", "kind", "language", "docs", "symbol", "path", "recent"]},
+                                "query": {"type": "string"},
+                                "kinds": {"type": "array", "items": {"type": "string"}},
+                                "language": {"type": "string"},
+                                "symbol": {"type": "string"},
+                                "path": {"type": "string"},
+                                "pulsations": {"type": "integer", "minimum": 1}
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        (
+            COMPANION_SKY_READ_STAR,
+            "Read one Star of this project's Sky by its ID.",
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id"],
+                "properties": {"id": {"type": "string"}}
+            }),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use ikore_sky::observatory::{ConstellationId, compute_star_base};
+    use serde_json::json;
+
+    use super::*;
+    use crate::persistence_service::{CreateProjectRequest, PersistenceService};
+
+    const NOTE_ID: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+    const STAR_ID: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
+
+    /// A workspace whose Observatory holds one Star with `text`.
+    fn workspace(text: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("workspace");
+        let observatory = dir.path().join("observatory");
+        fs::create_dir_all(observatory.join("billing")).expect("mkdir");
+        fs::create_dir_all(observatory.join(".sky/stars")).expect("mkdir");
+        fs::write(observatory.join("sky.toml"), "format_version = 1\n").expect("manifest");
+        let callout = format!("> [!star] {STAR_ID} · decision\n> {text}");
+        let note = format!(
+            "---\ntype: decision\nid: {NOTE_ID}\ntitle: Billing decisions\nregion: src\n---\n## Context\n\nBilling needed one rule.\n\n## Decision\n\n{callout}\n\n## Consequences\n\nEvery total follows it.\n"
+        );
+        fs::write(observatory.join("billing/decisions.md"), note).expect("note");
+        let base = compute_star_base(&callout, &ConstellationId(NOTE_ID.to_owned()), "Decision");
+        fs::write(
+            observatory.join(format!(".sky/stars/{STAR_ID}.md")),
+            format!(
+                "live {STAR_ID} {NOTE_ID} {} agent pulse_a pulse_a\n",
+                base.0
+            ),
+        )
+        .expect("metadata");
+        dir
+    }
+
+    fn project(service: &PersistenceService, root: &Path) -> String {
+        service
+            .create_project(CreateProjectRequest {
+                workspace_path: root.to_string_lossy().into_owned(),
+                name: Some("Companion Sky".to_owned()),
+            })
+            .expect("project")
+            .project
+            .id
+    }
+
+    fn texts(result: &Value) -> Vec<String> {
+        result["results"][0]["stars"]
+            .as_array()
+            .expect("stars")
+            .iter()
+            .map(|star| star["text"].as_str().expect("text").to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_companion_reads_each_project_sky_with_five_queries_per_message() {
+        let data = tempfile::tempdir().expect("data");
+        let service = PersistenceService::initialize(data.path()).expect("db");
+        let db_path = data.path().join(crate::app_names::DATABASE_FILE_NAME);
+        let app = SkyApp::new_with(&db_path, None, false);
+        let first = workspace("Totals are stored in integer cents.");
+        let second = workspace("Refunds always return the full shipping fee.");
+        let project_a = project(&service, first.path());
+        let project_b = project(&service, second.path());
+        let search = |project: &str, root: &Path, message: &str, call: &str, query: &str| {
+            app.run_companion_tool(
+                project,
+                root,
+                message,
+                call,
+                COMPANION_SKY_SEARCH,
+                &json!({"queries": [{"type": "docs", "query": query}]}),
+            )
+        };
+        let found_a = search(&project_a, first.path(), "m1", "c1", "cents").expect("a");
+        assert_eq!(texts(&found_a), ["Totals are stored in integer cents."]);
+        let found_b = search(&project_b, second.path(), "m2", "c1", "refunds shipping").expect("b");
+        assert_eq!(
+            texts(&found_b),
+            ["Refunds always return the full shipping fee."]
+        );
+        assert_eq!(
+            found_a["degraded"], "embeddings_unavailable",
+            "no provider here"
+        );
+
+        let five = app
+            .run_companion_tool(
+                &project_a,
+                first.path(),
+                "m3",
+                "c1",
+                COMPANION_SKY_SEARCH,
+                &json!({"queries": [
+                    {"type": "docs", "query": "a"}, {"type": "docs", "query": "b"},
+                    {"type": "docs", "query": "c"}, {"type": "docs", "query": "d"},
+                    {"type": "docs", "query": "e"}
+                ]}),
+            )
+            .expect("five fit one message");
+        assert_eq!(five["budget"], json!({"used": 5, "limit": 5}));
+        let sixth = search(&project_a, first.path(), "m3", "c2", "f").expect_err("sixth query");
+        assert_eq!(sixth.error.code, ToolErrorCode::BudgetExhausted);
+        search(&project_a, first.path(), "m4", "c1", "g").expect("a new message has its own five");
+
+        let unbound = app
+            .run_companion_tool(
+                &project_a,
+                first.path(),
+                "m5",
+                "c1",
+                COMPANION_SKY_SEARCH,
+                &json!({"queries": [{"type": "feature", "query": "x"}]}),
+            )
+            .expect_err("feature needs a binding");
+        assert_eq!(unbound.error.code, ToolErrorCode::TypeNotGranted);
+        let star = app
+            .run_companion_tool(
+                &project_a,
+                first.path(),
+                "m6",
+                "c1",
+                COMPANION_SKY_READ_STAR,
+                &json!({"id": STAR_ID}),
+            )
+            .expect("read");
+        assert_eq!(star["star"]["text"], "Totals are stored in integer cents.");
+
+        app.set_companion_enabled(&project_a, false).expect("off");
+        let off = search(&project_a, first.path(), "m7", "c1", "cents").expect_err("disabled");
+        assert_eq!(off.error.code, ToolErrorCode::ToolNotGranted);
+        assert!(app.companion_enabled(&project_b));
+        app.writer().flush();
+        let uses: i64 = service
+            .connection()
+            .expect("db")
+            .query_row(
+                "SELECT COUNT(*) FROM capability_uses WHERE subject = 'sky-executor:companion'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert!(uses >= 5, "{uses}");
+    }
+}

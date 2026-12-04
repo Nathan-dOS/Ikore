@@ -1,11 +1,40 @@
 //! Layer 3 red tests — Group 8: CLI MCP injection and Path C with warnings (`ST-R10`–`ST-R12`).
 
+#[path = "support/published_observatory.rs"]
+mod published;
+
 use ikore_sky::search::{HostSearchContext, SearchQueryType};
 use ikore_sky::tools::{
-    CliTransportCapabilities, CliTransportDecision, ExecutorSkyPolicy, PathCOperation,
-    SkyCapability, TokenRevocationEvent, ToolErrorCode, negotiate_cli_transport,
-    parse_and_dispatch_path_c_turn, reject_disabled_transport_call, should_revoke_token,
+    CliTransportCapabilities, CliTransportDecision, ExecutionId, ExecutorSkyPolicy, PathCOperation,
+    ProjectSkySetup, SkyCapability, SkyToolHost, StepRegistration, TokenRevocationEvent,
+    ToolErrorCode, negotiate_cli_transport, parse_and_dispatch_path_c_turn,
+    reject_disabled_transport_call, should_revoke_token,
 };
+
+/// 4-T6 (4-Q49): the explicit host holding the published fixture as `proj-1` and step `exec-path-c`.
+fn path_c_host() -> (tempfile::TempDir, SkyToolHost) {
+    let dir = tempfile::tempdir().expect("temp Sky host");
+    let checkout = dir.path().join("checkout");
+    published::seed_checkout(&checkout);
+    let host = SkyToolHost::new();
+    host.attach_project(ProjectSkySetup {
+        project_id: "proj-1".to_owned(),
+        checkout_root: checkout,
+        index_data_dir: dir.path().join("index"),
+        branch_ref: "main".to_owned(),
+        head_oid: "aaaa1111".to_owned(),
+        recent_pulsations: vec!["pulse_initial".to_owned()],
+    })
+    .expect("attach the published fixture as proj-1");
+    host.open_step(StepRegistration::own_project(
+        ExecutionId("exec-path-c".to_owned()),
+        "proj-1",
+        3,
+        12,
+    ))
+    .expect("open step exec-path-c");
+    (dir, host)
+}
 
 fn policy_with_project_search() -> ExecutorSkyPolicy {
     ExecutorSkyPolicy {
@@ -73,6 +102,7 @@ fn sky_red_st_r10_injects_ikore_mcp_via_env_and_applies_token_revocation_policy(
 #[test]
 #[ignore = "sky-red:4e:ST-R11"]
 fn sky_red_st_r11_negotiates_path_c_with_exact_warnings_and_closed_structured_turn() {
+    let (_dir, host) = path_c_host();
     let no_mcp_caps = CliTransportCapabilities {
         backend: "legacy-cli".to_owned(),
         adapter_version: "0.9.0".to_owned(),
@@ -123,6 +153,7 @@ fn sky_red_st_r11_negotiates_path_c_with_exact_warnings_and_closed_structured_tu
         stage_allowed_kinds: None,
     };
     let (op, _result) = parse_and_dispatch_path_c_turn(
+        &host,
         &ctx,
         &policy_with_project_search(),
         r#"{"search":[{"type":"project","query":"billing"}]}"#,
