@@ -116,6 +116,20 @@ CREATE TABLE IF NOT EXISTS sky_metrics (
     max_degree INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sky_public_symbols (
+    row_id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL,
+    locator TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    region TEXT NOT NULL,
+    branch_ref TEXT NOT NULL,
+    from_generation INTEGER NOT NULL,
+    to_generation INTEGER
+);
+CREATE INDEX IF NOT EXISTS sky_public_symbols_by_branch
+    ON sky_public_symbols(branch_ref, from_generation, to_generation);
+
 CREATE UNIQUE INDEX IF NOT EXISTS live_constellation_id ON constellations(branch_ref, id)
     WHERE to_generation IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS live_constellation_path ON constellations(branch_ref, path)

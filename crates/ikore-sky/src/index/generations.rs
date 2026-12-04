@@ -16,7 +16,7 @@ use super::database::{
     GenerationSource, connect, index_unavailable, observatory_error, project_id,
     publish_generation_record, require_generation,
 };
-use super::metrics::measure_checkout;
+use super::metrics::{measure_checkout, write_public_symbols};
 use super::projection::{
     ProjectionContext, metadata_by_id, prepare_constellation, write_constellation, write_metrics,
     write_tombstone,
@@ -224,6 +224,7 @@ pub fn publish_generation_delta_with_paths(
             write_tombstone(&transaction, &generation, star_id, constellation_id)?;
         }
     }
+    write_public_symbols(&transaction, &generation, &checkout.symbols)?;
     write_metrics(&transaction, &generation, &checkout)?;
     transaction.commit()?;
     handle.active_generation = Some(generation.clone());
@@ -330,7 +331,7 @@ pub fn prune_retired_generations(
             }
         }
     }
-    for table in ["constellations", "lines", "stars"] {
+    for table in ["constellations", "lines", "stars", "sky_public_symbols"] {
         transaction.execute(
             &format!(
                 "DELETE FROM {table} AS projection WHERE branch_ref = ?1 AND NOT EXISTS (
