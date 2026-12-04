@@ -5,6 +5,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use ignore::{DirEntry, WalkBuilder};
+use ikore_text_policy::sensitive_paths::{is_sensitive_directory_name, is_sensitive_file_name};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -721,9 +722,8 @@ impl RepositoryContext {
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if is_sensitive_name(&name) || !allowed_text_name(&name) {
+            .unwrap_or("");
+        if is_sensitive_file_name(name) || !allowed_text_name(&name.to_ascii_lowercase()) {
             return Err(RepositoryError(
                 "A sensitive, binary or unsupported file was blocked.".into(),
             ));
@@ -854,14 +854,18 @@ fn allowed_entry(entry: &DirEntry) -> bool {
     if entry.metadata().is_ok_and(|m| is_link(&m)) {
         return false;
     }
-    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+    let name = entry.file_name().to_string_lossy();
     if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+        if is_sensitive_directory_name(&name) {
+            return false;
+        }
+        let name = name.to_ascii_lowercase();
         return (!excluded_directories().contains(name.as_str())
             || (name == "bin" && is_rust_binary_source_directory(entry.path())))
             && !entry.file_type().is_some_and(|kind| kind.is_symlink());
     }
-    !is_sensitive_name(&name)
-        && allowed_text_name(&name)
+    !is_sensitive_file_name(&name)
+        && allowed_text_name(&name.to_ascii_lowercase())
         && !entry.file_type().is_some_and(|kind| kind.is_symlink())
 }
 
@@ -916,7 +920,6 @@ fn is_code_path(path: &Path) -> bool {
 
 fn excluded_directories() -> HashSet<&'static str> {
     HashSet::from([
-        ".git",
         ".ikore",
         ".hard-vibe-code",
         ".agents",
@@ -924,8 +927,6 @@ fn excluded_directories() -> HashSet<&'static str> {
         ".codex",
         ".gemini",
         ".opencode",
-        ".aws",
-        ".ssh",
         "node_modules",
         "vendor",
         "target",
@@ -951,41 +952,6 @@ fn excluded_directories() -> HashSet<&'static str> {
     ])
 }
 
-fn is_sensitive_name(name: &str) -> bool {
-    if name.starts_with("credentials.") || name.starts_with("secrets.") {
-        return true;
-    }
-    if name.starts_with(".env") {
-        return true;
-    }
-    matches!(
-        name,
-        ".npmrc"
-            | ".pypirc"
-            | ".netrc"
-            | "credentials"
-            | "credentials.json"
-            | "credentials.yaml"
-            | "credentials.yml"
-            | "credentials.toml"
-            | "secrets.json"
-            | "secrets.yaml"
-            | "secrets.yml"
-            | "secrets.toml"
-            | "id_rsa"
-            | "id_dsa"
-            | "id_ecdsa"
-            | "id_ed25519"
-    ) || name.contains("service-account")
-        || name.contains("private-key")
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.ends_with(".p12")
-        || name.ends_with(".pfx")
-        || name.ends_with(".crt")
-        || name.ends_with(".cer")
-}
-
 fn allowed_text_name(name: &str) -> bool {
     const EXTENSIONS: &[&str] = &[
         "c", "cc", "cpp", "cs", "css", "csv", "go", "graphql", "h", "hpp", "html", "java", "js",
@@ -1003,8 +969,7 @@ fn allowed_text_name(name: &str) -> bool {
             | ".gitignore"
             | ".gitattributes"
             | ".editorconfig"
-    ) || name.starts_with("readme")
-        || (name.starts_with(".env") && !is_sensitive_name(name));
+    ) || name.starts_with("readme");
     special
         || Path::new(name)
             .extension()
