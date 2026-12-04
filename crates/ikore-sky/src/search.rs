@@ -78,6 +78,36 @@ pub struct HostSearchContext {
     pub stage_allowed_kinds: Option<Vec<StarKind>>,
 }
 
+/// Kind of source a search result came from (`FD1`, Nebula direction of Feature 30).
+///
+/// Only `Project` exists for now. A `Nebula` variant joins it when Feature 30 lands, without
+/// changing the wire format of `origin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultOriginKind {
+    Project,
+}
+
+/// Where a Star hit came from: `{"kind":"project","id":"<project_id>"}` (`FD1`, `4-Q41`).
+///
+/// The field is named `origin` rather than `source` because `source` is the provenance field
+/// of Nebula Stars (`N27`, Feature 30).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ResultOrigin {
+    pub kind: ResultOriginKind,
+    pub id: String,
+}
+
+impl ResultOrigin {
+    /// Builds the origin of a result that came from a project's own Observatory.
+    pub fn project(id: impl Into<String>) -> Self {
+        Self {
+            kind: ResultOriginKind::Project,
+            id: id.into(),
+        }
+    }
+}
+
 /// Public Coordinate projection delivered by `search` and `read_star` (omits `fp` and code, `C6`, `ST-R05`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +132,7 @@ pub struct StarLineProjection {
 #[serde(rename_all = "camelCase")]
 pub struct StarHit {
     pub id: StarId,
+    pub origin: ResultOrigin,
     pub base: StarRevisionBase,
     pub kind: StarKind,
     pub state: StarState,

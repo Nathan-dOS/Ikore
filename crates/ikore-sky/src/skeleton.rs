@@ -17,7 +17,7 @@ use crate::observatory::{
     load_observatory_snapshot,
 };
 use crate::search::{
-    CoordinateProjection, QueryResultGroup, SearchBudget, SearchQuery, SearchRequest,
+    CoordinateProjection, QueryResultGroup, ResultOrigin, SearchBudget, SearchQuery, SearchRequest,
     SearchResponse, StarHit, StarLineProjection,
 };
 use crate::tools::{ToolErrorBody, ToolErrorCode, ToolErrorEnvelope};
@@ -27,6 +27,12 @@ const SKELETON_EMBED_DIM: usize = 256;
 
 /// Provisional result cap matching `sky.search.max_stars` (`SS-R10`).
 const SKELETON_MAX_STARS: usize = 12;
+
+/// Project identifier reported as the `origin` of skeleton hits.
+///
+/// Temporary: the skeleton does not know the executor project. Slice `4e` removes the skeleton
+/// together with this constant and reports the real project of each source (`4-Q41`).
+const SKELETON_PROJECT_ORIGIN: &str = "skeleton";
 
 /// Deterministic local hash embedder used only by the Layer `4.0` skeleton so
 /// tests and local runs never depend on network access or Ollama (`4-Q1`).
@@ -396,6 +402,7 @@ pub fn skeleton_project_search(
                 first_seen.insert(entry.id.clone(), (query_index, pos));
                 stars.push(StarHit {
                     id: entry.id.clone(),
+                    origin: ResultOrigin::project(SKELETON_PROJECT_ORIGIN),
                     base: entry.base.clone(),
                     kind: entry.kind,
                     state: entry.state,
