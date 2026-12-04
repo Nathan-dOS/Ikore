@@ -384,7 +384,7 @@ impl SourceFile {
     }
 }
 
-fn is_windows_device(component: &str) -> bool {
+pub(crate) fn is_windows_device(component: &str) -> bool {
     let stem = component
         .split('.')
         .next()
@@ -486,6 +486,64 @@ pub fn resolve_coordinate(
         }
         Err(err) => Err(err),
     }
+}
+
+pub(crate) fn validate_coordinate_source_safety(
+    root: &Path,
+    spec: &CoordinateSpec,
+    config: &CoordinatesConfig,
+) -> Result<(), CoordinateError> {
+    let CoordinateSpec::Concrete { path, fp, .. } = spec else {
+        return Ok(());
+    };
+    check_fingerprint_safety(fp)?;
+    match SourceFile::load(root, path, config) {
+        Ok(file) => check_loaded_coordinate_safety(&file, fp, config),
+        Err(err)
+            if matches!(
+                err.code,
+                CoordinateErrorCode::FpNotFound | CoordinateErrorCode::FpForbiddenFile
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn check_fingerprint_safety(fp: &str) -> Result<(), CoordinateError> {
+    let spans = ikore_text_policy::secret_redactor::detect_secret_spans(fp)
+        .map_err(|_| error(CoordinateErrorCode::SanitizationFailed))?;
+    if spans.is_empty() {
+        Ok(())
+    } else {
+        Err(error(CoordinateErrorCode::FpSecret))
+    }
+}
+
+fn check_loaded_coordinate_safety(
+    file: &SourceFile,
+    fp: &str,
+    config: &CoordinatesConfig,
+) -> Result<(), CoordinateError> {
+    if fp.is_empty() {
+        return Ok(());
+    }
+    for found in fingerprints::occurrences(&file.source, &file.lines, fp, 0..file.source.len()) {
+        if let Err(err) = fingerprints::check_source_line(
+            fp,
+            file.lines[found.row].clone(),
+            &file.source,
+            file.analysis.tree.as_ref(),
+            config,
+        ) && matches!(
+            err.code,
+            CoordinateErrorCode::FpSecret | CoordinateErrorCode::SanitizationFailed
+        ) {
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 /// Applies the user-confirmed `"Apply symbol update"` action using `OF-R12` concurrency checks (`CO-R12`).

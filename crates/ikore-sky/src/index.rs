@@ -1,14 +1,29 @@
 //! Reconstructible Sky index, embeddings, FTS5, generations, and scale metrics (`SS-R01`–`SS-R04`, `SS-R11`, `2-Q2`, `2-Q5`, `E7`, `E8`, `E9`).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::coordinates::LanguageProfile;
 use crate::observatory::{ConstellationId, StarId};
 
+mod database;
 mod embeddings;
+mod lexical;
+mod metrics;
+mod projection;
+mod rebuild;
+mod reconcile;
+
+pub use database::{open_sky_index, sky_index_artifact_paths};
+pub use lexical::fts5_search_stars;
+pub use metrics::{compute_scale_parameters, compute_sky_metrics};
+pub use rebuild::rebuild_index;
+pub use reconcile::{DocumentTokenCounter, reconcile_pending_embeddings};
+
+#[cfg(test)]
+mod tests;
 
 pub use embeddings::{
     bisect_document_chunk, build_constellation_embedding_input,
@@ -190,45 +205,6 @@ pub enum IndexErrorCode {
 pub struct IndexError {
     pub code: IndexErrorCode,
     pub message: String,
-}
-
-/// Opens `sky/<project_id>.sqlite` enforcing `journal_mode=wal` with no `DELETE` option (`2-Q5`, `E8`).
-pub fn open_sky_index(_data_dir: &Path, _project_id: &str) -> Result<SkyIndexHandle, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Rebuilds the entire Sky index from `observatory/`, `.sky/stars/`, and the checkout (`SS-R01`, `D8`).
-pub fn rebuild_index(
-    _handle: &mut SkyIndexHandle,
-    _checkout_root: &Path,
-    _branch_ref: &str,
-    _head_oid: &str,
-) -> Result<GenerationIdentity, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Executes an FTS5 BM25 lexical search over clean Star title, heading, and text (`SS-R04`).
-pub fn fts5_search_stars(
-    _handle: &SkyIndexHandle,
-    _generation: &GenerationIdentity,
-    _query: &str,
-    _eligible_stars: Option<&[StarId]>,
-) -> Result<Vec<LexicalHit>, IndexError> {
-    todo!("sky:4c")
-}
-
-/// Computes `SkyMetrics` including nearest-rank p95 degree (`SS-R11`).
-pub fn compute_sky_metrics(
-    _constellations: &[ConstellationId],
-    _directed_edges: &[(ConstellationId, ConstellationId)],
-    _searchable_stars: usize,
-) -> SkyMetrics {
-    todo!("sky:4c")
-}
-
-/// Derives `ScaleParameters` from `SkyMetrics` (`SS-R11`).
-pub fn compute_scale_parameters(_metrics: &SkyMetrics) -> ScaleParameters {
-    todo!("sky:4c")
 }
 
 /// Publishes an incremental generation using `(from_generation, to_generation)` ranges (`E9`).

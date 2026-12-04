@@ -374,6 +374,14 @@ pub fn recover_observatory_with_preservation_root(
 pub fn load_observatory_snapshot(
     galaxy_root: &Path,
 ) -> Result<ObservatorySnapshot, ObservatoryError> {
+    load_observatory_snapshot_with_markdown(galaxy_root).map(|(snapshot, _)| snapshot)
+}
+
+type SnapshotAndMarkdown = (ObservatorySnapshot, Vec<(String, String)>);
+
+pub(crate) fn load_observatory_snapshot_with_markdown(
+    galaxy_root: &Path,
+) -> Result<SnapshotAndMarkdown, ObservatoryError> {
     let lock = checkout_guard(galaxy_root);
     let _guard = lock
         .lock()
@@ -387,11 +395,14 @@ pub fn load_observatory_snapshot(
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Ok(ObservatorySnapshot {
-                manifest: None,
-                constellations: Vec::new(),
-                metadata: Vec::new(),
-            });
+            return Ok((
+                ObservatorySnapshot {
+                    manifest: None,
+                    constellations: Vec::new(),
+                    metadata: Vec::new(),
+                },
+                Vec::new(),
+            ));
         }
         Err(_) => return Err(observatory_io_error()),
     }
@@ -411,11 +422,14 @@ pub fn load_observatory_snapshot(
             if dir_contains_any_file_or_link(&observatory_dir)? {
                 return Err(unsupported_observatory_format_error());
             }
-            return Ok(ObservatorySnapshot {
-                manifest: None,
-                constellations: Vec::new(),
-                metadata: Vec::new(),
-            });
+            return Ok((
+                ObservatorySnapshot {
+                    manifest: None,
+                    constellations: Vec::new(),
+                    metadata: Vec::new(),
+                },
+                Vec::new(),
+            ));
         }
         Err(_) => return Err(observatory_io_error()),
     };
@@ -499,11 +513,14 @@ pub fn load_observatory_snapshot(
         constellations.push(parsed);
     }
 
-    Ok(ObservatorySnapshot {
-        manifest: Some(manifest),
-        constellations,
-        metadata,
-    })
+    Ok((
+        ObservatorySnapshot {
+            manifest: Some(manifest),
+            constellations,
+            metadata,
+        },
+        raw_constellations,
+    ))
 }
 
 /// Parses and validates a single Constellation Markdown document (`OF-R02`–`OF-R09`).
