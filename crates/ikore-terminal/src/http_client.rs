@@ -103,7 +103,6 @@ pub fn is_loopback_url(url: &Url) -> bool {
 /// Applies `config` to `builder`, disabling implicit system proxy resolution so
 /// loopback destinations always connect directly while external destinations honor
 /// the configured environment proxy (`4-Q87`).
-#[must_use]
 pub fn configure_client_builder(builder: ClientBuilder, config: &EnvProxyConfig) -> ClientBuilder {
     let mut builder = builder.no_proxy();
     let no_proxy = NoProxy::from_string(&config.no_proxy);
@@ -122,7 +121,6 @@ pub fn configure_client_builder(builder: ClientBuilder, config: &EnvProxyConfig)
 
 /// Returns a [`ClientBuilder`] honoring environment proxies for non-loopback hosts
 /// and bypassing proxies for loopback hosts (`4-Q87`).
-#[must_use]
 pub fn client_builder() -> ClientBuilder {
     configure_client_builder(Client::builder(), &EnvProxyConfig::from_env())
 }
