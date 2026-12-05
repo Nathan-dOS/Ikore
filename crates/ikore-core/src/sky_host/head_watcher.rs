@@ -24,7 +24,6 @@ use rusqlite::Connection;
 
 use super::app::SkyApp;
 use super::branch::project_execution_activity;
-use super::git_runner::CoreGitRunner;
 
 /// Host [`PulsationControl`] requesting cancellation of active writing executions for `project_id`
 /// through their owning engines (`4-Q76`, `4-Q91`).
@@ -207,7 +206,7 @@ impl SkyApp {
         self.record_app_commit_marker(project_id, branch_ref, head_oid);
     }
 
-    /// Reconciles an observed HEAD change using `CoreGitRunner` (`BS-R06`–`BS-R09`, `4-Q76`, `4-Q77`, `4-Q79`).
+    /// Reconciles an observed HEAD change using the shared `CoreGitRunner` (`BS-R06`–`BS-R09`, `4-Q76`, `4-Q77`, `4-Q79`, `4-Q95`).
     pub fn reconcile_external_head_change(
         &self,
         project_id: &str,
@@ -217,7 +216,7 @@ impl SkyApp {
         watchers: &mut dyn WatcherControl,
         notifier: &mut dyn BranchNotifier,
     ) -> Result<HostExternalHeadOutcome, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.reconcile_external_head_change_with_runner(
             project_id,
             workspace_root,
@@ -225,7 +224,7 @@ impl SkyApp {
             old_oid,
             watchers,
             notifier,
-            &git,
+            git,
         )
     }
 
@@ -242,6 +241,9 @@ impl SkyApp {
     ) -> Result<HostExternalHeadOutcome, BranchSwitchError> {
         let guard_arc = self.project_branch_lock(project_id);
         let _project_guard = guard_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        // 4-Q93: hold the per-project switching signal across external HEAD reconciliation so
+        // no new writing job or step starts before the index and pause requests settle.
+        let _switch_guard = self.enter_branch_switch_guard(project_id);
 
         let new_branch = read_current_branch_name(git, workspace_root)?;
         let new_oid = read_head_oid(git, workspace_root)?;
@@ -444,9 +446,10 @@ impl SkyApp {
         if !has_git_entry_in_ancestors(workspace_root) {
             return Ok(());
         }
-        let git = CoreGitRunner::from_system_path()
+        let git = self
+            .shared_git_runner()
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
-        self.ensure_head_consistent_for_step_with_runner(project_id, workspace_root, &git)
+        self.ensure_head_consistent_for_step_with_runner(project_id, workspace_root, git)
     }
 
     pub fn ensure_head_consistent_for_step_with_runner(

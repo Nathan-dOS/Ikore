@@ -1,7 +1,7 @@
 //! SQLite admission and executor slots. Ownership survives HITL and process shutdown.
 use super::{
-    CancellationToken, Connection, Job, JobStatus, OptionalExtension, PersistenceService,
-    PersistenceServiceError, PulsationStatus, params,
+    CancellationToken, Connection, Job, JobStatus, PersistenceService, PersistenceServiceError,
+    PulsationStatus, params,
 };
 use crate::orchestration::JobClass;
 
@@ -126,7 +126,7 @@ impl PersistenceService {
         }
     }
 
-    pub(super) fn release_runtime_slot(&self, token: &str) -> Result<(), PersistenceServiceError> {
+    pub(crate) fn release_runtime_slot(&self, token: &str) -> Result<(), PersistenceServiceError> {
         self.connection()?
             .execute("DELETE FROM runtime_slots WHERE token=?1", [token])?;
         Ok(())
@@ -142,37 +142,44 @@ impl PersistenceService {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Publication has principal priority. Unavailable/fenced jobs never consume attempts.
-        let job = tx.query_row(
-            "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at
-             FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id
-             JOIN projects owner ON owner.id=p.project_id AND owner.is_archived=0
-             JOIN project_pipeline_state s ON s.project_id=p.project_id
-             WHERE j.status='pending' AND j.cancellation_reason IS NULL
-               AND j.project_id=p.project_id AND j.input_revision=p.input_revision AND j.state_version=p.state_version
-               AND p.status IN ('planning','running') AND p.id IN (SELECT id FROM coordinated_pulsations)
-               AND s.base_state='ready'
-               AND NOT EXISTS(SELECT 1 FROM pulsation_preparation r WHERE r.pulsation_id=p.id AND r.review_state='pending')
-               AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_id=j.id)
-               AND (j.kind='run_stage::'||p.stage OR (p.stage='SPECIFICATION' AND j.kind='run_stage::Specification'))
-               AND (j.available_at IS NULL OR j.available_at<=?1)
-               AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='main')
-               AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
-                   WHERE o.job_class='main' AND o.pulsation_id=p.id AND a.acceptance='accepted' AND o.state NOT IN ('applied','cancelled'))
-               AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
-                   WHERE o.job_class='main' AND o.pulsation_id IN (SELECT id FROM coordinated_pulsations) AND a.acceptance='accepted' AND o.state IN ('pending','applying'))
-             ORDER BY CASE WHEN s.active_pulsation_id=p.id THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id LIMIT 1",
-            [Self::now_iso()], Self::map_job,
-        ).optional()?;
-        let Some(mut job) = job else { return Ok(None) };
-        let pulse = job.pulsation_id.as_deref().expect("stage pulse");
-        if self.user_cancellation_pending(pulse) {
+        // 4-Q93: iterate eligible candidates in priority order so a project undergoing a branch
+        // switch keeps its writing jobs queued without starving other projects.
+        let candidates: Vec<(Job, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at,p.project_id,p.stage
+                 FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id
+                 JOIN projects owner ON owner.id=p.project_id AND owner.is_archived=0
+                 JOIN project_pipeline_state s ON s.project_id=p.project_id
+                 WHERE j.status='pending' AND j.cancellation_reason IS NULL
+                   AND j.project_id=p.project_id AND j.input_revision=p.input_revision AND j.state_version=p.state_version
+                   AND p.status IN ('planning','running') AND p.id IN (SELECT id FROM coordinated_pulsations)
+                   AND s.base_state='ready'
+                   AND NOT EXISTS(SELECT 1 FROM pulsation_preparation r WHERE r.pulsation_id=p.id AND r.review_state='pending')
+                   AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_id=j.id)
+                   AND (j.kind='run_stage::'||p.stage OR (p.stage='SPECIFICATION' AND j.kind='run_stage::Specification'))
+                   AND (j.available_at IS NULL OR j.available_at<=?1)
+                   AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='main')
+                   AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
+                       WHERE o.job_class='main' AND o.pulsation_id=p.id AND a.acceptance='accepted' AND o.state NOT IN ('applied','cancelled'))
+                   AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
+                       WHERE o.job_class='main' AND o.pulsation_id IN (SELECT id FROM coordinated_pulsations) AND a.acceptance='accepted' AND o.state IN ('pending','applying'))
+                 ORDER BY CASE WHEN s.active_pulsation_id=p.id THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
+            )?;
+            stmt.query_map([Self::now_iso()], |row| {
+                let job = Self::map_job(row)?;
+                Ok((job, row.get::<_, String>(12)?, row.get::<_, String>(13)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let Some((mut job, project, stage)) = candidates.into_iter().find(|(job, project, _)| {
+            let pulse = job.pulsation_id.as_deref().expect("stage pulse");
+            !self.user_cancellation_pending(pulse)
+                && !(crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
+                    && self.is_project_branch_switch_active(project))
+        }) else {
             return Ok(None);
-        }
-        let (project, stage): (String, String) = tx.query_row(
-            "SELECT project_id,stage FROM pulsations WHERE id=?1",
-            [pulse],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        };
+        let pulse = job.pulsation_id.as_deref().expect("stage pulse");
         if stage != "Intake" {
             tx.execute("UPDATE project_pipeline_state SET active_pulsation_id=?2,state_version=state_version+1 WHERE project_id=?1 AND active_pulsation_id IS NULL",params![project,pulse])?;
         }

@@ -2281,6 +2281,17 @@ impl PersistenceService {
             .remove(run_id)
     }
 
+    /// Returns `true` when `project_id` currently holds the Sky branch-switch / external HEAD
+    /// reconciliation signal (`4-Q93`).
+    pub(crate) fn is_project_branch_switch_active(&self, project_id: &str) -> bool {
+        crate::sky_host::app::existing_sky_app(self.database_path())
+            .is_some_and(|app| app.is_branch_switch_active(project_id))
+    }
+
+    pub(crate) fn scheduler_wakeup(&self) -> &tokio::sync::Notify {
+        &self.runtime_control.wakeup
+    }
+
     /// Requests cancellation of all active writing executions (pulsation/learning jobs and writing
     /// custom pipeline steps) on `project_id` due to an external HEAD change (`4-Q91`).
     ///

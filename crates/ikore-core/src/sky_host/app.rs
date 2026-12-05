@@ -50,10 +50,12 @@ pub struct SkyApp {
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
     branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    branch_switch_active: Mutex<HashMap<String, usize>>,
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
     app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
     human_edits: Mutex<HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>>,
     persistence: Mutex<Option<PersistenceService>>,
+    git_runner: OnceLock<Result<super::git_runner::CoreGitRunner, String>>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -63,6 +65,39 @@ pub(crate) struct PipelineSkyBinding {
     pub transport: super::listener::StepBinding,
     pub source: ikore_sky::search::SearchSource,
     pub binding: Arc<ikore_sky::tools::ProjectBinding>,
+}
+
+/// RAII guard marking a project's branch switch / HEAD reconciliation active while held, and
+/// waking queued execution engines when dropped (`4-Q93`).
+pub(crate) struct BranchSwitchSignalGuard<'a> {
+    app: &'a SkyApp,
+    project_id: String,
+}
+
+impl Drop for BranchSwitchSignalGuard<'_> {
+    fn drop(&mut self) {
+        let released = {
+            let mut active = self
+                .app
+                .branch_switch_active
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match active.get_mut(&self.project_id) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    active.remove(&self.project_id);
+                    true
+                }
+                None => false,
+            }
+        };
+        if released && let Some(service) = self.app.attached_persistence() {
+            service.wake_scheduler();
+        }
+    }
 }
 
 impl std::fmt::Debug for SkyApp {
@@ -235,10 +270,12 @@ impl SkyApp {
             writer,
             attached: Mutex::new(BTreeSet::new()),
             branch_locks: Mutex::new(HashMap::new()),
+            branch_switch_active: Mutex::new(HashMap::new()),
             paused_watcher_paths: Mutex::new(HashMap::new()),
             app_commit_markers: Mutex::new(HashMap::new()),
             human_edits: Mutex::new(HashMap::new()),
             persistence: Mutex::new(None),
+            git_runner: OnceLock::new(),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
@@ -281,6 +318,53 @@ impl SkyApp {
                 .entry(project_id.to_owned())
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
+    }
+
+    /// Marks `project_id` as undergoing a branch switch or external HEAD reconciliation so
+    /// execution engines do not claim new writing jobs or steps until the guard drops (`4-Q93`).
+    pub(crate) fn enter_branch_switch_guard(
+        &self,
+        project_id: &str,
+    ) -> BranchSwitchSignalGuard<'_> {
+        let mut active = self
+            .branch_switch_active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *active.entry(project_id.to_owned()).or_insert(0) += 1;
+        drop(active);
+        BranchSwitchSignalGuard {
+            app: self,
+            project_id: project_id.to_owned(),
+        }
+    }
+
+    /// Returns `true` while a branch switch or external HEAD reconciliation holds
+    /// `project_branch_lock` for `project_id` (`4-Q93`).
+    pub(crate) fn is_branch_switch_active(&self, project_id: &str) -> bool {
+        self.branch_switch_active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// Resolves `git` and initializes `SecretRedactor` once per `SkyApp` and reuses the same
+    /// [`CoreGitRunner`] across branch switches, step consistency checks, conflicts, and project
+    /// opening (`4-Q95`).
+    pub(crate) fn shared_git_runner(
+        &self,
+    ) -> Result<&super::git_runner::CoreGitRunner, ikore_sky::git_branch::BranchSwitchError> {
+        let cached = self.git_runner.get_or_init(|| {
+            super::git_runner::CoreGitRunner::from_system_path().map_err(|error| error.message)
+        });
+        cached
+            .as_ref()
+            .map_err(|message| ikore_sky::git_branch::BranchSwitchError {
+                code: ikore_sky::git_branch::BranchSwitchErrorCode::SwitchFailed,
+                message: message.clone(),
+            })
     }
 
     /// Records a relative path observed while watchers were paused during a switch (`BS-R04`, `4-Q82`).
@@ -828,12 +912,12 @@ impl SkyApp {
             && workspace_root
                 .ancestors()
                 .any(|dir| dir.join(".git").exists())
-            && let Ok(git) = super::git_runner::CoreGitRunner::from_system_path()
+            && let Ok(git) = self.shared_git_runner()
             && let Err(error) = self.record_publication_receipt_for_paths_with_runner(
                 project_id,
                 workspace_root,
                 &report.published_paths,
-                &git,
+                git,
             )
         {
             eprintln!(

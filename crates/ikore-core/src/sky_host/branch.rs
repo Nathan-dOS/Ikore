@@ -18,7 +18,6 @@ use crate::custom_pipelines::{PipelineRunStatus, StepRunStatus};
 use crate::persistence_service::{JobStatus, PersistenceServiceError, PulsationStatus};
 
 use super::app::SkyApp;
-use super::git_runner::CoreGitRunner;
 use super::listener::SkyTransportHost;
 
 /// Classification of an execution row for branch-switching rules (`FD6`, `4-Q76`, `4-Q92`).
@@ -275,36 +274,36 @@ fn step_writes_checkout(kind: &str, step_id: &str, definition_json: &str) -> boo
 }
 
 impl SkyApp {
-    /// Lists local and remote branches for `workspace_root` using `CoreGitRunner` (`BS-R01`, `4-Q78`).
+    /// Lists local and remote branches for `workspace_root` using the shared `CoreGitRunner` (`BS-R01`, `4-Q78`, `4-Q95`).
     pub fn list_branches(
         &self,
         workspace_root: &Path,
     ) -> Result<BranchInventory, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
-        list_branches_grouped_with(&git, workspace_root)
+        let git = self.shared_git_runner()?;
+        list_branches_grouped_with(git, workspace_root)
     }
 
-    /// Validates a new branch name against Git ref rules and collisions (`BS-R01`, `4-Q86`).
+    /// Validates a new branch name against Git ref rules and collisions (`BS-R01`, `4-Q86`, `4-Q95`).
     pub fn validate_new_branch_name(
         &self,
         workspace_root: &Path,
         name: &str,
         existing_branches: &[String],
     ) -> Result<(), BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
-        validate_new_branch_name_with(&git, workspace_root, name, existing_branches)
+        let git = self.shared_git_runner()?;
+        validate_new_branch_name_with(git, workspace_root, name, existing_branches)
     }
 
     /// Prepares a branch switch preview for `project_id`, computing [`CheckoutExecutionActivity`]
-    /// from `ikore.db` and `SkyTransportHost` (`BS-R02`, `4-Q76`, `4-Q85`).
+    /// from `ikore.db` and `SkyTransportHost` (`BS-R02`, `4-Q76`, `4-Q85`, `4-Q95`).
     pub fn prepare_branch_switch(
         &self,
         project_id: &str,
         workspace_root: &Path,
         target_branch: &str,
     ) -> Result<BranchSwitchPreview, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
-        self.prepare_branch_switch_with_runner(project_id, workspace_root, target_branch, &git)
+        let git = self.shared_git_runner()?;
+        self.prepare_branch_switch_with_runner(project_id, workspace_root, target_branch, git)
     }
 
     /// Variant accepting an explicit [`GitRunner`] (used by tests to inject failures or doubles).
@@ -345,7 +344,7 @@ impl SkyApp {
         prepare_branch_switch_with(&mut ctx, target_branch, activity)
     }
 
-    /// Executes a confirmed branch switch under the exclusive project guard (`BS-R03`–`BS-R05`, `4-Q76`, `4-Q82`).
+    /// Executes a confirmed branch switch under the exclusive project guard (`BS-R03`–`BS-R05`, `4-Q76`, `4-Q82`, `4-Q93`, `4-Q95`).
     pub fn execute_branch_switch(
         &self,
         project_id: &str,
@@ -354,14 +353,14 @@ impl SkyApp {
         dirty_action: Option<DirtyWorktreeAction>,
         watchers: &mut dyn WatcherControl,
     ) -> Result<BranchSwitchOutcome, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.execute_branch_switch_with_runner(
             project_id,
             workspace_root,
             preview,
             dirty_action,
             watchers,
-            &git,
+            git,
         )
     }
 
@@ -379,19 +378,30 @@ impl SkyApp {
         let _project_guard = guard_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 4-Q93: signal switching BEFORE checking execution activity under an immediate SQLite
+        // transaction so no claim transaction can commit a new writing job/step after our check.
+        let _switch_guard = self.enter_branch_switch_guard(project_id);
 
-        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
-            code: BranchSwitchErrorCode::IndexUnavailable,
-            message: "The Sky index is not ready.".to_owned(),
-        })?;
         let activity =
-            project_execution_activity(&db, project_id, self.transport()).map_err(|_| {
-                BranchSwitchError {
+            {
+                let mut db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
                     code: BranchSwitchErrorCode::IndexUnavailable,
                     message: "The Sky index is not ready.".to_owned(),
-                }
-            })?;
-        drop(db);
+                })?;
+                let tx = db
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|_| BranchSwitchError {
+                        code: BranchSwitchErrorCode::IndexUnavailable,
+                        message: "The Sky index is not ready.".to_owned(),
+                    })?;
+                let activity = project_execution_activity(&tx, project_id, self.transport())
+                    .map_err(|_| BranchSwitchError {
+                        code: BranchSwitchErrorCode::IndexUnavailable,
+                        message: "The Sky index is not ready.".to_owned(),
+                    })?;
+                drop(tx);
+                activity
+            };
 
         let mut handle =
             open_sky_index(self.index_dir(), project_id).map_err(|_| BranchSwitchError {
@@ -486,8 +496,11 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::persistence_service::{CreateProjectRequest, PersistenceService};
-    use crate::sky_host::app::SkyApp;
+    use crate::custom_pipelines::{SaveCustomPipelineOutcome, SaveCustomPipelineRequest};
+    use crate::persistence_service::{
+        CreateProjectRequest, CreatePulsationRequest, OpenProjectRequest, PersistenceService,
+    };
+    use crate::sky_host::app::{SkyApp, sky_app};
     use crate::sky_host::listener::StepBinding;
 
     struct RecordingWatchers {
@@ -1330,5 +1343,223 @@ Calculates bills cleanly.
             project_execution_activity(&db, &project_id, app.transport()).unwrap();
         assert!(!after_resume_done.blocks_switch());
         assert!(after_resume_done.stash_allowed());
+    }
+
+    struct BlockingSwitchGit {
+        entered_tx: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl GitRunner for BlockingSwitchGit {
+        fn run(
+            &self,
+            cwd: &Path,
+            args: &[&str],
+            stdin: Option<&[u8]>,
+            read_only: bool,
+        ) -> Result<GitCommandOutput, BranchSwitchError> {
+            if args.first() == Some(&"switch") {
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(std::time::Duration::from_secs(15));
+                }
+            }
+            SystemGit.run(cwd, args, stdin, read_only)
+        }
+    }
+
+    #[test]
+    fn branch_switch_blocks_new_writing_claims_until_switch_finishes_and_wakes_scheduler() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        let (_data, repo_a, service, project_a) = seed_git_sky_project();
+        service
+            .open_project(OpenProjectRequest {
+                project_id: project_a.clone(),
+            })
+            .unwrap();
+        let app = sky_app(service.database_path());
+
+        let preview = app
+            .prepare_branch_switch(&project_a, repo_a.path(), "feat/orders")
+            .unwrap();
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let blocking_git = Arc::new(BlockingSwitchGit {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+        });
+
+        let switch_app = Arc::clone(&app);
+        let switch_project = project_a.clone();
+        let switch_root = repo_a.path().to_path_buf();
+        let switch_preview = preview.clone();
+        let switch_git = Arc::clone(&blocking_git);
+        let switch_thread = std::thread::spawn(move || {
+            let mut watchers = RecordingWatchers::new();
+            switch_app.execute_branch_switch_with_runner(
+                &switch_project,
+                &switch_root,
+                &switch_preview,
+                None,
+                &mut watchers,
+                switch_git.as_ref(),
+            )
+        });
+
+        // Wait until the switch thread is blocked right inside `git switch`.
+        entered_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("branch switch must enter blocking git switch");
+        assert!(app.is_branch_switch_active(&project_a));
+
+        // Queue a pulsation stage job AND a writing custom pipeline step on the switching project.
+        let pulse_a = service
+            .create_pulsation(CreatePulsationRequest {
+                project_id: project_a.clone(),
+                feature_name: "Queued During Switch".to_owned(),
+            })
+            .unwrap()
+            .pulsation;
+        let writing_pipeline = match service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: project_a.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "Queued Writer During Switch".to_owned(),
+                description: String::new(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: 1,
+                    trigger: PipelineTrigger::Manual,
+                    steps: vec![PipelineStep::Agent(AgentStep {
+                        id: "writer-step".to_owned(),
+                        label: "Writer".to_owned(),
+                        agent: StepAgent {
+                            transport: StepTransport::Cli,
+                            backend: Some("claude".to_owned()),
+                            model: Some("haiku".to_owned()),
+                            model_profile: None,
+                            thinking_level: "default".to_owned(),
+                            api_route_id: None,
+                        },
+                        instructions: "Edit files.".to_owned(),
+                        output: StepOutput::Text,
+                        sky: None,
+                    })],
+                },
+            })
+            .unwrap()
+        {
+            SaveCustomPipelineOutcome::Saved { pipeline } => *pipeline,
+            SaveCustomPipelineOutcome::Invalid { errors } => panic!("{errors:?}"),
+        };
+        let run_a = service
+            .start_custom_pipeline_run(&project_a, &writing_pipeline.id)
+            .unwrap();
+
+        // While blocked inside `git switch`, NEITHER engine claims Project A's writing work.
+        assert!(
+            service.claim_next_pending_job().unwrap().is_none(),
+            "pulsation scheduler must not claim writing jobs on a switching project"
+        );
+        assert!(
+            service.claim_next_automation_step().unwrap().is_none(),
+            "custom pipeline engine must not claim writing steps on a switching project"
+        );
+
+        // Another project B is NOT starved while Project A is switching.
+        let repo_b = tempfile::tempdir().unwrap();
+        let project_b = service
+            .create_project(CreateProjectRequest {
+                workspace_path: repo_b.path().to_string_lossy().into_owned(),
+                name: Some("Other Project".to_owned()),
+            })
+            .unwrap()
+            .project
+            .id;
+        let pulse_b = service
+            .create_pulsation(CreatePulsationRequest {
+                project_id: project_b.clone(),
+                feature_name: "Independent Project".to_owned(),
+            })
+            .unwrap()
+            .pulsation;
+        let (claimed_b, _) = service
+            .claim_next_pending_job()
+            .unwrap()
+            .expect("other project's pulsation job must not be starved");
+        assert_eq!(claimed_b.pulsation_id.as_deref(), Some(pulse_b.id.as_str()));
+        // Free Project B's main slot so Project A can be claimed once its switch ends.
+        service
+            .release_runtime_slot(&format!("{}:{}", claimed_b.id, claimed_b.attempts))
+            .unwrap();
+
+        // Arm a wakeup listener before releasing the blocked `git switch`.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let notified = service.scheduler_wakeup().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            release_tx.send(()).unwrap();
+            let outcome = switch_thread
+                .join()
+                .expect("switch thread must not panic")
+                .expect("branch switch must succeed once released");
+            assert_eq!(outcome.target_branch, "feat/orders");
+            assert!(!app.is_branch_switch_active(&project_a));
+
+            tokio::time::timeout(Duration::from_secs(5), notified)
+                .await
+                .expect("completing branch switch must wake the schedulers");
+        });
+
+        // Once the switch finishes, BOTH queued executions on Project A are immediately claimable.
+        let (claimed_a, _) = service
+            .claim_next_pending_job()
+            .unwrap()
+            .expect("queued pulsation job must be claimed after switch ends");
+        assert_eq!(claimed_a.pulsation_id.as_deref(), Some(pulse_a.id.as_str()));
+        let claimed_step = service
+            .claim_next_automation_step()
+            .unwrap()
+            .expect("queued writing pipeline step must be claimed after switch ends");
+        assert_eq!(claimed_step.run_id, run_a);
+    }
+
+    #[test]
+    fn shared_git_runner_resolves_once_per_sky_app_and_reuses_instance() {
+        let (_data, repo, service, project_id) = seed_git_sky_project();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.ensure_project(&project_id, repo.path()).unwrap();
+
+        let first = app.shared_git_runner().expect("first shared git runner");
+        let second = app.shared_git_runner().expect("second shared git runner");
+        assert!(
+            std::ptr::eq(first, second),
+            "SkyApp must reuse a single resolved CoreGitRunner instance"
+        );
+        let first_path = first.resolved_binary().path.clone();
+
+        let branches = app.list_branches(repo.path()).unwrap();
+        assert!(branches.local_branches.contains(&"main".to_owned()));
+        let _preview = app
+            .prepare_branch_switch(&project_id, repo.path(), "feat/orders")
+            .unwrap();
+        app.ensure_head_consistent_for_step(&project_id, repo.path())
+            .unwrap();
+
+        let after = app.shared_git_runner().expect("reused git runner");
+        assert!(std::ptr::eq(first, after));
+        assert_eq!(after.resolved_binary().path, first_path);
     }
 }

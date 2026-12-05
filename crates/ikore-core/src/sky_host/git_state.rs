@@ -25,7 +25,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::persistence_service::PersistenceServiceError;
 
 use super::app::SkyApp;
-use super::git_runner::CoreGitRunner;
 
 /// Fixed `head_oid` marker stored in `sky_human_edit_state` for non-Git Nebula Observatories (`4-Q80`, `N26`).
 pub const NEBULA_HEAD_OID_MARKER: &str = "-";
@@ -431,13 +430,13 @@ impl SkyApp {
             .ancestors()
             .any(|dir| dir.join(".git").exists());
         if has_git {
-            let git = CoreGitRunner::from_system_path()?;
+            let git = self.shared_git_runner()?;
             self.open_project_sky_with_runner(
                 project_id,
                 workspace_root,
                 &observatory_root,
                 &preservation_dir,
-                Some(&git),
+                Some(git),
             )
         } else {
             self.open_project_sky_with_runner(

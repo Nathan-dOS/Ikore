@@ -22,7 +22,7 @@ impl PersistenceService {
     async fn run_execution_lane(&self, class: JobClass, shutdown: &CancellationToken) {
         loop {
             // Register BEFORE inspection so a release between inspection and await is not lost.
-            let notified = self.runtime_control.wakeup.notified();
+            let notified = self.scheduler_wakeup().notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             if shutdown.is_cancelled() {

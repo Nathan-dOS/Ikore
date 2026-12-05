@@ -17,7 +17,6 @@ use ikore_sky::index::{GenerationIdentity, open_sky_index, prune_retired_generat
 use ikore_sky::observatory::{StarAuthor, StarId};
 
 use super::app::SkyApp;
-use super::git_runner::CoreGitRunner;
 
 impl SkyApp {
     /// Reads dynamic Constellation isolation status from Git index / conflict markers (`BS-R10`, `4-Q84`).
@@ -27,12 +26,12 @@ impl SkyApp {
         workspace_root: &Path,
         constellation_path: &str,
     ) -> Result<ConstellationRuntimeStatus, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.read_constellation_runtime_state_with_runner(
             project_id,
             workspace_root,
             constellation_path,
-            &git,
+            git,
         )
     }
 
@@ -59,8 +58,8 @@ impl SkyApp {
         workspace_root: &Path,
         constellation_path: &str,
     ) -> Result<Vec<StarConflictSides>, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
-        read_constellation_conflict_sides_with(&git, workspace_root, constellation_path)
+        let git = self.shared_git_runner()?;
+        read_constellation_conflict_sides_with(git, workspace_root, constellation_path)
     }
 
     /// Reads `ours` / `theirs` metadata sides of a conflicted `.sky/stars/<id>.md` file (`BS-R15`).
@@ -69,8 +68,8 @@ impl SkyApp {
         workspace_root: &Path,
         star_id: &StarId,
     ) -> Result<StarMetadataConflictView, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
-        read_star_metadata_conflict_sides_with(&git, workspace_root, star_id)
+        let git = self.shared_git_runner()?;
+        read_star_metadata_conflict_sides_with(git, workspace_root, star_id)
     }
 
     /// Resolves a Constellation merge conflict, stages ONLY resolved paths, emits `sky_events`,
@@ -82,13 +81,13 @@ impl SkyApp {
         constellation_path: &str,
         choices: &[(StarId, ConflictSide)],
     ) -> Result<ConflictResolutionExecutionResult, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.resolve_constellation_merge_conflict_with_runner(
             project_id,
             workspace_root,
             constellation_path,
             choices,
-            &git,
+            git,
         )
     }
 
@@ -130,13 +129,13 @@ impl SkyApp {
         star_id: &StarId,
         chosen_side: ConflictSide,
     ) -> Result<ConflictResolutionExecutionResult, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.resolve_star_metadata_conflict_with_runner(
             project_id,
             workspace_root,
             star_id,
             chosen_side,
-            &git,
+            git,
         )
     }
 
@@ -178,14 +177,14 @@ impl SkyApp {
         occurrences: &[(String, usize)],
         previously_accepted_path: Option<&str>,
     ) -> Result<DuplicateIdOutcome, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.resolve_duplicate_star_id_with_runner(
             project_id,
             workspace_root,
             star_id,
             occurrences,
             previously_accepted_path,
-            &git,
+            git,
         )
     }
 
@@ -232,7 +231,7 @@ impl SkyApp {
         approved_new_id: &StarId,
         author: StarAuthor,
     ) -> Result<GenerationIdentity, BranchSwitchError> {
-        let git = CoreGitRunner::from_system_path()?;
+        let git = self.shared_git_runner()?;
         self.apply_approved_duplicate_star_id_with_runner(
             project_id,
             workspace_root,
@@ -241,7 +240,7 @@ impl SkyApp {
             occurrence_index,
             approved_new_id,
             author,
-            &git,
+            git,
         )
     }
 

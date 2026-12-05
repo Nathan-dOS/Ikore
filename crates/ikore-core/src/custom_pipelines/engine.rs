@@ -322,10 +322,24 @@ impl PersistenceService {
         if running >= max_concurrent(&tx)? {
             return Ok(None);
         }
-        let candidate: Option<(String, u32, u32, String, String, String, String)> = tx
-            .query_row(
+        struct QueuedStepCandidate {
+            run_id: String,
+            step_index: u32,
+            attempt: u32,
+            project_id: String,
+            pipeline_id: String,
+            pipeline_name: String,
+            json: String,
+            kind: String,
+            step_id: String,
+        }
+        // 4-Q93: inspect queued candidates in FIFO order and skip writing steps whose project is
+        // actively switching branches (leaving them queued without starving read-only steps or
+        // other projects).
+        let candidates: Vec<QueuedStepCandidate> = {
+            let mut stmt = tx.prepare(
                 "SELECT s.run_id,s.step_index,s.attempt,r.project_id,r.pipeline_id,p.name,
-                        r.resolved_definition_json
+                        r.resolved_definition_json,s.kind,s.step_id
                    FROM custom_pipeline_step_runs s
                    JOIN custom_pipeline_runs r ON r.id=s.run_id
                    JOIN custom_pipelines p ON p.id=r.pipeline_id
@@ -333,24 +347,39 @@ impl PersistenceService {
                     AND r.status IN ('queued','running') AND s.step_index=r.current_step
                     AND NOT EXISTS(SELECT 1 FROM automation_slots a
                                     WHERE a.project_id=r.project_id AND a.class='custom_step')
-                  ORDER BY r.created_at,r.id,s.attempt
-                  LIMIT 1",
-                [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((run_id, step_index, attempt, project_id, pipeline_id, pipeline_name, json)) =
-            candidate
+                  ORDER BY r.created_at,r.id,s.attempt",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(QueuedStepCandidate {
+                    run_id: row.get(0)?,
+                    step_index: row.get(1)?,
+                    attempt: row.get(2)?,
+                    project_id: row.get(3)?,
+                    pipeline_id: row.get(4)?,
+                    pipeline_name: row.get(5)?,
+                    json: row.get(6)?,
+                    kind: row.get(7)?,
+                    step_id: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let Some(QueuedStepCandidate {
+            run_id,
+            step_index,
+            attempt,
+            project_id,
+            pipeline_id,
+            pipeline_name,
+            json,
+            ..
+        }) = candidates.into_iter().find(|candidate| {
+            !(crate::sky_host::branch::is_writing_pipeline_step(
+                &candidate.kind,
+                &candidate.step_id,
+                &candidate.json,
+            ) && self.is_project_branch_switch_active(&candidate.project_id))
+        })
         else {
             return Ok(None);
         };
