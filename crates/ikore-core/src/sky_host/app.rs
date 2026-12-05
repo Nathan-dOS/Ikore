@@ -53,6 +53,7 @@ pub struct SkyApp {
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
     app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
     human_edits: Mutex<HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>>,
+    persistence: Mutex<Option<PersistenceService>>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -161,8 +162,9 @@ impl PersistenceService {
             .filter_map(Result::ok)
             .find(|(_, path)| Path::new(path).canonicalize().ok().as_ref() == Some(&root));
         if let Some((project, _)) = project {
-            sky_app(self.database_path())
-                .reindex_after_human_edit(&project, &root, path)
+            let app = sky_app(self.database_path());
+            app.attach_persistence(self.clone());
+            app.reindex_after_human_edit(&project, &root, path)
                 .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
         }
         Ok(())
@@ -236,6 +238,7 @@ impl SkyApp {
             paused_watcher_paths: Mutex::new(HashMap::new()),
             app_commit_markers: Mutex::new(HashMap::new()),
             human_edits: Mutex::new(HashMap::new()),
+            persistence: Mutex::new(None),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
@@ -248,6 +251,23 @@ impl SkyApp {
 
     pub(crate) fn index_dir(&self) -> &Path {
         &self.index_dir
+    }
+
+    /// Attaches the owning [`PersistenceService`] so branch reconciliation, pause requests
+    /// (`4-Q91`), scheduler wakeups (`4-Q93`), and live HEAD watching (`4-Q94`) invoke the
+    /// execution engines directly without mutating execution rows from `sky_host`.
+    pub fn attach_persistence(&self, service: PersistenceService) {
+        *self
+            .persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(service);
+    }
+
+    pub(crate) fn attached_persistence(&self) -> Option<PersistenceService> {
+        self.persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Exclusive per-project guard serializing branch switches and HEAD reconciliation (`BS-R04`).

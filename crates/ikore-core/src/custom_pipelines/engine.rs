@@ -43,9 +43,9 @@ fn now() -> String {
 
 /// A step the lane admitted: where it is, its place's token and what it runs.
 #[derive(Debug, Clone)]
-pub(super) struct AutomationClaim {
+pub(crate) struct AutomationClaim {
     token: String,
-    pub(super) run_id: String,
+    pub(crate) run_id: String,
     pub(super) step_index: u32,
     pub(super) attempt: u32,
     pub(super) project_id: String,
@@ -60,7 +60,7 @@ impl AutomationClaim {
         format!("{}:{}:{}", self.run_id, self.step_index, self.attempt)
     }
 
-    pub(super) fn sky_key(&self) -> ikore_sky::tools::ExecutionId {
+    pub(crate) fn sky_key(&self) -> ikore_sky::tools::ExecutionId {
         crate::sky_host::agent_session::custom_step_key(&self.run_id, self.step_index)
     }
 }
@@ -311,7 +311,7 @@ impl PersistenceService {
 
     /// The oldest queued agent step whose project has no step running, when
     /// the app-wide ceiling leaves a place (feature 25, "Faixa de automação").
-    pub(super) fn claim_next_automation_step(
+    pub(crate) fn claim_next_automation_step(
         &self,
     ) -> Result<Option<AutomationClaim>, PersistenceServiceError> {
         let mut db = self.connection()?;
@@ -432,7 +432,7 @@ impl PersistenceService {
         }))
     }
 
-    pub(super) async fn run_automation_step(
+    pub(crate) async fn run_automation_step(
         &self,
         claim: AutomationClaim,
         shutdown: CancellationToken,
@@ -440,12 +440,14 @@ impl PersistenceService {
         let key = automation_cancellation_key(&claim.run_id);
         let token = CancellationToken::new();
         self.register_job_cancellation(&key, token.clone());
-        // A `Cancel` that landed between the claim and the registration.
+        // A `Cancel` or `base_changed` pause that landed between the claim and the registration.
         let service = self.clone();
         let run_id = claim.run_id.clone();
-        if let Ok(Ok(Some(status))) =
-            tokio::task::spawn_blocking(move || service.automation_run_status(&run_id)).await
-            && status != "running"
+        if self.has_base_changed_pipeline_run(&claim.run_id)
+            || matches!(
+                tokio::task::spawn_blocking(move || service.automation_run_status(&run_id)).await,
+                Ok(Ok(Some(status))) if status != "running"
+            )
         {
             token.cancel();
         }
@@ -462,9 +464,10 @@ impl PersistenceService {
         };
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();
+        let base_changed_error = self.take_base_changed_pipeline_run(&claim.run_id);
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
-            service.finish_automation_step(&claim, result, stopping)
+            service.finish_automation_step(&claim, result, stopping, base_changed_error.as_deref())
         })
         .await
         {
@@ -530,6 +533,9 @@ impl PersistenceService {
             llm_execution_id: None,
             git_operation_id: None,
         };
+        if token.is_cancelled() {
+            return result;
+        }
         let first = match self
             .call_step_agent(claim, agent, &context.system, &context.user, 1, token)
             .await
@@ -1080,6 +1086,7 @@ impl PersistenceService {
         claim: &AutomationClaim,
         result: StepResult,
         stopping: bool,
+        base_changed_error: Option<&str>,
     ) -> Result<(), PersistenceServiceError> {
         let guard = self.sky_completion_guard(&claim.run_id);
         let _hold = guard
@@ -1116,7 +1123,8 @@ impl PersistenceService {
             "DELETE FROM automation_slots WHERE token=?1",
             [&claim.token],
         )?;
-        let interrupted = stopping
+        let interrupted_reason = base_changed_error.or_else(|| stopping.then_some(INTERRUPTED));
+        let interrupted = interrupted_reason.is_some()
             && run_status.as_deref() == Some("running")
             && matches!(&result.outcome, Err(StepFailure::Cancelled));
         if let Some(app) = &sky {
@@ -1171,9 +1179,9 @@ impl PersistenceService {
             set_step("cancelled", None, None, None)?;
         } else {
             match result.outcome {
-                Err(StepFailure::Cancelled) if stopping => {
-                    set_step("interrupted", None, None, Some(INTERRUPTED))?;
-                    end_run("interrupted", Some(INTERRUPTED))?;
+                Err(StepFailure::Cancelled) if interrupted_reason.is_some() => {
+                    set_step("interrupted", None, None, interrupted_reason)?;
+                    end_run("interrupted", interrupted_reason)?;
                 }
                 Err(StepFailure::Cancelled) => {
                     set_step("cancelled", None, None, None)?;

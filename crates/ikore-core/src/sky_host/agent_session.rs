@@ -213,8 +213,10 @@ impl PersistenceService {
         let feature = self
             .active_sky_feature(project, pulse)
             .map_err(|error| TerminalError::Process(error.to_string()))?;
+        let app = sky_app(self.database_path());
+        app.attach_persistence(self.clone());
         Ok(AgentSkySession {
-            app: sky_app(self.database_path()),
+            app,
             project: project.to_owned(),
             root: root.to_path_buf(),
             execution: execution.clone(),

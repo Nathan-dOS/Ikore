@@ -18,28 +18,29 @@ use ikore_sky::index::{
     PersistedGitImportReport, active_generation_for_branch, open_sky_index,
     prune_retired_generations,
 };
-use ikore_sky::tools::{ExecutionId, ToolErrorCode, ToolErrorEnvelope};
+use ikore_sky::tools::{ToolErrorCode, ToolErrorEnvelope};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use rusqlite::{Connection, TransactionBehavior, params};
-
-use crate::persistence_service::PersistenceServiceError;
+use rusqlite::Connection;
 
 use super::app::SkyApp;
 use super::branch::project_execution_activity;
 use super::git_runner::CoreGitRunner;
 
-/// Host [`PulsationControl`] pausing only writing executions for `project_id` through the `4f`
-/// pause path (`SkyApp::pause_step`, `4-Q76`).
+/// Host [`PulsationControl`] requesting cancellation of active writing executions for `project_id`
+/// through their owning engines (`4-Q76`, `4-Q91`).
 ///
-/// Read-only executions (Companion, read-only API steps) are never paused.
+/// `sky_host` never writes `pulsations`, `jobs`, `custom_pipeline_runs`, or
+/// `custom_pipeline_step_runs` rows directly: the pulsation and custom pipeline engines observe
+/// cancellation and persist `checkpoint` / `interrupted` + `pause_step` in their own transactions.
+/// Read-only executions (Companion, read-only API steps) are never cancelled.
 pub struct HostPulsationPauser<'a> {
     app: &'a SkyApp,
     project_id: &'a str,
     pause_reason: &'a str,
     pause_message: &'a str,
     pub paused_pulsations: Vec<String>,
+    pub paused_jobs: Vec<String>,
     pub paused_pipeline_runs: Vec<String>,
-    pub paused_sky_steps: Vec<ExecutionId>,
 }
 
 impl<'a> HostPulsationPauser<'a> {
@@ -55,139 +56,38 @@ impl<'a> HostPulsationPauser<'a> {
             pause_reason,
             pause_message,
             paused_pulsations: Vec::new(),
+            paused_jobs: Vec::new(),
             paused_pipeline_runs: Vec::new(),
-            paused_sky_steps: Vec::new(),
         }
-    }
-
-    fn pause_in_db(&mut self) -> Result<(), PersistenceServiceError> {
-        // Drain E8 writer before taking the SQLite write transaction (`4-Q66`).
-        self.app.writer().flush();
-        let mut db = Connection::open(self.app.db_path())?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = chrono::Utc::now().to_rfc3339();
-
-        // 1. Pause running pulsations for `project_id` and save their Sky step state via `pause_step`.
-        let running_pulsations: Vec<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT id FROM pulsations WHERE project_id = ?1 AND status = 'running'",
-            )?;
-            stmt.query_map([self.project_id], |row| row.get(0))?
-                .collect::<Result<_, _>>()?
-        };
-        for pulse_id in running_pulsations {
-            tx.execute(
-                "UPDATE pulsations SET status = 'paused', updated_at = ?2 WHERE id = ?1",
-                params![pulse_id, now],
-            )?;
-            // Pause any live Sky step keys belonging to running jobs of this pulsation.
-            let job_ids: Vec<String> = {
-                let mut stmt = tx.prepare("SELECT id FROM jobs WHERE pulsation_id = ?1")?;
-                stmt.query_map([&pulse_id], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?
-            };
-            for job_id in job_ids {
-                let serial_key = super::agent_session::stage_unit_key(&job_id, "serial");
-                if self.app.pause_step(&tx, &serial_key)? {
-                    self.paused_sky_steps.push(serial_key);
-                }
-                let unit_keys: Vec<ExecutionId> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT e.id, u.id FROM stage_executions e
-                         JOIN stage_work_units u ON u.execution_id = e.id
-                         WHERE e.job_id = ?1",
-                    )?;
-                    stmt.query_map([&job_id], |row| {
-                        let exec: String = row.get(0)?;
-                        let unit: String = row.get(1)?;
-                        Ok(super::agent_session::stage_unit_key(&exec, &unit))
-                    })?
-                    .collect::<Result<_, _>>()?
-                };
-                for key in unit_keys {
-                    if self.app.pause_step(&tx, &key)? {
-                        self.paused_sky_steps.push(key);
-                    }
-                }
-            }
-            self.paused_pulsations.push(pulse_id);
-        }
-
-        // 2. Pause running writing custom pipeline steps (`agent` / `host_tool` / writing `canonical`)
-        //    recording the reason/message and saving Sky step state via `pause_step` (`4-Q76`).
-        let running_steps: Vec<(String, u32, String, String, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT s.run_id, s.step_index, s.kind, s.step_id, r.resolved_definition_json
-                 FROM custom_pipeline_step_runs s
-                 JOIN custom_pipeline_runs r ON r.id = s.run_id
-                 WHERE r.project_id = ?1 AND r.status = 'running' AND s.status = 'running'",
-            )?;
-            stmt.query_map([self.project_id], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?
-        };
-        let mut paused_runs = HashSet::new();
-        for (run_id, step_index, kind, step_id, def_json) in running_steps {
-            if !super::branch::is_writing_pipeline_step(&kind, &step_id, &def_json) {
-                continue;
-            }
-            let notice = format!("{}: {}", self.pause_reason, self.pause_message);
-            tx.execute(
-                "UPDATE custom_pipeline_step_runs
-                    SET status = 'interrupted', error = ?3, finished_at = ?4
-                  WHERE run_id = ?1 AND step_index = ?2 AND status = 'running'",
-                params![run_id, step_index, notice, now],
-            )?;
-            if paused_runs.insert(run_id.clone()) {
-                tx.execute(
-                    "UPDATE custom_pipeline_runs
-                        SET status = 'interrupted', error = ?2, updated_at = ?3
-                      WHERE id = ?1",
-                    params![run_id, notice, now],
-                )?;
-                self.paused_pipeline_runs.push(run_id.clone());
-            }
-            let key = super::agent_session::custom_step_key(&run_id, step_index);
-            if self.app.pause_step(&tx, &key)? {
-                self.paused_sky_steps.push(key);
-            }
-        }
-
-        // Also catch any remaining live Sky steps tied to this project that carry write capabilities.
-        for execution in self
-            .app
-            .transport()
-            .tools()
-            .states()
-            .steps_of_project(self.project_id)
-        {
-            if !self.paused_sky_steps.contains(&execution)
-                && self.app.transport().is_writing_step(&execution)
-                && self.app.pause_step(&tx, &execution)?
-            {
-                self.paused_sky_steps.push(execution);
-            }
-        }
-
-        tx.commit()?;
-        Ok(())
     }
 }
 
 impl PulsationControl for HostPulsationPauser<'_> {
     fn pause_active_pulsation(&mut self) {
-        if let Err(error) = self.pause_in_db() {
+        let Some(service) = self.app.attached_persistence() else {
             eprintln!(
-                "Sky failed to pause writing executions on project {}: {error}",
+                "Sky could not request execution pause on project {}: persistence service is not attached.",
                 self.project_id
             );
+            return;
+        };
+        let pipeline_error = format!("{}: {}", self.pause_reason, self.pause_message);
+        match service.request_base_changed_pause_for_project(
+            self.project_id,
+            BASE_CHANGED_PAUSE_MESSAGE,
+            &pipeline_error,
+        ) {
+            Ok(requested) => {
+                self.paused_pulsations = requested.pulsation_ids;
+                self.paused_jobs = requested.job_ids;
+                self.paused_pipeline_runs = requested.pipeline_run_ids;
+            }
+            Err(error) => {
+                eprintln!(
+                    "Sky failed to request pause of writing executions on project {}: {error}",
+                    self.project_id
+                );
+            }
         }
     }
 }
@@ -271,15 +171,15 @@ impl SkyGitHeadWatcher {
     }
 }
 
-/// Summary of host-level external HEAD reconciliation (`BS-R06`, `4-Q76`, `4-Q77`, `4-Q79`).
+/// Summary of host-level external HEAD reconciliation (`BS-R06`, `4-Q76`, `4-Q77`, `4-Q79`, `4-Q91`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostExternalHeadOutcome {
     pub app_authored_commit: bool,
     pub outcome: ExternalHeadChangeOutcome,
     pub import_reports: Vec<PersistedGitImportReport>,
     pub paused_pulsations: Vec<String>,
+    pub paused_jobs: Vec<String>,
     pub paused_pipeline_runs: Vec<String>,
-    pub paused_sky_steps: Vec<ExecutionId>,
     pub pause_reason: Option<&'static str>,
 }
 
@@ -392,8 +292,8 @@ impl SkyApp {
                 },
                 import_reports: Vec::new(),
                 paused_pulsations: Vec::new(),
+                paused_jobs: Vec::new(),
                 paused_pipeline_runs: Vec::new(),
-                paused_sky_steps: Vec::new(),
                 pause_reason: None,
             });
         }
@@ -493,8 +393,8 @@ impl SkyApp {
             outcome: result.outcome,
             import_reports: result.import_reports,
             paused_pulsations: pauser.paused_pulsations,
+            paused_jobs: pauser.paused_jobs,
             paused_pipeline_runs: pauser.paused_pipeline_runs,
-            paused_sky_steps: pauser.paused_sky_steps,
             pause_reason: result.pause_reason,
         })
     }
@@ -614,8 +514,9 @@ mod tests {
     use std::process::Command;
 
     use ikore_contracts::custom_pipeline::{
-        AgentSkyGrantV1, AgentSkySearchType, AgentStep, CustomPipelineDefinitionV1, PipelineStep,
-        PipelineTrigger, StepAgent, StepOutput, StepTransport,
+        AgentSkyGrantV1, AgentSkySearchType, AgentSkyStarKind, AgentStep,
+        CustomPipelineDefinitionV1, PipelineStep, PipelineTrigger, StepAgent, StepOutput,
+        StepTransport,
     };
     use ikore_sky::git_branch::{
         BASE_CHANGED_PAUSE_MESSAGE, BASE_CHANGED_PAUSE_REASON, BranchNotifier,
@@ -623,14 +524,28 @@ mod tests {
         HEAD_WATCHER_OVERFLOW_LIMIT, HeadEventBatcher, SystemGit, WatcherControl,
     };
     use ikore_sky::index::{GitArrivalAction, list_git_import_reports, open_sky_index};
-    use ikore_sky::observatory::{ConstellationId, StarId, compute_star_base};
+    use ikore_sky::observatory::{ConstellationId, StarId, StarKind, compute_star_base};
     use ikore_sky::search::HostSearchContext;
-    use ikore_sky::tools::{ExecutionId, ExecutorSkyPolicy, SkyCapability, StepRegistration};
+    use ikore_sky::tools::{
+        ExecutionId, ExecutorSkyPolicy, SkyCapability, StepRegistration, ToolErrorCode,
+    };
     use rusqlite::params;
 
     use super::*;
-    use crate::persistence_service::{CreateProjectRequest, PersistenceService};
-    use crate::sky_host::app::SkyApp;
+    use crate::custom_pipelines::{
+        PipelineRunStatus, SaveCustomPipelineOutcome, SaveCustomPipelineRequest, StepRunStatus,
+    };
+    use crate::feature_forge::{
+        AcceptanceCriterion, CreatePulsationFromTasksRequest, CreateTasksRequest, TaskDraft,
+        TaskKind, TaskSelection, TaskService,
+    };
+    use crate::llm::{RouteTarget, UpsertProviderConnectionRequest, UpsertProviderRouteRequest};
+    use crate::orchestration::composition::settings::CompositionSettings;
+    use crate::persistence_service::{
+        CreateProjectRequest, OpenProjectRequest, PersistenceService, PulsationStatus,
+        ResolveStageFailureRequest, StageFailureDecision,
+    };
+    use crate::sky_host::app::{SkyApp, sky_app};
     use crate::sky_host::listener::StepBinding;
     use crate::sky_host::step_state::load_paused_step;
 
@@ -804,10 +719,11 @@ Calculates bills cleanly.
     fn external_same_oid_switch_and_app_commit_suppression_behave_distinctly() {
         let (_data, repo, service, project_id) = seed_project();
         let app = SkyApp::new_with(service.database_path(), None, false);
+        app.attach_persistence(service.clone());
         app.ensure_project(&project_id, repo.path()).unwrap();
         let oid_initial = git_ok(repo.path(), &["rev-parse", "HEAD"]);
 
-        // 1. App-authored commit on `main`: does NOT pause execution or revoke E2 token (`4-Q77`, `E2`).
+        // 1. App-authored commit on `main`: does NOT request cancellation or revoke E2 token (`4-Q77`, `E2`).
         let db = service.connection().unwrap();
         db.execute(
             "INSERT INTO pulsations(id, project_id, feature_name, stage, status, created_at, updated_at, pipeline_version)
@@ -872,6 +788,7 @@ Calculates bills cleanly.
             .unwrap();
         assert!(app_res.app_authored_commit);
         assert!(app_res.paused_pulsations.is_empty());
+        assert!(!service.has_base_changed_job("job-1"));
         assert!(notifier.0.is_empty());
         assert!(
             app.transport()
@@ -880,7 +797,8 @@ Calculates bills cleanly.
             "app commit must preserve E2 token"
         );
 
-        // 2. External switch to another branch at the exact same OID (`BS-R06`).
+        // 2. External switch to another branch at the exact same OID (`BS-R06`, `4-Q91`):
+        // requests engine cancellation without ever mutating `pulsations.status` directly.
         git_ok(repo.path(), &["checkout", "-b", "feat/same-oid"]);
         let ext_res = app
             .reconcile_external_head_change_with_runner(
@@ -897,6 +815,18 @@ Calculates bills cleanly.
         assert_eq!(ext_res.outcome.new_branch, "feat/same-oid");
         assert!(ext_res.outcome.diff_paths.is_empty());
         assert_eq!(ext_res.paused_pulsations, vec!["p-app".to_owned()]);
+        assert_eq!(ext_res.paused_jobs, vec!["job-1".to_owned()]);
+        assert!(service.has_base_changed_job("job-1"));
+        // `sky_host` never writes a fake status to `pulsations` (`4-Q91`).
+        let db = service.connection().unwrap();
+        let pulse_status: String = db
+            .query_row(
+                "SELECT status FROM pulsations WHERE id = 'p-app'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pulse_status, "running");
         assert!(!notifier.0.is_empty());
         assert!(
             app.transport()
@@ -910,11 +840,12 @@ Calculates bills cleanly.
     fn pull_on_same_branch_pauses_only_writing_executions_keeps_tokens_and_imports_rebase_once() {
         let (_data, repo, service, project_id) = seed_project();
         let app = SkyApp::new_with(service.database_path(), None, false);
+        app.attach_persistence(service.clone());
         app.ensure_project(&project_id, repo.path()).unwrap();
         let base_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
 
-        // Seed one writing CLI step (must pause with "base changed" + pause_step) and one read-only
-        // API step (must NOT pause, and keeps its token on same-branch pull, `4-Q76` / `E2`).
+        // Seed one writing CLI step (must receive base_changed cancellation request) and one
+        // read-only API step (must NOT be cancelled, and keeps its token on same-branch pull, `4-Q76` / `E2`).
         let write_def = CustomPipelineDefinitionV1 {
             schema_version: 1,
             trigger: PipelineTrigger::Manual,
@@ -991,33 +922,7 @@ Calculates bills cleanly.
         }
         drop(db);
 
-        let writer_key = crate::sky_host::agent_session::custom_step_key("run-w", 0);
         let ro_key = crate::sky_host::agent_session::custom_step_key("run-r", 0);
-        let _writer_tok = app
-            .transport()
-            .open_step(
-                StepRegistration::own_project(writer_key.clone(), &project_id, 5, 5),
-                StepBinding {
-                    context: HostSearchContext {
-                        project_id: project_id.clone(),
-                        branch_ref: "main".to_owned(),
-                        head_oid: base_oid.clone(),
-                        execution_id: writer_key.0.clone(),
-                        active_feature_constellation: None,
-                        required_context_paths: Vec::new(),
-                        active_stage_role: None,
-                        stage_allowed_kinds: None,
-                    },
-                    policy: ExecutorSkyPolicy {
-                        executor_id: "writer".to_owned(),
-                        host_context_only: false,
-                        capabilities: vec![SkyCapability::ReadStar],
-                        query_limit: 5,
-                        proposal_limit: 5,
-                    },
-                },
-            )
-            .unwrap();
         let ro_tok = app
             .transport()
             .open_step(
@@ -1099,11 +1004,14 @@ Calculates bills cleanly.
         assert_eq!(res.pause_reason, Some(BASE_CHANGED_PAUSE_REASON));
         assert!(notifier.0.iter().any(|m| m == BASE_CHANGED_PAUSE_MESSAGE));
         assert_eq!(res.paused_pipeline_runs, vec!["run-w".to_owned()]);
-        assert!(res.paused_sky_steps.contains(&writer_key));
+        assert_eq!(
+            service.take_base_changed_pipeline_run("run-w").as_deref(),
+            Some("base changed: The branch moved under this execution. Review it and resume.")
+        );
+        assert!(!service.has_base_changed_pipeline_run("run-r"));
 
-        // Writer step saved to `sky_step_state` via `pause_step`; read-only run stays `running` and keeps its token (`E2`).
+        // `sky_host` never mutates `custom_pipeline_runs` directly (`4-Q91`); read-only run stays untouched and keeps its token (`E2`).
         let db = service.connection().unwrap();
-        assert!(load_paused_step(&db, &writer_key).unwrap().is_some());
         let ro_status: String = db
             .query_row(
                 "SELECT status FROM custom_pipeline_runs WHERE id = 'run-r'",
@@ -1260,6 +1168,719 @@ Calculates bills cleanly.
             fs::read_to_string(repo.path().join("observatory/billing/charges.md")).unwrap(),
             local_dirty_invalid,
             "Git arrival import must never overwrite local working-tree bytes"
+        );
+    }
+
+    struct BlockingSseServer {
+        endpoint: String,
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        started_rx: std::sync::mpsc::Receiver<()>,
+        disconnected_rx: std::sync::mpsc::Receiver<()>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl BlockingSseServer {
+        fn spawn(release_rx: Option<std::sync::mpsc::Receiver<()>>) -> Self {
+            use std::io::{ErrorKind, Read, Write};
+            use std::net::TcpListener;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::{Arc, mpsc};
+            use std::time::Duration;
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind blocking sse server");
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = Arc::clone(&stop);
+            let (started_tx, started_rx) = mpsc::channel();
+            let (disconnected_tx, disconnected_rx) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                if stop_thread.load(Ordering::SeqCst) {
+                    return;
+                }
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            req_buf.extend_from_slice(&tmp[..n]);
+                            if expected_total.is_none()
+                                && let Some(pos) =
+                                    req_buf.windows(4).position(|window| window == b"\r\n\r\n")
+                            {
+                                let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                                let content_len = headers
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(pos + 4 + content_len);
+                            }
+                            if let Some(total) = expected_total
+                                && req_buf.len() >= total
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = started_tx.send(());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                );
+                let first = "data: {\"model\":\"fixture\",\"choices\":[{\"delta\":{\"content\":\"working\"}}]}\n\n";
+                let first_chunk = format!("{:X}\r\n{}\r\n", first.len(), first);
+                let _ = stream.write_all(first_chunk.as_bytes());
+                let _ = stream.flush();
+
+                if let Some(release) = release_rx {
+                    let _ = stream.set_nonblocking(true);
+                    let mut probe = [0u8; 64];
+                    loop {
+                        if stop_thread.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        match stream.read(&mut probe) {
+                            Ok(0) => {
+                                let _ = disconnected_tx.send(());
+                                return;
+                            }
+                            Err(err) if err.kind() != ErrorKind::WouldBlock => {
+                                let _ = disconnected_tx.send(());
+                                return;
+                            }
+                            _ => {}
+                        }
+                        match release.recv_timeout(Duration::from_millis(10)) {
+                            Ok(()) => {
+                                let _ = stream.set_nonblocking(false);
+                                let tail = "data: {\"model\":\"fixture\",\"choices\":[{\"delta\":{\"content\":\" done.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n";
+                                let tail_chunk =
+                                    format!("{:X}\r\n{}\r\n0\r\n\r\n", tail.len(), tail);
+                                let _ = stream.write_all(tail_chunk.as_bytes());
+                                let _ = stream.flush();
+                                let _ = stream.shutdown(std::net::Shutdown::Write);
+                                let mut drain = [0u8; 64];
+                                while matches!(stream.read(&mut drain), Ok(n) if n > 0) {}
+                                return;
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                } else {
+                    let _ = stream.set_nonblocking(true);
+                    let mut rest = [0u8; 256];
+                    loop {
+                        if stop_thread.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        match stream.read(&mut rest) {
+                            Ok(0) => {
+                                let _ = disconnected_tx.send(());
+                                return;
+                            }
+                            Err(err) if err.kind() != ErrorKind::WouldBlock => {
+                                let _ = disconnected_tx.send(());
+                                return;
+                            }
+                            _ => std::thread::sleep(Duration::from_millis(10)),
+                        }
+                    }
+                }
+            });
+            Self {
+                endpoint: format!("http://{addr}"),
+                addr,
+                stop,
+                started_rx,
+                disconnected_rx,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for BlockingSseServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn register_ollama_route(
+        service: &PersistenceService,
+        id_prefix: &str,
+        endpoint: String,
+    ) -> String {
+        let conn = service
+            .upsert_provider_connection(UpsertProviderConnectionRequest {
+                id: Some(format!("conn-{id_prefix}")),
+                provider_id: "ollama".to_owned(),
+                display_name: format!("Blocking {id_prefix}"),
+                endpoint_url: Some(endpoint),
+                default_model: "fixture".to_owned(),
+                enabled: Some(true),
+                max_concurrency: Some(4),
+                api_key: None,
+                version: None,
+            })
+            .unwrap()
+            .connection;
+        let route_id = format!("route-{id_prefix}");
+        service
+            .upsert_provider_route(UpsertProviderRouteRequest {
+                id: Some(route_id.clone()),
+                name: format!("Route {id_prefix}"),
+                strategy: "priority".to_owned(),
+                max_attempts: Some(1),
+                attempt_timeout_ms: Some(30_000),
+                route_timeout_ms: Some(60_000),
+                enabled: Some(true),
+                targets: vec![RouteTarget {
+                    position: 0,
+                    connection_id: conn.id,
+                    model_id: "fixture".to_owned(),
+                    enabled: true,
+                }],
+                version: None,
+            })
+            .unwrap();
+        route_id
+    }
+
+    #[test]
+    fn external_pull_cancels_blocking_executors_parks_pulsation_in_checkpoint_interrupts_pipeline_and_leaves_read_only_running()
+     {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (_data, repo, service, project_id) = seed_project();
+        service
+            .open_project(OpenProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+        let app = sky_app(service.database_path());
+        let base_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+
+        let pulse_server = BlockingSseServer::spawn(None);
+        let pipe_writer_server = BlockingSseServer::spawn(None);
+        let (ro_release_tx, ro_release_rx) = mpsc::channel();
+        let pipe_reader_server = BlockingSseServer::spawn(Some(ro_release_rx));
+
+        let writer_route =
+            register_ollama_route(&service, "pipe-w", pipe_writer_server.endpoint.clone());
+        let reader_route =
+            register_ollama_route(&service, "pipe-r", pipe_reader_server.endpoint.clone());
+
+        // Point the legacy-openai provider connection to our loopback blocking server (same as
+        // `composition_support::Harness`), and enable v4 composed stages so the pulsation
+        // dispatches directly through `llm_router` without synthetic test fallback.
+        {
+            let db = service.connection().unwrap();
+            db.execute(
+                "UPDATE provider_connections SET provider_id='ollama', endpoint_url=?1 WHERE id='legacy-openai'",
+                [&pulse_server.endpoint],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO runtime_settings(key, value, updated_at)
+                 VALUES ('runtime.routing_v2_mode', 'off', '2026-12-05T00:00:00Z')
+                 ON CONFLICT(key) DO UPDATE SET value = 'off'",
+                [],
+            )
+            .unwrap();
+        }
+        service
+            .update_composition_settings(
+                &project_id,
+                CompositionSettings {
+                    enabled: true,
+                    ..CompositionSettings::default()
+                }
+                .with_all_recipes_qualified(),
+            )
+            .unwrap();
+
+        let created_tasks = TaskService::new(service.clone())
+            .create(CreateTasksRequest {
+                project_id: project_id.clone(),
+                request_id: "sky-4q91-task".to_owned(),
+                tasks: vec![TaskDraft {
+                    title: "Validate billing fee".to_owned(),
+                    kind: TaskKind::Feature,
+                    description: "Ensure compute_bill in src/bill.rs validates negative fees."
+                        .to_owned(),
+                    criteria: vec![AcceptanceCriterion {
+                        id: "ac-1".to_owned(),
+                        description: "compute_bill rejects negative fees".to_owned(),
+                    }],
+                    dependencies: vec![],
+                    feature_id: None,
+                }],
+            })
+            .unwrap();
+        let pulse = service
+            .create_pulsation_from_tasks(CreatePulsationFromTasksRequest {
+                project_id: project_id.clone(),
+                request_id: "sky-4q91-dispatch".to_owned(),
+                title: "External Pull Pause Proof".to_owned(),
+                tasks: created_tasks
+                    .iter()
+                    .map(|task| TaskSelection {
+                        task_id: task.id.clone(),
+                        expected_revision: task.revision,
+                        manual_path_hint: None,
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        let pulse_job_id: String = service
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM jobs WHERE pulsation_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                [&pulse.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let pulse_sky_key = crate::sky_host::agent_session::stage_unit_key(&pulse_job_id, "serial");
+        let _pulse_sky_token = app
+            .transport()
+            .open_step(
+                StepRegistration::own_project(pulse_sky_key.clone(), &project_id, 5, 5),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: base_oid.clone(),
+                        execution_id: pulse_sky_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "intake".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![
+                            SkyCapability::ReadStar,
+                            SkyCapability::ProposeStarsUpsert(StarKind::Behavior),
+                        ],
+                        query_limit: 5,
+                        proposal_limit: 5,
+                    },
+                },
+            )
+            .unwrap();
+
+        // Create a writing custom pipeline (API step carrying a Sky write grant).
+        let writer_pipeline = match service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: project_id.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "Writing API Step".to_owned(),
+                description: String::new(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: 1,
+                    trigger: PipelineTrigger::Manual,
+                    steps: vec![PipelineStep::Agent(AgentStep {
+                        id: "writer-step".to_owned(),
+                        label: "Writer Step".to_owned(),
+                        agent: StepAgent {
+                            transport: StepTransport::Api,
+                            backend: None,
+                            model: None,
+                            model_profile: None,
+                            thinking_level: "default".to_owned(),
+                            api_route_id: Some(writer_route),
+                        },
+                        instructions: "Propose a star.".to_owned(),
+                        output: StepOutput::Text,
+                        sky: Some(Box::new(AgentSkyGrantV1 {
+                            search_types: vec![AgentSkySearchType::Project],
+                            propose_star_kinds: vec![AgentSkyStarKind::Behavior],
+                            ..Default::default()
+                        })),
+                    })],
+                },
+            })
+            .unwrap()
+        {
+            SaveCustomPipelineOutcome::Saved { pipeline } => *pipeline,
+            SaveCustomPipelineOutcome::Invalid { errors } => panic!("{errors:?}"),
+        };
+        let writer_run_id = service
+            .start_custom_pipeline_run(&project_id, &writer_pipeline.id)
+            .unwrap();
+        let writer_claim = service
+            .claim_next_automation_step()
+            .unwrap()
+            .expect("claim writing pipeline step");
+        assert_eq!(writer_claim.run_id, writer_run_id);
+        let writer_sky_key = writer_claim.sky_key();
+        let _writer_sky_token = app
+            .transport()
+            .open_step(
+                StepRegistration::own_project(writer_sky_key.clone(), &project_id, 5, 5),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: base_oid.clone(),
+                        execution_id: writer_sky_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "writer-step".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![
+                            SkyCapability::ReadStar,
+                            SkyCapability::ProposeStarsUpsert(StarKind::Behavior),
+                        ],
+                        query_limit: 5,
+                        proposal_limit: 5,
+                    },
+                },
+            )
+            .unwrap();
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+
+        let pulse_service = service.clone();
+        let pulse_task =
+            runtime.spawn(async move { pulse_service.process_next_pending_job().await });
+        let writer_service = service.clone();
+        let writer_shutdown = shutdown.clone();
+        let writer_task = runtime.spawn(async move {
+            writer_service
+                .run_automation_step(writer_claim, writer_shutdown)
+                .await;
+        });
+
+        // Wait until BOTH blocking executors are actively in flight inside the fake HTTP servers.
+        if let Err(err) = pulse_server
+            .started_rx
+            .recv_timeout(Duration::from_secs(15))
+        {
+            let db = service.connection().unwrap();
+            let pstate: (String, String) = db
+                .query_row(
+                    "SELECT stage, status FROM pulsations WHERE id = ?1",
+                    [&pulse.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let jstate: (String, Option<String>) = db
+                .query_row(
+                    "SELECT status, last_error FROM jobs WHERE id = ?1",
+                    [&pulse_job_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let attempts: Vec<(String, Option<String>)> = db
+                .prepare("SELECT outcome, error_kind FROM llm_attempts")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            panic!(
+                "pulsation executor must enter blocking call: {err:?}; pulse={pstate:?} job={jstate:?} attempts={attempts:?}"
+            );
+        }
+        pipe_writer_server
+            .started_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("writing pipeline executor must enter blocking call");
+
+        // Perform a real Git commit on `main` (simulating an external pull) and reconcile.
+        write_file(repo.path(), "src/external_pull.rs", "pub fn pulled() {}\n");
+        git_ok(repo.path(), &["add", "src/external_pull.rs"]);
+        git_ok(repo.path(), &["commit", "-m", "External pull commit"]);
+        let pull_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+
+        let mut watchers = RecordingWatchers(Vec::new());
+        let mut notifier = RecordingNotifier(Vec::new());
+        let outcome = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &base_oid,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+        assert_eq!(outcome.pause_reason, Some(BASE_CHANGED_PAUSE_REASON));
+        assert!(outcome.paused_pulsations.contains(&pulse.id));
+        assert!(outcome.paused_jobs.contains(&pulse_job_id));
+        assert!(outcome.paused_pipeline_runs.contains(&writer_run_id));
+
+        // 1. Both blocking executors MUST observe cancellation and stop cleanly.
+        pulse_server
+            .disconnected_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("pulsation blocking executor must receive cancellation");
+        pipe_writer_server
+            .disconnected_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("writing pipeline blocking executor must receive cancellation");
+        let pulse_result = runtime.block_on(pulse_task).unwrap();
+        assert!(
+            pulse_result.is_ok(),
+            "base_changed parks cleanly in checkpoint: {pulse_result:?}"
+        );
+        runtime.block_on(writer_task).unwrap();
+
+        // 2. Pulsation landed in `PulsationStatus::Checkpoint` (valid enum!), with `stage_failure_requests`
+        //    allowing retry, `error_code = 'base_changed'`, exact diagnostic, and saved Sky step state.
+        let db = service.connection().unwrap();
+        let (pulse_status_raw, state_version): (String, u64) = db
+            .query_row(
+                "SELECT status, state_version FROM pulsations WHERE id = ?1",
+                [&pulse.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            PulsationStatus::from_db_value(&pulse_status_raw),
+            Some(PulsationStatus::Checkpoint)
+        );
+        let (checkpoint_id, failure_class, allow_retry, error_code, diagnostic): (
+            String,
+            String,
+            i64,
+            String,
+            String,
+        ) = db
+            .query_row(
+                "SELECT checkpoint_id, failure_class, allow_retry, error_code, diagnostic
+                 FROM stage_failure_requests
+                 WHERE pulsation_id = ?1 AND decision IS NULL
+                 ORDER BY created_at DESC LIMIT 1",
+                [&pulse.id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(failure_class, "stale_input");
+        assert_eq!(allow_retry, 1);
+        assert_eq!(error_code, "base_changed");
+        assert_eq!(diagnostic, BASE_CHANGED_PAUSE_MESSAGE);
+        assert!(
+            load_paused_step(&db, &pulse_sky_key).unwrap().is_some(),
+            "pulsation engine must persist paused Sky step state in the checkpoint transaction"
+        );
+
+        // Retrying the parked stage resumes the pulsation and requeues the job.
+        let resumed_pulse = service
+            .resolve_stage_failure(ResolveStageFailureRequest {
+                checkpoint_id,
+                expected_state_version: state_version,
+                decision: StageFailureDecision::RetryStage,
+                feedback: None,
+            })
+            .unwrap()
+            .pulsation;
+        assert_eq!(resumed_pulse.status, PulsationStatus::Planning);
+        let (reclaimed_job, _tok) = service
+            .claim_next_pending_job()
+            .unwrap()
+            .expect("retried pulsation job must be claimable again");
+        assert_eq!(reclaimed_job.id, pulse_job_id);
+
+        // 3. Writing custom pipeline run & step landed in `interrupted` with exact message + `pause_step`,
+        //    and `resume_custom_pipeline_run` queues attempt 2.
+        let expected_pipe_error =
+            format!("{BASE_CHANGED_PAUSE_REASON}: {BASE_CHANGED_PAUSE_MESSAGE}");
+        let writer_view = service
+            .custom_pipeline_run(&project_id, &writer_run_id)
+            .unwrap();
+        assert_eq!(writer_view.status, PipelineRunStatus::Interrupted);
+        assert_eq!(
+            writer_view.error.as_deref(),
+            Some(expected_pipe_error.as_str())
+        );
+        let writer_step = writer_view.step(0).unwrap();
+        assert_eq!(writer_step.status, StepRunStatus::Interrupted);
+        assert_eq!(
+            writer_step.error.as_deref(),
+            Some(expected_pipe_error.as_str())
+        );
+        assert!(
+            load_paused_step(&db, &writer_sky_key).unwrap().is_some(),
+            "pipeline engine must persist paused Sky step state in its own transaction"
+        );
+        service
+            .resume_custom_pipeline_run(&project_id, &writer_run_id)
+            .unwrap();
+        let resumed_pipe = service
+            .custom_pipeline_run(&project_id, &writer_run_id)
+            .unwrap();
+        assert_eq!(resumed_pipe.status, PipelineRunStatus::Queued);
+        assert_eq!(resumed_pipe.step(0).unwrap().attempt, 2);
+        assert_eq!(resumed_pipe.step(0).unwrap().status, StepRunStatus::Queued);
+        // Cancel the resumed writer run so the single project automation slot is free for Phase 2.
+        service
+            .cancel_custom_pipeline_run(&project_id, &writer_run_id)
+            .unwrap();
+        drop(db);
+
+        // 4. Phase 2 — Read-only custom pipeline step is NEVER cancelled by same-branch pull OR
+        //    external branch switch, and continues until E2 revokes its Sky token on branch switch.
+        let reader_pipeline = match service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: project_id.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "Read-Only API Step".to_owned(),
+                description: String::new(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: 1,
+                    trigger: PipelineTrigger::Manual,
+                    steps: vec![PipelineStep::Agent(AgentStep {
+                        id: "reader-step".to_owned(),
+                        label: "Reader Step".to_owned(),
+                        agent: StepAgent {
+                            transport: StepTransport::Api,
+                            backend: None,
+                            model: None,
+                            model_profile: None,
+                            thinking_level: "default".to_owned(),
+                            api_route_id: Some(reader_route),
+                        },
+                        instructions: "Inspect billing.".to_owned(),
+                        output: StepOutput::Text,
+                        sky: Some(Box::new(AgentSkyGrantV1 {
+                            search_types: vec![AgentSkySearchType::Project],
+                            read_star: true,
+                            ..Default::default()
+                        })),
+                    })],
+                },
+            })
+            .unwrap()
+        {
+            SaveCustomPipelineOutcome::Saved { pipeline } => *pipeline,
+            SaveCustomPipelineOutcome::Invalid { errors } => panic!("{errors:?}"),
+        };
+        let reader_run_id = service
+            .start_custom_pipeline_run(&project_id, &reader_pipeline.id)
+            .unwrap();
+        let reader_claim = service
+            .claim_next_automation_step()
+            .unwrap()
+            .expect("claim read-only pipeline step");
+        assert_eq!(reader_claim.run_id, reader_run_id);
+        let reader_sky_key = reader_claim.sky_key();
+        let reader_sky_token = app
+            .transport()
+            .open_step(
+                StepRegistration::own_project(reader_sky_key.clone(), &project_id, 5, 0),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: pull_oid.clone(),
+                        execution_id: reader_sky_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "reader-step".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![SkyCapability::ReadStar],
+                        query_limit: 5,
+                        proposal_limit: 0,
+                    },
+                },
+            )
+            .unwrap();
+
+        let reader_service = service.clone();
+        let reader_shutdown = shutdown.clone();
+        let reader_task = runtime.spawn(async move {
+            reader_service
+                .run_automation_step(reader_claim, reader_shutdown)
+                .await;
+        });
+        pipe_reader_server
+            .started_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("read-only pipeline executor must enter blocking call");
+
+        // External switch to a new branch revokes the read-only step's E2 token without cancelling it.
+        git_ok(repo.path(), &["checkout", "-b", "feat/external-ro"]);
+        let ro_outcome = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &pull_oid,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+        assert!(!ro_outcome.paused_pipeline_runs.contains(&reader_run_id));
+        assert!(
+            pipe_reader_server.disconnected_rx.try_recv().is_err(),
+            "read-only pipeline step must NOT be cancelled on external branch switch"
+        );
+        let revoked = app
+            .transport()
+            .authorize_step_token(&reader_sky_key, &reader_sky_token.plaintext_token)
+            .expect_err("external branch switch must revoke read-only E2 token");
+        assert_eq!(revoked.error.code, ToolErrorCode::InvalidExecution);
+
+        // Release the read-only executor; it finishes cleanly without Sky.
+        ro_release_tx.send(()).unwrap();
+        runtime.block_on(reader_task).unwrap();
+        let finished_ro = service
+            .custom_pipeline_run(&project_id, &reader_run_id)
+            .unwrap();
+        assert_eq!(
+            finished_ro.status,
+            PipelineRunStatus::Done,
+            "read-only pipeline step error={:?}",
+            finished_ro.error
         );
     }
 }

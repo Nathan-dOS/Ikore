@@ -101,7 +101,7 @@ impl PersistenceService {
             .contains_key(pulse)
     }
 
-    pub(super) fn wake_scheduler(&self) {
+    pub(crate) fn wake_scheduler(&self) {
         self.runtime_control.wakeup.notify_waiters();
     }
 
@@ -136,7 +136,7 @@ impl PersistenceService {
         format!("{}:{}", job.id, job.attempts)
     }
 
-    pub(super) fn claim_next_pending_job(
+    pub(crate) fn claim_next_pending_job(
         &self,
     ) -> Result<Option<(Job, CancellationToken)>, PersistenceServiceError> {
         let mut db = self.connection()?;

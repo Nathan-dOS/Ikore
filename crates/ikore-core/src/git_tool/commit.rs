@@ -662,11 +662,9 @@ async fn execute_commit_locked(
                 &new_commit_sha,
             )?;
         }
-        crate::sky_host::app::sky_app(persistence.database_path()).mark_app_commit_head(
-            project_id,
-            &plan.branch,
-            &new_commit_sha,
-        );
+        let app = crate::sky_host::app::sky_app(persistence.database_path());
+        app.attach_persistence(persistence.clone());
+        app.mark_app_commit_head(project_id, &plan.branch, &new_commit_sha);
 
         tip_sha = Some(new_commit_sha.clone());
         committed_entries.push(CommitReceiptEntryV1 {

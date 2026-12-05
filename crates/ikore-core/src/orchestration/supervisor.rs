@@ -46,7 +46,7 @@ impl PersistenceService {
     }
 
     #[cfg(test)]
-    pub(super) async fn process_next_pending_job(&self) -> Result<(), PersistenceServiceError> {
+    pub(crate) async fn process_next_pending_job(&self) -> Result<(), PersistenceServiceError> {
         self.process_next_pending_job_until(None).await.map(|_| ())
     }
 
