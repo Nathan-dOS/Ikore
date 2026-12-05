@@ -2980,6 +2980,7 @@ impl PersistenceService {
         stage: PulsationStage,
         failure: &UnitFailure,
     ) -> Result<(), PersistenceServiceError> {
+        self.flush_sky_stage();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let pulse = job.pulsation_id.as_deref().ok_or_else(|| {
@@ -2987,7 +2988,9 @@ impl PersistenceService {
         })?;
         let current = Self::find_pulsation_by_id(&tx, pulse)?
             .ok_or_else(|| PersistenceServiceError::NotFound("Pulsation missing.".into()))?;
-        Self::park_in_tx_without_execution(&tx, job, parent_run_id, stage, &current, failure)?;
+        let parked =
+            Self::park_in_tx_without_execution(&tx, job, parent_run_id, stage, &current, failure)?;
+        self.close_sky_stage_in_tx(&tx, &job.id, parked)?;
         tx.commit()?;
         self.wake_scheduler();
         Ok(())
@@ -3079,6 +3082,7 @@ impl PersistenceService {
         scope: Option<super::scope_persistence::ScopeRequestDraft>,
         validation_context: Option<&ValidationFailureContextV1>,
     ) -> Result<(), PersistenceServiceError> {
+        self.flush_sky_stage();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = Self::find_pulsation_by_id(&tx, &execution.pulsation_id)?
@@ -3125,6 +3129,7 @@ impl PersistenceService {
             )?,
             None => false,
         };
+        self.close_sky_stage_in_tx(&tx, &job.id, parked)?;
         if parked && let Some(context) = validation_context {
             let checkpoint: String = tx.query_row(
                 "SELECT checkpoint_id FROM stage_failure_requests WHERE stage_execution_id=?1 AND decision IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
@@ -3774,9 +3779,8 @@ impl PersistenceService {
             terminal
                 .repository()
                 .project_workspace(&request.project_id)
-                .ok()
                 .and_then(|root| {
-                    self.prepare_pipeline_feature_prompt(
+                    self.prepare_sky_agent_session(
                         &request.project_id,
                         &root,
                         &key,
@@ -3784,6 +3788,8 @@ impl PersistenceService {
                         request.pulsation_id.as_deref(),
                     )
                 })
+                .map_err(|error| eprintln!("Sky is unavailable for this work unit: {error}"))
+                .ok()
         } else {
             None
         };
@@ -3792,7 +3798,7 @@ impl PersistenceService {
             terminal_service.as_ref(),
             &request,
             cancellation,
-            sky.as_deref(),
+            sky.as_ref(),
         )
         .await;
         let db = self.connection()?;
@@ -4133,6 +4139,7 @@ impl PersistenceService {
         outcome
             .validate_with(execution.stage, ArtifactLanguageGuard::HostRendered)
             .map_err(|e| PersistenceServiceError::ModelOutputInvalid(e.to_string()))?;
+        self.flush_sky_stage();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::check_execution(&tx, &handoff.recipient)?;
@@ -4179,6 +4186,7 @@ impl PersistenceService {
             },
             Path::new(""),
         )?;
+        self.close_sky_stage_in_tx(&tx, &job.id, true)?;
         tx.commit()?;
         self.wake_scheduler();
         Ok(())
@@ -4333,49 +4341,57 @@ impl PersistenceService {
             crate::orchestration::StageOutcome::Completed { artifacts, .. } => artifacts.len(),
             _ => 0,
         };
-        let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::check_execution(&tx, &handoff.recipient)?;
-        let current = Self::find_pulsation_by_id(&tx, &execution.pulsation_id)?
-            .ok_or_else(|| PersistenceServiceError::NotFound("Pulsation missing.".into()))?;
-        if current.status != PulsationStatus::Running || current.stage != execution.stage {
-            return Err(PersistenceServiceError::Validation(
-                "SC-015: stale run at acceptance.".into(),
-            ));
-        }
-        crate::feature_forge::pipeline::accept_evidence_rows(
-            &tx,
-            &execution.pulsation_id,
-            &job.id,
-            handoff.recipient.generation,
-            execution.stage.as_db_value(),
-            &crate::feature_forge::pipeline::EvidenceStatus::Completed { artifact_count },
-            &evidence,
-        )?;
-        let acceptance_id = Uuid::new_v4().to_string();
-        Self::record_acceptance_on_execution(
-            &tx,
-            &execution.id,
-            aggregate_sha.as_str(),
-            &acceptance_id,
-        )?;
-        Self::accept_stage_outcome_in_tx(
-            &tx,
-            job,
-            parent_run_id,
-            handoff,
-            &current,
-            &outcome,
-            &super::serial::AcceptanceProvenance {
-                stage_execution_id: Some(&execution.id),
-                sanitization_policy_identity: Some(&preparation.sanitization_policy_identity),
-                expected_overrides: Some(&expected),
-                language_guard: ArtifactLanguageGuard::HostRendered,
-            },
-            root,
-        )?;
-        tx.commit()?;
-        self.wake_scheduler();
+        let guard = self.sky_completion_guard(&execution.pulsation_id);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.commit_stage_with_sky(&job.id, &handoff.recipient.project_id, root, |tx| {
+            Self::check_execution(tx, &handoff.recipient)?;
+            let current = Self::find_pulsation_by_id(tx, &execution.pulsation_id)?
+                .ok_or_else(|| PersistenceServiceError::NotFound("Pulsation missing.".into()))?;
+            if current.status != PulsationStatus::Running || current.stage != execution.stage {
+                return Err(PersistenceServiceError::Validation(
+                    "SC-015: stale run at acceptance.".into(),
+                ));
+            }
+            crate::feature_forge::pipeline::accept_evidence_rows(
+                tx,
+                &execution.pulsation_id,
+                &job.id,
+                handoff.recipient.generation,
+                execution.stage.as_db_value(),
+                &crate::feature_forge::pipeline::EvidenceStatus::Completed { artifact_count },
+                &evidence,
+            )?;
+            let acceptance_id = Uuid::new_v4().to_string();
+            Self::record_acceptance_on_execution(
+                tx,
+                &execution.id,
+                aggregate_sha.as_str(),
+                &acceptance_id,
+            )?;
+            Self::accept_stage_outcome_in_tx(
+                tx,
+                job,
+                parent_run_id,
+                handoff,
+                &current,
+                &outcome,
+                &super::serial::AcceptanceProvenance {
+                    stage_execution_id: Some(&execution.id),
+                    sanitization_policy_identity: Some(&preparation.sanitization_policy_identity),
+                    expected_overrides: Some(&expected),
+                    language_guard: ArtifactLanguageGuard::HostRendered,
+                },
+                root,
+            )?;
+            let transition = crate::sky_host::agent_session::sky_stage_transition_after_acceptance(
+                tx,
+                &execution.pulsation_id,
+                execution.stage,
+            )?;
+            Ok(((), transition))
+        })?;
         Ok(())
     }
 }

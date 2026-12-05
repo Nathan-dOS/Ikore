@@ -214,6 +214,13 @@ Feature package tests use the real Forge source link and Observatory bootstrap.
 They cover the twelve-Star cap, document order, quarantine exclusion, unchanged
 query budget, and the tool-output projection without fingerprints or source code.
 A step without a single linked feature retains its other grants.
+Lifecycle tests exercise the pulsation and automation recovery paths. They cover
+pause and resume with a new token, publication after acceptance, cancellation
+with discarded proposals, recovery of durable query debits after an unpaused
+crash, and independent budgets for parallel work units. CLI fixtures cover
+MCP, Path C and an adapter without resume. A scripted API route verifies that
+its provider request receives no tools. The automation and pulsation tests
+verify the Observatory read block. Standard tests never use a real CLI or Ollama.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 

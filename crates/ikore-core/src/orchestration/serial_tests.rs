@@ -7,6 +7,9 @@ use crate::persistence_service::EnsureProjectForWorkspaceRequest;
 use serde_json::json;
 use std::fs;
 
+#[path = "sky_serial_tests.rs"]
+mod sky;
+
 pub(crate) struct Fixture {
     _data: tempfile::TempDir,
     pub(crate) workspace: tempfile::TempDir,

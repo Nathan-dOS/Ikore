@@ -59,6 +59,10 @@ impl AutomationClaim {
     pub(super) fn slot_owner_id(&self) -> String {
         format!("{}:{}:{}", self.run_id, self.step_index, self.attempt)
     }
+
+    pub(super) fn sky_key(&self) -> ikore_sky::tools::ExecutionId {
+        crate::sky_host::agent_session::custom_step_key(&self.run_id, self.step_index)
+    }
 }
 
 /// What the step's agent reads, and the workspace its findings cite.
@@ -170,6 +174,24 @@ pub(crate) fn checked_verdict(
 }
 
 impl PersistenceService {
+    pub(crate) fn sky_completion_guard(
+        &self,
+        run_id: &str,
+    ) -> std::sync::Arc<std::sync::Mutex<()>> {
+        let mut runs = self
+            .runtime_control
+            .sky_pipeline_finalization
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        runs.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = runs.get(run_id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+        runs.insert(run_id.to_owned(), std::sync::Arc::downgrade(&lock));
+        lock
+    }
+
     /// The lane: recovers what a closed app left, then admits steps while
     /// the ceilings allow and waits for one to finish or for a wakeup.
     pub(super) async fn run_automation_lane(&self, shutdown: &CancellationToken) {
@@ -927,37 +949,60 @@ impl PersistenceService {
                     schema: verdict.then(stage_verdict_json_schema),
                     deadline,
                 };
-                let sky_context = agent_step.sky.as_deref().and_then(|grant| {
-                    let pulse = self.source_pulsation_for_run(&claim.run_id).ok().flatten();
-                    let root = terminals
-                        .repository()
-                        .project_workspace(&claim.project_id)
-                        .ok()?;
-                    let key = crate::sky_host::agent_session::custom_step_key(
-                        &claim.run_id,
-                        claim.step_index,
-                    );
-                    self.prepare_pipeline_feature_prompt(
-                        &claim.project_id,
-                        &root,
-                        &key,
-                        grant,
-                        pulse.as_deref(),
-                    )
-                });
-                let completion = terminals
-                    .execute_automation_sky_turn(
-                        request,
-                        token,
-                        crate::terminals::sky_mcp::SkyCliTurn {
-                            context: sky_context,
-                        },
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        TerminalError::Cancelled => StepFailure::Cancelled,
-                        other => StepFailure::Failed(other.to_string()),
-                    })?;
+                let completion = if let Some(grant) = agent_step.sky.as_deref() {
+                    let (version, mcp, resume) = terminals.automation_sky_transport(backend).await;
+                    if mcp || resume {
+                        let root = terminals
+                            .repository()
+                            .project_workspace(&claim.project_id)
+                            .map_err(|error| StepFailure::Failed(error.to_string()))?;
+                        let pulse = self
+                            .source_pulsation_for_run(&claim.run_id)
+                            .map_err(|error| StepFailure::Failed(error.to_string()))?;
+                        let sky = self
+                            .prepare_sky_agent_session(
+                                &claim.project_id,
+                                &root,
+                                &claim.sky_key(),
+                                grant,
+                                pulse.as_deref(),
+                            )
+                            .map_err(|error| StepFailure::Failed(error.to_string()))?;
+                        let capability = ikore_sky::tools::CliTransportCapabilities {
+                            backend: backend.as_str().to_owned(),
+                            adapter_version: version.unwrap_or_default(),
+                            supports_mcp: mcp,
+                            native_resume: resume,
+                        };
+                        let prefix = format!("{}:{call}", claim.slot_owner_id());
+                        sky.run_cli(capability, &prefix, |turn| {
+                            let request = request.clone();
+                            let terminals = &terminals;
+                            async move {
+                                terminals
+                                    .execute_automation_sky_turn(request, token, turn)
+                                    .await
+                                    .map(Some)
+                            }
+                        })
+                        .await
+                        .and_then(|value| {
+                            value.ok_or_else(|| TerminalError::Process("No CLI response.".into()))
+                        })
+                    } else {
+                        eprintln!(
+                            "transport_unavailable: {}",
+                            ikore_sky::tools::TRANSPORT_DISABLED_ALERT
+                        );
+                        terminals.execute_automation_step(request, token).await
+                    }
+                } else {
+                    terminals.execute_automation_step(request, token).await
+                }
+                .map_err(|error| match error {
+                    TerminalError::Cancelled => StepFailure::Cancelled,
+                    other => StepFailure::Failed(other.to_string()),
+                })?;
                 Ok(StepCall {
                     raw: completion.raw_output,
                     terminal_run_id: Some(completion.terminal_run_id),
@@ -965,6 +1010,9 @@ impl PersistenceService {
                 })
             }
             StepTransport::Api => {
+                if agent_step.sky.is_some() {
+                    crate::sky_host::agent_session::unavailable_api_route();
+                }
                 let route_id = agent
                     .api_route_id
                     .clone()
@@ -1033,6 +1081,34 @@ impl PersistenceService {
         result: StepResult,
         stopping: bool,
     ) -> Result<(), PersistenceServiceError> {
+        let guard = self.sky_completion_guard(&claim.run_id);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sky = crate::sky_host::app::existing_sky_app(self.database_path());
+        let sky_key = claim.sky_key();
+        let sky = sky.filter(|app| {
+            app.transport()
+                .tools()
+                .states()
+                .project_of(&sky_key)
+                .is_ok()
+        });
+        let successful = matches!(&result.outcome, Ok(StepOutcome::Text(_)))
+            || matches!(&result.outcome, Ok(StepOutcome::Verdict(verdict)) if verdict.verdict == Verdict::Pass);
+        let run_status = self.automation_run_status(&claim.run_id)?;
+        if let Some(app) = &sky {
+            if successful
+                && run_status.as_deref() == Some("running")
+                && let Ok(binding) = app.transport().tools().binding(&claim.project_id)
+            {
+                crate::sky_host::agent_session::report_stage_publication(
+                    &sky_key,
+                    app.publish_stage(&claim.project_id, binding.checkout_root(), &sky_key),
+                );
+            }
+            app.writer().flush();
+        }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now();
@@ -1040,13 +1116,16 @@ impl PersistenceService {
             "DELETE FROM automation_slots WHERE token=?1",
             [&claim.token],
         )?;
-        let run_status: Option<String> = tx
-            .query_row(
-                "SELECT status FROM custom_pipeline_runs WHERE id=?1",
-                [&claim.run_id],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let interrupted = stopping
+            && run_status.as_deref() == Some("running")
+            && matches!(&result.outcome, Err(StepFailure::Cancelled));
+        if let Some(app) = &sky {
+            if interrupted {
+                app.pause_step(&tx, &sky_key)?;
+            } else {
+                app.end_pipeline_step(&tx, &sky_key)?;
+            }
+        }
         tx.execute(
             "UPDATE custom_pipeline_step_runs
                 SET terminal_run_id=COALESCE(?4,terminal_run_id),

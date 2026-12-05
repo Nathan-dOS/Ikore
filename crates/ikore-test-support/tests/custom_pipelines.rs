@@ -6,6 +6,9 @@
 //! official CLIs played by the `cli_fixture` binary on PATH and an API step
 //! answered by a scripted loopback provider.
 mod composition_support;
+#[cfg(windows)]
+#[path = "custom_pipelines/sky_qualification.rs"]
+mod sky_qualification;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -273,6 +276,143 @@ fn agent(id: &str, backend: &str, marker: &str, output: StepOutput) -> PipelineS
     })
 }
 
+#[cfg(windows)]
+#[test]
+fn sky_custom_agent_publishes_through_mcp_and_path_c() {
+    use ikore_core::custom_pipelines::{AgentSkyGrantV1, AgentSkyStructureType};
+    let _fixtures = Fixtures::install();
+    for (backend, marker) in [("claude", "sky-mcp"), ("codex", "sky-ensure")] {
+        let mut harness = Harness::start();
+        std::fs::create_dir_all(harness.workspace.path().join("observatory")).unwrap();
+        std::fs::write(
+            harness.workspace.path().join("observatory/sky.toml"),
+            "format_version = 1\n",
+        )
+        .unwrap();
+        let mut step = agent("write", backend, marker, StepOutput::Text);
+        let PipelineStep::Agent(agent) = &mut step else {
+            unreachable!()
+        };
+        agent.sky = Some(Box::new(AgentSkyGrantV1 {
+            structure_types: vec![AgentSkyStructureType::Component],
+            ..Default::default()
+        }));
+        let pipeline = harness.create("Sky fixture", vec![step]);
+        let run = harness.run(&pipeline);
+        let view = harness.wait(&run, "the Sky step to finish", |view| {
+            matches!(
+                view.status,
+                PipelineRunStatus::Done | PipelineRunStatus::Failed
+            )
+        });
+        assert_eq!(view.status, PipelineRunStatus::Done, "{view:#?}");
+        assert!(
+            harness
+                .workspace
+                .path()
+                .join("observatory/components/fixture.md")
+                .is_file()
+        );
+        let saved: u32 = harness
+            .db()
+            .query_row("SELECT count(*) FROM sky_step_state", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, 0);
+        harness.shut_down();
+    }
+}
+
+#[cfg(windows)]
+fn run_held_sky_step(harness: &Harness, fixtures: &Fixtures) -> String {
+    use ikore_core::custom_pipelines::{AgentSkyGrantV1, AgentSkyStructureType};
+    let mut step = agent("hold", "codex", "sky-hold", StepOutput::Text);
+    let PipelineStep::Agent(agent) = &mut step else {
+        unreachable!()
+    };
+    agent.sky = Some(Box::new(AgentSkyGrantV1 {
+        structure_types: vec![AgentSkyStructureType::Component],
+        ..Default::default()
+    }));
+    let pipeline = harness.create("Paused Sky fixture", vec![step]);
+    let run = harness.run(&pipeline);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !fixtures.path().join("sky-proposal.waiting").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the fixture did not receive the proposal receipt"
+        );
+        let view = harness.view(&run);
+        assert!(
+            matches!(
+                view.status,
+                PipelineRunStatus::Queued | PipelineRunStatus::Running
+            ),
+            "{view:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run
+}
+
+#[cfg(windows)]
+#[test]
+fn sky_custom_agent_restores_the_prepared_note_after_shutdown_and_resume() {
+    let fixtures = Fixtures::install();
+    let mut harness = Harness::start();
+    let run = run_held_sky_step(&harness, &fixtures);
+    let note = harness
+        .workspace
+        .path()
+        .join("observatory/components/fixture.md");
+    assert!(!note.exists());
+    harness.shut_down();
+    assert_eq!(harness.view(&run).status, PipelineRunStatus::Interrupted);
+    let snapshot: String = harness
+        .db()
+        .query_row(
+            "SELECT state_json FROM sky_step_state WHERE execution_id=?1",
+            [format!("pipeline:{run}:0")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(snapshot["proposals"].as_array().unwrap().len(), 1);
+    harness.boot();
+    harness
+        .service
+        .resume_custom_pipeline_run(&harness.project, &run)
+        .unwrap();
+    harness.wait_status(&run, PipelineRunStatus::Done);
+    assert!(note.is_file());
+    harness.shut_down();
+}
+
+#[cfg(windows)]
+#[test]
+fn sky_custom_agent_cancel_drops_unpublished_proposals() {
+    let fixtures = Fixtures::install();
+    let mut harness = Harness::start();
+    let run = run_held_sky_step(&harness, &fixtures);
+    harness
+        .service
+        .cancel_custom_pipeline_run(&harness.project, &run)
+        .unwrap();
+    harness.wait_status(&run, PipelineRunStatus::Cancelled);
+    harness.shut_down();
+    assert!(
+        !harness
+            .workspace
+            .path()
+            .join("observatory/components/fixture.md")
+            .exists()
+    );
+    let rows: u32 = harness
+        .db()
+        .query_row("SELECT count(*) FROM sky_step_state", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
 fn gate(id: &str) -> PipelineStep {
     PipelineStep::Gate(GateStep {
         id: id.into(),
@@ -294,6 +434,12 @@ fn terminal_run(db: &Connection, id: &str) -> (String, String, Option<String>, S
 fn steps_run_in_order_on_their_own_slots_and_a_gate_waits_for_the_developer() {
     let fixtures = Fixtures::install();
     let mut h = Harness::start();
+    std::fs::create_dir_all(h.workspace.path().join("observatory")).unwrap();
+    std::fs::write(
+        h.workspace.path().join("observatory/sky.toml"),
+        "format_version = 1\n",
+    )
+    .unwrap();
     let pipeline = h.create(
         "Release checks",
         vec![
@@ -354,6 +500,18 @@ fn steps_run_in_order_on_their_own_slots_and_a_gate_waits_for_the_developer() {
     );
     assert!(codex.contains("Also look at the README."), "{codex}");
     assert!(fixtures.log("claude").contains("--strict-mcp-config"));
+    assert!(fixtures.log("claude").contains("Read(./observatory/**)"));
+    assert!(codex.contains("Do not open, search, or read any file under observatory/."));
+    let protected_launches: u32 = db
+        .query_row(
+            "SELECT count(*) FROM terminal_events e JOIN terminal_runs r ON r.id=e.run_id
+             WHERE r.origin='automation' AND r.project_id=?1
+             AND e.content='Observatory files are excluded from the CLI workspace snapshot.'",
+            [&h.project],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(protected_launches, 2);
     // Each step keeps its own slot, and no run published anything.
     let slots: Vec<(String, String)> = db
         .prepare("SELECT id,label FROM terminal_slots WHERE kind='automation' ORDER BY id")
@@ -629,6 +787,10 @@ fn an_api_step_runs_through_the_route_it_names() {
         if !system.contains("a step of the developer-defined pipeline `API checks`") {
             return ScriptedResponse::json(400, r#"{"error":"unexpected request"}"#);
         }
+        assert!(
+            body.get("tools").is_none(),
+            "this route has no tool calling"
+        );
         // A step names its route, so it always routes (and streams).
         ScriptedResponse::sse([
             format!(
@@ -659,6 +821,11 @@ data: [DONE]
     step.agent.backend = None;
     step.agent.model = None;
     step.agent.api_route_id = Some(route.clone());
+    step.sky = Some(Box::new(
+        ikore_core::custom_pipelines::AgentSkyGrantV1::template(
+            ikore_core::custom_pipelines::AgentSkyRole::Code,
+        ),
+    ));
     let pipeline = h.create("API checks", vec![PipelineStep::Agent(step)]);
     let run = h.run(&pipeline);
     let done = h.wait_status(&run, PipelineRunStatus::Done);

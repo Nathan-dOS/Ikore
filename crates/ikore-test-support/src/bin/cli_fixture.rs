@@ -232,6 +232,12 @@ fn main() {
         );
     }
     if let Some(backend) = official_backend {
+        if stdin.contains("pipeline-step-fixture:sky-mcp") {
+            assert_eq!(backend, "claude");
+            let text = exercise_sky_mcp_fixture(&args);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
         if stdin.contains("Create one new native Canvas explanation") {
             // A real CLI process in the host's empty scratch directory, with the
             // host's Canvas schema. No file or repository tool is needed.
@@ -370,6 +376,10 @@ fn main() {
                 "bridge": {
                     "stdin_chars": stdin.chars().count(),
                     "schema_mentions": stdin.matches("Return only valid JSON that satisfies this schema").count(),
+                    "observatory_excluded": !PathBuf::from("observatory").exists(),
+                    "observatory_read_block": stdin.contains("Do not open, search, or read any file under observatory/."),
+                    "sky_transport_enabled": env::var_os("IKORE_MCP_TOKEN").is_some()
+                        || stdin.contains("Host-mediated search: each search costs an extra turn."),
                     "argv": args,
                 }
             })
@@ -512,6 +522,25 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
         "invalid-then-pass" if stdin.contains("## Your previous answer") => pass.to_owned(),
         "invalid-then-pass" => "This is not a verdict either.".to_owned(),
         "hang" => "hang".to_owned(),
+        "sky-ensure" if stdin.contains("Sky tool result") => {
+            assert!(stdin.contains("> provenance: tool_output"));
+            assert!(stdin.contains("\"status\":\"prepared\""));
+            "The fixture prepared a Constellation.".to_owned()
+        }
+        "sky-hold" if stdin.contains("Sky tool result") => {
+            assert!(stdin.contains("\"status\":\"prepared\""));
+            let marker = env::current_exe().ok()?.with_file_name("sky-proposal.waiting");
+            std::fs::write(marker, b"prepared").unwrap();
+            "hang".to_owned()
+        }
+        "sky-hold" if env::current_exe().ok()?.with_file_name("sky-proposal.waiting").exists() => {
+            "The fixture resumed with its prepared Constellation.".to_owned()
+        }
+        "sky-ensure" | "sky-hold" => {
+            assert!(stdin.contains("Do not open, search, or read any file under observatory/."));
+            assert!(!PathBuf::from("observatory").exists());
+            r#"{"propose_constellation":{"op":"ensure","key":"fixture-note","path":"components/fixture.md","type":"component","title":"Fixture component"}}"#.to_owned()
+        }
         // Hangs the first time, answers the next (a step resumed after the
         // app closed).
         "hang-once" => {
@@ -525,6 +554,57 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+fn exercise_sky_mcp_fixture(args: &[String]) -> String {
+    use std::io::{BufRead, BufReader};
+
+    let token = env::var("IKORE_MCP_TOKEN").expect("the bridge inherits the step token");
+    assert!(!args.iter().any(|argument| argument.contains(&token)));
+    assert!(
+        args.iter()
+            .any(|argument| argument == "Read(./observatory/**)")
+    );
+    assert!(!PathBuf::from("observatory").exists());
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected Sky MCP"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |message: &str| {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited before replying"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    let initialized = call(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+    );
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "ikore");
+    let listed = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "propose_constellation");
+    let result = call(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"propose_constellation","arguments":{"op":"ensure","key":"fixture-note","path":"components/fixture.md","type":"component","title":"Fixture component"}}}"#,
+    );
+    assert_eq!(result["result"]["isError"], false);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    "The fixture prepared a Constellation.".to_owned()
 }
 
 /// An official CLI's success stream, with `text` as the final answer.

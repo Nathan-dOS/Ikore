@@ -149,6 +149,8 @@ pub enum TerminalError {
     Json(#[from] serde_json::Error),
     #[error("CLI run failed: {0}")]
     Process(String),
+    #[error("Sky MCP setup failed: {0}")]
+    SkyMcpSetup(String),
     #[error("CLI run timed out")]
     Timeout,
     /// The process went quiet past its silence window rather than running out
@@ -213,6 +215,7 @@ impl TerminalError {
             Self::Io(_) => "cli_io_failed",
             Self::Json(_) => "cli_output_invalid",
             Self::Process(_) => "cli_process_failed",
+            Self::SkyMcpSetup(_) => "sky_mcp_setup_failed",
             Self::Timeout => "cli_timeout",
             Self::InactivityTimeout => "cli_inactivity_timeout",
             Self::OutputLimit => "cli_output_limit",
@@ -4581,6 +4584,7 @@ pub struct AutomationStepCompletion {
     pub terminal_run_id: String,
     pub raw_output: String,
     pub observed_model: String,
+    pub native_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4612,6 +4616,7 @@ pub struct CliCompletion {
     pub raw_output: String,
     pub request_payload: Value,
     pub response_payload: Value,
+    pub native_session_id: Option<String>,
 }
 
 impl std::fmt::Debug for CliCompletion {
@@ -6080,12 +6085,38 @@ impl TerminalService {
             .await
     }
 
+    /// Uses the same discovery information checked just before a launch.
+    pub async fn automation_sky_transport(
+        &self,
+        backend: CliBackend,
+    ) -> (Option<String>, bool, bool) {
+        if backend == CliBackend::Custom {
+            return (None, false, false);
+        }
+        let available = self
+            .discovery_for_launch(backend)
+            .await
+            .into_iter()
+            .find(|entry| entry.backend == backend);
+        let version = available.and_then(|entry| entry.version);
+        (
+            version.clone(),
+            sky_mcp::sky_mcp_support(backend, version.as_deref()),
+            version
+                .as_deref()
+                .is_none_or(|version| adapters::capabilities(backend, Some(version)).native_resume),
+        )
+    }
+
     pub async fn execute_automation_sky_turn(
         self: &Arc<Self>,
-        request: AutomationStepRequest,
+        mut request: AutomationStepRequest,
         cancellation: &CancellationToken,
         sky: sky_mcp::SkyCliTurn,
     ) -> Result<AutomationStepCompletion, TerminalError> {
+        if sky.path_c {
+            request.schema = None;
+        }
         let host = self.host.as_ref();
         if !matches!(
             request.origin,
@@ -6146,8 +6177,9 @@ impl TerminalService {
         let prepared =
             verified_cli_input(host, &request.system_prompt, &request.user_prompt, None)?;
         let mut prompt = format!(
-            "<system>\n{}\n</system>\n<user>\n{}\n</user>",
+            "<system>\n{}\n{}\n</system>\n<user>\n{}\n</user>",
             prepared.system_prompt(),
+            sky_mcp::OBSERVATORY_READ_RULE,
             prepared.user_prompt()
         );
         if let Some(context) = &sky.context {
@@ -6177,11 +6209,16 @@ impl TerminalService {
             schema_file,
             schema: request.schema.clone().filter(|_| native_schema),
             custom_args: Vec::new(),
-            resume_session_id: None,
+            resume_session_id: sky.resume_session_id,
         })?;
         // A step reads the workspace and writes nothing (E2): the stages'
         // hardening, so no inherited MCP server or rule hands it write tools.
         let hardening_guard = harden_spec(request.backend, Hardening::Pipeline, &mut spec)?;
+        sky_mcp::apply_observatory_read_block(&mut spec, request.backend, false);
+        if let Some(injection) = &sky.injection {
+            sky_mcp::apply_sky_mcp(&mut spec, request.backend, injection)
+                .map_err(|error| TerminalError::SkyMcpSetup(error.to_string()))?;
+        }
         self.repository.ensure_automation_slot(
             &request.project_id,
             &request.slot_id,
@@ -6207,8 +6244,8 @@ impl TerminalService {
                 job_id: None,
                 agent_run_id: None,
                 llm_execution_id: None,
-                parent_run_id: None,
-                continuation_reason: None,
+                continuation_reason: sky.parent_run_id.as_ref().map(|_| "explicit_resume".into()),
+                parent_run_id: sky.parent_run_id,
                 observation_trial_id: None,
             })?;
         let run = self
@@ -6302,17 +6339,18 @@ impl TerminalService {
                 request.backend.label()
             )));
         }
-        let observed_model = self
-            .repository
-            .get_run(&run.id)?
-            .observed_model
-            .ok_or_else(|| TerminalError::ModelUnverified {
-                detail: "completed CLI run has no persisted generation model".into(),
-            })?;
+        let completed_run = self.repository.get_run(&run.id)?;
+        let observed_model =
+            completed_run
+                .observed_model
+                .ok_or_else(|| TerminalError::ModelUnverified {
+                    detail: "completed CLI run has no persisted generation model".into(),
+                })?;
         Ok(AutomationStepCompletion {
             terminal_run_id: run.id,
             raw_output: outcome.raw_output,
             observed_model,
+            native_session_id: completed_run.native_session_id,
         })
     }
 
@@ -6552,7 +6590,7 @@ impl TerminalService {
         };
         let mut schema_guard = None;
         let schema = match &request.response_format {
-            ResponseFormat::JsonSchema { schema, .. } => {
+            ResponseFormat::JsonSchema { schema, .. } if !sky.path_c => {
                 Some(match (&request.dispatch.strict_schema, config.backend) {
                     // Codex enforces OpenAI structured-output strictness.
                     (Some(strict), CliBackend::Codex) => strict.clone(),
@@ -6607,6 +6645,10 @@ impl TerminalService {
         };
         let recorded_prompt = clip_text(host, &prompt, CLI_REQUEST_PROMPT_MAX_CHARS);
         let recorded_prompt_chars = prompt.chars().count();
+        if request.pulsation_id.is_some() || request.job_chain.starts_with("pipeline:") {
+            prompt.push_str("\n\n");
+            prompt.push_str(sky_mcp::OBSERVATORY_READ_RULE);
+        }
         if let Some(context) = &sky.context {
             prompt.push_str("\n\n");
             prompt.push_str(context);
@@ -6623,7 +6665,7 @@ impl TerminalService {
             schema_file,
             schema,
             custom_args: config.custom_args.clone(),
-            resume_session_id: None,
+            resume_session_id: sky.resume_session_id,
         })?;
         // Every pulsation is hardened now, not only discovery: a stage that
         // inherits the developer's MCP servers or rules can be handed write and
@@ -6637,6 +6679,13 @@ impl TerminalService {
             },
             &mut spec,
         )?;
+        if request.pulsation_id.is_some() || request.job_chain.starts_with("pipeline:") {
+            sky_mcp::apply_observatory_read_block(&mut spec, config.backend, companion_scoped);
+        }
+        if let Some(injection) = &sky.injection {
+            sky_mcp::apply_sky_mcp(&mut spec, config.backend, injection)
+                .map_err(|error| TerminalError::SkyMcpSetup(error.to_string()))?;
+        }
         let origin = if notes_scribe {
             ExecutionOrigin::Notes
         } else if reconciler {
@@ -6686,8 +6735,8 @@ impl TerminalService {
             job_id: request.job_id.clone(),
             agent_run_id: request.agent_run_id.clone(),
             llm_execution_id: Some(request.execution_id.0.clone()),
-            parent_run_id: None,
-            continuation_reason: None,
+            continuation_reason: sky.parent_run_id.as_ref().map(|_| "explicit_resume".into()),
+            parent_run_id: sky.parent_run_id,
             observation_trial_id: observation_trial.as_ref().map(|trial| trial.id.clone()),
         }) {
             Ok(run) => run,
@@ -6820,18 +6869,19 @@ impl TerminalService {
                 config.backend.label()
             )));
         }
-        let observed_model = self
-            .repository
-            .get_run(&run.id)?
-            .observed_model
-            .ok_or_else(|| TerminalError::ModelUnverified {
-                detail: "completed CLI run has no persisted generation model".into(),
-            })?;
+        let completed_run = self.repository.get_run(&run.id)?;
+        let observed_model =
+            completed_run
+                .observed_model
+                .ok_or_else(|| TerminalError::ModelUnverified {
+                    detail: "completed CLI run has no persisted generation model".into(),
+                })?;
         Ok(Some(CliCompletion {
             terminal_run_id: run.id.clone(),
             backend: config.backend,
             model: observed_model.clone(),
             raw_output: outcome.raw_output,
+            native_session_id: completed_run.native_session_id,
             request_payload: serde_json::json!({
                 "mode": "cli_process",
                 "backend": config.backend.as_str(),
@@ -6967,6 +7017,23 @@ impl TerminalService {
             None,
             None,
         )?;
+        if matches!(
+            run.origin,
+            ExecutionOrigin::Pipeline | ExecutionOrigin::Automation | ExecutionOrigin::Learning
+        ) {
+            if safe_workspace.directory.path().join("observatory").exists() {
+                return Err(TerminalError::Security(
+                    "The CLI snapshot contains the Observatory.".to_owned(),
+                ));
+            }
+            self.emit(
+                &starting,
+                self.repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::System,
+                None,
+                "Observatory files are excluded from the CLI workspace snapshot.",
+            )?;
+        }
         self.emit(
             &starting,
             self.repository.next_event_sequence(&run.id)?,
@@ -6974,6 +7041,23 @@ impl TerminalService {
             None,
             "Run starting.",
         )?;
+        let sky_token = spec
+            .environment
+            .iter()
+            .find(|(key, _)| key == sky_mcp::TOKEN_ENV)
+            .and_then(|(_, token)| {
+                (!token.is_empty()).then(|| Arc::new(SkyOutputToken::new(token.clone())))
+            });
+        if let Some(token) = &sky_token
+            && spec
+                .args
+                .iter()
+                .any(|argument| argument.contains(&token.value))
+        {
+            return Err(TerminalError::Security(
+                "The Sky MCP token was rejected in CLI arguments.".to_owned(),
+            ));
+        }
         let mut command = Command::new(&spec.executable);
         command
             .args(&spec.args)
@@ -7115,6 +7199,7 @@ impl TerminalService {
             watchdog.clone(),
             spec_backend(run),
             Arc::clone(&read_clock),
+            sky_token.clone(),
         ));
         let stderr_task = tokio::spawn(read_process_stream(
             "stderr",
@@ -7123,6 +7208,7 @@ impl TerminalService {
             watchdog.clone(),
             spec_backend(run),
             Arc::clone(&read_clock),
+            sky_token.clone(),
         ));
         let (status, termination) = if let Some(watchdog) = watchdog.as_ref() {
             tokio::select! {
@@ -7188,7 +7274,18 @@ impl TerminalService {
         drop(stream_sender);
         let process_events = coordinator_task.await.map_err(|error| {
             TerminalError::Process(format!("coordenador de eventos interrompido: {error}"))
-        })??;
+        });
+        if let Some(token) = &sky_token {
+            let output_seen = token.seen.load(std::sync::atomic::Ordering::Relaxed);
+            self.emit(
+                run,
+                self.repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::System,
+                None,
+                &format!("Sky MCP token check: argv=false; process_output={output_seen}."),
+            )?;
+        }
+        let process_events = process_events??;
         if let Some(reason) = *abort_reason
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7408,6 +7505,33 @@ impl TransportReadClock {
     }
 }
 
+struct SkyOutputToken {
+    value: String,
+    seen: std::sync::atomic::AtomicBool,
+}
+
+impl SkyOutputToken {
+    fn new(value: String) -> Self {
+        Self {
+            value,
+            seen: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn redact(&self, frame: Vec<u8>) -> Vec<u8> {
+        if !frame
+            .windows(self.value.len())
+            .any(|part| part == self.value.as_bytes())
+        {
+            return frame;
+        }
+        self.seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        String::from_utf8_lossy(&frame)
+            .replace(&self.value, "[REDACTED:SKY_MCP_TOKEN]")
+            .into_bytes()
+    }
+}
+
 async fn read_process_stream<R: AsyncRead + Unpin>(
     stream: &'static str,
     mut reader: R,
@@ -7415,6 +7539,7 @@ async fn read_process_stream<R: AsyncRead + Unpin>(
     watchdog: Option<ProgressWatchdog>,
     backend: CliBackend,
     read_clock: Arc<TransportReadClock>,
+    sky_token: Option<Arc<SkyOutputToken>>,
 ) {
     let mut buffer = [0u8; 8192];
     let mut pending = Vec::new();
@@ -7435,6 +7560,9 @@ async fn read_process_stream<R: AsyncRead + Unpin>(
         };
         if read == 0 {
             if !pending.is_empty() {
+                if let Some(token) = &sky_token {
+                    pending = token.redact(pending);
+                }
                 if let Some(watchdog) = watchdog.as_ref() {
                     observe_received_frame(watchdog, backend, stream, &pending);
                 }
@@ -7465,7 +7593,10 @@ async fn read_process_stream<R: AsyncRead + Unpin>(
         }
         pending.extend_from_slice(&buffer[..read]);
         while let Some(index) = pending.iter().position(|byte| *byte == b'\n') {
-            let frame = pending.drain(..=index).collect::<Vec<_>>();
+            let mut frame = pending.drain(..=index).collect::<Vec<_>>();
+            if let Some(token) = &sky_token {
+                frame = token.redact(frame);
+            }
             if let Some(watchdog) = watchdog.as_ref() {
                 observe_received_frame(watchdog, backend, stream, &frame);
             }

@@ -1891,3 +1891,85 @@ fn deleting_a_project_purges_domain_trigger_outbox_and_keeps_builtins() {
         .unwrap();
     assert_eq!(remaining_builtins, 5);
 }
+
+#[test]
+fn sky_custom_step_restarts_from_durable_queries_without_a_pause() {
+    use crate::custom_pipelines::{AgentSkyGrantV1, AgentSkyRole};
+    use crate::sky_host::app::SkyApp;
+    use ikore_sky::tools::dispatch_api_tool_call;
+    use serde_json::json;
+
+    let f = fixture();
+    let root = f._workspace.path();
+    let grant = AgentSkyGrantV1::template(AgentSkyRole::Code);
+    let mut step = agent("crash");
+    let PipelineStep::Agent(agent) = &mut step else {
+        unreachable!("the fixture produces an agent step");
+    };
+    agent.sky = Some(Box::new(grant.clone()));
+    let pipeline = f.create("Crash recovery", vec![step]);
+    let run = f
+        .service
+        .start_custom_pipeline_run(&f.project, &pipeline.id)
+        .unwrap();
+    let claim = f.service.claim_next_automation_step().unwrap().unwrap();
+    let key = claim.sky_key();
+
+    let prior = SkyApp::new_with(f.service.database_path(), None, false);
+    let step = prior
+        .prepare_pipeline_context(&f.project, root, &key, &grant, None)
+        .unwrap();
+    let old = prior.open_pipeline_step(&step, None).unwrap();
+    dispatch_api_tool_call(
+        prior.transport().tools(),
+        &step.transport.context,
+        &step.transport.policy,
+        "persisted",
+        "search",
+        &json!({"queries":[{"type":"path","path":"src/file.rs"}]}),
+    )
+    .unwrap();
+    prior.writer().flush();
+    prior
+        .transport()
+        .tools()
+        .states()
+        .reserve_queries(&key, 1, 3)
+        .unwrap();
+    drop(prior);
+
+    let reopened = PersistenceService::initialize(f._data.path()).unwrap();
+    reopened.recover_automation_lane().unwrap();
+    assert_eq!(
+        reopened
+            .custom_pipeline_run(&f.project, &run)
+            .unwrap()
+            .status,
+        PipelineRunStatus::Interrupted
+    );
+    assert!(
+        crate::sky_host::step_state::load_paused_step(&reopened.connection().unwrap(), &key)
+            .unwrap()
+            .is_none()
+    );
+    reopened
+        .resume_custom_pipeline_run(&f.project, &run)
+        .unwrap();
+    let resumed = reopened.claim_next_automation_step().unwrap().unwrap();
+    assert_eq!(resumed.sky_key(), key);
+    let next = SkyApp::new_with(reopened.database_path(), None, false);
+    let step = next
+        .prepare_pipeline_context(&f.project, root, &key, &grant, None)
+        .unwrap();
+    let new = next.open_pipeline_step(&step, None).unwrap();
+    assert_ne!(old.plaintext_token, new.plaintext_token);
+    assert_eq!(
+        next.transport()
+            .tools()
+            .states()
+            .budget(&key, 3)
+            .unwrap()
+            .used,
+        1
+    );
+}

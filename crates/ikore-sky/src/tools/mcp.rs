@@ -110,6 +110,14 @@ fn tool_descriptor(name: &str) -> Value {
     json!({"name": name, "description": description, "inputSchema": schema})
 }
 
+/// Describes the tools permitted by the effective step policy.
+pub fn tools_for_policy(policy: &ExecutorSkyPolicy) -> Vec<Value> {
+    announced_sky_tools(policy)
+        .iter()
+        .map(|name| tool_descriptor(name))
+        .collect()
+}
+
 /// What the listener does with one frame.
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpAction {
@@ -193,10 +201,7 @@ impl McpSession {
             "tools/list" => McpAction::Reply(jsonrpc_result(
                 id,
                 json!({
-                    "tools": announced_sky_tools(policy)
-                        .iter()
-                        .map(|name| tool_descriptor(name))
-                        .collect::<Vec<_>>()
+                    "tools": tools_for_policy(policy)
                 }),
             )),
             "tools/call" => {

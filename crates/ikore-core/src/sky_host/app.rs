@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::persistence_service::{PersistenceService, PersistenceServiceError};
 use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkySearchType};
 use ikore_contracts::exchange::{ExchangeItemV1, ExchangeKind, Producer, ToolProducer};
 use ikore_sky::events::{SkyEventCause, SkyEventCauseKind};
@@ -33,8 +34,6 @@ use ikore_sky::tools::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::persistence_service::{PersistenceService, PersistenceServiceError};
-
 use super::listener::SkyTransportHost;
 use super::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
 use super::writer::{SkyAuditWriter, WriterSettings};
@@ -51,6 +50,8 @@ pub struct SkyApp {
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
     background_embeddings: bool,
+    #[cfg(windows)]
+    listener: Mutex<Option<super::listener::SkyListener>>,
 }
 
 pub(crate) struct PipelineSkyBinding {
@@ -69,18 +70,27 @@ impl std::fmt::Debug for SkyApp {
 }
 
 /// The Sky of the database at `db_path`, created on first use.
-pub fn sky_app(db_path: &Path) -> Arc<SkyApp> {
+fn sky_apps() -> &'static Mutex<HashMap<PathBuf, Arc<SkyApp>>> {
     static APPS: OnceLock<Mutex<HashMap<PathBuf, Arc<SkyApp>>>> = OnceLock::new();
-    let mut apps = APPS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    APPS.get_or_init(Mutex::default)
+}
+
+pub fn sky_app(db_path: &Path) -> Arc<SkyApp> {
+    let mut apps = sky_apps().lock().unwrap_or_else(PoisonError::into_inner);
     Arc::clone(apps.entry(db_path.to_path_buf()).or_insert_with(|| {
         let provider = OllamaEmbeddingProvider::new(OLLAMA_BASE_URL, pinned_embedding_model().tag)
             .ok()
             .map(|provider| Box::new(provider) as Box<dyn EmbeddingProvider + Send>);
         Arc::new(SkyApp::new_with(db_path, provider, true))
     }))
+}
+
+pub(crate) fn existing_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
+    sky_apps()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(db_path)
+        .cloned()
 }
 
 impl PersistenceService {
@@ -219,6 +229,8 @@ impl SkyApp {
             writer,
             attached: Mutex::new(BTreeSet::new()),
             background_embeddings,
+            #[cfg(windows)]
+            listener: Mutex::new(None),
         }
     }
 
@@ -228,6 +240,32 @@ impl SkyApp {
 
     pub fn writer(&self) -> &Arc<SkyAuditWriter> {
         &self.writer
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn sky_mcp_injection(
+        &self,
+        bridge_binary: PathBuf,
+        token: &super::runtime::IssuedExecutionToken,
+        policy: &ExecutorSkyPolicy,
+    ) -> std::io::Result<crate::terminals::sky_mcp::SkyMcpInjection> {
+        let mut listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        if listener
+            .as_ref()
+            .is_none_or(|listener| !listener.is_running())
+        {
+            *listener = Some(super::listener::SkyListener::start(
+                Arc::clone(&self.transport),
+                super::listener::default_listener_limits(),
+            )?);
+        }
+        let listener = listener.as_ref().expect("initialized Sky listener");
+        Ok(crate::terminals::sky_mcp::SkyMcpInjection {
+            bridge_binary,
+            pipe_name: listener.pipe_name().to_owned(),
+            token: token.plaintext_token.clone(),
+            announced_tools: ikore_sky::tools::announced_sky_tools(policy),
+        })
     }
 
     pub(crate) fn prepare_pipeline_context(
@@ -304,16 +342,10 @@ impl SkyApp {
         .map_err(index_failure)?;
         let stars =
             project_initial_feature_stars(&step.transport.context, config, &step.source, &ids);
-        let budget = tools
-            .states()
-            .budget(
-                &ExecutionId(step.transport.context.execution_id.clone()),
-                step.transport.policy.query_limit,
-            )
-            .unwrap_or(ikore_sky::search::SearchBudget {
-                used: 0,
-                limit: step.transport.policy.query_limit,
-            });
+        let budget = tools.states().budget(
+            &ExecutionId(step.transport.context.execution_id.clone()),
+            step.transport.policy.query_limit,
+        )?;
         let package =
             build_initial_feature_package(&step.transport.context, &stars, &budget, config);
         eprintln!(
@@ -326,6 +358,63 @@ impl SkyApp {
                 .collect::<Vec<_>>(),
         );
         Ok(Some(package))
+    }
+
+    pub(crate) fn open_pipeline_step(
+        &self,
+        step: &PipelineSkyBinding,
+        pulse: Option<&str>,
+    ) -> Result<super::runtime::IssuedExecutionToken, ToolErrorEnvelope> {
+        let context = &step.transport.context;
+        let policy = &step.transport.policy;
+        let execution = ExecutionId(context.execution_id.clone());
+        let states = self.transport.tools().states();
+        let mut registration = StepRegistration::own_project(
+            execution.clone(),
+            &context.project_id,
+            policy.query_limit,
+            policy.proposal_limit,
+        );
+        registration.pulse_id = pulse.map(str::to_owned);
+        if states.project_of(&execution).is_ok() {
+            return self
+                .transport
+                .open_step(registration, step.transport.clone());
+        }
+        let db = Connection::open(&self.db_path)
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        let pending = super::step_state::recover_step_after_crash(&db, &execution)
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        if let Some(mut saved) = pending {
+            if saved.project_id != context.project_id {
+                return Err(ToolErrorEnvelope::of(ToolErrorCode::InvalidExecution));
+            }
+            saved.query_limit = policy.query_limit;
+            saved.proposal_limit = policy.proposal_limit;
+            return Ok(self.transport.resume_step(saved, step.transport.clone()));
+        }
+        let durable = super::step_state::step_debits(&db, &execution, &context.project_id)
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        let token = self
+            .transport
+            .open_step(registration, step.transport.clone())?;
+        if durable == 0 {
+            return Ok(token);
+        }
+        let mut saved = states
+            .snapshot(&execution)
+            .ok_or_else(|| ToolErrorEnvelope::of(ToolErrorCode::InvalidExecution))?;
+        saved.queries_used = durable;
+        Ok(self.transport.resume_step(saved, step.transport.clone()))
+    }
+
+    pub(crate) fn end_pipeline_step(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        execution: &ExecutionId,
+    ) -> Result<(), PersistenceServiceError> {
+        self.transport.end_step(execution);
+        super::step_state::delete_step_state(tx, execution)
     }
 
     /// Attaches the project's Sky once per app session and repairs embeddings in the background.
@@ -610,14 +699,13 @@ impl SkyApp {
         Ok(())
     }
 
-    /// Saves a pausing step inside the caller's pause transaction after flushing the `E8`
-    /// writer, and revokes its token (`FD2`, `4-Q55`).
+    /// Saves a pausing step inside the caller's pause transaction and revokes its token.
+    /// The caller drains E8 before taking its write transaction.
     pub fn pause_step(
         &self,
         transaction: &rusqlite::Transaction<'_>,
         execution: &ExecutionId,
     ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
-        self.writer.flush();
         match self.transport.pause_step(execution) {
             Some(snapshot) => {
                 super::step_state::save_paused_step(transaction, &snapshot)?;
@@ -740,6 +828,15 @@ mod tests {
             .expect("project")
             .project
             .id
+    }
+
+    fn texts(result: &Value) -> Vec<String> {
+        result["results"][0]["stars"]
+            .as_array()
+            .expect("stars")
+            .iter()
+            .map(|star| star["text"].as_str().expect("text").to_owned())
+            .collect()
     }
 
     const ORDER_NOTE: &str =
@@ -904,15 +1001,6 @@ mod tests {
         assert_eq!(project_event_rows(&app, &project), events);
     }
 
-    fn texts(result: &Value) -> Vec<String> {
-        result["results"][0]["stars"]
-            .as_array()
-            .expect("stars")
-            .iter()
-            .map(|star| star["text"].as_str().expect("text").to_owned())
-            .collect()
-    }
-
     #[test]
     fn pipeline_package_bootstraps_the_feature_and_reads_twelve_eligible_stars_without_a_debit() {
         use ikore_contracts::custom_pipeline::AgentSkyRole;
@@ -998,12 +1086,7 @@ mod tests {
         let step = app
             .prepare_pipeline_context(&project, root, &execution, &grant, Some(&feature))
             .unwrap();
-        app.transport()
-            .open_step(
-                StepRegistration::own_project(execution.clone(), &project, 3, 12),
-                step.transport.clone(),
-            )
-            .unwrap();
+        app.open_pipeline_step(&step, None).unwrap();
         let states = app.transport().tools().states();
         states.reserve_queries(&execution, 1, 3).unwrap();
         let package = app.initial_feature_package(&step).unwrap().unwrap();

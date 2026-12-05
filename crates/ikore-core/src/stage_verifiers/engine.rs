@@ -104,6 +104,11 @@ struct VerifierRunResult {
     llm_execution_id: Option<String>,
 }
 
+struct VerificationErrorResolution {
+    pulsation: Pulsation,
+    cancelled_verifiers: Vec<String>,
+}
+
 impl VerifierRunResult {
     fn technical_error(message: impl Into<String>) -> Self {
         Self {
@@ -940,131 +945,162 @@ impl PersistenceService {
         result: VerifierRunResult,
         stopping: bool,
     ) -> Result<(), PersistenceServiceError> {
-        let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = now();
-        tx.execute(
-            "DELETE FROM automation_slots WHERE token=?1",
-            [&claim.token],
-        )?;
-        tx.execute(
-            "UPDATE stage_verifier_runs
-                SET terminal_run_id=COALESCE(?2,terminal_run_id),
-                    llm_execution_id=COALESCE(?3,llm_execution_id),
-                    finished_at=?4
-              WHERE id=?1",
-            params![
-                claim.run_id,
-                result.terminal_run_id,
-                result.llm_execution_id,
-                now
-            ],
-        )?;
+        use crate::sky_host::agent_session::SkyStageTransition;
 
-        let current_state: Option<(String, String, Option<String>)> = tx
-            .query_row(
-                "SELECT r.status,p.status,v.state
-                   FROM stage_verifier_runs r
-                   JOIN pulsations p ON p.id=r.pulsation_id
-                   LEFT JOIN pulsation_stage_verification v
-                     ON v.pulsation_id=r.pulsation_id AND v.stage=r.stage
-                    AND v.stage_generation=r.stage_generation
-                  WHERE r.id=?1",
-                [&claim.run_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let Some((run_status, pulse_status, verification_state)) = current_state else {
-            tx.commit()?;
-            return Ok(());
-        };
-        if run_status != "running"
-            || pulse_status != "running"
-            || verification_state.as_deref() != Some("running")
-        {
-            tx.execute(
-                "UPDATE stage_verifier_runs SET status='cancelled' WHERE id=?1 AND status='running'",
-                [&claim.run_id],
-            )?;
-            tx.commit()?;
-            return Ok(());
-        }
-
-        match result.outcome {
-            Err(VerifierFailure::Cancelled) if stopping => {
-                let recovery_count: i64 = tx.query_row(
-                    "SELECT recovery_count FROM stage_verifier_runs WHERE id=?1",
-                    [&claim.run_id],
-                    |row| row.get(0),
+        let guard = self.sky_completion_guard(&claim.pulsation_id);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root: String = self.connection()?.query_row(
+            "SELECT workspace_path FROM projects WHERE id=?1",
+            [&claim.project_id],
+            |row| row.get(0),
+        )?;
+        self.commit_stage_with_sky(
+            &claim.stage_job_id,
+            &claim.project_id,
+            std::path::Path::new(&root),
+            |tx| {
+                let now = now();
+                tx.execute(
+                    "DELETE FROM automation_slots WHERE token=?1",
+                    [&claim.token],
                 )?;
-                if recovery_count == 0 {
+                tx.execute(
+                    "UPDATE stage_verifier_runs
+                        SET terminal_run_id=COALESCE(?2,terminal_run_id),
+                            llm_execution_id=COALESCE(?3,llm_execution_id),
+                            finished_at=?4
+                      WHERE id=?1",
+                    params![
+                        claim.run_id,
+                        result.terminal_run_id,
+                        result.llm_execution_id,
+                        now
+                    ],
+                )?;
+
+                let current_state: Option<(String, String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT r.status,p.status,v.state
+                           FROM stage_verifier_runs r
+                           JOIN pulsations p ON p.id=r.pulsation_id
+                           LEFT JOIN pulsation_stage_verification v
+                             ON v.pulsation_id=r.pulsation_id AND v.stage=r.stage
+                            AND v.stage_generation=r.stage_generation
+                          WHERE r.id=?1",
+                        [&claim.run_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((run_status, pulse_status, verification_state)) = current_state else {
+                    return Ok(((), SkyStageTransition::Park));
+                };
+                if run_status != "running"
+                    || pulse_status != "running"
+                    || verification_state.as_deref() != Some("running")
+                {
                     tx.execute(
-                        "UPDATE stage_verifier_runs
-                            SET status='pending',recovery_count=recovery_count+1,
-                                started_at=NULL,finished_at=NULL
-                          WHERE id=?1",
+                        "UPDATE stage_verifier_runs SET status='cancelled' WHERE id=?1 AND status='running'",
                         [&claim.run_id],
                     )?;
-                } else {
-                    let msg = "The app closed twice while this verifier was running.";
-                    tx.execute(
-                        "UPDATE stage_verifier_runs SET status='error',error=?2 WHERE id=?1",
-                        params![claim.run_id, msg],
-                    )?;
-                    Self::open_verification_error_checkpoint_in_tx(
-                        &tx,
-                        &claim.pulsation_id,
-                        claim.stage,
-                        &claim.run_id,
-                        msg,
-                        &now,
-                    )?;
+                    return Ok(((), SkyStageTransition::Park));
                 }
-            }
-            Err(VerifierFailure::Cancelled) => {
-                tx.execute(
-                    "UPDATE stage_verifier_runs SET status='cancelled' WHERE id=?1",
-                    [&claim.run_id],
-                )?;
-            }
-            Err(VerifierFailure::TechnicalError(message)) => {
-                let clean = sanitized_observation_text(&message);
-                tx.execute(
-                    "UPDATE stage_verifier_runs SET status='error',error=?2 WHERE id=?1",
-                    params![claim.run_id, clean],
-                )?;
-                Self::open_verification_error_checkpoint_in_tx(
-                    &tx,
-                    &claim.pulsation_id,
-                    claim.stage,
-                    &claim.run_id,
-                    &clean,
-                    &now,
-                )?;
-            }
-            Ok(VerifierOutcome::Verdict(verdict)) => {
-                let verdict_json =
-                    serde_json::to_string(&verdict).map_err(|error| runtime(error.to_string()))?;
-                let status = if verdict.verdict == Verdict::Pass {
-                    "passed"
-                } else {
-                    "rejected"
+
+                match &result.outcome {
+                    Err(VerifierFailure::Cancelled) if stopping => {
+                        let recovery_count: i64 = tx.query_row(
+                            "SELECT recovery_count FROM stage_verifier_runs WHERE id=?1",
+                            [&claim.run_id],
+                            |row| row.get(0),
+                        )?;
+                        if recovery_count == 0 {
+                            tx.execute(
+                                "UPDATE stage_verifier_runs
+                                    SET status='pending',recovery_count=recovery_count+1,
+                                        started_at=NULL,finished_at=NULL
+                                  WHERE id=?1",
+                                [&claim.run_id],
+                            )?;
+                        } else {
+                            let msg = "The app closed twice while this verifier was running.";
+                            tx.execute(
+                                "UPDATE stage_verifier_runs SET status='error',error=?2 WHERE id=?1",
+                                params![claim.run_id, msg],
+                            )?;
+                            Self::open_verification_error_checkpoint_in_tx(
+                                tx,
+                                &claim.pulsation_id,
+                                claim.stage,
+                                &claim.run_id,
+                                msg,
+                                &now,
+                            )?;
+                        }
+                    }
+                    Err(VerifierFailure::Cancelled) => {
+                        tx.execute(
+                            "UPDATE stage_verifier_runs SET status='cancelled' WHERE id=?1",
+                            [&claim.run_id],
+                        )?;
+                    }
+                    Err(VerifierFailure::TechnicalError(message)) => {
+                        let clean = sanitized_observation_text(message);
+                        tx.execute(
+                            "UPDATE stage_verifier_runs SET status='error',error=?2 WHERE id=?1",
+                            params![claim.run_id, clean],
+                        )?;
+                        Self::open_verification_error_checkpoint_in_tx(
+                            tx,
+                            &claim.pulsation_id,
+                            claim.stage,
+                            &claim.run_id,
+                            &clean,
+                            &now,
+                        )?;
+                    }
+                    Ok(VerifierOutcome::Verdict(verdict)) => {
+                        let verdict_json =
+                            serde_json::to_string(verdict).map_err(|error| runtime(error.to_string()))?;
+                        let status = if verdict.verdict == Verdict::Pass {
+                            "passed"
+                        } else {
+                            "rejected"
+                        };
+                        tx.execute(
+                            "UPDATE stage_verifier_runs SET status=?2,verdict_json=?3,error=NULL WHERE id=?1",
+                            params![claim.run_id, status, verdict_json],
+                        )?;
+                        Self::settle_stage_verification_in_tx(
+                            tx,
+                            &claim.pulsation_id,
+                            claim.stage,
+                            claim.stage_generation,
+                            &now,
+                        )?;
+                    }
+                }
+                let status: Option<(String, String, String)> = tx
+                    .query_row(
+                        "SELECT p.status,p.stage,v.state FROM pulsation_stage_verification v
+                         JOIN pulsations p ON p.id=v.pulsation_id
+                         WHERE v.pulsation_id=?1 AND v.stage=?2 AND v.stage_generation=?3",
+                        params![claim.pulsation_id,claim.stage.as_db_value(),claim.stage_generation],
+                        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+                    )
+                    .optional()?;
+                let transition = match status.as_ref().map(|(status, stage, state)| (
+                    status.as_str(), stage.as_str(), state.as_str(),
+                )) {
+                    Some(("planning", next, "passed")) if next != claim.stage.as_db_value() =>
+                        SkyStageTransition::Publish,
+                    Some(("planning", _, "rejected")) | Some(("failed", _, _)) =>
+                        SkyStageTransition::Discard,
+                    _ => SkyStageTransition::Park,
                 };
-                tx.execute(
-                    "UPDATE stage_verifier_runs SET status=?2,verdict_json=?3,error=NULL WHERE id=?1",
-                    params![claim.run_id, status, verdict_json],
-                )?;
-                Self::settle_stage_verification_in_tx(
-                    &tx,
-                    &claim.pulsation_id,
-                    claim.stage,
-                    claim.stage_generation,
-                    &now,
-                )?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+                Ok(((), transition))
+            },
+        )
     }
 
     pub(crate) fn open_verification_error_checkpoint_in_tx(
@@ -1700,8 +1736,51 @@ impl PersistenceService {
         if checkpoint_id.is_empty() {
             return Err(invalid("checkpointId cannot be empty."));
         }
-        let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (job_id, pulse, project_id, root): (String, String, String, String) = {
+            let db = self.connection()?;
+            db.query_row(
+                "SELECT r.stage_job_id,c.pulsation_id,p.project_id,project.workspace_path
+                 FROM verification_error_requests error
+                 JOIN checkpoints c ON c.id=error.checkpoint_id
+                 JOIN stage_verifier_runs r ON r.id=error.verifier_run_id
+                 JOIN pulsations p ON p.id=c.pulsation_id
+                 JOIN projects project ON project.id=p.project_id WHERE c.id=?1",
+                [checkpoint_id],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| invalid(
+                "The verification error checkpoint is missing or stale. Refresh before deciding.",
+            ))?
+        };
+        let guard = self.sky_completion_guard(&pulse);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let resolution =
+            self.commit_stage_with_sky(&job_id, &project_id, std::path::Path::new(&root), |tx| {
+                Self::resolve_verification_error_in_tx(tx, &request)
+            })?;
+        self.cancel_verifier_tokens(&resolution.cancelled_verifiers);
+        self.wake_scheduler();
+        Ok(ResolveVerificationErrorResponse {
+            pulsation: resolution.pulsation,
+        })
+    }
+
+    fn resolve_verification_error_in_tx(
+        tx: &Transaction<'_>,
+        request: &ResolveVerificationErrorRequest,
+    ) -> Result<
+        (
+            VerificationErrorResolution,
+            crate::sky_host::agent_session::SkyStageTransition,
+        ),
+        PersistenceServiceError,
+    > {
+        use crate::sky_host::agent_session::SkyStageTransition;
+
+        let checkpoint_id = request.checkpoint_id.trim();
         let found: Option<(String, String, String, String, String, i64, i64)> = tx
             .query_row(
                 "SELECT c.pulsation_id,e.verifier_run_id,e.stage,r.verifier_id,r.config_json,
@@ -1754,7 +1833,7 @@ impl PersistenceService {
         }
         let stage = PulsationStage::from_db_value(&stage_raw)
             .ok_or_else(|| runtime("Invalid stage in verification error checkpoint."))?;
-        let current = Self::find_pulsation_by_id(&tx, &pulsation_id)?
+        let current = Self::find_pulsation_by_id(tx, &pulsation_id)?
             .ok_or_else(|| PersistenceServiceError::NotFound("Pulsation not found.".into()))?;
         if current.stage != stage {
             return Err(invalid(
@@ -1780,7 +1859,7 @@ impl PersistenceService {
             params![checkpoint_id, request.decision.as_db_value(), now],
         )?;
         Self::record_approval_receipt(
-            &tx,
+            tx,
             ReceiptInput {
                 checkpoint_id,
                 pulsation_id: &pulsation_id,
@@ -1827,7 +1906,7 @@ impl PersistenceService {
                     params![pulsation_id, stage.as_db_value(), stage_generation_i64, now],
                 )?;
                 Self::transition_pulsation(
-                    &tx,
+                    tx,
                     &current,
                     PulsationStatus::Running,
                     stage,
@@ -1847,7 +1926,7 @@ impl PersistenceService {
                     params![pulsation_id, stage.as_db_value(), stage_generation_i64, now],
                 )?;
                 let running = Self::transition_pulsation(
-                    &tx,
+                    tx,
                     &current,
                     PulsationStatus::Running,
                     stage,
@@ -1855,16 +1934,16 @@ impl PersistenceService {
                     Some("Verifier skipped for this stage generation by the user."),
                 )?;
                 Self::settle_stage_verification_in_tx(
-                    &tx,
+                    tx,
                     &pulsation_id,
                     stage,
                     stage_generation,
                     &now,
                 )?;
-                Self::find_pulsation_by_id(&tx, &running.id)?.unwrap_or(running)
+                Self::find_pulsation_by_id(tx, &running.id)?.unwrap_or(running)
             }
             VerificationErrorDecision::Abort => {
-                cancellation_ids = cancel_active_verifiers_and_collect(&tx, &pulsation_id, &now)?;
+                cancellation_ids = cancel_active_verifiers_and_collect(tx, &pulsation_id, &now)?;
                 tx.execute(
                     "UPDATE jobs
                         SET status='failed',cancellation_reason='user_cancel',
@@ -1873,7 +1952,7 @@ impl PersistenceService {
                     params![pulsation_id, now],
                 )?;
                 let mut failed = Self::transition_pulsation(
-                    &tx,
+                    tx,
                     &current,
                     PulsationStatus::Failed,
                     stage,
@@ -1886,7 +1965,7 @@ impl PersistenceService {
                 )?;
                 failed.terminal_reason = Some("verification_error".to_owned());
                 Self::mark_effects_for_review(
-                    &tx,
+                    tx,
                     &pulsation_id,
                     "verification_error_aborted_with_effects",
                 )?;
@@ -1895,15 +1974,29 @@ impl PersistenceService {
                       WHERE pulsation_id=?1 AND state IN ('pending','applying')",
                     [&pulsation_id],
                 )?;
-                Self::enqueue_learning(&tx, &pulsation_id)?;
-                Self::cancel_stage_executions(&tx, &pulsation_id)?;
+                Self::enqueue_learning(tx, &pulsation_id)?;
+                Self::cancel_stage_executions(tx, &pulsation_id)?;
                 failed
             }
         };
-
-        tx.commit()?;
-        self.cancel_verifier_tokens(&cancellation_ids);
-        self.wake_scheduler();
-        Ok(ResolveVerificationErrorResponse { pulsation: updated })
+        let transition = match request.decision {
+            VerificationErrorDecision::Abort => SkyStageTransition::Discard,
+            VerificationErrorDecision::SkipVerifier if updated.stage != stage => {
+                SkyStageTransition::Publish
+            }
+            VerificationErrorDecision::SkipVerifier
+                if updated.status == PulsationStatus::Planning =>
+            {
+                SkyStageTransition::Discard
+            }
+            _ => SkyStageTransition::Park,
+        };
+        Ok((
+            VerificationErrorResolution {
+                pulsation: updated,
+                cancelled_verifiers: cancellation_ids,
+            },
+            transition,
+        ))
     }
 }

@@ -719,20 +719,10 @@ pub(crate) async fn dispatch_llm(
     terminals: Option<&std::sync::Arc<TerminalService>>,
     request: &LlmRequest,
     cancellation: &CancellationToken,
-    sky: Option<&str>,
+    sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<LlmCallOutput, AgentRuntimeError> {
     let completion = match (terminals, sky) {
-        (Some(terminals), Some(context)) => {
-            terminals
-                .execute_llm_sky_turn(
-                    request,
-                    cancellation,
-                    crate::terminals::sky_mcp::SkyCliTurn {
-                        context: Some(context.to_owned()),
-                    },
-                )
-                .await
-        }
+        (Some(terminals), Some(sky)) => sky.run_llm_cli(terminals, request, cancellation).await,
         (Some(terminals), None) => terminals.execute_llm_request(request, cancellation).await,
         (None, _) => Ok(None),
     }
@@ -754,6 +744,9 @@ pub(crate) async fn dispatch_llm(
             execution_id: Some(completion.terminal_run_id),
             estimated_cost_usd: None,
         });
+    }
+    if sky.is_some() || request.pulsation_id.is_some() {
+        crate::sky_host::agent_session::unavailable_api_route();
     }
     let response = gateway
         .execute(request, cancellation)
@@ -831,7 +824,7 @@ pub(crate) async fn execute_stage_with_sky(
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
-    sky: Option<&str>,
+    sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<StageExecutionResult, StageExecutionFailure> {
     let mut context_trace = ContextRetrievalTrace::empty(
         config,
@@ -872,7 +865,7 @@ async fn execute_stage_inner(
     cancellation: &CancellationToken,
     context_trace: &mut ContextRetrievalTrace,
     failed_output: &mut Option<FailedCallOutput>,
-    sky: Option<&str>,
+    sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<StageExecutionResult, AgentRuntimeError> {
     if cancellation.is_cancelled() {
         return Err(AgentRuntimeError::Cancelled);

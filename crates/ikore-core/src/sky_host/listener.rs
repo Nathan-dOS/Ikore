@@ -213,12 +213,18 @@ struct Shared {
     sequence: AtomicU64,
 }
 
+fn record_listener_event(events: &Mutex<Vec<ListenerEvent>>, event: ListenerEvent) {
+    const EVENT_LIMIT: usize = 4_096;
+    let mut events = events.lock().unwrap_or_else(PoisonError::into_inner);
+    if events.len() == EVENT_LIMIT {
+        events.drain(..EVENT_LIMIT / 2);
+    }
+    events.push(event);
+}
+
 impl Shared {
     fn log(&self, event: ListenerEvent) {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event);
+        record_listener_event(&self.events, event);
     }
 }
 
@@ -232,12 +238,7 @@ pub async fn serve_connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let log = |event: ListenerEvent| {
-        events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event);
-    };
+    let log = |event| record_listener_event(&events, event);
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
     let handshake = tokio::time::timeout(
@@ -373,14 +374,14 @@ pub async fn serve_connection<S>(
                     {
                         *count = count.saturating_sub(1);
                     }
-                    served_events
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(ListenerEvent::CallServed {
+                    record_listener_event(
+                        &served_events,
+                        ListenerEvent::CallServed {
                             execution: served_label,
                             tool: served_tool,
                             ok: result.is_ok(),
-                        });
+                        },
+                    );
                     let _ = replies.send(call_result(id, &result)).await;
                 });
             }
@@ -423,7 +424,12 @@ impl SkyListener {
         &self.pipe_name
     }
 
-    /// Sanitized events so far.
+    #[cfg(windows)]
+    pub(crate) fn is_running(&self) -> bool {
+        self.task.as_ref().is_some_and(|task| !task.is_finished())
+    }
+
+    /// Recent sanitized events.
     pub fn events(&self) -> Vec<ListenerEvent> {
         let mut all = self
             .events
