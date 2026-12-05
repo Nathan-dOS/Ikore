@@ -132,7 +132,7 @@ Calculates order totals with shipping.
 
 > [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · behavior
 > Shipping is added to the subtotal when calculating an order total.
-> `src/billing/order.rs · total · subtotal + shipping`
+> coordinates: `src/billing/order.rs` · symbol: `crate::billing::order::total` · fp: `subtotal + shipping`
 ";
 
 const VALID_DECISIONS_NOTE: &str = "\
