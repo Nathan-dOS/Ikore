@@ -14,83 +14,233 @@ use ikore_sky::human_edits::HumanEditStore;
 use ikore_sky::index::{open_sky_index, prune_retired_generations};
 use rusqlite::Connection;
 
-use crate::persistence_service::PersistenceServiceError;
+use crate::custom_pipelines::{PipelineRunStatus, StepRunStatus};
+use crate::persistence_service::{JobStatus, PersistenceServiceError, PulsationStatus};
 
 use super::app::SkyApp;
 use super::git_runner::CoreGitRunner;
 use super::listener::SkyTransportHost;
 
+/// Classification of an execution row for branch-switching rules (`FD6`, `4-Q76`, `4-Q92`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionActivityClass {
+    /// Actively writing to the checkout; blocks branch switches (`pulsation_running`).
+    WritingRunning,
+    /// Paused or holding uncommitted checkout work; allows switch preview with
+    /// `stash_allowed = false` and rejects `StashAndSwitch` with `execution_holds_files`.
+    HoldsFiles,
+    /// Running without write access to the checkout; does not block branch switches and has its
+    /// Sky token revoked when the branch changes (`E2`).
+    ReadOnlyRunning,
+    /// Inactive or terminal execution; does not block switching or stashing.
+    Inactive,
+}
+
+/// Returns `true` when a `jobs.kind` value can write code, artifacts, or Observatory files
+/// into the project checkout (`4-Q92`).
+pub(crate) fn job_kind_writes_checkout(kind: &str) -> bool {
+    match kind {
+        // Background read-only / index maintenance jobs never write to the working tree.
+        "prepare_context" | "index_embedding" | "brownfield_map" | "brownfield_resolve"
+        | "brownfield_enrich" => false,
+        // Pulsation stages (`run_stage::*`), legacy stage markers, and `learning_report` (which
+        // holds Sky Observatory write grants per `4-Q62`) write to the checkout.
+        other if other.starts_with("run_stage::") => true,
+        "run_stage" | "stage_run" | "learning_report" | "user_task" => true,
+        // Conservative default: an unknown job kind is treated as writing rather than silently
+        // allowing a concurrent branch switch.
+        _ => true,
+    }
+}
+
+/// Exhaustively classifies a [`PulsationStatus`] without a wildcard arm so adding a variant fails
+/// compilation (`4-Q92`).
+pub fn classify_pulsation_status(status: PulsationStatus) -> ExecutionActivityClass {
+    match status {
+        PulsationStatus::Idle | PulsationStatus::Done | PulsationStatus::Failed => {
+            ExecutionActivityClass::Inactive
+        }
+        // Any checkpoint (HITL, clarification, quota wait, stage failure, or base_changed)
+        // holds uncommitted files in the checkout until resolved (`4-Q92`).
+        PulsationStatus::Checkpoint => ExecutionActivityClass::HoldsFiles,
+        // Conservative (`4-Q92`): `Planning` and `Running` pulsations may be transitioning
+        // between stages or awaiting claim right after HITL approval/retry while earlier stages
+        // already modified checkout files. Active writing itself is blocked via
+        // `classify_job_status(JobStatus::Running, true)`.
+        PulsationStatus::Planning | PulsationStatus::Running => ExecutionActivityClass::HoldsFiles,
+    }
+}
+
+/// Exhaustively classifies a [`JobStatus`] without a wildcard arm so adding a variant fails
+/// compilation (`4-Q92`).
+pub fn classify_job_status(status: JobStatus, writes_checkout: bool) -> ExecutionActivityClass {
+    match status {
+        JobStatus::Pending | JobStatus::Done | JobStatus::Failed => {
+            ExecutionActivityClass::Inactive
+        }
+        JobStatus::Running => {
+            if writes_checkout {
+                ExecutionActivityClass::WritingRunning
+            } else {
+                ExecutionActivityClass::ReadOnlyRunning
+            }
+        }
+        // An interrupted job (stage failure checkpoint, shutdown, or base_changed) holds
+        // checkout files until retried or aborted (`4-Q92`).
+        JobStatus::Interrupted => ExecutionActivityClass::HoldsFiles,
+    }
+}
+
+/// Exhaustively classifies a [`PipelineRunStatus`] without a wildcard arm so adding a variant
+/// fails compilation (`4-Q92`).
+pub fn classify_pipeline_run_status(status: PipelineRunStatus) -> ExecutionActivityClass {
+    match status {
+        // Active steps inside a `Running` pipeline are classified individually by
+        // `classify_step_run_status`, so a pipeline executing only a read-only step neither
+        // blocks branch switching nor disables stashing (`4-Q76`, `4-Q92`).
+        PipelineRunStatus::Queued
+        | PipelineRunStatus::Running
+        | PipelineRunStatus::Done
+        | PipelineRunStatus::Failed
+        | PipelineRunStatus::Cancelled => ExecutionActivityClass::Inactive,
+        PipelineRunStatus::WaitingGate | PipelineRunStatus::Interrupted => {
+            ExecutionActivityClass::HoldsFiles
+        }
+    }
+}
+
+/// Exhaustively classifies a [`StepRunStatus`] without a wildcard arm so adding a variant fails
+/// compilation (`4-Q92`).
+pub fn classify_step_run_status(
+    status: StepRunStatus,
+    writes_checkout: bool,
+) -> ExecutionActivityClass {
+    match status {
+        StepRunStatus::Queued
+        | StepRunStatus::Passed
+        | StepRunStatus::Rejected
+        | StepRunStatus::Done
+        | StepRunStatus::Failed
+        | StepRunStatus::Cancelled => ExecutionActivityClass::Inactive,
+        StepRunStatus::WaitingGate | StepRunStatus::Interrupted => {
+            ExecutionActivityClass::HoldsFiles
+        }
+        StepRunStatus::Running => {
+            if writes_checkout {
+                ExecutionActivityClass::WritingRunning
+            } else {
+                ExecutionActivityClass::ReadOnlyRunning
+            }
+        }
+    }
+}
+
+fn tally_activity(activity: &mut CheckoutExecutionActivity, class: ExecutionActivityClass) {
+    match class {
+        ExecutionActivityClass::WritingRunning => activity.writing_running += 1,
+        ExecutionActivityClass::HoldsFiles => activity.paused_holding_files += 1,
+        ExecutionActivityClass::ReadOnlyRunning => activity.read_only_running += 1,
+        ExecutionActivityClass::Inactive => {}
+    }
+}
+
 /// Computes [`CheckoutExecutionActivity`] for `project_id` from durable `ikore.db` rows
-/// and live `SkyTransportHost` steps (`FD6`, `4-Q76`).
-///
-/// - **Writing running** (blocks switch): any `pulsations` row with `status = 'running'`, or any
-///   running custom pipeline step that can write to the checkout (CLI `agent`, `agent` with Sky
-///   write grants, `host_tool` command/git step, or canonical role with repository access).
-/// - **Paused holding files** (clears `stash_allowed`, rejects `StashAndSwitch` with
-///   `execution_holds_files`): any pulsation parked in `checkpoint`, `paused`, `waiting_quota`,
-///   `waiting_clarification`, or `interrupted`, or any custom pipeline run in `waiting_gate` or
-///   `interrupted`.
-/// - **Read-only running** (does not block; E2 revokes token on branch switch): Companion steps
-///   and running read-only API/no-repo pipeline steps.
+/// and live `SkyTransportHost` steps using exhaustive status classification (`FD6`, `4-Q76`, `4-Q92`).
 pub fn project_execution_activity(
     db: &Connection,
     project_id: &str,
     transport: &SkyTransportHost,
 ) -> Result<CheckoutExecutionActivity, PersistenceServiceError> {
-    let running_pulsations: usize = db.query_row(
-        "SELECT COUNT(*) FROM pulsations WHERE project_id = ?1 AND status = 'running'",
-        [project_id],
-        |row| row.get::<_, i64>(0),
-    )? as usize;
+    let mut activity = CheckoutExecutionActivity::default();
 
-    let paused_pulsations: usize = db.query_row(
-        "SELECT COUNT(*) FROM pulsations
-         WHERE project_id = ?1
-           AND status IN ('checkpoint', 'paused', 'waiting_quota', 'waiting_clarification', 'interrupted')",
-        [project_id],
-        |row| row.get::<_, i64>(0),
-    )? as usize;
+    // 1. Pulsations: classify every persisted `PulsationStatus` exhaustively.
+    {
+        let mut stmt = db.prepare("SELECT status FROM pulsations WHERE project_id = ?1")?;
+        let rows = stmt.query_map([project_id], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let raw = row?;
+            // Unknown DB status values fall on the safe side (`HoldsFiles`) rather than silent skip.
+            let class = PulsationStatus::from_db_value(&raw)
+                .map(classify_pulsation_status)
+                .unwrap_or(ExecutionActivityClass::HoldsFiles);
+            tally_activity(&mut activity, class);
+        }
+    }
 
-    let paused_pipelines: usize = db.query_row(
-        "SELECT COUNT(*) FROM custom_pipeline_runs
-         WHERE project_id = ?1 AND status IN ('waiting_gate', 'interrupted')",
-        [project_id],
-        |row| row.get::<_, i64>(0),
-    )? as usize;
-
-    let mut writing_steps = 0usize;
-    let mut read_only_steps = 0usize;
+    // 2. Jobs: classify every persisted `JobStatus` exhaustively with write capability by `kind`.
     {
         let mut stmt = db.prepare(
-            "SELECT s.kind, s.step_id, r.resolved_definition_json
+            "SELECT j.kind, j.status
+             FROM jobs j
+             LEFT JOIN pulsations p ON p.id = j.pulsation_id
+             WHERE COALESCE(j.project_id, p.project_id) = ?1",
+        )?;
+        let rows = stmt.query_map([project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (kind, raw_status) = row?;
+            let writes = job_kind_writes_checkout(&kind);
+            let class = JobStatus::from_db_value(&raw_status)
+                .map(|status| classify_job_status(status, writes))
+                .unwrap_or(ExecutionActivityClass::HoldsFiles);
+            tally_activity(&mut activity, class);
+        }
+    }
+
+    // 3. Custom pipeline runs: classify every persisted `PipelineRunStatus` exhaustively.
+    {
+        let mut stmt =
+            db.prepare("SELECT status FROM custom_pipeline_runs WHERE project_id = ?1")?;
+        let rows = stmt.query_map([project_id], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let raw = row?;
+            let class = PipelineRunStatus::parse(&raw)
+                .map(classify_pipeline_run_status)
+                .unwrap_or(ExecutionActivityClass::HoldsFiles);
+            tally_activity(&mut activity, class);
+        }
+    }
+
+    // 4. Custom pipeline step runs: inspect the latest attempt of each `(run_id, step_index)` so
+    //    resumed-and-finished runs do not keep counting an older `interrupted` attempt, while any
+    //    still-running step process always counts even after run cancellation.
+    {
+        let mut stmt = db.prepare(
+            "SELECT s.status, s.kind, s.step_id, r.resolved_definition_json
              FROM custom_pipeline_step_runs s
              JOIN custom_pipeline_runs r ON r.id = s.run_id
-             WHERE r.project_id = ?1 AND r.status = 'running' AND s.status = 'running'",
+             WHERE r.project_id = ?1
+               AND (
+                   s.status = 'running'
+                   OR s.attempt = (
+                       SELECT MAX(s2.attempt)
+                       FROM custom_pipeline_step_runs s2
+                       WHERE s2.run_id = s.run_id AND s2.step_index = s.step_index
+                   )
+               )",
         )?;
         let rows = stmt.query_map([project_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?;
         for row in rows {
-            let (kind, step_id, def_json) = row?;
-            if step_writes_checkout(&kind, &step_id, &def_json) {
-                writing_steps += 1;
-            } else {
-                read_only_steps += 1;
-            }
+            let (raw_status, kind, step_id, def_json) = row?;
+            let writes = step_writes_checkout(&kind, &step_id, &def_json);
+            let class = StepRunStatus::parse(&raw_status)
+                .map(|status| classify_step_run_status(status, writes))
+                .unwrap_or(ExecutionActivityClass::HoldsFiles);
+            tally_activity(&mut activity, class);
         }
     }
 
-    let transport_read_only = transport.active_read_only_steps(project_id);
+    activity.read_only_running += transport.active_read_only_steps(project_id);
 
-    Ok(CheckoutExecutionActivity {
-        writing_running: running_pulsations + writing_steps,
-        paused_holding_files: paused_pulsations + paused_pipelines,
-        read_only_running: read_only_steps + transport_read_only,
-    })
+    Ok(activity)
 }
 
 pub(crate) fn is_writing_pipeline_step(kind: &str, step_id: &str, definition_json: &str) -> bool {
@@ -501,7 +651,7 @@ Calculates bills cleanly.
         let app = SkyApp::new_with(service.database_path(), None, false);
         app.ensure_project(&project_id, repo.path()).unwrap();
 
-        // 1. Running pulsation (writing) blocks switch with `pulsation_running`.
+        // 1. Running pulsation with an active writing stage job blocks switch with `pulsation_running`.
         let db = service.connection().unwrap();
         db.execute(
             "INSERT INTO pulsations(id, project_id, feature_name, stage, status, created_at, updated_at, pipeline_version)
@@ -509,16 +659,28 @@ Calculates bills cleanly.
             [&project_id],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO jobs(id, pulsation_id, project_id, kind, status, attempts, input_revision, generation, state_version, job_class, idempotency_key, created_at, updated_at)
+             VALUES ('job-run', 'pulse-run', ?1, 'run_stage::Code', 'running', 1, 1, 1, 1, 'main', 'idem-job-run', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+            [&project_id],
+        )
+        .unwrap();
         let err = app
             .prepare_branch_switch(&project_id, repo.path(), "feat/orders")
-            .expect_err("running pulsation must block switch");
+            .expect_err("running writing stage job must block switch");
         assert_eq!(err.code, BranchSwitchErrorCode::PulsationRunning);
         assert_eq!(err.message, PULSATION_RUNNING_MESSAGE);
 
-        // 2. Paused execution holding files (`checkpoint`) allows preview with `stash_allowed = false`,
-        // and refuses `StashAndSwitch` with `execution_holds_files` without creating any stash.
+        // 2. Paused execution holding files (`checkpoint` + `interrupted` job) allows preview with
+        // `stash_allowed = false`, and refuses `StashAndSwitch` with `execution_holds_files` without
+        // creating any stash.
         db.execute(
             "UPDATE pulsations SET status = 'checkpoint' WHERE id = 'pulse-run'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE jobs SET status = 'interrupted' WHERE id = 'job-run'",
             [],
         )
         .unwrap();
@@ -547,13 +709,15 @@ Calculates bills cleanly.
         assert!(git_ok(repo.path(), &["stash", "list"]).is_empty());
         assert!(watchers.events.is_empty());
 
-        // Restore clean checkout and mark pulsation done.
+        // Restore clean checkout and mark pulsation and job done.
         git_ok(repo.path(), &["checkout", "--", "src/bill.rs"]);
         db.execute(
             "UPDATE pulsations SET status = 'done' WHERE id = 'pulse-run'",
             [],
         )
         .unwrap();
+        db.execute("UPDATE jobs SET status = 'done' WHERE id = 'job-run'", [])
+            .unwrap();
 
         // 3. Running read-only API-direct step + open Companion step do NOT block switch;
         // switch revokes their token on `main` (E2) without affecting another project on `main`.
@@ -905,5 +1069,266 @@ Calculates bills cleanly.
             .execute_branch_switch(&project_id, repo.path(), &again, None, &mut watchers)
             .unwrap();
         assert_eq!(outcome2.target_branch, "feat/orders");
+    }
+
+    #[test]
+    fn activity_classification_exhaustively_covers_every_enum_variant() {
+        let pulsations = [
+            (PulsationStatus::Idle, ExecutionActivityClass::Inactive),
+            (
+                PulsationStatus::Planning,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+            (PulsationStatus::Running, ExecutionActivityClass::HoldsFiles),
+            (
+                PulsationStatus::Checkpoint,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+            (PulsationStatus::Done, ExecutionActivityClass::Inactive),
+            (PulsationStatus::Failed, ExecutionActivityClass::Inactive),
+        ];
+        for (status, expected) in pulsations {
+            assert_eq!(
+                PulsationStatus::from_db_value(status.as_db_value()),
+                Some(status)
+            );
+            assert_eq!(classify_pulsation_status(status), expected, "{status:?}");
+        }
+
+        let jobs = [
+            (
+                JobStatus::Pending,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                JobStatus::Running,
+                ExecutionActivityClass::WritingRunning,
+                ExecutionActivityClass::ReadOnlyRunning,
+            ),
+            (
+                JobStatus::Done,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                JobStatus::Failed,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                JobStatus::Interrupted,
+                ExecutionActivityClass::HoldsFiles,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+        ];
+        for (status, when_writing, when_read_only) in jobs {
+            assert_eq!(JobStatus::from_db_value(status.as_db_value()), Some(status));
+            assert_eq!(
+                classify_job_status(status, true),
+                when_writing,
+                "{status:?} writing"
+            );
+            assert_eq!(
+                classify_job_status(status, false),
+                when_read_only,
+                "{status:?} read-only"
+            );
+        }
+
+        let pipeline_runs = [
+            (PipelineRunStatus::Queued, ExecutionActivityClass::Inactive),
+            (PipelineRunStatus::Running, ExecutionActivityClass::Inactive),
+            (
+                PipelineRunStatus::WaitingGate,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+            (PipelineRunStatus::Done, ExecutionActivityClass::Inactive),
+            (PipelineRunStatus::Failed, ExecutionActivityClass::Inactive),
+            (
+                PipelineRunStatus::Cancelled,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                PipelineRunStatus::Interrupted,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+        ];
+        for (status, expected) in pipeline_runs {
+            assert_eq!(PipelineRunStatus::parse(status.as_str()), Some(status));
+            assert_eq!(classify_pipeline_run_status(status), expected, "{status:?}");
+        }
+
+        let step_runs = [
+            (
+                StepRunStatus::Queued,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                StepRunStatus::Running,
+                ExecutionActivityClass::WritingRunning,
+                ExecutionActivityClass::ReadOnlyRunning,
+            ),
+            (
+                StepRunStatus::WaitingGate,
+                ExecutionActivityClass::HoldsFiles,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+            (
+                StepRunStatus::Passed,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                StepRunStatus::Rejected,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                StepRunStatus::Done,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                StepRunStatus::Failed,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                StepRunStatus::Cancelled,
+                ExecutionActivityClass::Inactive,
+                ExecutionActivityClass::Inactive,
+            ),
+            (
+                StepRunStatus::Interrupted,
+                ExecutionActivityClass::HoldsFiles,
+                ExecutionActivityClass::HoldsFiles,
+            ),
+        ];
+        for (status, when_writing, when_read_only) in step_runs {
+            assert_eq!(StepRunStatus::parse(status.as_str()), Some(status));
+            assert_eq!(
+                classify_step_run_status(status, true),
+                when_writing,
+                "{status:?} writing"
+            );
+            assert_eq!(
+                classify_step_run_status(status, false),
+                when_read_only,
+                "{status:?} read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn project_execution_activity_reflects_jobs_checkpoints_and_resumed_pipeline_attempts() {
+        let (_data, _repo, service, project_id) = seed_git_sky_project();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let db = service.connection().unwrap();
+
+        // Empty project: clean activity, stash allowed.
+        let idle = project_execution_activity(&db, &project_id, app.transport()).unwrap();
+        assert!(!idle.blocks_switch());
+        assert!(idle.stash_allowed());
+
+        // Read-only background job (`prepare_context`) never blocks switching or stashing.
+        db.execute(
+            "INSERT INTO pulsations(id, project_id, feature_name, stage, status, created_at, updated_at, pipeline_version)
+             VALUES ('p-idle', ?1, 'Prep', 'Intake', 'idle', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z', 4)",
+            [&project_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO jobs(id, pulsation_id, project_id, kind, status, attempts, input_revision, generation, state_version, job_class, idempotency_key, created_at, updated_at)
+             VALUES ('job-prep', 'p-idle', ?1, 'prepare_context', 'running', 1, 1, 1, 1, 'background', 'idem-prep', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+            [&project_id],
+        )
+        .unwrap();
+        let prep = project_execution_activity(&db, &project_id, app.transport()).unwrap();
+        assert_eq!(prep.writing_running, 0);
+        assert_eq!(prep.paused_holding_files, 0);
+        assert_eq!(prep.read_only_running, 1);
+        assert!(prep.stash_allowed());
+
+        // Interrupted job holds files even while pulsation is idle.
+        db.execute(
+            "UPDATE jobs SET kind = 'run_stage::Code', status = 'interrupted' WHERE id = 'job-prep'",
+            [],
+        )
+        .unwrap();
+        let interrupted_job =
+            project_execution_activity(&db, &project_id, app.transport()).unwrap();
+        assert!(!interrupted_job.blocks_switch());
+        assert!(!interrupted_job.stash_allowed());
+        db.execute("UPDATE jobs SET status = 'done' WHERE id = 'job-prep'", [])
+            .unwrap();
+
+        // Custom pipeline run interrupted on attempt 1, then resumed and finished on attempt 2:
+        // once attempt 2 completes, the historical interrupted attempt 1 no longer holds files.
+        let write_def = CustomPipelineDefinitionV1 {
+            schema_version: 1,
+            trigger: PipelineTrigger::Manual,
+            steps: vec![PipelineStep::Agent(AgentStep {
+                id: "writer".to_owned(),
+                label: "Writer".to_owned(),
+                agent: StepAgent {
+                    transport: StepTransport::Cli,
+                    backend: Some("claude".to_owned()),
+                    model: None,
+                    model_profile: None,
+                    thinking_level: "default".to_owned(),
+                    api_route_id: None,
+                },
+                instructions: "Edit".to_owned(),
+                output: StepOutput::Text,
+                sky: None,
+            })],
+        };
+        let def_json = serde_json::to_string(&write_def).unwrap();
+        db.execute(
+            "INSERT INTO custom_pipelines(id, scope, project_id, name, description, current_version, archived, created_at, updated_at)
+             VALUES ('pipe-hist', 'project', ?1, 'Hist', '', 1, 0, '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+            [&project_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO custom_pipeline_versions(pipeline_id, version, definition_json, definition_sha256, created_at)
+             VALUES ('pipe-hist', 1, ?1, 'sha', '2026-12-05T00:00:00Z')",
+            [&def_json],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO custom_pipeline_runs(id, pipeline_id, version, project_id, trigger_kind, trigger_payload_json, resolved_definition_json, resolved_sha256, status, current_step, created_at, updated_at)
+             VALUES ('run-hist', 'pipe-hist', 1, ?1, 'manual', '{}', ?2, 'sha', 'interrupted', 0, '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+            params![project_id, def_json],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO custom_pipeline_step_runs(run_id, step_index, attempt, step_id, kind, status)
+             VALUES ('run-hist', 0, 1, 'writer', 'agent', 'interrupted')",
+            [],
+        )
+        .unwrap();
+        let while_interrupted =
+            project_execution_activity(&db, &project_id, app.transport()).unwrap();
+        assert!(!while_interrupted.blocks_switch());
+        assert!(!while_interrupted.stash_allowed());
+
+        db.execute(
+            "UPDATE custom_pipeline_runs SET status = 'done' WHERE id = 'run-hist'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO custom_pipeline_step_runs(run_id, step_index, attempt, step_id, kind, status)
+             VALUES ('run-hist', 0, 2, 'writer', 'agent', 'done')",
+            [],
+        )
+        .unwrap();
+        let after_resume_done =
+            project_execution_activity(&db, &project_id, app.transport()).unwrap();
+        assert!(!after_resume_done.blocks_switch());
+        assert!(after_resume_done.stash_allowed());
     }
 }

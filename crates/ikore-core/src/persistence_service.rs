@@ -710,7 +710,7 @@ pub enum PulsationStatus {
 }
 
 impl PulsationStatus {
-    fn as_db_value(self) -> &'static str {
+    pub(crate) fn as_db_value(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Planning => "planning",
@@ -721,7 +721,7 @@ impl PulsationStatus {
         }
     }
 
-    fn from_db_value(raw: &str) -> Option<Self> {
+    pub(crate) fn from_db_value(raw: &str) -> Option<Self> {
         match raw {
             "idle" => Some(Self::Idle),
             "planning" => Some(Self::Planning),
@@ -816,7 +816,7 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
-    fn as_db_value(self) -> &'static str {
+    pub(crate) fn as_db_value(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Running => "running",
@@ -826,7 +826,7 @@ impl JobStatus {
         }
     }
 
-    fn from_db_value(raw: &str) -> Option<Self> {
+    pub(crate) fn from_db_value(raw: &str) -> Option<Self> {
         match raw {
             "pending" => Some(Self::Pending),
             "running" => Some(Self::Running),

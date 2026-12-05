@@ -815,6 +815,12 @@ Calculates bills cleanly.
             [&project_id],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO jobs(id, pulsation_id, project_id, kind, status, attempts, input_revision, generation, state_version, job_class, idempotency_key, created_at, updated_at)
+             VALUES ('job-1', 'p-app', ?1, 'run_stage::Code', 'running', 1, 1, 1, 1, 'main', 'idem-job-1', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+            [&project_id],
+        )
+        .unwrap();
         drop(db);
 
         let exec = ExecutionId("pulsation:job-1:serial".to_owned());
