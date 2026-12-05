@@ -57,6 +57,7 @@ pub struct SkyTransportHost {
     registry: Mutex<ExecutionRegistry>,
     tools: Arc<SkyToolHost>,
     bindings: Mutex<HashMap<ExecutionId, StepBinding>>,
+    pinned: Mutex<HashMap<ExecutionId, (String, u64)>>,
 }
 
 impl SkyTransportHost {
@@ -66,6 +67,7 @@ impl SkyTransportHost {
             registry: Mutex::new(ExecutionRegistry::with_states(tools.states().clone())),
             tools,
             bindings: Mutex::new(HashMap::new()),
+            pinned: Mutex::new(HashMap::new()),
         })
     }
 
@@ -81,6 +83,79 @@ impl SkyTransportHost {
         self.bindings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn pinned(&self) -> std::sync::MutexGuard<'_, HashMap<ExecutionId, (String, u64)>> {
+        self.pinned.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Pins `generation_seq` for a live open Sky step of `project_id` so pruning retains it (`4-Q82`).
+    pub fn pin_step_generation(
+        &self,
+        execution: &ExecutionId,
+        project_id: &str,
+        generation_seq: u64,
+    ) {
+        self.pinned()
+            .insert(execution.clone(), (project_id.to_owned(), generation_seq));
+    }
+
+    /// Returns all sorted, deduplicated generation sequences pinned by live steps of `project_id` (`4-Q82`).
+    ///
+    /// Paused steps are removed by [`Self::pause_step`] and never pin generations.
+    pub fn pinned_generations(&self, project_id: &str) -> Vec<u64> {
+        let mut seqs: Vec<u64> = self
+            .pinned()
+            .values()
+            .filter(|(proj, _)| proj == project_id)
+            .map(|(_, seq)| *seq)
+            .collect();
+        seqs.sort_unstable();
+        seqs.dedup();
+        seqs
+    }
+
+    /// Revokes live tokens of `project_id` bound to `old_branch` on a branch switch (`E2`, `4-Q76`).
+    pub fn revoke_branch_tokens(&self, project_id: &str, old_branch: &str) -> Vec<ExecutionId> {
+        let revoked = self
+            .registry()
+            .revoke_branch_tokens_for_project(project_id, old_branch);
+        if !revoked.is_empty() {
+            let mut pinned = self.pinned();
+            for execution in &revoked {
+                pinned.remove(execution);
+            }
+        }
+        revoked
+    }
+
+    /// Checks whether `token` is still authorized for `execution` (`E2`).
+    pub fn authorize_step_token(
+        &self,
+        execution: &ExecutionId,
+        token: &str,
+    ) -> Result<(), ToolErrorEnvelope> {
+        self.registry().authorize(execution, token)
+    }
+
+    /// Counts open steps of `project_id` whose policy grants only read-only Sky operations (`4-Q76`).
+    pub fn active_read_only_steps(&self, project_id: &str) -> usize {
+        self.bindings()
+            .values()
+            .filter(|binding| {
+                binding.context.project_id == project_id
+                    && binding.policy.proposal_limit == 0
+                    && !binding.policy.capabilities.iter().any(|cap| {
+                        matches!(
+                            cap,
+                            ikore_sky::tools::SkyCapability::ProposeStarsUpsert(_)
+                                | ikore_sky::tools::SkyCapability::ProposeStarsDelete(_)
+                                | ikore_sky::tools::SkyCapability::ProposeConstellationEnsure(_)
+                                | ikore_sky::tools::SkyCapability::ProposeConstellationSetProse(_)
+                        )
+                    })
+            })
+            .count()
+    }
+
     /// Opens a step with its context and policy and issues the token of this invocation.
     pub fn open_step(
         &self,
@@ -94,8 +169,9 @@ impl SkyTransportHost {
         Ok(issued)
     }
 
-    /// Pauses a step: its token dies and its state comes back for the caller to save (`FD2`).
+    /// Pauses a step: its token dies and its state comes back for the caller to save (`FD2`, `4-Q82`).
     pub fn pause_step(&self, execution: &ExecutionId) -> Option<StepStateSnapshot> {
+        self.pinned().remove(execution);
         self.registry().pause_step(execution)
     }
 
@@ -114,6 +190,7 @@ impl SkyTransportHost {
 
     /// Ends a step: token, state, `F8` counts, and path reservations go (`E2`, `E3`).
     pub fn end_step(&self, execution: &ExecutionId) {
+        self.pinned().remove(execution);
         self.registry().end_step(execution);
         self.bindings().remove(execution);
         self.tools.release_reservations(execution);

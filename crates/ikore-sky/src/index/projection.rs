@@ -363,6 +363,25 @@ pub(super) fn write_tombstone(
     Ok(())
 }
 
+pub(super) fn write_quarantined_star(
+    connection: &Connection,
+    generation: &GenerationIdentity,
+    star: &StarId,
+    constellation: &ConstellationId,
+) -> Result<(), IndexError> {
+    connection.execute(
+        "INSERT INTO stars(id, constellation_id, state, branch_ref, from_generation)
+         VALUES (?1, ?2, 'quarantined', ?3, ?4)",
+        params![
+            star.0,
+            constellation.0,
+            generation.branch_ref,
+            generation.seq
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn write_metrics(
     connection: &Connection,
     generation: &GenerationIdentity,

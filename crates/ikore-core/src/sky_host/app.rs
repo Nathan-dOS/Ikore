@@ -49,6 +49,9 @@ pub struct SkyApp {
     transport: Arc<SkyTransportHost>,
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
+    branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
+    human_edits: Mutex<HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -228,10 +231,93 @@ impl SkyApp {
             transport: SkyTransportHost::new(Arc::new(tools)),
             writer,
             attached: Mutex::new(BTreeSet::new()),
+            branch_locks: Mutex::new(HashMap::new()),
+            paused_watcher_paths: Mutex::new(HashMap::new()),
+            human_edits: Mutex::new(HashMap::new()),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub(crate) fn index_dir(&self) -> &Path {
+        &self.index_dir
+    }
+
+    /// Exclusive per-project guard serializing branch switches and HEAD reconciliation (`BS-R04`).
+    pub(crate) fn project_branch_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .branch_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            locks
+                .entry(project_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// Records a relative path observed while watchers were paused during a switch (`BS-R04`, `4-Q82`).
+    pub fn record_paused_watcher_path(&self, project_id: &str, relative_path: &str) {
+        let mut map = self
+            .paused_watcher_paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.entry(project_id.to_owned())
+            .or_default()
+            .push(relative_path.to_owned());
+    }
+
+    pub(crate) fn drain_paused_watcher_paths(&self, project_id: &str) -> Vec<String> {
+        let mut map = self
+            .paused_watcher_paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.remove(project_id).unwrap_or_default()
+    }
+
+    pub(crate) fn human_edits_map(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>,
+    > {
+        self.human_edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn attach_synced_generation(
+        &self,
+        project_id: &str,
+        workspace_root: PathBuf,
+        handle: SkyIndexHandle,
+        generation: &GenerationIdentity,
+    ) -> Result<(), ToolErrorEnvelope> {
+        self.transport.tools().attach_generation(
+            project_id,
+            workspace_root,
+            handle,
+            generation,
+            recent_pulsations(&self.db_path, project_id),
+        )?;
+        self.attached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(project_id.to_owned());
+        Ok(())
+    }
+
+    pub(crate) fn emit_generation_events(
+        &self,
+        handle: &SkyIndexHandle,
+        generation: &GenerationIdentity,
+    ) -> Result<(), ToolErrorEnvelope> {
+        self.write_generation_events(handle, generation)
     }
 
     pub fn transport(&self) -> &Arc<SkyTransportHost> {
@@ -376,10 +462,14 @@ impl SkyApp {
             policy.proposal_limit,
         );
         registration.pulse_id = pulse.map(str::to_owned);
+        let generation_seq = step.source.snapshot().generation().seq;
         if states.project_of(&execution).is_ok() {
-            return self
+            let token = self
                 .transport
-                .open_step(registration, step.transport.clone());
+                .open_step(registration, step.transport.clone())?;
+            self.transport
+                .pin_step_generation(&execution, &context.project_id, generation_seq);
+            return Ok(token);
         }
         let db = Connection::open(&self.db_path)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
@@ -391,7 +481,10 @@ impl SkyApp {
             }
             saved.query_limit = policy.query_limit;
             saved.proposal_limit = policy.proposal_limit;
-            return Ok(self.transport.resume_step(saved, step.transport.clone()));
+            let token = self.transport.resume_step(saved, step.transport.clone());
+            self.transport
+                .pin_step_generation(&execution, &context.project_id, generation_seq);
+            return Ok(token);
         }
         let durable = super::step_state::step_debits(&db, &execution, &context.project_id)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
@@ -399,13 +492,18 @@ impl SkyApp {
             .transport
             .open_step(registration, step.transport.clone())?;
         if durable == 0 {
+            self.transport
+                .pin_step_generation(&execution, &context.project_id, generation_seq);
             return Ok(token);
         }
         let mut saved = states
             .snapshot(&execution)
             .ok_or_else(|| ToolErrorEnvelope::of(ToolErrorCode::InvalidExecution))?;
         saved.queries_used = durable;
-        Ok(self.transport.resume_step(saved, step.transport.clone()))
+        let resumed = self.transport.resume_step(saved, step.transport.clone());
+        self.transport
+            .pin_step_generation(&execution, &context.project_id, generation_seq);
+        Ok(resumed)
     }
 
     pub(crate) fn end_pipeline_step(

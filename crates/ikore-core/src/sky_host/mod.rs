@@ -10,7 +10,9 @@ pub mod agent_policy;
 pub(crate) mod agent_session;
 pub mod app;
 pub mod audit;
+pub mod branch;
 pub mod events;
+pub mod git_runner;
 pub mod listener;
 #[cfg(test)]
 mod listener_tests;

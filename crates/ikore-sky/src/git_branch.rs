@@ -7,11 +7,16 @@ use serde::{Deserialize, Serialize};
 use crate::coordinates::StarState;
 use crate::observatory::StarId;
 
+mod context;
 mod git_runner;
 mod pure;
 #[cfg(test)]
 mod pure_tests;
+mod switch;
 
+pub use context::{
+    CheckoutExecutionActivity, DEFAULT_KEEP_GENERATIONS_PER_BRANCH, SkyGitHostContext,
+};
 pub use git_runner::{
     ConflictStages, GitCommandOutput, GitDirectories, GitRevisionObject, GitRunner,
     NameStatusEntry, SystemGit, diff_name_status, hash_object_with_filters, is_commit_ancestor,
@@ -23,6 +28,12 @@ pub use pure::{
     InterruptionRecoveryPlan, PUBLICATION_TRAILER_KEY, check_observatory_manifest_format_version,
     is_valid_publication_id, issue_publication_id, parse_publication_trailers,
     plan_interruption_recovery, qualifying_publication_ids, validate_new_branch_name_with,
+};
+pub use switch::{
+    BranchSwitchExecutionResult, CheckoutStatusSnapshot, EXECUTION_HOLDS_FILES_MESSAGE,
+    PULSATION_RUNNING_MESSAGE, SWITCH_CONTEXT_CHANGED_MESSAGE, SWITCH_FAILED_MESSAGE,
+    compute_checkout_status_snapshot, execute_branch_switch_with, list_branches_grouped_with,
+    prepare_branch_switch_with, read_current_branch_name, read_head_oid,
 };
 
 /// Grouped branch listing for the active project header dropdown (`BS-R01`).
@@ -198,8 +209,8 @@ pub struct BranchSwitchError {
 }
 
 /// Lists local and remote branches in separate groups for the project header (`BS-R01`).
-pub fn list_branches_grouped(_repo_root: &Path) -> Result<BranchInventory, BranchSwitchError> {
-    todo!("sky:4g")
+pub fn list_branches_grouped(repo_root: &Path) -> Result<BranchInventory, BranchSwitchError> {
+    list_branches_grouped_with(&SystemGit, repo_root)
 }
 
 /// Validates a new branch name against Git ref rules and target collision (`BS-R01`).
@@ -213,21 +224,43 @@ pub fn validate_new_branch_name(
 
 /// Checks switch preconditions and counts distinct affected files and Stars (`BS-R02`).
 pub fn prepare_branch_switch(
-    _repo_root: &Path,
-    _target_branch: &str,
-    _pulsation_active: bool,
+    repo_root: &Path,
+    target_branch: &str,
+    pulsation_active: bool,
 ) -> Result<BranchSwitchPreview, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        prepare_branch_switch_with(
+            ctx,
+            target_branch,
+            CheckoutExecutionActivity::from_pulsation_active(pulsation_active),
+        )
+    })
 }
 
 /// Executes a confirmed branch switch, handling dirty worktree action, watchers, and selective invalidation (`BS-R03`–`BS-R05`).
 pub fn execute_branch_switch(
-    _repo_root: &Path,
-    _preview: &BranchSwitchPreview,
-    _dirty_action: Option<DirtyWorktreeAction>,
-    _watchers: &mut dyn WatcherControl,
+    repo_root: &Path,
+    preview: &BranchSwitchPreview,
+    dirty_action: Option<DirtyWorktreeAction>,
+    watchers: &mut dyn WatcherControl,
 ) -> Result<BranchSwitchOutcome, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        let result = execute_branch_switch_with(
+            ctx,
+            preview,
+            dirty_action,
+            CheckoutExecutionActivity::default(),
+            watchers,
+            Vec::new,
+        )?;
+        let _ = crate::index::prune_retired_generations(
+            ctx.index,
+            &result.outcome.target_branch,
+            ctx.keep_generations_per_branch,
+            ctx.pinned_generations,
+        );
+        Ok(result.outcome)
+    })
 }
 
 /// Input parameters describing an observed external Git HEAD or branch change (`BS-R06`).
