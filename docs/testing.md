@@ -206,6 +206,10 @@ Grant tests cover byte-for-byte serialization of stored definitions without `sky
 validation codes and bounds, inheritance and clearing of a parent grant, and the
 seven role presets. Core tests cover transport enum names in both directions, exact
 authorization by operation and kind, and removal of feature search without an active feature.
+Event persistence tests use SQLite and a local Observatory fixture. They cover
+the V81-to-V82 upgrade with existing data, two Stars batched in one publication,
+idempotent reindexing, and project opening after a crash before the previous
+generation is pruned.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 

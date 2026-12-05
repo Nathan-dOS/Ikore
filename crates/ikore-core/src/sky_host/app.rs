@@ -11,18 +11,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use ikore_sky::events::{SkyEventCause, SkyEventCauseKind};
 use ikore_sky::index::{
-    EmbeddingProvider, WordPieceTokenCounter, pinned_embedding_model, reconcile_pending_embeddings,
+    EmbeddingProvider, GenerationEvents, GenerationIdentity, IndexError, IndexErrorCode,
+    SkyIndexHandle, WordPieceTokenCounter, active_branch_generations, derive_generation_events,
+    open_sky_index, pinned_embedding_model, prune_retired_generations, rebuild_index_with_cause,
+    reconcile_pending_embeddings, sky_index_artifact_paths,
 };
 use ikore_sky::search::HostSearchContext;
 use ikore_sky::tools::{
-    ExecutionId, ExecutorSkyPolicy, ProjectSkySetup, SkyCapability, SkyToolHost,
-    StagePublicationReport, StepRegistration, TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode,
-    ToolErrorEnvelope, default_companion_sky_policy, dispatch_api_tool_call,
-    publish_prepared_stage,
+    ExecutionId, ExecutorSkyPolicy, SkyCapability, SkyToolHost, StagePublicationReport,
+    StepRegistration, TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode, ToolErrorEnvelope,
+    default_companion_sky_policy, dispatch_api_tool_call, publish_prepared_stage,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+
+use crate::persistence_service::{PersistenceService, PersistenceServiceError};
 
 use super::listener::SkyTransportHost;
 use super::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
@@ -66,6 +71,31 @@ pub fn sky_app(db_path: &Path) -> Arc<SkyApp> {
     }))
 }
 
+impl PersistenceService {
+    pub(crate) fn record_sky_human_edit(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Result<(), PersistenceServiceError> {
+        let root = root.canonicalize()?;
+        let db = self.connection()?;
+        let mut projects =
+            db.prepare("SELECT id, workspace_path FROM projects WHERE is_archived=0")?;
+        let project = projects
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .filter_map(Result::ok)
+            .find(|(_, path)| Path::new(path).canonicalize().ok().as_ref() == Some(&root));
+        if let Some((project, _)) = project {
+            sky_app(self.database_path())
+                .reindex_after_human_edit(&project, &root, path)
+                .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
+        }
+        Ok(())
+    }
+}
+
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(root).args(args);
@@ -80,6 +110,13 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+fn index_failure(error: IndexError) -> ToolErrorEnvelope {
+    ToolErrorEnvelope::of(match error.code {
+        IndexErrorCode::UnsupportedObservatoryFormat => ToolErrorCode::UnsupportedObservatoryFormat,
+        _ => ToolErrorCode::IndexUnavailable,
+    })
 }
 
 impl SkyApp {
@@ -126,22 +163,68 @@ impl SkyApp {
         project_id: &str,
         workspace_root: &Path,
     ) -> Result<(), ToolErrorEnvelope> {
-        let mut attached = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
-        if attached.contains(project_id) {
+        self.publish_checkout_generation(project_id, workspace_root, None)
+    }
+
+    pub(crate) fn reindex_after_human_edit(
+        &self,
+        project_id: &str,
+        root: &Path,
+        path: &str,
+    ) -> Result<(), ToolErrorEnvelope> {
+        let [index, ..] =
+            sky_index_artifact_paths(&self.index_dir, project_id).map_err(index_failure)?;
+        if !index.is_file() && !root.join("observatory/sky.toml").is_file() {
             return Ok(());
         }
-        let branch = git(workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        self.publish_checkout_generation(
+            project_id,
+            root,
+            Some(SkyEventCause {
+                kind: SkyEventCauseKind::HumanEdit,
+                paths: vec![path.to_owned()],
+            }),
+        )
+    }
+
+    fn publish_checkout_generation(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        cause: Option<SkyEventCause>,
+    ) -> Result<(), ToolErrorEnvelope> {
+        let mut attached = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
+        if cause.is_none() && attached.contains(project_id) {
+            return Ok(());
+        }
+        let workspace_root = workspace_root
+            .canonicalize()
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        let branch = git(&workspace_root, &["rev-parse", "--abbrev-ref", "HEAD"])
             .unwrap_or_else(|| "HEAD".to_owned());
         let head =
-            git(workspace_root, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
-        let generation = self.transport.tools().attach_project(ProjectSkySetup {
-            project_id: project_id.to_owned(),
-            checkout_root: workspace_root.to_path_buf(),
-            index_data_dir: self.index_dir.clone(),
-            branch_ref: branch,
-            head_oid: head,
-            recent_pulsations: recent_pulsations(&self.db_path, project_id),
-        })?;
+            git(&workspace_root, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+        let cause = cause.unwrap_or(SkyEventCause {
+            kind: SkyEventCauseKind::Reindex,
+            paths: Vec::new(),
+        });
+        let mut handle = open_sky_index(&self.index_dir, project_id).map_err(index_failure)?;
+        self.replay_generation_events(&handle)?;
+        let generation =
+            rebuild_index_with_cause(&mut handle, &workspace_root, &branch, &head, &cause)
+                .map_err(index_failure)?;
+        self.write_generation_events(&handle, &generation)?;
+        if !attached.contains(project_id) {
+            // No in-process search can hold a generation before this project's first attachment.
+            prune_retired_generations(&mut handle, &branch, 2, &[]).map_err(index_failure)?;
+        }
+        self.transport.tools().attach_generation(
+            project_id,
+            workspace_root,
+            handle,
+            &generation,
+            recent_pulsations(&self.db_path, project_id),
+        )?;
         attached.insert(project_id.to_owned());
         if !self.background_embeddings {
             return Ok(());
@@ -165,10 +248,57 @@ impl SkyApp {
                 &mut provider,
             )
             .is_ok()
+                && binding.generation() == generation
             {
                 let _ = tools.publish_generation(&project, &generation);
             }
         });
+        Ok(())
+    }
+
+    /// Recovers events from an existing project index before a rebuild can replace its active generation.
+    pub(crate) fn recover_project_events(&self, project_id: &str) -> Result<(), ToolErrorEnvelope> {
+        let _guard = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
+        let [index, ..] =
+            sky_index_artifact_paths(&self.index_dir, project_id).map_err(index_failure)?;
+        if index.is_file() {
+            let handle = open_sky_index(&self.index_dir, project_id).map_err(index_failure)?;
+            self.replay_generation_events(&handle)?;
+        }
+        Ok(())
+    }
+
+    fn replay_generation_events(&self, handle: &SkyIndexHandle) -> Result<(), ToolErrorEnvelope> {
+        let db = Connection::open(&self.db_path)
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        for generation in active_branch_generations(handle).map_err(index_failure)? {
+            let last: Option<u64> = db.query_row(
+                "SELECT max(generation_seq) FROM sky_events WHERE project_id=?1 AND branch_ref=?2",
+                params![generation.project_id, generation.branch_ref],
+                |row| row.get(0),
+            ).map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+            if generation.seq > last.unwrap_or_default() {
+                self.write_generation_events(handle, &generation)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_generation_events(
+        &self,
+        handle: &SkyIndexHandle,
+        generation: &GenerationIdentity,
+    ) -> Result<(), ToolErrorEnvelope> {
+        match derive_generation_events(handle, generation).map_err(index_failure)? {
+            GenerationEvents::Envelopes(envelopes) => self
+                .writer
+                .write_generation_events(envelopes)
+                .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?,
+            GenerationEvents::PreviousGenerationPruned(previous) => eprintln!(
+                "Sky events could not be recovered for project {} generation {}: predecessor {previous} was pruned.",
+                generation.project_id, generation.seq,
+            ),
+        }
         Ok(())
     }
 
@@ -276,18 +406,37 @@ impl SkyApp {
     > {
         let tools = self.transport.tools();
         let report = publish_prepared_stage(tools, execution, &mut NoProbe)?;
-        if !report.notes.is_empty() {
-            self.attached
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(project_id);
-            self.ensure_project(project_id, workspace_root)?;
-        }
+        let source = crate::orchestration::mandate::guard::WriteSource::SkyPublication;
+        self.reindex_sky_publication(project_id, workspace_root, source, &report.notes)?;
         self.writer.flush();
-        Ok((
-            crate::orchestration::mandate::guard::WriteSource::SkyPublication,
-            report,
-        ))
+        Ok((source, report))
+    }
+
+    fn reindex_sky_publication(
+        &self,
+        project_id: &str,
+        root: &Path,
+        source: crate::orchestration::mandate::guard::WriteSource,
+        notes: &[String],
+    ) -> Result<(), ToolErrorEnvelope> {
+        debug_assert_eq!(
+            source,
+            crate::orchestration::mandate::guard::WriteSource::SkyPublication
+        );
+        if !notes.is_empty() {
+            self.publish_checkout_generation(
+                project_id,
+                root,
+                Some(SkyEventCause {
+                    kind: SkyEventCauseKind::Publication,
+                    paths: notes
+                        .iter()
+                        .map(|path| format!("observatory/{path}"))
+                        .collect(),
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     /// Saves a pausing step inside the caller's pause transaction after flushing the `E8`
@@ -420,6 +569,168 @@ mod tests {
             .expect("project")
             .project
             .id
+    }
+
+    const ORDER_NOTE: &str =
+        include_str!("../../../ikore-sky/tests/fixtures/observatory/billing/order.md");
+    const DECISIONS_NOTE: &str =
+        include_str!("../../../ikore-sky/tests/fixtures/observatory/billing/decisions.md");
+    const ORDER_PYTHON: &str =
+        include_str!("../../../ikore-sky/tests/fixtures/code/src/billing/order.py");
+    const ORDER_RUST: &str =
+        include_str!("../../../ikore-sky/tests/fixtures/code/src/billing/order.rs");
+
+    fn workspace_with_two_verified_stars() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let observatory = root.join("observatory");
+        fs::create_dir_all(observatory.join("billing")).unwrap();
+        fs::create_dir_all(observatory.join(".sky/stars")).unwrap();
+        fs::create_dir_all(root.join("src/billing")).unwrap();
+        fs::write(observatory.join("sky.toml"), "format_version = 1\n").unwrap();
+        for (path, note, constellation, heading) in [
+            ("billing/order.md", ORDER_NOTE, NOTE_ID, "Stars"),
+            (
+                "billing/decisions.md",
+                DECISIONS_NOTE,
+                "con_01JDXK3M9Q7Z4V8B2N6C5T1R0D",
+                "Decision",
+            ),
+        ] {
+            let note = note.replace("\r\n", "\n");
+            fs::write(observatory.join(path), &note).unwrap();
+            for star in note
+                .split("\n\n")
+                .filter(|block| block.starts_with("> [!star] "))
+            {
+                let id = star.split_whitespace().nth(2).unwrap();
+                let base =
+                    compute_star_base(star, &ConstellationId(constellation.to_owned()), heading);
+                fs::write(
+                    observatory.join(format!(".sky/stars/{id}.md")),
+                    format!(
+                        "live {id} {constellation} {} agent pulse_a pulse_a\n",
+                        base.0
+                    ),
+                )
+                .unwrap();
+            }
+        }
+        fs::write(root.join("src/billing/order.py"), ORDER_PYTHON).unwrap();
+        fs::write(root.join("src/billing/order.rs"), ORDER_RUST).unwrap();
+        dir
+    }
+
+    fn change_shipping_source(root: &Path) {
+        fs::write(
+            root.join("src/billing/order.py"),
+            ORDER_PYTHON
+                .replace("return subtotal + shipping", "return subtotal - shipping")
+                .replace("assert order.total() == 125", "assert order.total() == 75"),
+        )
+        .unwrap();
+    }
+
+    fn project_event_rows(
+        app: &SkyApp,
+        project_id: &str,
+    ) -> Vec<ikore_sky::events::SkyEventEnvelope> {
+        let db = Connection::open(&app.db_path).unwrap();
+        let mut statement = db.prepare("SELECT envelope_json FROM sky_events WHERE project_id = ?1 ORDER BY generation_seq").unwrap();
+        statement
+            .query_map([project_id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn publication_batches_two_stale_stars_and_reindex_does_not_repeat_them() {
+        let workspace = workspace_with_two_verified_stars();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let root = workspace.path();
+        let project = project(&service, root);
+        app.ensure_project(&project, root).unwrap();
+        assert!(project_event_rows(&app, &project).is_empty());
+        change_shipping_source(root);
+        let cause = SkyEventCause {
+            kind: SkyEventCauseKind::Publication,
+            paths: vec!["src/billing/order.py".to_owned()],
+        };
+        app.publish_checkout_generation(&project, root, Some(cause.clone()))
+            .unwrap();
+        let events = project_event_rows(&app, &project);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].cause, cause);
+        assert_eq!(events[0].event, ikore_sky::events::SkyEventKind::StarsStale);
+        assert_eq!(events[0].stars.len(), 2);
+        assert!(
+            events[0]
+                .stars
+                .iter()
+                .all(|star| star.previous_state == ikore_sky::coordinates::StarState::Verified)
+        );
+        app.publish_checkout_generation(
+            &project,
+            root,
+            Some(SkyEventCause {
+                kind: SkyEventCauseKind::Reindex,
+                paths: Vec::new(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(project_event_rows(&app, &project), events);
+    }
+
+    #[test]
+    fn opening_recovers_unemitted_generation_before_its_predecessor_is_pruned() {
+        let workspace = workspace_with_two_verified_stars();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let root = workspace.path();
+        let project = project(&service, root);
+        app.ensure_project(&project, root).unwrap();
+        let mut handle = open_sky_index(&app.index_dir, &project).unwrap();
+        let previous = handle.active_generation.clone().unwrap();
+        change_shipping_source(root);
+        let cause = SkyEventCause {
+            kind: SkyEventCauseKind::HumanEdit,
+            paths: vec!["src/billing/order.py".to_owned()],
+        };
+        let generation = rebuild_index_with_cause(
+            &mut handle,
+            root,
+            &previous.branch_ref,
+            &previous.head_oid,
+            &cause,
+        )
+        .unwrap();
+        assert!(project_event_rows(&app, &project).is_empty());
+
+        let request = || crate::persistence_service::OpenProjectRequest {
+            project_id: project.clone(),
+        };
+        service.open_project(request()).unwrap();
+        let events = project_event_rows(&app, &project);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].generation_seq, generation.seq);
+        assert_eq!(events[0].cause, cause);
+        assert_eq!(events[0].stars.len(), 2);
+        assert_eq!(
+            ikore_sky::index::prune_retired_generations(
+                &mut handle,
+                &generation.branch_ref,
+                1,
+                &[],
+            )
+            .unwrap(),
+            [generation.seq]
+        );
+        service.open_project(request()).unwrap();
+        assert_eq!(project_event_rows(&app, &project), events);
     }
 
     fn texts(result: &Value) -> Vec<String> {

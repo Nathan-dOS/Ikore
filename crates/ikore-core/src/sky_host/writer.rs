@@ -13,10 +13,12 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use ikore_sky::events::SkyEventEnvelope;
 use ikore_sky::tools::{ToolUseOutcome, ToolUseRecord, ToolUseSink};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::audit::insert_search_traces;
+use super::events::insert_sky_event_envelopes_in_tx;
 use crate::persistence_service::PersistenceServiceError;
 
 /// `sky.writer.flush_ms`, `sky.writer.flush_rows`, and the channel capacity of `E8`.
@@ -39,6 +41,10 @@ impl Default for WriterSettings {
 
 enum Message {
     Record(Box<ToolUseRecord>),
+    GenerationEvents(
+        Vec<SkyEventEnvelope>,
+        SyncSender<Result<(), PersistenceServiceError>>,
+    ),
     Flush(SyncSender<()>),
     Stop,
 }
@@ -68,6 +74,7 @@ fn open(db_path: &PathBuf) -> rusqlite::Result<Connection> {
 pub(crate) fn write_batch(
     connection: &mut Connection,
     records: &[ToolUseRecord],
+    envelopes: &[SkyEventEnvelope],
 ) -> Result<(), PersistenceServiceError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = chrono::Utc::now().to_rfc3339();
@@ -109,6 +116,7 @@ pub(crate) fn write_batch(
         }
     }
     insert_search_traces(&transaction, &traces)?;
+    insert_sky_event_envelopes_in_tx(&transaction, envelopes)?;
     transaction.commit()?;
     Ok(())
 }
@@ -117,21 +125,21 @@ fn run(db_path: PathBuf, settings: WriterSettings, inbox: Receiver<Message>) {
     let mut connection = open(&db_path).ok();
     let mut pending: Vec<ToolUseRecord> = Vec::new();
     let mut deadline = Instant::now() + settings.flush_interval;
-    let mut store = |pending: &mut Vec<ToolUseRecord>| {
-        if pending.is_empty() {
-            return;
+    let mut store = |pending: &mut Vec<ToolUseRecord>, envelopes: &[SkyEventEnvelope]| {
+        if pending.is_empty() && envelopes.is_empty() {
+            return Ok(());
         }
-        if connection.is_none() {
-            connection = open(&db_path).ok();
-        }
-        if let Some(connection) = connection.as_mut() {
-            for batch in pending.chunks(settings.flush_rows.max(1)) {
-                // A batch that fails is dropped: the budget in memory stays the authority and
-                // `E8` accepts losing one flush window.
-                let _ = write_batch(connection, batch);
+        let result = (|| {
+            if connection.is_none() {
+                connection = Some(open(&db_path)?);
             }
-        }
+            let db = connection.as_mut().expect("writer connection");
+            write_batch(db, pending, envelopes)
+        })();
+        // The in-memory balance stays authoritative for dropped audit rows. A failed event write
+        // is returned to the publisher, which leaves the index generation available for recovery.
         pending.clear();
+        result
     };
     loop {
         let wait = deadline.saturating_duration_since(Instant::now());
@@ -139,21 +147,25 @@ fn run(db_path: PathBuf, settings: WriterSettings, inbox: Receiver<Message>) {
             Ok(Message::Record(record)) => {
                 pending.push(*record);
                 if pending.len() >= settings.flush_rows {
-                    store(&mut pending);
+                    let _ = store(&mut pending, &[]);
                     deadline = Instant::now() + settings.flush_interval;
                 }
             }
+            Ok(Message::GenerationEvents(envelopes, done)) => {
+                let _ = done.send(store(&mut pending, &envelopes));
+                deadline = Instant::now() + settings.flush_interval;
+            }
             Ok(Message::Flush(done)) => {
-                store(&mut pending);
+                let _ = store(&mut pending, &[]);
                 let _ = done.send(());
                 deadline = Instant::now() + settings.flush_interval;
             }
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                store(&mut pending);
+                let _ = store(&mut pending, &[]);
                 return;
             }
             Err(RecvTimeoutError::Timeout) => {
-                store(&mut pending);
+                let _ = store(&mut pending, &[]);
                 deadline = Instant::now() + settings.flush_interval;
             }
         }
@@ -161,6 +173,23 @@ fn run(db_path: PathBuf, settings: WriterSettings, inbox: Receiver<Message>) {
 }
 
 impl SkyAuditWriter {
+    /// Returns only after the envelopes commit. The index can retire its predecessor afterwards.
+    pub fn write_generation_events(
+        &self,
+        envelopes: Vec<SkyEventEnvelope>,
+    ) -> Result<(), PersistenceServiceError> {
+        if envelopes.is_empty() {
+            return Ok(());
+        }
+        let (done, result) = mpsc::sync_channel(0);
+        let disconnected =
+            || PersistenceServiceError::Runtime("The Sky writer is unavailable.".into());
+        self.sender
+            .send(Message::GenerationEvents(envelopes, done))
+            .map_err(|_| disconnected())?;
+        result.recv().map_err(|_| disconnected())?
+    }
+
     /// Starts the worker over the database at `db_path`.
     pub fn start(db_path: PathBuf, settings: WriterSettings) -> std::io::Result<Self> {
         let (sender, inbox) = mpsc::sync_channel(settings.capacity.max(1));

@@ -2863,6 +2863,11 @@ impl PersistenceService {
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
         self.adopt_custom_pipelines(&project.id)?;
+        if let Err(error) =
+            crate::sky_host::app::sky_app(self.database_path()).recover_project_events(&project.id)
+        {
+            eprintln!("Sky event recovery failed: {}", error.error.message);
+        }
 
         Ok(OpenProjectResponse { project })
     }
@@ -7233,6 +7238,62 @@ mod tests {
             .expect("table query should work");
 
         assert_eq!(tables, 1);
+    }
+
+    #[test]
+    fn v82_adds_sky_events_without_changing_v81_project_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(crate::app_names::DATABASE_FILE_NAME);
+        let mut db = Connection::open(&path).unwrap();
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(81))
+            .run(&mut db)
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.execute(
+            "INSERT INTO projects(id,name,workspace_path,created_at,updated_at)
+             VALUES('project-v81','Project V81',?1,?2,?2)",
+            params![root.path().to_string_lossy(), now],
+        )
+        .unwrap();
+        let app = crate::sky_host::app::SkyApp::new_with(&path, None, false);
+        app.set_companion_enabled("project-v81", false).unwrap();
+        drop(app);
+        drop(db);
+
+        let service = PersistenceService::initialize(root.path()).unwrap();
+        let app = crate::sky_host::app::SkyApp::new_with(&path, None, false);
+        assert!(!app.companion_enabled("project-v81"));
+        let db = service.connection().unwrap();
+        let rows: u32 = db
+            .query_row("SELECT count(*) FROM sky_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        let envelope = ikore_sky::events::SkyEventEnvelope {
+            project_id: "project-v81".to_owned(),
+            branch_ref: "main".to_owned(),
+            head_oid: "head".to_owned(),
+            generation_seq: 1,
+            event: ikore_sky::events::SkyEventKind::StarsStale,
+            cause: ikore_sky::events::SkyEventCause {
+                kind: ikore_sky::events::SkyEventCauseKind::Reindex,
+                paths: Vec::new(),
+            },
+            stars: Vec::new(),
+        };
+        app.writer()
+            .write_generation_events(vec![envelope.clone(), envelope])
+            .unwrap();
+        let rows: u32 = db
+            .query_row("SELECT count(*) FROM sky_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        db.execute("DELETE FROM projects WHERE id='project-v81'", [])
+            .unwrap();
+        let rows: u32 = db
+            .query_row("SELECT count(*) FROM sky_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[test]

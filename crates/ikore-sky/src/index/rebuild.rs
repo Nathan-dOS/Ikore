@@ -4,6 +4,7 @@ use std::path::Path;
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::coordinates::default_coordinates_config;
+use crate::events::{SkyEventCause, SkyEventCauseKind};
 use crate::observatory::{
     ConstellationId, ObservatorySnapshot, StarMetadataRecord,
     load_observatory_snapshot_with_markdown,
@@ -13,6 +14,7 @@ use super::database::{
     GenerationSource, connect, index_unavailable, observatory_error, project_id,
     publish_generation_record,
 };
+use super::events::{active_branch_seq, record_generation_cause};
 use super::metrics::{measure_checkout, write_public_symbols};
 use super::projection::{
     ProjectionContext, metadata_by_id, prepare_constellation, write_constellation, write_metrics,
@@ -25,6 +27,26 @@ pub fn rebuild_index(
     checkout_root: &Path,
     branch_ref: &str,
     head_oid: &str,
+) -> Result<GenerationIdentity, IndexError> {
+    rebuild_index_with_cause(
+        handle,
+        checkout_root,
+        branch_ref,
+        head_oid,
+        &SkyEventCause {
+            kind: SkyEventCauseKind::Reindex,
+            paths: Vec::new(),
+        },
+    )
+}
+
+/// Publishes a rebuilt generation with its immediate same-branch predecessor and event cause.
+pub fn rebuild_index_with_cause(
+    handle: &mut SkyIndexHandle,
+    checkout_root: &Path,
+    branch_ref: &str,
+    head_oid: &str,
+    cause: &SkyEventCause,
 ) -> Result<GenerationIdentity, IndexError> {
     let root = fs::canonicalize(checkout_root).map_err(|_| index_unavailable())?;
     let source_root = root.to_str().ok_or_else(index_unavailable)?;
@@ -58,6 +80,7 @@ pub fn rebuild_index(
 
     let mut connection = connect(handle, true)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let previous = active_branch_seq(&transaction, project, branch_ref)?;
     let generation = publish_generation_record(
         &transaction,
         &GenerationSource {
@@ -69,6 +92,7 @@ pub fn rebuild_index(
             pin: &pin,
         },
     )?;
+    record_generation_cause(&transaction, &generation, previous, cause)?;
     close_projection_ranges(&transaction, &generation, None)?;
     for projection in &projections {
         write_constellation(&transaction, &generation, projection)?;

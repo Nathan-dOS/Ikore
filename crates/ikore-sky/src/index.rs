@@ -10,6 +10,8 @@ use crate::observatory::StarId;
 
 mod database;
 mod embeddings;
+mod events;
+pub use events::{GenerationEvents, active_branch_generations, derive_generation_events};
 mod generations;
 pub use generations::{
     ConstellationDelta, prune_retired_generations, publish_generation_delta,
@@ -30,7 +32,7 @@ pub(crate) use metrics::symbol_region;
 pub use metrics::{
     PublicSymbolRow, PublicSymbolTable, compute_scale_parameters, compute_sky_metrics,
 };
-pub use rebuild::rebuild_index;
+pub use rebuild::{rebuild_index, rebuild_index_with_cause};
 pub use reconcile::{DocumentTokenCounter, reconcile_pending_embeddings};
 pub use snapshot::{
     GenerationRows, SnapshotConstellation, SnapshotCoordinate, SnapshotLine, SnapshotStar,
