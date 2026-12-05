@@ -145,8 +145,54 @@ mod tests {
         );
     }
 
+    #[derive(Debug)]
+    struct WireEnumError {
+        variants: &'static [&'static str],
+    }
+
+    impl std::fmt::Display for WireEnumError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                formatter,
+                "Expected an enum variant from {:?}",
+                self.variants
+            )
+        }
+    }
+
+    impl std::error::Error for WireEnumError {}
+
+    impl serde::de::Error for WireEnumError {
+        fn custom<T: std::fmt::Display>(_message: T) -> Self {
+            Self { variants: &[] }
+        }
+
+        fn unknown_variant(_value: &str, variants: &'static [&'static str]) -> Self {
+            Self { variants }
+        }
+    }
+
+    fn wire_names<T: DeserializeOwned>() -> std::collections::BTreeSet<&'static str> {
+        let unknown_variant =
+            serde::de::value::StrDeserializer::<WireEnumError>::new("__not_a_sky_transport_name__");
+        let Err(error) = T::deserialize(unknown_variant) else {
+            panic!("the probe must be rejected by the enum");
+        };
+        assert!(!error.variants.is_empty());
+        error.variants.iter().copied().collect()
+    }
+
     #[test]
     fn the_grant_and_sky_enums_agree_on_wire_names_both_ways() {
+        assert_eq!(
+            wire_names::<AgentSkySearchType>(),
+            wire_names::<SearchQueryType>()
+        );
+        assert_eq!(wire_names::<AgentSkyStarKind>(), wire_names::<StarKind>());
+        assert_eq!(
+            wire_names::<AgentSkyStructureType>(),
+            wire_names::<ConstellationType>()
+        );
         for kind in AgentSkySearchType::ALL {
             assert_wire_parity(kind, search_type(kind));
         }
@@ -229,5 +275,122 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn tools_list_examples_validate_and_require_every_advertised_field() {
+        use ikore_contracts::custom_pipeline::AgentSkyRole;
+        use ikore_sky::tools::mcp::{McpAction, McpSession};
+        use serde_json::Value;
+
+        let mut context = context();
+        context.active_feature_constellation = Some(ConstellationId("con_feature".to_owned()));
+        let policy = effective_sky_policy(
+            Some(&AgentSkyGrantV1::template(AgentSkyRole::Integrator)),
+            &context,
+        );
+        let McpAction::Reply(reply) = McpSession::default()
+            .handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, &policy)
+        else {
+            panic!("tools/list must return the descriptors")
+        };
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 4);
+        for tool in tools {
+            let schema = &tool["inputSchema"];
+            let description = tool["description"].as_str().unwrap();
+            let validator = jsonschema::validator_for(schema).unwrap();
+            let wrapper = match tool["name"].as_str().unwrap() {
+                "search" => Some("queries"),
+                "propose_stars" => Some("items"),
+                _ => None,
+            };
+            let choices = match wrapper {
+                Some(key) => &schema["properties"][key]["items"]["oneOf"],
+                None => &schema["oneOf"],
+            };
+            let examples = schema["examples"].as_array().unwrap();
+            let expected = match tool["name"].as_str().unwrap() {
+                "search" => 9,
+                "propose_stars" => 11,
+                "propose_constellation" => 9,
+                _ => 1,
+            };
+            assert_eq!(examples.len(), expected);
+            for example in examples {
+                assert!(description.contains(&example.to_string()));
+                assert!(validator.is_valid(example), "{example}");
+                let value = wrapper.map_or(example, |key| &example[key][0]);
+                let branch = choices
+                    .as_array()
+                    .map(|choices| {
+                        choices
+                            .iter()
+                            .find(|branch| {
+                                jsonschema::validator_for(branch).unwrap().is_valid(value)
+                            })
+                            .unwrap()
+                    })
+                    .unwrap_or(schema);
+                for field in branch["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                {
+                    let mut invalid = example.clone();
+                    let value = if let Some(key) = wrapper {
+                        &mut invalid[key][0]
+                    } else {
+                        &mut invalid
+                    };
+                    value.as_object_mut().unwrap().remove(field);
+                    assert!(!validator.is_valid(&invalid), "missing {field}: {invalid}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tools_list_omits_ungranted_search_types_kinds_and_operations() {
+        use ikore_sky::tools::mcp::tools_for_policy;
+        use serde_json::json;
+
+        let grant = AgentSkyGrantV1 {
+            search_types: vec![AgentSkySearchType::Project, AgentSkySearchType::Feature],
+            propose_star_kinds: vec![AgentSkyStarKind::Test],
+            ..Default::default()
+        };
+        let tools = tools_for_policy(&effective_sky_policy(Some(&grant), &context()));
+        assert_eq!(tools.len(), 2);
+        let search = jsonschema::validator_for(&tools[0]["inputSchema"]).unwrap();
+        assert!(search.is_valid(&json!({"queries": [{"type": "project", "query": "shipping"}]})));
+        assert!(!search.is_valid(&json!({"queries": [{"type": "feature", "query": "shipping"}]})));
+        let write = jsonschema::validator_for(&tools[1]["inputSchema"]).unwrap();
+        let item = tools[1]["inputSchema"]["examples"][0].clone();
+        assert!(write.is_valid(&item));
+        let mut wrong_kind = item;
+        wrong_kind["items"][0]["kind"] = json!("behavior");
+        assert!(!write.is_valid(&wrong_kind));
+        assert!(!write.is_valid(&json!({"items": [{
+            "op": "delete", "key": "drop", "constellation": "con_feature", "id": "star_test", "base": "base"
+        }]})));
+
+        let grant = AgentSkyGrantV1 {
+            delete_star_kinds: vec![AgentSkyStarKind::Test],
+            structure_types: vec![AgentSkyStructureType::Component],
+            ..Default::default()
+        };
+        let tools = tools_for_policy(&effective_sky_policy(Some(&grant), &context()));
+        let deletes = tools[0]["description"].as_str().unwrap();
+        assert!(deletes.contains("for delete are [\"test\"]"));
+        let structure = tools[1]["description"].as_str().unwrap();
+        assert!(structure.contains("for inspect are [\"component\"]"));
+        assert!(structure.contains("for set_prose are [\"component\"]"));
+        let schema = jsonschema::validator_for(&tools[1]["inputSchema"]).unwrap();
+        let mut ensure = tools[1]["inputSchema"]["examples"][0].clone();
+        assert!(schema.is_valid(&ensure));
+        ensure["type"] = json!("feature");
+        assert!(!schema.is_valid(&ensure));
     }
 }

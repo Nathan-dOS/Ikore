@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    ExecutorSkyPolicy, TOOL_PROPOSE_CONSTELLATION, TOOL_PROPOSE_STARS, TOOL_READ_STAR, TOOL_SEARCH,
-    ToolErrorCode, ToolErrorEnvelope, announced_sky_tools,
+    ExecutorSkyPolicy, TOOL_PROPOSE_CONSTELLATION, TOOL_PROPOSE_STARS, ToolErrorCode,
+    ToolErrorEnvelope, announced_sky_tools,
 };
 
 /// MCP protocol revisions the server speaks, oldest first (`4-Q4`).
@@ -50,71 +50,11 @@ pub fn tool_family(tool: &str, arguments: &Value) -> ToolFamily {
     }
 }
 
-fn tool_descriptor(name: &str) -> Value {
-    let (description, schema) = match name {
-        TOOL_SEARCH => (
-            "Search the project's Sky (Stars and Constellations). Each query costs one unit of the step's search budget. Results never contain source code.",
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["queries"],
-                "properties": {
-                    "queries": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "required": ["type"],
-                            "properties": {
-                                "type": {"enum": ["project", "feature", "stage", "kind", "language", "docs", "symbol", "path", "recent"]},
-                                "query": {"type": "string"},
-                                "kinds": {"type": "array", "items": {"type": "string"}},
-                                "language": {"enum": ["rust", "typescript", "javascript", "python", "c", "csharp"]},
-                                "symbol": {"type": "string"},
-                                "path": {"type": "string"},
-                                "pulsations": {"type": "integer", "minimum": 1}
-                            }
-                        }
-                    },
-                    "projects": {"type": "array", "items": {"type": "string"}}
-                }
-            }),
-        ),
-        TOOL_READ_STAR => (
-            "Read one Star of this project by ID.",
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["id"],
-                "properties": {"id": {"type": "string"}}
-            }),
-        ),
-        TOOL_PROPOSE_STARS => (
-            "Propose new, changed, or deleted Stars. Accepted items publish when the stage ends.",
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["items"],
-                "properties": {"items": {"type": "array", "minItems": 1, "items": {"type": "object"}}}
-            }),
-        ),
-        _ => (
-            "Ensure a Constellation exists, inspect one by path, or propose its section prose.",
-            json!({
-                "type": "object",
-                "required": ["op"],
-                "properties": {"op": {"enum": ["ensure", "inspect", "set_prose"]}}
-            }),
-        ),
-    };
-    json!({"name": name, "description": description, "inputSchema": schema})
-}
-
 /// Describes the tools permitted by the effective step policy.
 pub fn tools_for_policy(policy: &ExecutorSkyPolicy) -> Vec<Value> {
     announced_sky_tools(policy)
         .iter()
-        .map(|name| tool_descriptor(name))
+        .map(|name| super::schemas::descriptor(name, policy))
         .collect()
 }
 

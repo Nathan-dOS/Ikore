@@ -221,6 +221,9 @@ crash, and independent budgets for parallel work units. CLI fixtures cover
 MCP, Path C and an adapter without resume. A scripted API route verifies that
 its provider request receives no tools. The automation and pulsation tests
 verify the Observatory read block. Standard tests never use a real CLI or Ollama.
+Tool listing tests validate the examples against the announced JSON Schema
+and remove each required field in turn. Restricted grants test search and
+proposal variants and check the stored kinds and types described for write tools.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 

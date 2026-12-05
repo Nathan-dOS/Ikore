@@ -18,6 +18,7 @@ pub mod loops;
 pub mod mcp;
 mod proposals;
 pub mod publication;
+mod schemas;
 mod search_tool;
 pub mod state;
 
