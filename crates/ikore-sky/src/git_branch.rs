@@ -25,7 +25,7 @@ pub enum DirtyWorktreeAction {
     Cancel,
 }
 
-/// Impact preview shown before confirming a branch switch (`BS-R02`, `BS-R03`).
+/// Impact preview shown before confirming a branch switch (`BS-R02`, `BS-R03`, `4-Q74`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchSwitchPreview {
     pub source_branch: String,
@@ -33,6 +33,8 @@ pub struct BranchSwitchPreview {
     pub target_branch: String,
     pub target_oid: String,
     pub dirty_worktree: bool,
+    pub checkout_fingerprint: String,
+    pub stash_allowed: bool,
     pub distinct_changed_files: usize,
     pub distinct_affected_stars: usize,
     pub summary_message: String,
@@ -204,7 +206,6 @@ pub fn execute_branch_switch(
     _repo_root: &Path,
     _preview: &BranchSwitchPreview,
     _dirty_action: Option<DirtyWorktreeAction>,
-    _checkout_changed_since_preview: bool,
     _watchers: &mut dyn WatcherControl,
 ) -> Result<BranchSwitchOutcome, BranchSwitchError> {
     todo!("sky:4g")
@@ -336,7 +337,6 @@ pub fn resolve_star_metadata_conflict(
     _repo_root: &Path,
     _star_id: &StarId,
     _chosen_side: ConflictSide,
-    _callout_matches_chosen_metadata: bool,
 ) -> Result<MergeConflictResolutionOutcome, BranchSwitchError> {
     todo!("sky:4g")
 }

@@ -11,7 +11,7 @@ use std::process::Command;
 
 use ikore_sky::coordinates::StarState;
 use ikore_sky::git_branch::{
-    BranchNotifier, BranchSwitchErrorCode, BranchSwitchPreview, ChangeOriginClass, ConflictSide,
+    BranchNotifier, BranchSwitchErrorCode, ChangeOriginClass, ConflictSide,
     ConstellationIsolationStatus, DirtyWorktreeAction, ExternalHeadChangeInput, PublicationReceipt,
     PulsationControl, WatcherControl, append_publication_trailers, check_manifest_format_version,
     classify_change_origin, execute_branch_switch, format_publication_trailer,
@@ -21,7 +21,7 @@ use ikore_sky::git_branch::{
     resolve_constellation_merge_conflict, resolve_duplicate_star_id,
     resolve_star_metadata_conflict, validate_new_branch_name,
 };
-use ikore_sky::observatory::StarId;
+use ikore_sky::observatory::{ConstellationId, StarId, compute_star_base};
 
 struct FakeWatcherControl {
     events: Vec<&'static str>,
@@ -155,8 +155,43 @@ Monetary amounts are stored in integer cents.
 All totals serialize as integers.
 ";
 
-const LIVE_STAR_META: &str = "id=star_01JDXK3M9Q7Z4V8B2N6C5T1R0B constellation=con_01JDXK3M9Q7Z4V8B2N6C5T1R0A status=live author=agent\n";
-const TOMBSTONE_STAR_META: &str = "id=star_01JDXK3M9Q7Z4V8B2N6C5T1R0B constellation=con_01JDXK3M9Q7Z4V8B2N6C5T1R0A status=tombstone\n";
+const ORDER_CON_ID: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+const ORDER_STAR_ID: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
+const TOMBSTONE_STAR_META: &str =
+    "tombstone star_01JDXK3M9Q7Z4V8B2N6C5T1R0B con_01JDXK3M9Q7Z4V8B2N6C5T1R0A\n";
+
+fn extract_callout(markdown: &str, star_id: &str) -> String {
+    let prefix = format!("> [!star] {star_id} ");
+    let mut lines = markdown.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.starts_with(&prefix) {
+            let mut callout = line.to_owned();
+            while lines.peek().is_some_and(|next| next.starts_with('>')) {
+                callout.push('\n');
+                callout.push_str(lines.next().expect("peeked callout line"));
+            }
+            return callout;
+        }
+    }
+    panic!("star callout {star_id} not found in fixture note");
+}
+
+fn live_star_meta_for(
+    markdown: &str,
+    star_id: &str,
+    con_id: &str,
+    heading: &str,
+    author: &str,
+    origin_pulse: &str,
+    last_pulse: &str,
+) -> String {
+    let callout = extract_callout(markdown, star_id);
+    let base = compute_star_base(&callout, &ConstellationId(con_id.to_owned()), heading);
+    format!(
+        "live {star_id} {con_id} {} {author} {origin_pulse} {last_pulse}\n",
+        base.0
+    )
+}
 
 fn init_sky_git_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir for git repo");
@@ -168,10 +203,19 @@ fn init_sky_git_repo() -> tempfile::TempDir {
         "observatory/billing/decisions.md",
         VALID_DECISIONS_NOTE,
     );
+    let order_meta = live_star_meta_for(
+        VALID_ORDER_NOTE,
+        ORDER_STAR_ID,
+        ORDER_CON_ID,
+        "Stars",
+        "agent",
+        "pulse_initial",
+        "pulse_initial",
+    );
     write_repo_file(
         dir.path(),
         "observatory/.sky/stars/star_01JDXK3M9Q7Z4V8B2N6C5T1R0B.md",
-        LIVE_STAR_META,
+        &order_meta,
     );
     write_repo_file(
         dir.path(),
@@ -205,6 +249,7 @@ fn sky_red_bs_r01_groups_local_and_remote_branches_and_validates_new_branch_name
 #[ignore = "sky-red:4g:BS-R02"]
 fn sky_red_bs_r02_blocks_switch_during_active_pulsation_and_counts_distinct_impact() {
     let repo = init_sky_git_repo();
+    git_ok(repo.path(), &["branch", "feat/orders"]);
     let blocked = prepare_branch_switch(repo.path(), "feat/orders", true)
         .expect_err("active pulsation must block switch");
     assert_eq!(blocked.code, BranchSwitchErrorCode::PulsationRunning);
@@ -222,27 +267,34 @@ fn sky_red_bs_r02_blocks_switch_during_active_pulsation_and_counts_distinct_impa
 #[ignore = "sky-red:4g:BS-R03"]
 fn sky_red_bs_r03_never_auto_stashes_and_rejects_switch_when_checkout_changes() {
     let repo = init_sky_git_repo();
-    let preview = BranchSwitchPreview {
-        source_branch: "main".to_owned(),
-        source_oid: git_ok(repo.path(), &["rev-parse", "HEAD"]),
-        target_branch: "feat/orders".to_owned(),
-        target_oid: "bbbb2222".to_owned(),
-        dirty_worktree: true,
-        distinct_changed_files: 3,
-        distinct_affected_stars: 2,
-        summary_message: "Changes 3 files; 2 Stars will be re-verified".to_owned(),
-    };
+    git_ok(repo.path(), &["branch", "feat/orders"]);
+    write_repo_file(
+        repo.path(),
+        "src/billing/order.rs",
+        "pub fn total(subtotal: i64, shipping: i64) -> i64 {\n    subtotal + shipping + 1\n}\n",
+    );
+    let preview = prepare_branch_switch(repo.path(), "feat/orders", false).expect("preview");
+    assert!(preview.dirty_worktree);
+
+    write_repo_file(
+        repo.path(),
+        "src/billing/extra.rs",
+        "pub fn extra() -> i64 {\n    1\n}\n",
+    );
 
     let mut watchers = FakeWatcherControl::new();
     let changed = execute_branch_switch(
         repo.path(),
         &preview,
         Some(DirtyWorktreeAction::StashAndSwitch),
-        true,
         &mut watchers,
     )
     .expect_err("checkout modified while confirmation open must fail");
     assert_eq!(changed.code, BranchSwitchErrorCode::SwitchContextChanged);
+    assert!(
+        git_ok(repo.path(), &["stash", "list"]).is_empty(),
+        "rejected switch must leave git stash list empty"
+    );
 }
 
 #[test]
@@ -250,7 +302,6 @@ fn sky_red_bs_r03_never_auto_stashes_and_rejects_switch_when_checkout_changes() 
 fn sky_red_bs_r04_pauses_and_resumes_watchers_and_tracks_renames_across_head_switch() {
     // Real Git repo with a rename between `main` and `feat/orders`.
     let repo = init_sky_git_repo();
-    let main_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
     git_ok(repo.path(), &["checkout", "-b", "feat/orders"]);
     git_ok(
         repo.path(),
@@ -260,19 +311,10 @@ fn sky_red_bs_r04_pauses_and_resumes_watchers_and_tracks_renames_across_head_swi
     let target_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
     git_ok(repo.path(), &["checkout", "main"]);
 
-    let preview = BranchSwitchPreview {
-        source_branch: "main".to_owned(),
-        source_oid: main_oid,
-        target_branch: "feat/orders".to_owned(),
-        target_oid: target_oid.clone(),
-        dirty_worktree: false,
-        distinct_changed_files: 2,
-        distinct_affected_stars: 1,
-        summary_message: "Changes 2 files; 1 Stars will be re-verified".to_owned(),
-    };
+    let preview = prepare_branch_switch(repo.path(), "feat/orders", false).expect("preview");
 
     let mut watchers = FakeWatcherControl::new();
-    let outcome = execute_branch_switch(repo.path(), &preview, None, false, &mut watchers)
+    let outcome = execute_branch_switch(repo.path(), &preview, None, &mut watchers)
         .expect("controlled branch switch");
 
     assert_eq!(
@@ -300,20 +342,84 @@ fn sky_red_bs_r04_pauses_and_resumes_watchers_and_tracks_renames_across_head_swi
 #[ignore = "sky-red:4g:BS-R05"]
 fn sky_red_bs_r05_invalidates_only_diff_paths_and_preserves_untouched_coordinates() {
     let repo = init_sky_git_repo();
-    let preview = BranchSwitchPreview {
-        source_branch: "main".to_owned(),
-        source_oid: git_ok(repo.path(), &["rev-parse", "HEAD"]),
-        target_branch: "feat/orders".to_owned(),
-        target_oid: "bbbb2222".to_owned(),
-        dirty_worktree: false,
-        distinct_changed_files: 1,
-        distinct_affected_stars: 5,
-        summary_message: "Changes 1 files; 5 Stars will be re-verified".to_owned(),
-    };
+    let charges_note = "\
+---
+type: component
+id: con_01JDXK3M9Q7Z4V8B2N6C5T1R0F
+title: Billing charges
+region: src
+---
+## Purpose
+
+Calculates bills and taxes separately.
+
+## Stars
+
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0G · behavior
+> Bill totals include the processing fee.
+> coordinates: `src/bill.rs` · symbol: `crate::bill::compute_bill` · fp: `amount + fee`
+
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0H · behavior
+> Tax uses integer division over the base rate.
+> coordinates: `src/tax.rs` · symbol: `crate::tax::compute_tax` · fp: `amount * rate / 100`
+";
+    write_repo_file(
+        repo.path(),
+        "src/bill.rs",
+        "pub fn compute_bill(amount: i64, fee: i64) -> i64 {\n    amount + fee\n}\n",
+    );
+    write_repo_file(
+        repo.path(),
+        "src/tax.rs",
+        "pub fn compute_tax(amount: i64, rate: i64) -> i64 {\n    amount * rate / 100\n}\n",
+    );
+    write_repo_file(repo.path(), "observatory/billing/charges.md", charges_note);
+    let bill_meta = live_star_meta_for(
+        charges_note,
+        "star_01JDXK3M9Q7Z4V8B2N6C5T1R0G",
+        "con_01JDXK3M9Q7Z4V8B2N6C5T1R0F",
+        "Stars",
+        "agent",
+        "pulse_initial",
+        "pulse_initial",
+    );
+    let tax_meta = live_star_meta_for(
+        charges_note,
+        "star_01JDXK3M9Q7Z4V8B2N6C5T1R0H",
+        "con_01JDXK3M9Q7Z4V8B2N6C5T1R0F",
+        "Stars",
+        "agent",
+        "pulse_initial",
+        "pulse_initial",
+    );
+    write_repo_file(
+        repo.path(),
+        "observatory/.sky/stars/star_01JDXK3M9Q7Z4V8B2N6C5T1R0G.md",
+        &bill_meta,
+    );
+    write_repo_file(
+        repo.path(),
+        "observatory/.sky/stars/star_01JDXK3M9Q7Z4V8B2N6C5T1R0H.md",
+        &tax_meta,
+    );
+    git_ok(repo.path(), &["add", "."]);
+    git_ok(repo.path(), &["commit", "-m", "Add bill and tax stars"]);
+
+    git_ok(repo.path(), &["checkout", "-b", "feat/orders"]);
+    write_repo_file(
+        repo.path(),
+        "src/bill.rs",
+        "pub fn compute_bill(amount: i64, fee: i64, handling: i64) -> i64 {\n    amount + fee + handling\n}\n",
+    );
+    git_ok(repo.path(), &["add", "src/bill.rs"]);
+    git_ok(repo.path(), &["commit", "-m", "Change bill calculation"]);
+    git_ok(repo.path(), &["checkout", "main"]);
+
+    let preview = prepare_branch_switch(repo.path(), "feat/orders", false).expect("preview");
 
     let mut watchers = FakeWatcherControl::new();
     let outcome =
-        execute_branch_switch(repo.path(), &preview, None, false, &mut watchers).expect("switch");
+        execute_branch_switch(repo.path(), &preview, None, &mut watchers).expect("switch");
     assert!(
         outcome
             .invalidated_paths
@@ -744,11 +850,20 @@ fn sky_red_bs_r15_isolates_star_metadata_conflict_and_enforces_callout_metadata_
     git_ok(repo.path(), &["commit", "-m", "Retire star to tombstone"]);
 
     git_ok(repo.path(), &["checkout", "main"]);
-    write_repo_file(
-        repo.path(),
-        meta_rel,
-        "id=star_01JDXK3M9Q7Z4V8B2N6C5T1R0B constellation=con_01JDXK3M9Q7Z4V8B2N6C5T1R0A status=live author=human\n",
+    let divergent_note = VALID_ORDER_NOTE.replace(
+        "Shipping is added to the subtotal when calculating an order total.",
+        "Shipping metadata points to a different revision than disk.",
     );
+    let ours_meta = live_star_meta_for(
+        &divergent_note,
+        ORDER_STAR_ID,
+        ORDER_CON_ID,
+        "Stars",
+        "human",
+        "pulse_initial",
+        "-",
+    );
+    write_repo_file(repo.path(), meta_rel, &ours_meta);
     git_ok(repo.path(), &["add", meta_rel]);
     git_ok(
         repo.path(),
@@ -766,12 +881,11 @@ fn sky_red_bs_r15_isolates_star_metadata_conflict_and_enforces_callout_metadata_
 
     let star_a = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
 
-    let incoherent =
-        resolve_star_metadata_conflict(repo.path(), &star_a, ConflictSide::Ours, false)
-            .expect_err("divergent callout and metadata must remain isolated");
+    let incoherent = resolve_star_metadata_conflict(repo.path(), &star_a, ConflictSide::Ours)
+        .expect_err("divergent callout and metadata must remain isolated");
     assert_eq!(incoherent.code, BranchSwitchErrorCode::StarMetadataConflict);
 
-    let resolved = resolve_star_metadata_conflict(repo.path(), &star_a, ConflictSide::Theirs, true)
+    let resolved = resolve_star_metadata_conflict(repo.path(), &star_a, ConflictSide::Theirs)
         .expect("coherent tombstone side resolves");
     assert!(
         resolved
