@@ -7,6 +7,24 @@ use serde::{Deserialize, Serialize};
 use crate::coordinates::StarState;
 use crate::observatory::StarId;
 
+mod git_runner;
+mod pure;
+#[cfg(test)]
+mod pure_tests;
+
+pub use git_runner::{
+    ConflictStages, GitCommandOutput, GitDirectories, GitRevisionObject, GitRunner,
+    NameStatusEntry, SystemGit, diff_name_status, hash_object_with_filters, is_commit_ancestor,
+    is_object_readable, list_publication_trailers_in_history, list_tree_blobs,
+    read_conflict_stages, read_git_objects_batch, read_revision_file, read_unmerged_paths,
+    resolve_git_binary_in_path, resolve_git_directories,
+};
+pub use pure::{
+    InterruptionRecoveryPlan, PUBLICATION_TRAILER_KEY, check_observatory_manifest_format_version,
+    is_valid_publication_id, issue_publication_id, parse_publication_trailers,
+    plan_interruption_recovery, qualifying_publication_ids, validate_new_branch_name_with,
+};
+
 /// Grouped branch listing for the active project header dropdown (`BS-R01`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchInventory {
@@ -162,6 +180,7 @@ pub struct PublicationReceipt {
 pub enum BranchSwitchErrorCode {
     InvalidBranch,
     PulsationRunning,
+    ExecutionHoldsFiles,
     SwitchContextChanged,
     SwitchFailed,
     MergeConflict,
@@ -185,11 +204,11 @@ pub fn list_branches_grouped(_repo_root: &Path) -> Result<BranchInventory, Branc
 
 /// Validates a new branch name against Git ref rules and target collision (`BS-R01`).
 pub fn validate_new_branch_name(
-    _repo_root: &Path,
-    _name: &str,
-    _existing_branches: &[String],
+    repo_root: &Path,
+    name: &str,
+    existing_branches: &[String],
 ) -> Result<(), BranchSwitchError> {
-    todo!("sky:4g")
+    validate_new_branch_name_with(&SystemGit, repo_root, name, existing_branches)
 }
 
 /// Checks switch preconditions and counts distinct affected files and Stars (`BS-R02`).
@@ -250,21 +269,30 @@ pub fn read_constellation_runtime_state(
 
 /// Checks whether a pending `stale`/`quarantined` repair is eligible on the active branch (`BS-R07`).
 pub fn is_pending_repair_eligible(
-    _pending_project_id: &str,
-    _pending_branch: &str,
-    _active_project_id: &str,
-    _active_branch: &str,
+    pending_project_id: &str,
+    pending_branch: &str,
+    active_project_id: &str,
+    active_branch: &str,
 ) -> bool {
-    todo!("sky:4g")
+    pure::is_pending_repair_eligible_impl(
+        pending_project_id,
+        pending_branch,
+        active_project_id,
+        active_branch,
+    )
 }
 
 /// Classifies a change origin before counting human attempts (`BS-R08`).
 pub fn classify_change_origin(
-    _has_merge_conflict: bool,
-    _matches_local_publication_receipt: bool,
-    _explained_by_head_diff: bool,
+    has_merge_conflict: bool,
+    matches_local_publication_receipt: bool,
+    explained_by_head_diff: bool,
 ) -> ChangeOriginClass {
-    todo!("sky:4g")
+    pure::classify_change_origin_impl(
+        has_merge_conflict,
+        matches_local_publication_receipt,
+        explained_by_head_diff,
+    )
 }
 
 /// Imports a Git commit, parsing author and `Ikore-Publication` trailers without bypassing validation (`BS-R09`).
@@ -298,38 +326,51 @@ pub fn resolve_duplicate_star_id(
 
 /// Validates `observatory/sky.toml` `format_version` before interpreting Stars (`BS-R12`).
 pub fn check_manifest_format_version(
-    _repo_root: &Path,
-    _supported_version: u32,
+    repo_root: &Path,
+    supported_version: u32,
 ) -> Result<Option<u32>, BranchSwitchError> {
-    todo!("sky:4g")
+    pure::check_manifest_format_version_impl(repo_root, supported_version)
 }
 
 /// Reconciles persisted index generation against observed branch/HEAD after an interruption (`BS-R13`).
 pub fn recover_index_after_interruption(
-    _persisted_branch: &str,
-    _persisted_head: &str,
-    _observed_branch: &str,
-    _observed_head: &str,
-    _diff_base_readable: bool,
-    _rebuild_complete: bool,
+    persisted_branch: &str,
+    persisted_head: &str,
+    observed_branch: &str,
+    observed_head: &str,
+    diff_base_readable: bool,
+    rebuild_complete: bool,
 ) -> Result<(), BranchSwitchError> {
-    todo!("sky:4g")
+    pure::recover_index_after_interruption_impl(
+        persisted_branch,
+        persisted_head,
+        observed_branch,
+        observed_head,
+        diff_base_readable,
+        rebuild_complete,
+    )
 }
 
 /// Formats the exact single-line `"Copy publication trailer"` value for external Git clients (`BS-R14`).
-pub fn format_publication_trailer(_publication_id: &str) -> String {
-    todo!("sky:4g")
+pub fn format_publication_trailer(publication_id: &str) -> String {
+    pure::format_publication_trailer_impl(publication_id)
 }
 
 /// Appends qualified `Ikore-Publication: <id>` trailers to a commit group's message (`BS-R14`).
 pub fn append_publication_trailers(
-    _commit_message: &str,
-    _group_tree_blobs: &[(String, Option<String>)],
-    _group_changed_paths: &[String],
-    _candidate_receipts: &[PublicationReceipt],
-    _already_in_history_ids: &[String],
+    commit_message: &str,
+    group_tree_blobs: &[(String, Option<String>)],
+    group_changed_paths: &[String],
+    candidate_receipts: &[PublicationReceipt],
+    already_in_history_ids: &[String],
 ) -> String {
-    todo!("sky:4g")
+    pure::append_publication_trailers_impl(
+        commit_message,
+        group_tree_blobs,
+        group_changed_paths,
+        candidate_receipts,
+        already_in_history_ids,
+    )
 }
 
 /// Resolves a conflict isolated to `observatory/.sky/stars/<id>.md` preserving callout + metadata coherence (`BS-R15`).

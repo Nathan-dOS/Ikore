@@ -1872,7 +1872,7 @@ fn write_file_atomically_checked(
     write_res
 }
 
-fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
+pub(crate) fn parse_manifest_version_strict(content: &str) -> Option<u32> {
     let normalized = content.replace("\r\n", "\n");
     let mut format_version: Option<u32> = None;
     for raw_line in normalized.lines() {
@@ -1894,7 +1894,11 @@ fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
         let version = value_part.parse::<u32>().ok()?;
         format_version = Some(version);
     }
-    let version = format_version?;
+    format_version
+}
+
+fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
+    let version = parse_manifest_version_strict(content)?;
     if version != SUPPORTED_OBSERVATORY_FORMAT_VERSION {
         return None;
     }
@@ -1903,7 +1907,7 @@ fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
     })
 }
 
-fn dir_contains_any_file_or_link(dir: &Path) -> Result<bool, ObservatoryError> {
+pub(crate) fn dir_contains_any_file_or_link(dir: &Path) -> Result<bool, ObservatoryError> {
     let entries = fs::read_dir(dir).map_err(|_| observatory_io_error())?;
     for entry in entries {
         let entry = entry.map_err(|_| observatory_io_error())?;
