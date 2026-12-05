@@ -62,7 +62,7 @@ fn time(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
 }
 pub async fn e7(corpus: &Corpus) -> Result<Value> {
-    let client = reqwest::Client::new();
+    let client = ikore_core::http_client::default_client();
     let digest = model_digest(&client).await?;
     let mut results = Vec::new();
     let queries: Vec<_> = corpus

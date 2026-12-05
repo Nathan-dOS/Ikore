@@ -688,7 +688,7 @@ mod tests {
         let service = ApiModelCatalogService::new(
             SqliteLlmRepository::new(":memory:"),
             Arc::new(crate::llm::credentials::KeyringCredentialStore),
-            Client::new(),
+            crate::http_client::default_client(),
         );
         let value = service
             .get_json_at(&url, "fixture-secret", "openai")
@@ -714,7 +714,7 @@ mod tests {
         let service = ApiModelCatalogService::new(
             SqliteLlmRepository::new(&path),
             Arc::new(crate::llm::credentials::KeyringCredentialStore),
-            Client::new(),
+            crate::http_client::default_client(),
         );
         service
             .save_ready(

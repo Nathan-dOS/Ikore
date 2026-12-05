@@ -224,6 +224,13 @@ verify the Observatory read block. Standard tests never use a real CLI or Ollama
 Tool listing tests validate the examples against the announced JSON Schema
 and remove each required field in turn. Restricted grants test search and
 proposal variants and check the stored kinds and types described for write tools.
+HTTP clients built through `ikore_terminal::http_client` (re-exported by
+`ikore_core::http_client`) and the leaf `ikore-voice` artifact downloader always
+bypass environment proxies for loopback hosts (`127.0.0.0/8`, `::1`,
+`::ffff:127.0.0.0/104`, `localhost`), while retaining `HTTP_PROXY`/`HTTPS_PROXY`/
+`ALL_PROXY` and user `NO_PROXY` entries for external hosts (`4-Q87`). The full
+test suite passes with `HTTP_PROXY`/`HTTPS_PROXY` (or lowercase `http_proxy`/
+`https_proxy`) set and without `NO_PROXY`.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 

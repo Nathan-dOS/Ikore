@@ -52,7 +52,7 @@ async fn adapters_persist_native_usage_on_complete_streamed_and_failed_responses
         backoff_level: 0,
         max_concurrency: 1,
     };
-    let adapter = ProtocolAdapter::new(Default::default(), profile.protocol);
+    let adapter = ProtocolAdapter::new(ikore_core::http_client::default_client(), profile.protocol);
     for index in 0..3 {
         let model = match index {
             0 => "actual-a",

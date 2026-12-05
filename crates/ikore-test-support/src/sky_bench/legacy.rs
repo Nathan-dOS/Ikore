@@ -122,7 +122,7 @@ impl LegacyRag {
         }
         corpus.render_formats(&root, true, false)?;
         let runtime = Runtime::new()?;
-        let client = reqwest::Client::new();
+        let client = ikore_core::http_client::default_client();
         runtime.block_on(experiments::model_digest(&client))?;
         let core = AppCore::initialize_with_dependencies(
             AppPaths::from_data_dir(env.data_dir()),

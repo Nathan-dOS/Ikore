@@ -641,6 +641,45 @@ pub(crate) async fn download(
     Ok(())
 }
 
+/// `ikore-voice` is a zero-local-dependency leaf crate (`scripts/check-crate-boundaries.ps1`),
+/// so it cannot depend on `ikore-terminal`. Keep this predicate aligned with
+/// `ikore_terminal::http_client::LOOPBACK_NO_PROXY` (`4-Q87`).
+fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(raw) = parsed.host_str() else {
+        return false;
+    };
+    let host = raw.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        };
+    }
+    let domain = host.strip_suffix('.').unwrap_or(host);
+    domain.eq_ignore_ascii_case("localhost")
+        || domain
+            .rsplit_once('.')
+            .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case("localhost"))
+}
+
+fn artifact_client_builder(url: &str) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        .https_only(url.starts_with("https://"))
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(STALL_TIMEOUT)
+        .user_agent(concat!("ikore/", env!("CARGO_PKG_VERSION")));
+    if is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
+}
+
 async fn fetch(
     artifact: &Artifact,
     partial: &Path,
@@ -648,11 +687,7 @@ async fn fetch(
     progress: &(dyn Fn(SetupProgress) + Send + Sync),
     cancellation: &CancellationToken,
 ) -> Result<(), VoiceError> {
-    let client = reqwest::Client::builder()
-        .https_only(artifact.url.starts_with("https://"))
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(STALL_TIMEOUT)
-        .user_agent(concat!("ikore/", env!("CARGO_PKG_VERSION")))
+    let client = artifact_client_builder(&artifact.url)
         .build()
         .map_err(|error| VoiceError::Network(error.to_string()))?;
     let response = cancellable(cancellation, client.get(&artifact.url).send())
@@ -1131,5 +1166,30 @@ mod tests {
         assert_eq!(runtime.sweep_scratch().removed, 1);
         assert!(!transcript.exists());
         assert!(kept.exists());
+    }
+
+    #[test]
+    fn voice_loopback_urls_disable_proxy_and_external_urls_keep_it() {
+        for loopback in [
+            "http://127.0.0.1:8080/model.bin",
+            "http://127.0.1.2:8080/model.bin",
+            "http://[::1]:8080/model.bin",
+            "http://[::ffff:127.0.0.1]:8080/model.bin",
+            "http://localhost:8080/model.bin",
+            "http://sub.localhost:8080/model.bin",
+            "http://localhost.:8080/model.bin",
+        ] {
+            assert!(is_loopback_url(loopback), "{loopback}");
+            let client = artifact_client_builder(loopback).build().unwrap();
+            assert!(!format!("{client:?}").contains("proxies"), "{loopback}");
+        }
+        for external in [
+            "https://github.com/example/archive.zip",
+            "https://huggingface.co/example/model.bin",
+            "https://localhost.example.com/model.bin",
+            "https://notlocalhost/model.bin",
+        ] {
+            assert!(!is_loopback_url(external), "{external}");
+        }
     }
 }
