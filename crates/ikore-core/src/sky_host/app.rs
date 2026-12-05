@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkySearchType};
+use ikore_contracts::exchange::{ExchangeItemV1, ExchangeKind, Producer, ToolProducer};
 use ikore_sky::events::{SkyEventCause, SkyEventCauseKind};
 use ikore_sky::index::{
     EmbeddingProvider, GenerationEvents, GenerationIdentity, IndexError, IndexErrorCode,
@@ -18,7 +20,11 @@ use ikore_sky::index::{
     open_sky_index, pinned_embedding_model, prune_retired_generations, rebuild_index_with_cause,
     reconcile_pending_embeddings, sky_index_artifact_paths,
 };
-use ikore_sky::search::HostSearchContext;
+use ikore_sky::observatory::{BootstrapFeatureInput, bootstrap_feature_constellation};
+use ikore_sky::search::{
+    HostSearchContext, InitialFeaturePackage, build_initial_feature_package,
+    project_initial_feature_stars,
+};
 use ikore_sky::tools::{
     ExecutionId, ExecutorSkyPolicy, SkyCapability, SkyToolHost, StagePublicationReport,
     StepRegistration, TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode, ToolErrorEnvelope,
@@ -47,6 +53,12 @@ pub struct SkyApp {
     background_embeddings: bool,
 }
 
+pub(crate) struct PipelineSkyBinding {
+    pub transport: super::listener::StepBinding,
+    pub source: ikore_sky::search::SearchSource,
+    pub binding: Arc<ikore_sky::tools::ProjectBinding>,
+}
+
 impl std::fmt::Debug for SkyApp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -72,6 +84,53 @@ pub fn sky_app(db_path: &Path) -> Arc<SkyApp> {
 }
 
 impl PersistenceService {
+    /// Resolves the Forge link for this pulsation, including completed and mixed-source batches.
+    pub(crate) fn active_sky_feature(
+        &self,
+        project_id: &str,
+        pulsation_id: Option<&str>,
+    ) -> Result<Option<BootstrapFeatureInput>, PersistenceServiceError> {
+        let Some(pulsation_id) = pulsation_id else {
+            return Ok(None);
+        };
+        let db = self.connection()?;
+        let belongs: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pulsations WHERE id=?1 AND project_id=?2)",
+            params![pulsation_id, project_id],
+            |row| row.get(0),
+        )?;
+        if !belongs {
+            return Ok(None);
+        }
+        if let Some(manifest) = crate::feature_forge::pipeline::manifest(&db, pulsation_id)? {
+            return Ok(match manifest.features.as_slice() {
+                [feature] if feature.project_id == project_id => Some(BootstrapFeatureInput {
+                    feature_id: feature.id.clone(),
+                    source_title: feature.title.clone(),
+                }),
+                _ => None,
+            });
+        }
+        let mut statement = db.prepare(
+            "SELECT DISTINCT f.id, f.title FROM work_tasks t
+             JOIN forge_features f ON f.id=t.feature_id AND f.project_id=t.project_id
+             WHERE t.project_id=?1 AND (t.active_pulsation_id=?2 OR t.completed_pulsation_id=?2)
+             LIMIT 2",
+        )?;
+        let features = statement
+            .query_map(params![project_id, pulsation_id], |row| {
+                Ok(BootstrapFeatureInput {
+                    feature_id: row.get(0)?,
+                    source_title: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match features.as_slice() {
+            [feature] => Some(feature.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn record_sky_human_edit(
         &self,
         root: &Path,
@@ -119,6 +178,20 @@ fn index_failure(error: IndexError) -> ToolErrorEnvelope {
     })
 }
 
+pub(crate) fn initial_package_prompt(package: &InitialFeaturePackage) -> String {
+    let item = ExchangeItemV1::new(
+        ExchangeKind::ToolResult,
+        Producer::Tool(ToolProducer::SkyInitialFeaturePackage),
+    );
+    let body = serde_json::json!({
+        "constellationId": package.constellation_id,
+        "stars": package.stars,
+        "budgetAfter": package.budget_after,
+    })
+    .to_string();
+    crate::exchange::render::render_for_model(&item, "Sky — initial feature package", &body).text
+}
+
 impl SkyApp {
     /// A Sky over `db_path` with `provider` for queries; `background_embeddings` repairs the
     /// document embeddings through Ollama after each attach.
@@ -155,6 +228,104 @@ impl SkyApp {
 
     pub fn writer(&self) -> &Arc<SkyAuditWriter> {
         &self.writer
+    }
+
+    pub(crate) fn prepare_pipeline_context(
+        &self,
+        project_id: &str,
+        root: &Path,
+        execution: &ExecutionId,
+        grant: &AgentSkyGrantV1,
+        feature: Option<&BootstrapFeatureInput>,
+    ) -> Result<PipelineSkyBinding, ToolErrorEnvelope> {
+        let can_bootstrap = grant.search_types.contains(&AgentSkySearchType::Feature)
+            || !grant.propose_star_kinds.is_empty()
+            || !grant.delete_star_kinds.is_empty()
+            || !grant.structure_types.is_empty();
+        let feature = if let Some(feature) = feature.filter(|_| can_bootstrap) {
+            let note = bootstrap_feature_constellation(root, feature)
+                .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+            let source = crate::orchestration::mandate::guard::WriteSource::SkyPublication;
+            if note.created {
+                self.reindex_sky_publication(project_id, root, source, &[note.relative_path])?;
+            }
+            Some(note.id)
+        } else {
+            None
+        };
+        self.ensure_project(project_id, root)?;
+        let binding = self.transport.tools().binding(project_id)?;
+        let source = binding.source();
+        let generation = source.snapshot().generation();
+        let context = HostSearchContext {
+            project_id: project_id.to_owned(),
+            branch_ref: generation.branch_ref.clone(),
+            head_oid: generation.head_oid.clone(),
+            execution_id: execution.0.clone(),
+            active_feature_constellation: feature,
+            required_context_paths: Vec::new(),
+            active_stage_role: grant
+                .stage
+                .as_ref()
+                .and_then(|stage| stage.role)
+                .map(|role| role.as_str().to_owned()),
+            stage_allowed_kinds: grant.stage.as_ref().map(|stage| {
+                stage
+                    .kinds
+                    .iter()
+                    .copied()
+                    .map(super::agent_policy::star_kind)
+                    .collect()
+            }),
+        };
+        let policy = super::agent_policy::effective_sky_policy(Some(grant), &context);
+        Ok(PipelineSkyBinding {
+            transport: super::listener::StepBinding { context, policy },
+            source,
+            binding,
+        })
+    }
+
+    pub(crate) fn initial_feature_package(
+        &self,
+        step: &PipelineSkyBinding,
+    ) -> Result<Option<InitialFeaturePackage>, ToolErrorEnvelope> {
+        let Some(feature) = step.transport.context.active_feature_constellation.as_ref() else {
+            return Ok(None);
+        };
+        let tools = self.transport.tools();
+        let config = tools.search_config();
+        let ids = ikore_sky::index::feature_star_ids_in_document_order(
+            step.binding.handle(),
+            step.source.snapshot().generation(),
+            feature,
+            config.initial_feature_stars,
+        )
+        .map_err(index_failure)?;
+        let stars =
+            project_initial_feature_stars(&step.transport.context, config, &step.source, &ids);
+        let budget = tools
+            .states()
+            .budget(
+                &ExecutionId(step.transport.context.execution_id.clone()),
+                step.transport.policy.query_limit,
+            )
+            .unwrap_or(ikore_sky::search::SearchBudget {
+                used: 0,
+                limit: step.transport.policy.query_limit,
+            });
+        let package =
+            build_initial_feature_package(&step.transport.context, &stars, &budget, config);
+        eprintln!(
+            "Sky initial feature package: {} Stars, IDs: {:?}",
+            package.stars.len(),
+            package
+                .stars
+                .iter()
+                .map(|star| &star.id)
+                .collect::<Vec<_>>(),
+        );
+        Ok(Some(package))
     }
 
     /// Attaches the project's Sky once per app session and repairs embeddings in the background.
@@ -740,6 +911,149 @@ mod tests {
             .iter()
             .map(|star| star["text"].as_str().expect("text").to_owned())
             .collect()
+    }
+
+    #[test]
+    fn pipeline_package_bootstraps_the_feature_and_reads_twelve_eligible_stars_without_a_debit() {
+        use ikore_contracts::custom_pipeline::AgentSkyRole;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let root = workspace.path();
+        let project = project(&service, root);
+        let feature = BootstrapFeatureInput {
+            feature_id: "shipping".to_owned(),
+            source_title: "Shipping feature".to_owned(),
+        };
+        let execution = ExecutionId("pipeline:feature:0".to_owned());
+        let grant = AgentSkyGrantV1::template(AgentSkyRole::Code);
+        let first = app
+            .prepare_pipeline_context(&project, root, &execution, &grant, Some(&feature))
+            .unwrap();
+        let constellation = first
+            .transport
+            .context
+            .active_feature_constellation
+            .unwrap();
+        use ikore_sky::coordinates::CoordinateSpec;
+        use ikore_sky::observatory::{
+            StarAuthor, StarKind, StarPublishMutation, load_observatory_snapshot,
+            publish_star_mutations,
+        };
+
+        assert!(root.join("observatory/features/shipping.md").is_file());
+        fs::create_dir_all(root.join("src/billing")).unwrap();
+        fs::write(
+            root.join("src/billing/order.py"),
+            include_str!("../../../ikore-sky/tests/fixtures/code/src/billing/order.py"),
+        )
+        .unwrap();
+        let mutations: Vec<_> = (1..=14)
+            .map(|rule| StarPublishMutation {
+                star_id: None,
+                expected_base: None,
+                heading: "Stars".to_owned(),
+                kind: StarKind::Behavior,
+                text: format!("The shipping rule is version {rule}."),
+                primary_coordinate: Some(if rule == 2 {
+                    CoordinateSpec::Concrete {
+                        path: "src/billing/order.py".to_owned(),
+                        symbol: Some("billing.order.Order.total".to_owned()),
+                        fp: "return subtotal + shipping".to_owned(),
+                    }
+                } else {
+                    CoordinateSpec::Pending
+                }),
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Agent,
+                pulse_id: None,
+            })
+            .collect();
+        let published = publish_star_mutations(root, "features/shipping.md", &mutations).unwrap();
+        assert!(published.conflicts.is_empty(), "{:?}", published.conflicts);
+        let snapshot = load_observatory_snapshot(root).unwrap();
+        let note = snapshot
+            .constellations
+            .iter()
+            .find(|note| note.id == constellation)
+            .unwrap();
+        let ids: Vec<_> = note.stars.iter().map(|star| star.id.clone()).collect();
+        assert_eq!(ids.len(), 14);
+        app.reindex_after_human_edit(&project, root, "observatory/features/shipping.md")
+            .unwrap();
+        let shelf = app.transport().tools().binding(&project).unwrap();
+        let db = Connection::open(&shelf.handle().sqlite_path).unwrap();
+        db.execute(
+            "UPDATE stars SET state='quarantined' WHERE id=?1 AND to_generation IS NULL",
+            [&ids[0].0],
+        )
+        .unwrap();
+        app.transport()
+            .tools()
+            .publish_generation(&project, &shelf.generation())
+            .unwrap();
+        let step = app
+            .prepare_pipeline_context(&project, root, &execution, &grant, Some(&feature))
+            .unwrap();
+        app.transport()
+            .open_step(
+                StepRegistration::own_project(execution.clone(), &project, 3, 12),
+                step.transport.clone(),
+            )
+            .unwrap();
+        let states = app.transport().tools().states();
+        states.reserve_queries(&execution, 1, 3).unwrap();
+        let package = app.initial_feature_package(&step).unwrap().unwrap();
+        let package_ids: Vec<_> = package.stars.iter().map(|star| star.id.clone()).collect();
+        assert_eq!(package_ids, ids[1..13]);
+        assert_eq!(package.budget_after.used, 1);
+        assert_eq!(states.budget(&execution, 3).unwrap().used, 1);
+        let rendered = initial_package_prompt(&package);
+        assert!(rendered.contains("Sky — initial feature package"));
+        assert!(rendered.contains("> provenance: tool_output"));
+        assert!(rendered.contains("src/billing/order.py"));
+        assert!(!rendered.contains("\"fp\""));
+        assert!(!rendered.contains("return subtotal + shipping"));
+    }
+
+    #[test]
+    fn pipeline_without_a_feature_has_other_search_capabilities_but_no_package() {
+        use ikore_contracts::custom_pipeline::AgentSkyRole;
+        use ikore_sky::search::SearchQueryType;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let root = workspace.path();
+        let project = project(&service, root);
+        let grant = AgentSkyGrantV1::template(AgentSkyRole::Code);
+        let step = app
+            .prepare_pipeline_context(
+                &project,
+                root,
+                &ExecutionId("pipeline:no-feature:0".to_owned()),
+                &grant,
+                None,
+            )
+            .unwrap();
+        assert!(
+            step.transport
+                .policy
+                .capabilities
+                .contains(&SkyCapability::Search(SearchQueryType::Path))
+        );
+        assert!(
+            !step
+                .transport
+                .policy
+                .capabilities
+                .contains(&SkyCapability::Search(SearchQueryType::Feature))
+        );
+        assert!(app.initial_feature_package(&step).unwrap().is_none());
     }
 
     #[test]

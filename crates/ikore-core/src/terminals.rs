@@ -72,6 +72,16 @@ impl TerminalService {
         request: &LlmRequest,
         cancellation: &CancellationToken,
     ) -> Result<Option<CliCompletion>, TerminalError> {
+        self.execute_llm_sky_turn(request, cancellation, sky_mcp::SkyCliTurn::default())
+            .await
+    }
+
+    pub(crate) async fn execute_llm_sky_turn(
+        self: &Arc<Self>,
+        request: &LlmRequest,
+        cancellation: &CancellationToken,
+        sky: sky_mcp::SkyCliTurn,
+    ) -> Result<Option<CliCompletion>, TerminalError> {
         let request = host::LlmRequest {
             execution_id: host::ExecutionId(request.execution_id.0.clone()),
             project_id: request.project_id.clone(),
@@ -97,7 +107,9 @@ impl TerminalService {
                 strict_schema: request.dispatch.strict_schema.clone(),
             },
         };
-        self.inner.execute_llm_request(&request, cancellation).await
+        self.inner
+            .execute_llm_sky_turn(&request, cancellation, sky)
+            .await
     }
 
     pub async fn execute_companion_round(

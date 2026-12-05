@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkyRole};
 use rusqlite::{OptionalExtension, params};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -234,7 +235,43 @@ impl PersistenceService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(terminals) = terminals {
-            match terminals.execute_llm_request(&request, token).await {
+            let context = if step.role == CanonicalPipelineRole::LearningAgent
+                && terminals
+                    .repository()
+                    .get_config(&claim.project_id, role)
+                    .ok()
+                    .is_some_and(|config| {
+                        config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
+                    }) {
+                let pulse = self.source_pulsation_for_run(&claim.run_id).ok().flatten();
+                terminals
+                    .repository()
+                    .project_workspace(&claim.project_id)
+                    .ok()
+                    .and_then(|root| {
+                        let key = crate::sky_host::agent_session::custom_step_key(
+                            &claim.run_id,
+                            claim.step_index,
+                        );
+                        self.prepare_pipeline_feature_prompt(
+                            &claim.project_id,
+                            &root,
+                            &key,
+                            &AgentSkyGrantV1::template(AgentSkyRole::Learning),
+                            pulse.as_deref(),
+                        )
+                    })
+            } else {
+                None
+            };
+            match terminals
+                .execute_llm_sky_turn(
+                    &request,
+                    token,
+                    crate::terminals::sky_mcp::SkyCliTurn { context },
+                )
+                .await
+            {
                 Ok(Some(completion)) => {
                     return match crate::llm::adapter::sanitize_model_text(&completion.raw_output) {
                         Ok(clean) => StepResult {

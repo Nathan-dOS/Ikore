@@ -263,3 +263,9 @@ mod tests {
         );
     }
 }
+
+/// Host-projected Sky context delivered to one CLI invocation.
+#[derive(Default)]
+pub struct SkyCliTurn {
+    pub context: Option<String>,
+}

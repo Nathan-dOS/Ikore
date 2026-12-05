@@ -17,6 +17,30 @@ use super::database::{connect, index_unavailable, project_id, require_generation
 use super::metrics::{PublicSymbolTable, load_public_symbols};
 use super::{GenerationIdentity, IndexError, SkyIndexHandle, SkyMetrics};
 
+/// Document order inside the requested feature's immutable generation. The index
+/// inserts each note's Stars in their Markdown order.
+pub fn feature_star_ids_in_document_order(
+    handle: &SkyIndexHandle,
+    generation: &GenerationIdentity,
+    feature: &ConstellationId,
+    limit: usize,
+) -> Result<Vec<StarId>, IndexError> {
+    let mut connection = connect(handle, false)?;
+    let tx = connection.transaction()?;
+    require_generation(&tx, project_id(handle)?, generation)?;
+    let mut statement = tx.prepare(
+        "SELECT id FROM stars WHERE branch_ref = ?1 AND constellation_id = ?2
+         AND from_generation <= ?3 AND (to_generation IS NULL OR to_generation > ?3)
+         AND state IN ('verified','unverified','pending','stale')
+         ORDER BY row_id LIMIT ?4",
+    )?;
+    let rows = statement.query_map(
+        params![generation.branch_ref, feature.0, generation.seq, limit],
+        |row| row.get(0).map(StarId),
+    )?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// A Constellation row with its embedding, when the index holds a valid one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapshotConstellation {

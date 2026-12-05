@@ -773,7 +773,7 @@ impl PersistenceService {
         }
     }
 
-    fn source_pulsation_for_run(
+    pub(crate) fn source_pulsation_for_run(
         &self,
         run_id: &str,
     ) -> Result<Option<String>, PersistenceServiceError> {
@@ -911,25 +911,47 @@ impl PersistenceService {
                     .as_deref()
                     .and_then(CliBackend::parse)
                     .ok_or_else(|| StepFailure::Failed("The step names no known CLI.".into()))?;
+                let request = AutomationStepRequest {
+                    project_id: claim.project_id.clone(),
+                    slot_id,
+                    label: automation_slot_label(&claim.pipeline_name, &agent_step.label),
+                    origin: ExecutionOrigin::Automation,
+                    pulsation_id: None,
+                    backend,
+                    model: agent.model.clone(),
+                    model_profile: agent.model_profile.clone(),
+                    thinking_level: ThinkingLevel::parse(&agent.thinking_level)
+                        .unwrap_or(ThinkingLevel::Default),
+                    system_prompt: system.to_owned(),
+                    user_prompt: user.to_owned(),
+                    schema: verdict.then(stage_verdict_json_schema),
+                    deadline,
+                };
+                let sky_context = agent_step.sky.as_deref().and_then(|grant| {
+                    let pulse = self.source_pulsation_for_run(&claim.run_id).ok().flatten();
+                    let root = terminals
+                        .repository()
+                        .project_workspace(&claim.project_id)
+                        .ok()?;
+                    let key = crate::sky_host::agent_session::custom_step_key(
+                        &claim.run_id,
+                        claim.step_index,
+                    );
+                    self.prepare_pipeline_feature_prompt(
+                        &claim.project_id,
+                        &root,
+                        &key,
+                        grant,
+                        pulse.as_deref(),
+                    )
+                });
                 let completion = terminals
-                    .execute_automation_step(
-                        AutomationStepRequest {
-                            project_id: claim.project_id.clone(),
-                            slot_id,
-                            label: automation_slot_label(&claim.pipeline_name, &agent_step.label),
-                            origin: ExecutionOrigin::Automation,
-                            pulsation_id: None,
-                            backend,
-                            model: agent.model.clone(),
-                            model_profile: agent.model_profile.clone(),
-                            thinking_level: ThinkingLevel::parse(&agent.thinking_level)
-                                .unwrap_or(ThinkingLevel::Default),
-                            system_prompt: system.to_owned(),
-                            user_prompt: user.to_owned(),
-                            schema: verdict.then(stage_verdict_json_schema),
-                            deadline,
-                        },
+                    .execute_automation_sky_turn(
+                        request,
                         token,
+                        crate::terminals::sky_mcp::SkyCliTurn {
+                            context: sky_context,
+                        },
                     )
                     .await
                     .map_err(|error| match error {

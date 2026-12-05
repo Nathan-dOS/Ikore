@@ -3762,11 +3762,37 @@ impl PersistenceService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let sky = if let Some(terminal) = terminal_service.as_ref()
+            && request
+                .dispatch
+                .unit
+                .as_ref()
+                .is_some_and(|unit| unit.frozen_transport == "cli")
+        {
+            let key = crate::sky_host::agent_session::stage_unit_key(&execution.id, &unit.id);
+            let grant = crate::sky_host::agent_session::pulsation_grant(execution.stage);
+            terminal
+                .repository()
+                .project_workspace(&request.project_id)
+                .ok()
+                .and_then(|root| {
+                    self.prepare_pipeline_feature_prompt(
+                        &request.project_id,
+                        &root,
+                        &key,
+                        &grant,
+                        request.pulsation_id.as_deref(),
+                    )
+                })
+        } else {
+            None
+        };
         let dispatched = dispatch_llm(
             self.llm_router.as_ref(),
             terminal_service.as_ref(),
             &request,
             cancellation,
+            sky.as_deref(),
         )
         .await;
         let db = self.connection()?;

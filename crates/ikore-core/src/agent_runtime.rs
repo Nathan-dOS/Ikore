@@ -719,17 +719,28 @@ pub(crate) async fn dispatch_llm(
     terminals: Option<&std::sync::Arc<TerminalService>>,
     request: &LlmRequest,
     cancellation: &CancellationToken,
+    sky: Option<&str>,
 ) -> Result<LlmCallOutput, AgentRuntimeError> {
-    if let Some(completion) = match terminals {
-        Some(terminals) => terminals
-            .execute_llm_request(request, cancellation)
-            .await
-            .map_err(|error| AgentRuntimeError::Cli {
-                code: error.code().to_string(),
-                message: error.to_string(),
-            })?,
-        None => None,
-    } {
+    let completion = match (terminals, sky) {
+        (Some(terminals), Some(context)) => {
+            terminals
+                .execute_llm_sky_turn(
+                    request,
+                    cancellation,
+                    crate::terminals::sky_mcp::SkyCliTurn {
+                        context: Some(context.to_owned()),
+                    },
+                )
+                .await
+        }
+        (Some(terminals), None) => terminals.execute_llm_request(request, cancellation).await,
+        (None, _) => Ok(None),
+    }
+    .map_err(|error| AgentRuntimeError::Cli {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    if let Some(completion) = completion {
         return Ok(LlmCallOutput {
             request_payload: completion.request_payload,
             response_payload: completion.response_payload,
@@ -799,6 +810,29 @@ pub async fn execute_stage_with_cli(
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
 ) -> Result<StageExecutionResult, StageExecutionFailure> {
+    execute_stage_with_sky(
+        embedding_gateway,
+        gateway,
+        terminals,
+        document_cache,
+        config,
+        input,
+        cancellation,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn execute_stage_with_sky(
+    embedding_gateway: &dyn EmbeddingGateway,
+    gateway: &dyn LlmGateway,
+    terminals: Option<&std::sync::Arc<TerminalService>>,
+    document_cache: &SharedDocumentCache,
+    config: &AgentRuntimeConfig,
+    input: &StageExecutionInput,
+    cancellation: &CancellationToken,
+    sky: Option<&str>,
+) -> Result<StageExecutionResult, StageExecutionFailure> {
     let mut context_trace = ContextRetrievalTrace::empty(
         config,
         if input.anticipatory {
@@ -818,6 +852,7 @@ pub async fn execute_stage_with_cli(
         cancellation,
         &mut context_trace,
         &mut failed_output,
+        sky,
     )
     .await
     .map_err(|error| StageExecutionFailure {
@@ -837,6 +872,7 @@ async fn execute_stage_inner(
     cancellation: &CancellationToken,
     context_trace: &mut ContextRetrievalTrace,
     failed_output: &mut Option<FailedCallOutput>,
+    sky: Option<&str>,
 ) -> Result<StageExecutionResult, AgentRuntimeError> {
     if cancellation.is_cancelled() {
         return Err(AgentRuntimeError::Cancelled);
@@ -933,7 +969,7 @@ async fn execute_stage_inner(
                 ..Default::default()
             },
         };
-        dispatch_llm(gateway, terminals, &request, cancellation).await?
+        dispatch_llm(gateway, terminals, &request, cancellation, sky).await?
     };
 
     // Captured before validation so a corrective retry can show the model its

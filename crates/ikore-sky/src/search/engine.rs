@@ -281,6 +281,42 @@ pub fn project_star_hit(
     Some(build_hit(&env, &key, None))
 }
 
+/// Projects eligible Stars from the feature's pinned generation, in supplied document order.
+/// The initial package uses the stored Coordinate state of that generation.
+pub fn project_initial_feature_stars(
+    context: &HostSearchContext,
+    config: &SearchConfig,
+    source: &SearchSource,
+    ids_in_document_order: &[crate::observatory::StarId],
+) -> Vec<StarHit> {
+    let prepared = Prepared {
+        snap: &source.snapshot,
+        overlay: Default::default(),
+        scale: scale_for(&source.snapshot.rows.metrics, config),
+        executor: true,
+        source,
+    };
+    let env = Env {
+        context,
+        config,
+        ablations: SearchAblations::default(),
+        multi_source: false,
+        prepared: vec![prepared],
+    };
+    ids_in_document_order
+        .iter()
+        .filter_map(|id| {
+            let star = *source.snapshot.star_pos.get(id)?;
+            let key = HitKey {
+                id: id.clone(),
+                source: 0,
+                star,
+            };
+            Some(build_hit(&env, &key, None))
+        })
+        .collect()
+}
+
 /// Shortcut for a search over an empty Sky with no provider (`4-Q40`).
 ///
 /// It returns an empty group per query, a zero budget, and the degradation notice when any

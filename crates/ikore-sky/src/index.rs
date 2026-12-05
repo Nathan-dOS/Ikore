@@ -36,7 +36,7 @@ pub use rebuild::{rebuild_index, rebuild_index_with_cause};
 pub use reconcile::{DocumentTokenCounter, reconcile_pending_embeddings};
 pub use snapshot::{
     GenerationRows, SnapshotConstellation, SnapshotCoordinate, SnapshotLine, SnapshotStar,
-    read_generation_rows,
+    feature_star_ids_in_document_order, read_generation_rows,
 };
 pub use wordpiece::{VOCABULARY_SHA256, WordPieceTokenCounter, wordpiece_tokens};
 

@@ -210,6 +210,10 @@ Event persistence tests use SQLite and a local Observatory fixture. They cover
 the V81-to-V82 upgrade with existing data, two Stars batched in one publication,
 idempotent reindexing, and project opening after a crash before the previous
 generation is pruned.
+Feature package tests use the real Forge source link and Observatory bootstrap.
+They cover the twelve-Star cap, document order, quarantine exclusion, unchanged
+query budget, and the tool-output projection without fingerprints or source code.
+A step without a single linked feature retains its other grants.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 

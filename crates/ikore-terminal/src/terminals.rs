@@ -6076,6 +6076,16 @@ impl TerminalService {
         request: AutomationStepRequest,
         cancellation: &CancellationToken,
     ) -> Result<AutomationStepCompletion, TerminalError> {
+        self.execute_automation_sky_turn(request, cancellation, sky_mcp::SkyCliTurn::default())
+            .await
+    }
+
+    pub async fn execute_automation_sky_turn(
+        self: &Arc<Self>,
+        request: AutomationStepRequest,
+        cancellation: &CancellationToken,
+        sky: sky_mcp::SkyCliTurn,
+    ) -> Result<AutomationStepCompletion, TerminalError> {
         let host = self.host.as_ref();
         if !matches!(
             request.origin,
@@ -6140,6 +6150,10 @@ impl TerminalService {
             prepared.system_prompt(),
             prepared.user_prompt()
         );
+        if let Some(context) = &sky.context {
+            prompt.push_str("\n\n");
+            prompt.push_str(context);
+        }
         let native_schema = matches!(request.backend, CliBackend::Codex | CliBackend::Claude);
         if let Some(schema) = request.schema.as_ref().filter(|_| !native_schema) {
             prompt.push_str(
@@ -6306,6 +6320,16 @@ impl TerminalService {
         self: &Arc<Self>,
         request: &LlmRequest,
         cancellation: &CancellationToken,
+    ) -> Result<Option<CliCompletion>, TerminalError> {
+        self.execute_llm_sky_turn(request, cancellation, sky_mcp::SkyCliTurn::default())
+            .await
+    }
+
+    pub async fn execute_llm_sky_turn(
+        self: &Arc<Self>,
+        request: &LlmRequest,
+        cancellation: &CancellationToken,
+        sky: sky_mcp::SkyCliTurn,
     ) -> Result<Option<CliCompletion>, TerminalError> {
         let host = self.host.as_ref();
         let Some(agent_role) = request.target.agent_role() else {
@@ -6583,6 +6607,10 @@ impl TerminalService {
         };
         let recorded_prompt = clip_text(host, &prompt, CLI_REQUEST_PROMPT_MAX_CHARS);
         let recorded_prompt_chars = prompt.chars().count();
+        if let Some(context) = &sky.context {
+            prompt.push_str("\n\n");
+            prompt.push_str(context);
+        }
         // The proof was verified above. Re-scanning this projection without its
         // source provenance would discard trusted, content-bound exceptions.
         let mut spec = adapters::build_process_spec(CliInvocationRequest {

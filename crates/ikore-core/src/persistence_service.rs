@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::agent_runtime::{
     AdaptiveContextMode, AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace,
     ContextStrategy, DynamicContextPolicy, EmbeddingProvider, LlmProvider, ProviderKeyStatus,
-    StageExecutionInput, StageExecutionResult, execute_stage_with_cli,
+    StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
 };
 use crate::embedding_service::{
     EmbeddingGateway, ModelPullEvent, ModelPullEventSink, OllamaEmbeddingGateway,
@@ -6684,7 +6684,32 @@ impl PersistenceService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let execution = match execute_stage_with_cli(
+        let sky = if !anticipatory
+            && terminal_service.as_ref().is_some_and(|terminal| {
+                terminal
+                    .repository()
+                    .get_config(
+                        &current.project_id,
+                        AgentRole::for_stage(stage.as_db_value()),
+                    )
+                    .ok()
+                    .is_some_and(|config| {
+                        config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
+                    })
+            }) {
+            let key = crate::sky_host::agent_session::stage_unit_key(&job.id, "serial");
+            let grant = crate::sky_host::agent_session::pulsation_grant(stage);
+            self.prepare_pipeline_feature_prompt(
+                &current.project_id,
+                Path::new(&project.workspace_path),
+                &key,
+                &grant,
+                Some(&current.id),
+            )
+        } else {
+            None
+        };
+        let execution = match execute_stage_with_sky(
             self.embedding_gateway.as_ref(),
             self.llm_router.as_ref(),
             terminal_service.as_ref(),
@@ -6692,6 +6717,7 @@ impl PersistenceService {
             runtime_config,
             &execution_input,
             cancellation,
+            sky.as_deref(),
         )
         .await
         {

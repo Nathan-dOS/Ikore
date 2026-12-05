@@ -27,8 +27,8 @@ pub use dedup::deduplicate_batch_groups;
 pub use deterministic::{HashingEmbeddingProvider, WordTokenCounter};
 pub use embed::{QueryEmbeddings, QueryVector, embed_search_queries};
 pub use engine::{
-    SearchInputs, SearchOutcome, execute_scoped_search, execute_search, project_star_hit,
-    search_degraded_lexical,
+    SearchInputs, SearchOutcome, execute_scoped_search, execute_search,
+    project_initial_feature_stars, project_star_hit, search_degraded_lexical,
 };
 pub use expansion::expand_constellations;
 pub use fusion::{
