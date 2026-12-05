@@ -8,16 +8,32 @@
 
 use ikore_sky::tools::{ExecutionId, StepStateSnapshot};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 use crate::persistence_service::PersistenceServiceError;
 
-fn encode(snapshot: &StepStateSnapshot) -> Result<String, PersistenceServiceError> {
-    serde_json::to_string(snapshot).map_err(|_| {
+#[derive(Serialize, Deserialize)]
+struct PersistedStep {
+    #[serde(flatten)]
+    snapshot: StepStateSnapshot,
+    #[serde(default)]
+    durable_debits: Option<u32>,
+}
+
+fn encode(
+    snapshot: &StepStateSnapshot,
+    durable_debits: u32,
+) -> Result<String, PersistenceServiceError> {
+    serde_json::to_string(&PersistedStep {
+        snapshot: snapshot.clone(),
+        durable_debits: Some(durable_debits),
+    })
+    .map_err(|_| {
         PersistenceServiceError::Validation("The Sky step state could not be encoded.".to_owned())
     })
 }
 
-fn decode(json: &str) -> Result<StepStateSnapshot, PersistenceServiceError> {
+fn decode(json: &str) -> Result<PersistedStep, PersistenceServiceError> {
     serde_json::from_str(json).map_err(|_| {
         PersistenceServiceError::Validation("The saved Sky step state is unreadable.".to_owned())
     })
@@ -38,7 +54,10 @@ pub fn save_paused_step(
         params![
             snapshot.execution_id.0,
             snapshot.project_id,
-            encode(snapshot)?
+            encode(
+                snapshot,
+                step_debits(transaction, &snapshot.execution_id, &snapshot.project_id)?
+            )?
         ],
     )?;
     Ok(())
@@ -56,7 +75,7 @@ pub fn load_paused_step(
             |row| row.get::<_, String>(0),
         )
         .optional()?
-        .map(|json| decode(&json))
+        .map(|json| decode(&json).map(|saved| saved.snapshot))
         .transpose()
 }
 
@@ -76,16 +95,42 @@ pub fn recover_step_after_crash(
     else {
         return Ok(None);
     };
-    let mut snapshot = decode(&json)?;
-    let later: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM sky_search_traces WHERE execution_id = ?1 AND created_at > ?2",
-        params![execution.0, paused_at],
+    let PersistedStep {
+        mut snapshot,
+        durable_debits,
+    } = decode(&json)?;
+    let later = match durable_debits {
+        Some(before) => {
+            step_debits(connection, execution, &snapshot.project_id)?.saturating_sub(before)
+        }
+        None => {
+            // V81 snapshots saved before the watermark was introduced use the original timestamp.
+            let count: u64 = connection.query_row(
+                "SELECT COUNT(*) FROM sky_search_traces WHERE execution_id = ?1 AND created_at > ?2",
+                params![execution.0, paused_at], |row| row.get(0),
+            )?;
+            u32::try_from(count).unwrap_or(u32::MAX)
+        }
+    };
+    snapshot.queries_used = snapshot.queries_used.saturating_add(later);
+    Ok(Some(snapshot))
+}
+
+/// A step can crash before its first pause. The durable debit trace then starts
+/// at zero and there is no saved proposal or replay state to restore.
+pub(crate) fn step_debits(
+    connection: &Connection,
+    execution: &ExecutionId,
+    project_id: &str,
+) -> Result<u32, PersistenceServiceError> {
+    let count: u64 = connection.query_row(
+        "SELECT (SELECT count(*) FROM sky_search_traces WHERE execution_id=?1 AND project_id=?2)
+              + (SELECT count(*) FROM capability_uses WHERE subject=?3 AND project_id=?2
+                   AND outcome='allowed' AND capability LIKE 'mcp:ikore/propose_constellation:inspect:%')",
+        params![execution.0, project_id, format!("sky-executor:{}", execution.0)],
         |row| row.get(0),
     )?;
-    snapshot.queries_used = snapshot
-        .queries_used
-        .saturating_add(u32::try_from(later).unwrap_or(u32::MAX));
-    Ok(Some(snapshot))
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 /// Deletes the saved state of a step that ended or was cancelled (`FD2`).
@@ -146,7 +191,6 @@ mod tests {
             Some(snapshot.clone())
         );
 
-        std::thread::sleep(std::time::Duration::from_millis(5));
         db.execute(
             "INSERT INTO sky_search_traces(project_id, execution_id, query_index, query_type,
                                            head_oid, model_digest)

@@ -1,7 +1,6 @@
 //! The single rule of capability grants (`ST-R03`, `ST-R14`–`ST-R16`, `4-Q57`).
 //!
-//! Every tool path checks grants here. The public `authorize_sky_capability` of slice `4f`
-//! will call this same function, so the rule is never written twice.
+//! Tool dispatch and the public `authorize_sky_capability` share this rule.
 
 use super::{ExecutorSkyPolicy, SkyCapability, ToolErrorCode, ToolErrorEnvelope};
 

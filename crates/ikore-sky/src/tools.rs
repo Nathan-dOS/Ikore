@@ -18,6 +18,7 @@ pub mod loops;
 pub mod mcp;
 mod proposals;
 pub mod publication;
+mod schemas;
 mod search_tool;
 pub mod state;
 
@@ -552,10 +553,10 @@ pub fn sky_search_tool(
 
 /// Validates and checks per-executor Sky capabilities (`ST-R03`, `4f`).
 pub fn authorize_sky_capability(
-    _policy: &ExecutorSkyPolicy,
-    _required: &SkyCapability,
+    policy: &ExecutorSkyPolicy,
+    required: &SkyCapability,
 ) -> Result<(), ToolErrorEnvelope> {
-    todo!("sky:4f")
+    grants::check_capability(policy, required)
 }
 
 /// Executes `sky::read_star` returning the full projection without `fp` or source code (`ST-R06`, `C6`, `D23`).

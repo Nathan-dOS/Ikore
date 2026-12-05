@@ -357,6 +357,7 @@ fn t4_01_full_pulsation_advisory_intake_blocking_code_reject_once_and_deferred_t
                             },
                             instructions: "Follow pipeline-step-fixture:text".into(),
                             output: StepOutput::Text,
+                            sky: None,
                         })],
                     },
                 })

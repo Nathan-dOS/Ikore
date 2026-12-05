@@ -325,6 +325,9 @@ pub enum ToolProducer {
     Transport,
     /// One of the Companion's read-only tools.
     CompanionTool(String),
+    /// The host's free Sky feature package for a pipeline step.
+    SkyInitialFeaturePackage,
+    SkyPathC,
 }
 
 impl ToolProducer {
@@ -333,6 +336,8 @@ impl ToolProducer {
             Self::HostChecks => "check/host".into(),
             Self::Transport => "transport/model".into(),
             Self::CompanionTool(name) => format!("companion/{}", label_safe(name)),
+            Self::SkyInitialFeaturePackage => "sky/initial-feature-package".into(),
+            Self::SkyPathC => "sky/path-c".into(),
         }
     }
 }

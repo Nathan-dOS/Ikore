@@ -728,6 +728,106 @@ fn dispatch_freezes_mixed_sources_and_rejects_duplicate_reservations() {
     assert_eq!(manifest.tasks.len(), 3);
     assert!(manifest.features.iter().any(|x| x.id == a.id));
     assert!(manifest.features.iter().any(|x| x.id == b.id));
+    assert!(
+        f.service
+            .active_sky_feature(&f.project, Some(&p.id))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn custom_pipeline_source_pulsation_resolves_the_single_forge_feature() {
+    use crate::custom_pipelines::{
+        AgentSkyGrantV1, AgentSkyRole, AgentStep, CustomPipelineDefinitionV1, PipelineStep,
+        PipelineTrigger, SaveCustomPipelineOutcome, SaveCustomPipelineRequest, StepAgent,
+        StepOutput, StepTransport,
+    };
+    use crate::sky_host::agent_session::custom_step_key;
+    use ikore_sky::tools::StepRegistration;
+
+    let f = Fixture::new();
+    let feature = f.approved("Shipping");
+    let tasks = f.tasks().list(&f.project).unwrap();
+    let pulse = f.tasks().dispatch(f.dispatch(&tasks)).unwrap();
+    let grant = AgentSkyGrantV1::template(AgentSkyRole::Code);
+    let outcome = f
+        .service
+        .save_custom_pipeline(SaveCustomPipelineRequest {
+            project_id: f.project.clone(),
+            pipeline_id: None,
+            expected_version: None,
+            scope: None,
+            parent_pipeline_id: None,
+            name: "Review shipping".to_owned(),
+            description: String::new(),
+            definition: CustomPipelineDefinitionV1 {
+                schema_version: 1,
+                trigger: PipelineTrigger::Manual,
+                steps: vec![PipelineStep::Agent(AgentStep {
+                    id: "review".to_owned(),
+                    label: "Review".to_owned(),
+                    agent: StepAgent {
+                        transport: StepTransport::Cli,
+                        backend: Some("claude".to_owned()),
+                        model: Some("haiku".to_owned()),
+                        model_profile: None,
+                        thinking_level: "default".to_owned(),
+                        api_route_id: None,
+                    },
+                    instructions: "Review the shipping feature.".to_owned(),
+                    output: StepOutput::Text,
+                    sky: Some(Box::new(grant.clone())),
+                })],
+            },
+        })
+        .unwrap();
+    let SaveCustomPipelineOutcome::Saved { pipeline } = outcome else {
+        panic!("valid pipeline")
+    };
+    let run = f
+        .service
+        .start_custom_pipeline_run(&f.project, &pipeline.id)
+        .unwrap();
+    let db = f.service.connection().unwrap();
+    db.execute(
+        "UPDATE custom_pipeline_runs SET source_pulsation_id=?2 WHERE id=?1",
+        rusqlite::params![run, pulse.id],
+    )
+    .unwrap();
+    let source = f.service.source_pulsation_for_run(&run).unwrap();
+    assert_eq!(source.as_deref(), Some(pulse.id.as_str()));
+    let inherited = f
+        .service
+        .active_sky_feature(&f.project, source.as_deref())
+        .unwrap()
+        .unwrap();
+    assert_eq!(inherited.feature_id, feature.id);
+    let root: String = db
+        .query_row(
+            "SELECT workspace_path FROM projects WHERE id=?1",
+            [&f.project],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let root = std::path::Path::new(&root);
+    let app = crate::sky_host::app::SkyApp::new_with(f.service.database_path(), None, false);
+    let key = custom_step_key(&run, 0);
+    let step = app
+        .prepare_pipeline_context(&f.project, root, &key, &grant, Some(&inherited))
+        .unwrap();
+    app.transport()
+        .open_step(
+            StepRegistration::own_project(key, &f.project, 3, 12),
+            step.transport.clone(),
+        )
+        .unwrap();
+    let package = app.initial_feature_package(&step).unwrap().unwrap();
+    assert_eq!(
+        Some(package.constellation_id),
+        step.transport.context.active_feature_constellation
+    );
+    assert!(root.join("observatory/features").is_dir());
 }
 /// "Haiku Teste 1" (2026-09-26): the legacy connection had become Gemini and
 /// the route still sent it `gpt-4.1-mini`. The Contract failed with HTTP 404

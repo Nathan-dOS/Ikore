@@ -136,6 +136,25 @@ fn looks_like_operation(output: &str) -> bool {
         })
 }
 
+/// Runs one Path C operation, or returns `None` for a final answer.
+pub fn path_c_reply(
+    host: &SkyToolHost,
+    context: &HostSearchContext,
+    policy: &ExecutorSkyPolicy,
+    output: &str,
+    call_key: &str,
+) -> Option<Value> {
+    if !looks_like_operation(output) {
+        return None;
+    }
+    Some(
+        match parse_and_dispatch_path_c_turn_with_key(host, context, policy, output, call_key) {
+            Ok((_operation, result)) => result,
+            Err(envelope) => serde_json::to_value(envelope).unwrap_or(Value::Null),
+        },
+    )
+}
+
 /// Runs Path C for at most `max_turns` CLI turns (`ST-R11`). A malformed operation is answered
 /// with `invalid_query` on the next turn, so the executor can correct it.
 pub fn run_path_c(
@@ -151,20 +170,15 @@ pub fn run_path_c(
         let output = session
             .turn(resume.as_deref())
             .map_err(LoopStop::Executor)?;
-        if !looks_like_operation(&output) {
+        let key = format!("{turn_prefix}:{turn}");
+        let Some(reply) = path_c_reply(host, context, policy, &output, &key) else {
             return Ok(LoopOutcome {
                 answer: output,
                 rounds: turn,
                 calls: turn - 1,
             });
-        }
-        let key = format!("{turn_prefix}:{turn}");
-        let reply =
-            match parse_and_dispatch_path_c_turn_with_key(host, context, policy, &output, &key) {
-                Ok((_operation, result)) => result.to_string(),
-                Err(envelope) => serde_json::to_string(&envelope).unwrap_or_default(),
-            };
-        resume = Some(reply);
+        };
+        resume = Some(reply.to_string());
     }
     Err(LoopStop::RoundLimit)
 }

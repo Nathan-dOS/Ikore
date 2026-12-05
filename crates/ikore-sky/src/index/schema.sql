@@ -14,6 +14,12 @@ CREATE TABLE IF NOT EXISTS sky_generations (
 CREATE UNIQUE INDEX IF NOT EXISTS sky_active_branch
     ON sky_generations(project_id, branch_ref) WHERE state = 'active';
 
+CREATE TABLE IF NOT EXISTS sky_generation_causes (
+    generation_seq INTEGER PRIMARY KEY REFERENCES sky_generations(generation_seq) ON DELETE CASCADE,
+    previous_generation_seq INTEGER,
+    cause_json TEXT NOT NULL CHECK(json_valid(cause_json))
+);
+
 CREATE TABLE IF NOT EXISTS constellations (
     row_id INTEGER PRIMARY KEY,
     id TEXT NOT NULL,

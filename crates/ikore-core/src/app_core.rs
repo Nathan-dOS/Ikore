@@ -714,8 +714,17 @@ impl AppCore {
         &self,
         request: WriteWorkspaceFileAtomicRequest,
     ) -> Result<WriteWorkspaceFileAtomicResponse, WorkspaceCommandError> {
-        workspace_service::write_workspace_file_atomic(&self.workspace_root()?, request)
-            .map_err(WorkspaceCommandError::from)
+        let root = self.workspace_root()?;
+        let path = request.relative_path.replace('\\', "/");
+        let response = workspace_service::write_workspace_file_atomic(&root, request)
+            .map_err(WorkspaceCommandError::from)?;
+        if (ikore_sky::observatory::is_root_observatory_path(&path)
+            || crate::repository_context::RepositoryContext::is_code_relative_path(&path))
+            && let Err(error) = self.persistence.record_sky_human_edit(&root, &path)
+        {
+            eprintln!("Sky could not reindex the saved file: {error}");
+        }
+        Ok(response)
     }
 
     pub fn search_workspace_text(

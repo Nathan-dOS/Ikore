@@ -256,6 +256,7 @@ mod tests {
             },
             instructions: "Check the logging rules.".into(),
             output,
+            sky: None,
         }
     }
 

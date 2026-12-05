@@ -22,6 +22,7 @@ use crate::llm::{
     AgentExecutionTarget, DispatchPolicy, ExecutionId, GenerationId, LlmErrorKind, LlmGateway,
     LlmRequest, ResponseFormat,
 };
+use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkyRole};
 
 fn role_routing_stage(role: CanonicalPipelineRole) -> &'static str {
     match role {
@@ -47,7 +48,7 @@ fn role_system_prompt(pipeline_name: &str, step: &CanonicalStep) -> String {
             "This is Visualizer in strict read-only no-tools isolation: return brief, non-normative Markdown review highlights from the checkpoint and trigger context provided here. Never claim files or behaviors not shown in the inputs."
         }
         CanonicalPipelineRole::LearningAgent => {
-            "This is Learning agent in advisory read-only mode. Propose structured context observations and memory candidates in Markdown without modifying files or claims of automatic writes."
+            "This is Learning agent in advisory mode. Propose structured context observations and memory candidates. Use the host's Sky tools for granted proposals and return concise Markdown."
         }
         CanonicalPipelineRole::FeatureAgent => {
             "This is Feature agent in read-only planning mode. Return a crisp Markdown readiness summary, open risks, and scope verification without writing files or running commands."
@@ -234,7 +235,37 @@ impl PersistenceService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(terminals) = terminals {
-            match terminals.execute_llm_request(&request, token).await {
+            let completion = if step.role == CanonicalPipelineRole::LearningAgent
+                && terminals
+                    .repository()
+                    .get_config(&claim.project_id, role)
+                    .ok()
+                    .is_some_and(|config| {
+                        config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
+                    }) {
+                let root = match terminals.repository().project_workspace(&claim.project_id) {
+                    Ok(root) => root,
+                    Err(error) => return StepResult::failed(error.to_string()),
+                };
+                let pulse = match self.source_pulsation_for_run(&claim.run_id) {
+                    Ok(pulse) => pulse,
+                    Err(error) => return StepResult::failed(error.to_string()),
+                };
+                let sky = match self.prepare_sky_agent_session(
+                    &claim.project_id,
+                    &root,
+                    &claim.sky_key(),
+                    &AgentSkyGrantV1::template(AgentSkyRole::Learning),
+                    pulse.as_deref(),
+                ) {
+                    Ok(sky) => sky,
+                    Err(error) => return StepResult::failed(error.to_string()),
+                };
+                sky.run_llm_cli(&terminals, &request, token).await
+            } else {
+                terminals.execute_llm_request(&request, token).await
+            };
+            match completion {
                 Ok(Some(completion)) => {
                     return match crate::llm::adapter::sanitize_model_text(&completion.raw_output) {
                         Ok(clean) => StepResult {
@@ -262,6 +293,9 @@ impl PersistenceService {
                     };
                 }
             }
+        }
+        if step.role == CanonicalPipelineRole::LearningAgent {
+            crate::sky_host::agent_session::unavailable_api_route();
         }
         match self.llm_router.execute(&request, token).await {
             Ok(response) => match crate::llm::adapter::sanitize_model_text(&response.content) {

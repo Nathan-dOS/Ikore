@@ -1120,13 +1120,21 @@ impl PersistenceService {
     ) -> Result<(), PersistenceServiceError> {
         let project_id = required(project_id, "Project")?;
         let run_id = required(run_id, "Run")?;
+        let guard = self.sky_completion_guard(run_id);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sky = crate::sky_host::app::existing_sky_app(self.database_path());
+        if let Some(app) = &sky {
+            app.writer().flush();
+        }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let status: String = tx
+        let (status, current_step): (String, u32) = tx
             .query_row(
-                "SELECT status FROM custom_pipeline_runs WHERE id=?1 AND project_id=?2",
+                "SELECT status,current_step FROM custom_pipeline_runs WHERE id=?1 AND project_id=?2",
                 params![run_id, project_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| PersistenceServiceError::NotFound("pipeline run".into()))?;
@@ -1147,6 +1155,12 @@ impl PersistenceService {
               WHERE run_id=?1 AND status IN ('queued','waiting_gate')",
             params![run_id, now],
         )?;
+        let execution = crate::sky_host::agent_session::custom_step_key(run_id, current_step);
+        if let Some(app) = sky {
+            app.end_pipeline_step(&tx, &execution)?;
+        } else {
+            crate::sky_host::step_state::delete_step_state(&tx, &execution)?;
+        }
         tx.commit()?;
         if let Ok(tokens) = self.runtime_control.cancellations.lock()
             && let Some(token) = tokens.get(&automation_cancellation_key(run_id))

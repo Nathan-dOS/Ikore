@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::agent_runtime::{
     AdaptiveContextMode, AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace,
     ContextStrategy, DynamicContextPolicy, EmbeddingProvider, LlmProvider, ProviderKeyStatus,
-    StageExecutionInput, StageExecutionResult, execute_stage_with_cli,
+    StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
 };
 use crate::embedding_service::{
     EmbeddingGateway, ModelPullEvent, ModelPullEventSink, OllamaEmbeddingGateway,
@@ -1169,6 +1169,12 @@ pub struct ResolveStageFailureRequest {
     pub feedback: Option<String>,
 }
 
+struct StageFailureResolution {
+    pulsation: Pulsation,
+    cancelled_jobs: Vec<String>,
+    cancelled_verifiers: Vec<String>,
+}
+
 /// A waiting failure checkpoint, as the decision that settles it finds it.
 struct WaitingFailure {
     pulsation_id: String,
@@ -1574,6 +1580,7 @@ struct RuntimeControl {
     manual_api_cancellations: Mutex<HashMap<String, CancellationToken>>,
     wakeup: tokio::sync::Notify,
     pending_user_cancels: Mutex<HashMap<String, usize>>,
+    sky_pipeline_finalization: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     #[cfg(test)]
     publication_gate: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     #[cfg(test)]
@@ -2863,6 +2870,11 @@ impl PersistenceService {
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
         self.adopt_custom_pipelines(&project.id)?;
+        if let Err(error) =
+            crate::sky_host::app::sky_app(self.database_path()).recover_project_events(&project.id)
+        {
+            eprintln!("Sky event recovery failed: {}", error.error.message);
+        }
 
         Ok(OpenProjectResponse { project })
     }
@@ -3521,6 +3533,9 @@ impl PersistenceService {
         let mut cancellation_ids = Vec::new();
         let result = match request.decision {
             CliFallbackDecision::Cancel => {
+                if let Some(job_id) = producer_job_id.as_deref() {
+                    self.close_sky_stage_in_tx(&transaction, job_id, false)?;
+                }
                 cancellation_ids = transaction
                     .prepare(
                         "SELECT id FROM jobs WHERE pulsation_id=?1
@@ -3877,9 +3892,62 @@ impl PersistenceService {
         } else {
             None
         };
-        let mut connection = self.connection()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (waiting, project_id, root) = {
+            let db = self.connection()?;
+            let waiting =
+                Self::waiting_stage_failure(&db, checkpoint_id, request.expected_state_version)?;
+            let (project_id, root): (String, String) = db.query_row(
+                "SELECT project.id,project.workspace_path FROM pulsations p
+                 JOIN projects project ON project.id=p.project_id WHERE p.id=?1",
+                [&waiting.pulsation_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            (waiting, project_id, root)
+        };
+        let guard = self.sky_completion_guard(&waiting.pulsation_id);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let resolution = self.commit_stage_with_sky(
+            &waiting.producer_job_id,
+            &project_id,
+            Path::new(&root),
+            |transaction| {
+                Self::resolve_stage_failure_in_tx(
+                    transaction,
+                    &request,
+                    revision_target,
+                    ack.as_ref(),
+                    sanitized_justification.as_deref(),
+                )
+            },
+        )?;
+        for job_id in resolution.cancelled_jobs {
+            self.request_job_cancellation(&job_id);
+        }
+        self.cancel_verifier_tokens(&resolution.cancelled_verifiers);
+        self.wake_scheduler();
+        Ok(ResolveStageFailureResponse {
+            pulsation: resolution.pulsation,
+        })
+    }
+
+    fn resolve_stage_failure_in_tx(
+        transaction: &rusqlite::Transaction<'_>,
+        request: &ResolveStageFailureRequest,
+        revision_target: Option<PulsationStage>,
+        ack: Option<&ConvergenceAck>,
+        sanitized_justification: Option<&str>,
+    ) -> Result<
+        (
+            StageFailureResolution,
+            crate::sky_host::agent_session::SkyStageTransition,
+        ),
+        PersistenceServiceError,
+    > {
+        use crate::sky_host::agent_session::SkyStageTransition;
+
+        let checkpoint_id = request.checkpoint_id.trim();
         let WaitingFailure {
             pulsation_id,
             stage_raw,
@@ -3893,7 +3961,7 @@ impl PersistenceService {
             stage_execution_id,
             allowed_targets_json,
         } = Self::waiting_stage_failure(
-            &transaction,
+            transaction,
             checkpoint_id,
             request.expected_state_version,
         )?;
@@ -3916,12 +3984,9 @@ impl PersistenceService {
             crate::orchestration::FailureClass::from_db_value(&class_raw).ok_or_else(|| {
                 PersistenceServiceError::Runtime("Invalid failure class.".to_string())
             })?;
-        let current =
-            Self::find_pulsation_by_id(&transaction, &pulsation_id)?.ok_or_else(|| {
-                PersistenceServiceError::NotFound(
-                    "The failure's pulsation was not found.".to_string(),
-                )
-            })?;
+        let current = Self::find_pulsation_by_id(transaction, &pulsation_id)?.ok_or_else(|| {
+            PersistenceServiceError::NotFound("The failure's pulsation was not found.".to_string())
+        })?;
         if current.stage != stage {
             return Err(PersistenceServiceError::Validation(
                 "The pulsation stage changed; refresh the checkpoint.".to_string(),
@@ -3929,13 +3994,7 @@ impl PersistenceService {
         }
         // ADR-032: a failure-path revision is a human round too.
         let replan_target = if request.decision == StageFailureDecision::RequestRevision {
-            Self::admit_revision_round(
-                &transaction,
-                &pulsation_id,
-                checkpoint_id,
-                stage,
-                ack.as_ref(),
-            )?
+            Self::admit_revision_round(transaction, &pulsation_id, checkpoint_id, stage, ack)?
         } else {
             None
         };
@@ -3958,7 +4017,7 @@ impl PersistenceService {
         )?;
         // ADR-035 M4: any other action declines the checkpoint's scope request.
         Self::decline_scope_request(
-            &transaction,
+            transaction,
             checkpoint_id,
             request.decision.as_db_value(),
             &now,
@@ -3982,9 +4041,9 @@ impl PersistenceService {
                     params![pulsation_id, now],
                 )?;
                 cancelled_verifiers =
-                    Self::cancel_stage_verifiers_in_tx(&transaction, &pulsation_id, &now)?;
+                    Self::cancel_stage_verifiers_in_tx(transaction, &pulsation_id, &now)?;
                 let mut updated = Self::transition_pulsation(
-                    &transaction,
+                    transaction,
                     &current,
                     PulsationStatus::Failed,
                     stage,
@@ -4005,7 +4064,7 @@ impl PersistenceService {
                 )?;
                 // Deferred from checkpoint-open time so Retry stayed executable.
                 Self::mark_effects_for_review(
-                    &transaction,
+                    transaction,
                     &pulsation_id,
                     "stage_failure_aborted_with_effects",
                 )?;
@@ -4014,31 +4073,25 @@ impl PersistenceService {
                      WHERE pulsation_id=?1 AND state IN ('pending','applying')",
                     [&pulsation_id],
                 )?;
-                Self::enqueue_learning(&transaction, &pulsation_id)?;
+                Self::enqueue_learning(transaction, &pulsation_id)?;
                 if stage_execution_id.is_some() {
-                    Self::cancel_stage_executions(&transaction, &pulsation_id)?;
+                    Self::cancel_stage_executions(transaction, &pulsation_id)?;
                 }
                 updated
             }
             StageFailureDecision::RetryStage => {
                 if class == crate::orchestration::FailureClass::VerificationRejected {
-                    Self::apply_verification_retry_in_tx(&transaction, &current, stage)?
+                    Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {
-                    Self::resume_failed_stage(
-                        &transaction,
-                        &current,
-                        stage,
-                        &producer_job_id,
-                        &now,
-                    )?
+                    Self::resume_failed_stage(transaction, &current, stage, &producer_job_id, &now)?
                 }
             }
             StageFailureDecision::ContinueAnyway => Self::apply_verification_continue_anyway_in_tx(
-                &transaction,
+                transaction,
                 checkpoint_id,
                 &current,
                 stage,
-                sanitized_justification.as_deref(),
+                sanitized_justification,
                 &now,
             )?,
             StageFailureDecision::RequestRevision => {
@@ -4069,7 +4122,7 @@ impl PersistenceService {
                     (None, None) => primary,
                 };
                 if stage_execution_id.is_some() {
-                    Self::supersede_stage_executions(&transaction, &pulsation_id, target)?;
+                    Self::supersede_stage_executions(transaction, &pulsation_id, target)?;
                 }
                 // The producer job is `interrupted`, not `done` as in the HITL path.
                 // `complete_integrations` refuses to finalize while any job on the
@@ -4116,25 +4169,25 @@ impl PersistenceService {
                     params![pulsation_id, feedback],
                 )?;
                 let updated = Self::transition_pulsation(
-                    &transaction,
+                    transaction,
                     &current,
                     PulsationStatus::Planning,
                     target,
                     "stage_failure_revision_requested",
                     Some("Revision requested after a failure; later artifacts were superseded."),
                 )?;
-                let recovery_job = Self::enqueue_stage_job(&transaction, &updated.id, target)?;
-                Self::bind_validation_failure_recovery(&transaction, checkpoint_id, &recovery_job)?;
+                let recovery_job = Self::enqueue_stage_job(transaction, &updated.id, target)?;
+                Self::bind_validation_failure_recovery(transaction, checkpoint_id, &recovery_job)?;
                 updated
             }
         };
         let receipt_feedback = if request.decision == StageFailureDecision::ContinueAnyway {
-            sanitized_justification.as_deref()
+            sanitized_justification
         } else {
             request.feedback.as_deref()
         };
         Self::record_approval_receipt(
-            &transaction,
+            transaction,
             mandate_persistence::ReceiptInput {
                 checkpoint_id,
                 pulsation_id: &pulsation_id,
@@ -4147,13 +4200,28 @@ impl PersistenceService {
                 feedback: receipt_feedback,
             },
         )?;
-        transaction.commit()?;
-        for job_id in cancellation_ids {
-            self.request_job_cancellation(&job_id);
-        }
-        self.cancel_verifier_tokens(&cancelled_verifiers);
-        self.wake_scheduler();
-        Ok(ResolveStageFailureResponse { pulsation: result })
+        let transition = match request.decision {
+            StageFailureDecision::Abort | StageFailureDecision::RequestRevision => {
+                SkyStageTransition::Discard
+            }
+            StageFailureDecision::RetryStage
+                if class == crate::orchestration::FailureClass::VerificationRejected =>
+            {
+                SkyStageTransition::Discard
+            }
+            StageFailureDecision::ContinueAnyway if result.stage != stage => {
+                SkyStageTransition::Publish
+            }
+            _ => SkyStageTransition::Park,
+        };
+        Ok((
+            StageFailureResolution {
+                pulsation: result,
+                cancelled_jobs: cancellation_ids,
+                cancelled_verifiers,
+            },
+            transition,
+        ))
     }
 
     /// The waiting failure checkpoint a decision settles, fresh against the
@@ -4945,7 +5013,12 @@ impl PersistenceService {
         request: CancelPulsationJobsRequest,
     ) -> Result<CancelPulsationJobsResponse, PersistenceServiceError> {
         let pulse = Self::normalize_pulsation_id(&request.pulsation_id)?;
+        let sky_gate = self.sky_completion_guard(&pulse);
+        let _sky_hold = sky_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _intent = self.begin_user_cancellation(&pulse);
+        self.flush_sky_stage();
         let mut db = self.connection()?;
         // Shared SQLite write serialization includes each atomic filesystem publication.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -4956,6 +5029,13 @@ impl PersistenceService {
             PulsationStatus::Done | PulsationStatus::Failed
         ) {
             return Ok(CancelPulsationJobsResponse { cancelled_jobs: 0 });
+        }
+        let sky_jobs = tx
+            .prepare("SELECT id FROM jobs WHERE pulsation_id=?1")?
+            .query_map([&pulse], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for job_id in sky_jobs {
+            self.close_sky_stage_in_tx(&tx, &job_id, false)?;
         }
         let ids=tx.prepare("SELECT id FROM jobs WHERE pulsation_id=?1 AND status IN ('pending','running','interrupted')")?.query_map([&pulse],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
         let now = Self::now_iso();
@@ -5615,6 +5695,7 @@ impl PersistenceService {
             return Ok(());
         };
 
+        self.flush_sky_stage();
         let mut connection = self.connection()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -5627,6 +5708,7 @@ impl PersistenceService {
             return Ok(());
         }
 
+        self.close_sky_stage_in_tx(&transaction, &job.id, will_retry)?;
         if will_retry {
             let _ = Self::transition_pulsation(
                 &transaction,
@@ -6157,6 +6239,7 @@ impl PersistenceService {
             )
         })?;
         let role = AgentRole::for_stage(stage.as_db_value());
+        self.flush_sky_stage();
         let mut connection = self.connection()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -6274,6 +6357,7 @@ impl PersistenceService {
             }
         }
         debug_assert_eq!(updated.status, PulsationStatus::Checkpoint);
+        self.close_sky_stage_in_tx(&transaction, &job.id, true)?;
         transaction.commit()?;
         Ok(())
     }
@@ -6409,6 +6493,7 @@ impl PersistenceService {
             return Ok(false);
         };
         let error_code = crate::orchestration::stage_failure_error_code(error);
+        self.flush_sky_stage();
         let mut connection = self.connection()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -6425,6 +6510,9 @@ impl PersistenceService {
             &error_code,
             &error.to_string(),
         )?;
+        if opened {
+            self.close_sky_stage_in_tx(&transaction, &job.id, true)?;
+        }
         transaction.commit()?;
         Ok(opened)
     }
@@ -6679,7 +6767,34 @@ impl PersistenceService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let execution = match execute_stage_with_cli(
+        let sky = if !anticipatory
+            && terminal_service.as_ref().is_some_and(|terminal| {
+                terminal
+                    .repository()
+                    .get_config(
+                        &current.project_id,
+                        AgentRole::for_stage(stage.as_db_value()),
+                    )
+                    .ok()
+                    .is_some_and(|config| {
+                        config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
+                    })
+            }) {
+            let key = crate::sky_host::agent_session::stage_unit_key(&job.id, "serial");
+            let grant = crate::sky_host::agent_session::pulsation_grant(stage);
+            self.prepare_sky_agent_session(
+                &current.project_id,
+                Path::new(&project.workspace_path),
+                &key,
+                &grant,
+                Some(&current.id),
+            )
+            .map_err(|error| eprintln!("Sky is unavailable for this stage: {error}"))
+            .ok()
+        } else {
+            None
+        };
+        let execution = match execute_stage_with_sky(
             self.embedding_gateway.as_ref(),
             self.llm_router.as_ref(),
             terminal_service.as_ref(),
@@ -6687,6 +6802,7 @@ impl PersistenceService {
             runtime_config,
             &execution_input,
             cancellation,
+            sky.as_ref(),
         )
         .await
         {
@@ -6837,13 +6953,29 @@ impl PersistenceService {
                     )
                 {
                     self.finish_agent_run(&agent_run_id, "interrupted")?;
-                    self.connection()?.execute("UPDATE jobs SET status='interrupted',cancellation_reason=COALESCE(cancellation_reason,'shutdown'),updated_at=?2 WHERE id=?1 AND status='running'",params![job.id,Self::now_iso()])?;
+                    self.flush_sky_stage();
+                    let mut connection = self.connection()?;
+                    let tx = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    tx.execute("UPDATE jobs SET status='interrupted',cancellation_reason=COALESCE(cancellation_reason,'shutdown'),updated_at=?2 WHERE id=?1 AND status='running'",params![job.id,Self::now_iso()])?;
+                    self.close_sky_stage_in_tx(
+                        &tx,
+                        &job.id,
+                        reason.as_deref() != Some("superseded"),
+                    )?;
+                    tx.commit()?;
                     return Err(error);
                 }
                 let current_execution:bool=self.connection()?.query_row("SELECT j.status='running' AND j.attempts=?2 AND j.state_version=p.state_version AND j.input_revision=p.input_revision FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id WHERE j.id=?1",params![job.id,job.attempts],|r|r.get(0))?;
                 if !current_execution {
                     self.finish_agent_run(&agent_run_id, "interrupted")?;
-                    self.connection()?.execute("UPDATE jobs SET status='failed',cancellation_reason='superseded' WHERE id=?1 AND status='running' AND attempts=?2",params![job.id,job.attempts])?;
+                    self.flush_sky_stage();
+                    let mut connection = self.connection()?;
+                    let tx = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    tx.execute("UPDATE jobs SET status='failed',cancellation_reason='superseded' WHERE id=?1 AND status='running' AND attempts=?2",params![job.id,job.attempts])?;
+                    self.close_sky_stage_in_tx(&tx, &job.id, false)?;
+                    tx.commit()?;
                     return Err(error);
                 }
                 let can_retry = self.should_retry(&error, job.attempts, &runtime_config);
@@ -7233,6 +7365,62 @@ mod tests {
             .expect("table query should work");
 
         assert_eq!(tables, 1);
+    }
+
+    #[test]
+    fn v82_adds_sky_events_without_changing_v81_project_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(crate::app_names::DATABASE_FILE_NAME);
+        let mut db = Connection::open(&path).unwrap();
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(81))
+            .run(&mut db)
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        db.execute(
+            "INSERT INTO projects(id,name,workspace_path,created_at,updated_at)
+             VALUES('project-v81','Project V81',?1,?2,?2)",
+            params![root.path().to_string_lossy(), now],
+        )
+        .unwrap();
+        let app = crate::sky_host::app::SkyApp::new_with(&path, None, false);
+        app.set_companion_enabled("project-v81", false).unwrap();
+        drop(app);
+        drop(db);
+
+        let service = PersistenceService::initialize(root.path()).unwrap();
+        let app = crate::sky_host::app::SkyApp::new_with(&path, None, false);
+        assert!(!app.companion_enabled("project-v81"));
+        let db = service.connection().unwrap();
+        let rows: u32 = db
+            .query_row("SELECT count(*) FROM sky_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        let envelope = ikore_sky::events::SkyEventEnvelope {
+            project_id: "project-v81".to_owned(),
+            branch_ref: "main".to_owned(),
+            head_oid: "head".to_owned(),
+            generation_seq: 1,
+            event: ikore_sky::events::SkyEventKind::StarsStale,
+            cause: ikore_sky::events::SkyEventCause {
+                kind: ikore_sky::events::SkyEventCauseKind::Reindex,
+                paths: Vec::new(),
+            },
+            stars: Vec::new(),
+        };
+        app.writer()
+            .write_generation_events(vec![envelope.clone(), envelope])
+            .unwrap();
+        let rows: u32 = db
+            .query_row("SELECT count(*) FROM sky_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        db.execute("DELETE FROM projects WHERE id='project-v81'", [])
+            .unwrap();
+        let rows: u32 = db
+            .query_row("SELECT count(*) FROM sky_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[test]

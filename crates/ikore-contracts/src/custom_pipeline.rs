@@ -1,12 +1,15 @@
 //! Feature 25: the developer's own pipelines around the Ikore pipeline
 //! (`custom-pipeline-v1`) and the verdict of a step or of a verifier
-//! (`stage-verdict-v1`). Their agents only read: they return text or a
-//! verdict, and the host owns state, identifiers, publication and decisions.
+//! (`stage-verdict-v1`). Agents return text or a verdict and may propose Sky
+//! updates with an explicit grant. The host owns publication and decisions.
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod sky;
+pub use sky::*;
 
 pub const CUSTOM_PIPELINE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_STEPS: usize = 8;
@@ -225,7 +228,7 @@ pub struct CanonicalStep {
     pub instructions_append: String,
 }
 
-/// An agent of the pipeline: a read-only run that returns text or a verdict.
+/// An agent of the pipeline that returns text or a verdict and may have Sky grants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentStep {
@@ -234,6 +237,8 @@ pub struct AgentStep {
     pub agent: StepAgent,
     pub instructions: String,
     pub output: StepOutput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky: Option<Box<AgentSkyGrantV1>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,6 +613,9 @@ fn validate_agent(step: &AgentStep, errors: &mut Vec<PipelineValidationError>) {
         ));
     }
     validate_step_agent(&step.agent, id, "step", errors);
+    if let Some(sky) = &step.sky {
+        sky.validate(&step.id, errors);
+    }
 }
 
 /// A pipeline's name: 1 to 60 characters, and never `Pipeline`.
@@ -837,12 +845,28 @@ pub struct StepChange {
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<StepOutput>,
+    /// An omitted field inherits the parent grant. Explicit null clears it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_sky_change"
+    )]
+    pub sky: Option<Option<Box<AgentSkyGrantV1>>>,
     /// A gate's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// Extra instructions appended to a canonical step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_append: Option<String>,
+}
+
+fn deserialize_sky_change<'de, D>(
+    decoder: D,
+) -> Result<Option<Option<Box<AgentSkyGrantV1>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(decoder).map(Some)
 }
 
 impl StepChange {
@@ -899,10 +923,14 @@ fn apply_change(step: &mut PipelineStep, change: &StepChange) -> bool {
             if let Some(output) = change.output {
                 agent.output = output;
             }
+            if let Some(sky) = &change.sky {
+                agent.sky.clone_from(sky);
+            }
             true
         }
         PipelineStep::Gate(gate) => {
             if change.agent.is_some()
+                || change.sky.is_some()
                 || change.instructions.is_some()
                 || change.output.is_some()
                 || change.instructions_append.is_some()
@@ -919,6 +947,7 @@ fn apply_change(step: &mut PipelineStep, change: &StepChange) -> bool {
         }
         PipelineStep::HostTool(tool) => {
             if change.agent.is_some()
+                || change.sky.is_some()
                 || change.instructions.is_some()
                 || change.output.is_some()
                 || change.prompt.is_some()
@@ -933,6 +962,7 @@ fn apply_change(step: &mut PipelineStep, change: &StepChange) -> bool {
         }
         PipelineStep::Canonical(canonical) => {
             if change.agent.is_some()
+                || change.sky.is_some()
                 || change.instructions.is_some()
                 || change.output.is_some()
                 || change.prompt.is_some()
@@ -1027,6 +1057,9 @@ fn step_change(parent: &PipelineStep, edited: &PipelineStep) -> Option<StepChang
             }
             if before.output != after.output {
                 change.output = Some(after.output);
+            }
+            if before.sky != after.sky {
+                change.sky = Some(after.sky.clone());
             }
         }
         (PipelineStep::Gate(before), PipelineStep::Gate(after)) => {
@@ -1124,7 +1157,95 @@ mod tests {
             },
             instructions: format!("Do {id}."),
             output: StepOutput::Text,
+            sky: None,
         })
+    }
+
+    #[test]
+    fn a_stored_definition_without_sky_round_trips_byte_for_byte() {
+        let old = r#"{"schemaVersion":1,"trigger":{"kind":"manual"},"steps":[{"kind":"agent","id":"review","label":"Review","agent":{"transport":"cli","backend":"claude","model":"haiku","modelProfile":null,"thinkingLevel":"default","apiRouteId":null},"instructions":"Review the input.","output":"text"}]}"#;
+        let definition = parse_definition(old).unwrap();
+        let PipelineStep::Agent(step) = &definition.steps[0] else {
+            panic!("agent step")
+        };
+        assert!(step.sky.is_none());
+        assert_eq!(serde_json::to_string(&definition).unwrap(), old);
+    }
+
+    #[test]
+    fn invalid_sky_grants_report_the_step_and_stable_code() {
+        for (grant, code) in [
+            (json!({"queryLimit": 0}), "sky_query_limit_out_of_range"),
+            (json!({"queryLimit": 21}), "sky_query_limit_out_of_range"),
+            (
+                json!({"proposalLimit": -1}),
+                "sky_proposal_limit_out_of_range",
+            ),
+            (
+                json!({"proposalLimit": 51}),
+                "sky_proposal_limit_out_of_range",
+            ),
+            (
+                json!({"searchTypes": ["stage"]}),
+                "sky_stage_profile_required",
+            ),
+            (
+                json!({"stage": {"kinds": ["behavior"]}}),
+                "sky_stage_profile_required",
+            ),
+            (
+                json!({"searchTypes": ["stage"], "stage": {"role": "Test"}}),
+                "sky_stage_kinds_empty",
+            ),
+            (
+                json!({"searchTypes": ["path", "path"]}),
+                "sky_duplicate_grant",
+            ),
+            (
+                json!({"proposeStarKinds": ["test", "test"]}),
+                "sky_duplicate_grant",
+            ),
+            (
+                json!({"deleteStarKinds": ["test", "test"]}),
+                "sky_duplicate_grant",
+            ),
+            (
+                json!({"structureTypes": ["feature", "feature"]}),
+                "sky_duplicate_grant",
+            ),
+            (
+                json!({"stage": {"role": "Test", "kinds": ["test", "test"]}}),
+                "sky_duplicate_grant",
+            ),
+        ] {
+            let mut step = agent_step("review", "Review");
+            let PipelineStep::Agent(agent) = &mut step else {
+                unreachable!()
+            };
+            agent.sky = Some(serde_json::from_value(grant).unwrap());
+            let mut errors = Vec::new();
+            validate_agent(agent, &mut errors);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].code, code);
+            assert_eq!(errors[0].step_id.as_deref(), Some("review"));
+        }
+    }
+
+    #[test]
+    fn a_child_can_override_and_clear_a_parent_sky_grant() {
+        let base = manual(vec![agent_step("review", "Review")]);
+        let mut granted = base.clone();
+        let PipelineStep::Agent(agent) = &mut granted.steps[0] else {
+            unreachable!()
+        };
+        agent.sky = Some(Box::new(AgentSkyGrantV1::template(AgentSkyRole::Intake)));
+        for (parent, edited) in [(&base, &granted), (&granted, &base)] {
+            let child = child_changes(parent, edited).unwrap();
+            let restored = parse_child(&serde_json::to_string(&child).unwrap()).unwrap();
+            let resolved = resolve_child(parent, &restored);
+            assert!(resolved.conflicts.is_empty());
+            assert_eq!(&resolved.definition, edited);
+        }
     }
 
     fn gate_step(id: &str) -> PipelineStep {

@@ -442,25 +442,45 @@ impl PersistenceService {
         } else {
             HashSet::new()
         };
+        let sky_gate = self.sky_completion_guard(&request.pulsation_id);
+        let _sky_hold = sky_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sky_job = self.sky_checkpoint_job(&request)?;
+        if let Some((job_id, project_id, root)) = sky_job.as_ref()
+            && request.decision == HitlDecision::Approve
+        {
+            // Dry-run the stateful risk and mandate checks. The same guards run in the
+            // final approval transaction under the pulsation's completion guard.
+            let mut db = self.connection()?;
+            let preflight = db.transaction()?;
+            let current = Self::check_artifact_review_request(&preflight, &request)?;
+            Self::admit_risk_acknowledgement(
+                &preflight,
+                &current.id,
+                &request.checkpoint_id,
+                current.stage,
+                risk.as_ref(),
+            )?;
+            if current.stage == PulsationStage::Specification {
+                let candidates =
+                    Self::checkpoint_candidates(&preflight, &current.id, current.stage)?;
+                Self::issue_specification_mandate(
+                    &preflight,
+                    &current.id,
+                    &request.checkpoint_id,
+                    request.expected_state_version,
+                    &candidates,
+                )?;
+            }
+            preflight.rollback()?;
+            self.publish_stage_sky(job_id, project_id, Path::new(root))?;
+        }
+        self.flush_sky_stage();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let pulse = &request.pulsation_id;
-        let current = Self::find_pulsation_by_id(&tx, pulse)?
-            .ok_or_else(|| invalid("Pulsation not found."))?;
-        if !matches!(request.decision, HitlDecision::Reject) {
-            Self::check_project_admission(&tx, pulse)?;
-        }
-        let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM checkpoints c JOIN pulsations p ON p.id=c.pulsation_id WHERE c.id=?1 AND p.id=?2 AND p.state_version=?3 AND c.status='waiting' AND c.purpose='artifact_review' AND p.status='checkpoint' AND c.input_revision=p.input_revision AND (c.stage=p.stage OR (c.stage='Specification' AND p.stage='SPECIFICATION')))",params![request.checkpoint_id,pulse,request.expected_state_version],|r|r.get(0))?;
-        let waiting: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM checkpoints WHERE pulsation_id=?1 AND status='waiting'",
-            [pulse],
-            |r| r.get(0),
-        )?;
-        if !valid || waiting != 1 {
-            return Err(invalid(
-                "Checkpoint or version stale or ambiguous. Refresh before deciding.",
-            ));
-        }
+        let current = Self::check_artifact_review_request(&tx, &request)?;
         // ADR-032: counted before this checkpoint resolves; beyond the
         // threshold the revision needs an explicit decision.
         let replan_target = if request.decision == HitlDecision::RequestRevision {
@@ -492,6 +512,9 @@ impl PersistenceService {
         // ADR-035 M1: the exact candidates this decision covers, for the
         // mandate and the receipt, read before they are accepted.
         let candidates = Self::checkpoint_candidates(&tx, pulse, current.stage)?;
+        if let Some((job_id, _, _)) = sky_job {
+            self.close_sky_stage_in_tx(&tx, &job_id, false)?;
+        }
         tx.execute(
             "UPDATE checkpoints SET status=?2,updated_at=?3 WHERE id=?1",
             params![request.checkpoint_id, resolution, now],
@@ -621,6 +644,64 @@ impl PersistenceService {
             ));
         }
         Ok(ApplyHitlDecisionResponse { pulsation: result })
+    }
+
+    fn check_artifact_review_request(
+        db: &Connection,
+        request: &ApplyHitlDecisionRequest,
+    ) -> Result<Pulsation, PersistenceServiceError> {
+        let pulse = &request.pulsation_id;
+        let current = Self::find_pulsation_by_id(db, pulse)?
+            .ok_or_else(|| invalid("Pulsation not found."))?;
+        if request.decision != HitlDecision::Reject {
+            Self::check_project_admission(db, pulse)?;
+        }
+        let valid: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM checkpoints c JOIN pulsations p ON p.id=c.pulsation_id
+             WHERE c.id=?1 AND p.id=?2 AND p.state_version=?3 AND c.status='waiting'
+               AND c.purpose='artifact_review' AND p.status='checkpoint' AND c.input_revision=p.input_revision
+               AND (c.stage=p.stage OR (c.stage='Specification' AND p.stage='SPECIFICATION')))",
+            params![request.checkpoint_id, pulse, request.expected_state_version],
+            |row| row.get(0),
+        )?;
+        let waiting: i64 = db.query_row(
+            "SELECT COUNT(*) FROM checkpoints WHERE pulsation_id=?1 AND status='waiting'",
+            [pulse],
+            |row| row.get(0),
+        )?;
+        if !valid || waiting != 1 {
+            return Err(invalid(
+                "Checkpoint or version stale or ambiguous. Refresh before deciding.",
+            ));
+        }
+        Ok(current)
+    }
+
+    fn sky_checkpoint_job(
+        &self,
+        request: &ApplyHitlDecisionRequest,
+    ) -> Result<Option<(String, String, String)>, PersistenceServiceError> {
+        let db = self.connection()?;
+        let current = Self::check_artifact_review_request(&db, request)?;
+        let job = db
+            .query_row(
+                "SELECT a.job_id,p.id,p.workspace_path FROM stage_acceptances a
+             JOIN jobs j ON j.id=a.job_id
+             JOIN pulsations pulse ON pulse.id=j.pulsation_id
+             JOIN projects p ON p.id=?2
+             WHERE j.pulsation_id=?1 AND j.input_revision=pulse.input_revision
+               AND json_extract(a.handoff_json,'$.stage')=?3
+             ORDER BY a.accepted_at DESC,a.rowid DESC LIMIT 1",
+                params![current.id, current.project_id, current.stage.as_db_value()],
+                |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((job_id, _, _)) = &job
+            && !self.has_sky_stage(&db, job_id)?
+        {
+            return Ok(None);
+        }
+        Ok(job)
     }
 
     pub(super) fn execution_fence(
@@ -971,41 +1052,50 @@ impl PersistenceService {
         handoff
             .validate_for(&handoff.recipient, usize::MAX)
             .map_err(invalid)?;
-        let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::check_execution(&tx, &handoff.recipient)?;
         let pulse = handoff
             .recipient
             .pulsation_id
             .as_deref()
             .ok_or_else(|| invalid("No pulsation"))?;
-        let current =
-            Self::find_pulsation_by_id(&tx, pulse)?.ok_or_else(|| invalid("Pulsation missing"))?;
-        if current.status != PulsationStatus::Running || current.stage != handoff.stage {
-            return Err(invalid(ContractError::StaleExecution));
-        }
-        crate::feature_forge::pipeline::accept_evidence(
-            &tx,
-            pulse,
-            &job.id,
-            handoff.recipient.generation,
-            current.stage.as_db_value(),
-            &execution.structured_output,
-        )?;
-        Self::update_agent_run_metrics(&tx, run_id, execution)?;
-        Self::persist_agent_run_output(&tx, run_id, job, execution, None)?;
-        Self::persist_context_retrieval_trace(&tx, run_id, job, &execution.context_trace)?;
-        Self::accept_stage_outcome_in_tx(
-            &tx,
-            job,
-            run_id,
-            handoff,
-            &current,
-            &outcome,
-            &AcceptanceProvenance::default(),
-            root,
-        )?;
-        tx.commit()?;
+        let guard = self.sky_completion_guard(pulse);
+        let _hold = guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.commit_stage_with_sky(&job.id, &handoff.recipient.project_id, root, |tx| {
+            Self::check_execution(tx, &handoff.recipient)?;
+            let current = Self::find_pulsation_by_id(tx, pulse)?
+                .ok_or_else(|| invalid("Pulsation missing"))?;
+            if current.status != PulsationStatus::Running || current.stage != handoff.stage {
+                return Err(invalid(ContractError::StaleExecution));
+            }
+            crate::feature_forge::pipeline::accept_evidence(
+                tx,
+                pulse,
+                &job.id,
+                handoff.recipient.generation,
+                current.stage.as_db_value(),
+                &execution.structured_output,
+            )?;
+            Self::update_agent_run_metrics(tx, run_id, execution)?;
+            Self::persist_agent_run_output(tx, run_id, job, execution, None)?;
+            Self::persist_context_retrieval_trace(tx, run_id, job, &execution.context_trace)?;
+            Self::accept_stage_outcome_in_tx(
+                tx,
+                job,
+                run_id,
+                handoff,
+                &current,
+                &outcome,
+                &AcceptanceProvenance::default(),
+                root,
+            )?;
+            let transition = crate::sky_host::agent_session::sky_stage_transition_after_acceptance(
+                tx,
+                pulse,
+                handoff.stage,
+            )?;
+            Ok(((), transition))
+        })?;
         self.wake_scheduler();
         Ok(())
     }

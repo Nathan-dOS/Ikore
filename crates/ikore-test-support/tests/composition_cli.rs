@@ -21,6 +21,9 @@ fn composed_stages_run_over_the_cli_transport_with_the_schema_delivered_once() {
             // itself never embeds it.
             assert_eq!(bridge["schema_mentions"], 1, "{}", facts.executor);
             assert!(!facts.user_prompt.contains("\"$schema\""));
+            assert_eq!(bridge["observatory_excluded"], true);
+            assert_eq!(bridge["observatory_read_block"], true);
+            assert_eq!(bridge["sky_transport_enabled"], false);
             assert!(
                 bridge["argv"]
                     .as_array()
@@ -32,6 +35,9 @@ fn composed_stages_run_over_the_cli_transport_with_the_schema_delivered_once() {
         }
         completed_reply(facts)
     });
+    let observatory = harness.workspace().join("observatory");
+    fs::create_dir_all(&observatory).unwrap();
+    fs::write(observatory.join("sky.toml"), "format_version = 1\n").unwrap();
     harness.route_role_to_cli_bridge("backend_agent");
     harness.route_role_to_cli_bridge("test_agent");
 

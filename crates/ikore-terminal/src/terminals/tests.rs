@@ -3754,6 +3754,20 @@ fn transport_read_clock_keeps_the_longest_gap_including_the_tail() {
     assert_eq!(clock.max_silence_ms(start), gap);
 }
 
+#[test]
+fn sky_token_is_redacted_before_a_process_frame_enters_the_terminal_stream() {
+    let token = SkyOutputToken::new("private_sky_token".to_owned());
+    let clean = b"{\"type\":\"reply\"}\n".to_vec();
+    assert_eq!(token.redact(clean.clone()), clean);
+    assert!(!token.seen.load(std::sync::atomic::Ordering::Relaxed));
+
+    assert_eq!(
+        token.redact(b"{\"message\":\"private_sky_token\"}\n".to_vec()),
+        b"{\"message\":\"[REDACTED:SKY_MCP_TOKEN]\"}\n"
+    );
+    assert!(token.seen.load(std::sync::atomic::Ordering::Relaxed));
+}
+
 #[tokio::test]
 async fn transport_activity_and_reasoning_do_not_depend_on_audit_consumption() {
     let watchdog = ProgressWatchdog::new(AgentTimeoutPolicy::default());
@@ -3766,6 +3780,7 @@ async fn transport_activity_and_reasoning_do_not_depend_on_audit_consumption() {
         Some(watchdog.clone()),
         CliBackend::Opencode,
         Arc::clone(&read_clock),
+        None,
     )
     .await;
     read_process_stream(
@@ -3775,6 +3790,7 @@ async fn transport_activity_and_reasoning_do_not_depend_on_audit_consumption() {
         Some(watchdog.clone()),
         CliBackend::Opencode,
         Arc::clone(&read_clock),
+        None,
     )
     .await;
     assert_eq!(

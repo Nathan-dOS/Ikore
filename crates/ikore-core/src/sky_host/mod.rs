@@ -6,6 +6,8 @@
 //! `sky_events` (`events`), the Ollama provider (`ollama`), and the runtime of one database
 //! with the Companion's reading of the Sky (`app`). The domain itself is `ikore-sky`.
 
+pub mod agent_policy;
+pub(crate) mod agent_session;
 pub mod app;
 pub mod audit;
 pub mod events;

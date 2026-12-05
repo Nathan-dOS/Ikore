@@ -17,7 +17,8 @@ use super::{CliBackend, CliProcessSpec, TerminalError};
 
 /// Name of the Sky server inside the CLI's MCP configuration; tools become `mcp__ikore__<tool>`.
 pub const SKY_MCP_SERVER: &str = "ikore";
-const TOKEN_ENV: &str = "IKORE_MCP_TOKEN";
+pub const OBSERVATORY_READ_RULE: &str = "Do not open, search, or read any file under observatory/.";
+pub(super) const TOKEN_ENV: &str = "IKORE_MCP_TOKEN";
 const PIPE_ENV: &str = "IKORE_MCP_PIPE";
 
 /// What the host hands the runtime to give one CLI invocation the Sky tools.
@@ -67,6 +68,17 @@ pub fn sky_mcp_support(backend: CliBackend, version: Option<&str>) -> bool {
         | CliBackend::Antigravity
         | CliBackend::Custom => false,
     }
+}
+
+/// Controls a single host-managed CLI invocation in a Sky-enabled step.
+#[derive(Clone, Default)]
+pub struct SkyCliTurn {
+    pub injection: Option<SkyMcpInjection>,
+    pub resume_session_id: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub path_c: bool,
+    /// A host-labeled Sky tool output appended only to the actual model input.
+    pub context: Option<String>,
 }
 
 fn remove_flag_with_value(args: &mut Vec<String>, flag: &str, value: &str) {

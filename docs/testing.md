@@ -194,6 +194,37 @@ killed, or a `TempDir` whose removal fails because of a Windows file lock,
 leaves its `.tmp*` directory behind. On 2026-12-02 there were 2,036 of them,
 5.6 GiB in total. They are safe to delete when no test is running.
 
+## Sky agent mechanisms
+
+Slice 4f marks `CO-R16`, `E10`, `SS-R17`, and `ST-R03` green in
+`scripts/sky-gates.ps1 -Set quick -GreenSlices '4.0,4a,4b,4c,4d,4e,4f'`.
+The frozen suite stays at `148fceb1e8ec1a98d29d6e753674fda5abc6b83e`.
+Ordinary tests cover event batching with duplicate and successive transitions,
+omitted no-op transitions, deterministic ordering, empty batches, and an initial
+feature package that preserves document order and leaves an already-used budget intact.
+Grant tests cover byte-for-byte serialization of stored definitions without `sky`,
+validation codes and bounds, inheritance and clearing of a parent grant, and the
+seven role presets. Core tests cover transport enum names in both directions, exact
+authorization by operation and kind, and removal of feature search without an active feature.
+Event persistence tests use SQLite and a local Observatory fixture. They cover
+the V81-to-V82 upgrade with existing data, two Stars batched in one publication,
+idempotent reindexing, and project opening after a crash before the previous
+generation is pruned.
+Feature package tests use the real Forge source link and Observatory bootstrap.
+They cover the twelve-Star cap, document order, quarantine exclusion, unchanged
+query budget, and the tool-output projection without fingerprints or source code.
+A step without a single linked feature retains its other grants.
+Lifecycle tests exercise the pulsation and automation recovery paths. They cover
+pause and resume with a new token, publication after acceptance, cancellation
+with discarded proposals, recovery of durable query debits after an unpaused
+crash, and independent budgets for parallel work units. CLI fixtures cover
+MCP, Path C and an adapter without resume. A scripted API route verifies that
+its provider request receives no tools. The automation and pulsation tests
+verify the Observatory read block. Standard tests never use a real CLI or Ollama.
+Tool listing tests validate the examples against the announced JSON Schema
+and remove each required field in turn. Restricted grants test search and
+proposal variants and check the stored kinds and types described for write tools.
+
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
 The MCP regression tests send JSON-RPC failures through anonymous pipes and the

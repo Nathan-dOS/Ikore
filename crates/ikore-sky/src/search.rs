@@ -27,8 +27,8 @@ pub use dedup::deduplicate_batch_groups;
 pub use deterministic::{HashingEmbeddingProvider, WordTokenCounter};
 pub use embed::{QueryEmbeddings, QueryVector, embed_search_queries};
 pub use engine::{
-    SearchInputs, SearchOutcome, execute_scoped_search, execute_search, project_star_hit,
-    search_degraded_lexical,
+    SearchInputs, SearchOutcome, execute_scoped_search, execute_search,
+    project_initial_feature_stars, project_star_hit, search_degraded_lexical,
 };
 pub use expansion::expand_constellations;
 pub use fusion::{
@@ -341,11 +341,24 @@ pub struct ExpansionInput {
 }
 
 /// Builds the free initial feature Star package without consuming query budget (`SS-R17`, `2-Q6`).
+///
+/// The caller must provide an active feature and Stars in document order.
 pub fn build_initial_feature_package(
-    _context: &HostSearchContext,
-    _feature_stars_in_doc_order: &[StarHit],
-    _current_budget: &SearchBudget,
-    _config: &SearchConfig,
+    context: &HostSearchContext,
+    feature_stars_in_doc_order: &[StarHit],
+    current_budget: &SearchBudget,
+    config: &SearchConfig,
 ) -> InitialFeaturePackage {
-    todo!("sky:4f")
+    InitialFeaturePackage {
+        constellation_id: context
+            .active_feature_constellation
+            .clone()
+            .expect("an initial feature package requires an active feature"),
+        stars: feature_stars_in_doc_order
+            .iter()
+            .take(config.initial_feature_stars)
+            .cloned()
+            .collect(),
+        budget_after: current_budget.clone(),
+    }
 }
