@@ -134,7 +134,7 @@ pub struct AppCoreDependencies {
 
 impl Default for AppCoreDependencies {
     fn default() -> Self {
-        let http_client = Client::new();
+        let http_client = crate::http_client::default_client();
         Self {
             credentials: Arc::new(KeyringCredentialStore),
             embedding_gateway: Arc::new(OllamaEmbeddingGateway::new(http_client.clone())),

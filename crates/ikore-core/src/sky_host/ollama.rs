@@ -46,7 +46,7 @@ impl OllamaEmbeddingProvider {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::client_builder()
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(std::io::Error::other)?;
@@ -273,5 +273,69 @@ mod tests {
         let mut provider =
             OllamaEmbeddingProvider::new(url, "nomic-embed-text:137m-v1.5-fp16").expect("provider");
         assert_eq!(provider.check_model_digest().expect("digest"), "0a109f");
+    }
+
+    #[test]
+    fn provider_reaches_loopback_ollama_when_env_proxies_point_to_unused_port() {
+        use std::ffi::OsString;
+        use std::sync::{Mutex, OnceLock};
+
+        const KEYS: [&str; 8] = [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ];
+        static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        struct Restore(Vec<(&'static str, Option<OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (key, value) in &self.0 {
+                    // SAFETY: `ENV_LOCK` is held across the guard's lifetime.
+                    unsafe {
+                        match value {
+                            Some(original) => std::env::set_var(key, original),
+                            None => std::env::remove_var(key),
+                        }
+                    }
+                }
+            }
+        }
+
+        let (url, _bodies) = fake_ollama(
+            |path, _| {
+                assert_eq!(path, "/api/tags");
+                (
+                    200,
+                    json!({"models": [{"name": "m", "digest": "sha256:abc123"}]}).to_string(),
+                )
+            },
+            1,
+        );
+        let mut provider = {
+            let _lock = ENV_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _restore = Restore(
+                KEYS.iter()
+                    .map(|&key| (key, std::env::var_os(key)))
+                    .collect(),
+            );
+            for key in KEYS {
+                // SAFETY: guarded by `ENV_LOCK` and restored by `_restore` on drop.
+                unsafe { std::env::remove_var(key) };
+            }
+            for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
+                // SAFETY: guarded by `ENV_LOCK` and restored by `_restore` on drop.
+                unsafe { std::env::set_var(key, "http://127.0.0.1:9") };
+            }
+            OllamaEmbeddingProvider::new(url, "m").expect("provider")
+        };
+        assert_eq!(provider.check_model_digest().expect("digest"), "abc123");
     }
 }

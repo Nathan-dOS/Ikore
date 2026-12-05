@@ -532,7 +532,7 @@ impl ChatService {
             llm_repository: SqliteLlmRepository::new(&db_path),
             db_path,
             credentials,
-            http_client: reqwest::Client::new(),
+            http_client: crate::http_client::default_client(),
             event_sink,
             runtime: Arc::new(ChatRuntime::default()),
             runtime_handle: Handle::try_current().ok(),
@@ -566,7 +566,7 @@ impl ChatService {
         Self::with_http_client_and_runtime(
             db_path,
             credentials,
-            reqwest::Client::new(),
+            crate::http_client::default_client(),
             event_sink,
             runtime_handle,
         )

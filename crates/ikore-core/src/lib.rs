@@ -3,6 +3,7 @@
 #![allow(clippy::result_large_err)]
 #![allow(clippy::too_many_arguments)]
 
+pub use ikore_terminal::http_client;
 pub use ikore_text_policy::agent_output_language;
 pub mod agent_runtime;
 pub mod agent_timeout;

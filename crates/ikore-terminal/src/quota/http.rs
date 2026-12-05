@@ -190,7 +190,7 @@ pub(crate) async fn spike_probe(
 /// Every client that may carry a token: no redirects, a whole-request deadline and an honest
 /// user agent. Production adds HTTPS-only on top.
 fn restricted_builder(timeout: Duration) -> ClientBuilder {
-    Client::builder()
+    crate::http_client::client_builder()
         .redirect(Policy::none())
         .timeout(timeout)
         .user_agent(USER_AGENT)

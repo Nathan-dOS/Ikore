@@ -1626,7 +1626,7 @@ impl PersistenceService {
         app_data_dir: &Path,
         event_sink: Arc<dyn LlmEventSink>,
     ) -> Result<Self, PersistenceServiceError> {
-        let llm_client = Client::new();
+        let llm_client = crate::http_client::default_client();
         Self::initialize_with_dependencies(
             app_data_dir,
             event_sink,

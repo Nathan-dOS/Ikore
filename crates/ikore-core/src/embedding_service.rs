@@ -485,7 +485,8 @@ mod tests {
     fn embed_uses_the_modern_endpoint_and_reads_the_first_embedding_row() {
         let (url, handle) =
             spawn_http_response(r#"{"model":"nomic-embed-text","embeddings":[[0.1,0.2,0.3]]}"#);
-        let gateway = OllamaEmbeddingGateway::with_base_url(Client::new(), url);
+        let gateway =
+            OllamaEmbeddingGateway::with_base_url(crate::http_client::default_client(), url);
         let vector = runtime()
             .block_on(gateway.embed("nomic-embed-text", "hello"))
             .unwrap();
@@ -558,7 +559,8 @@ mod tests {
             (404, "Not Found", r#"{"error":"404 page not found"}"#),
             (200, "OK", r#"{"embedding":[0.4,0.5]}"#),
         ]);
-        let gateway = OllamaEmbeddingGateway::with_base_url(Client::new(), url);
+        let gateway =
+            OllamaEmbeddingGateway::with_base_url(crate::http_client::default_client(), url);
         let vector = runtime()
             .block_on(gateway.embed("nomic-embed-text", "hello"))
             .unwrap();
@@ -573,7 +575,8 @@ mod tests {
             "Internal Server Error",
             r#"{"error":"input length exceeds maximum context length"}"#,
         )]);
-        let gateway = OllamaEmbeddingGateway::with_base_url(Client::new(), url);
+        let gateway =
+            OllamaEmbeddingGateway::with_base_url(crate::http_client::default_client(), url);
         let error = runtime()
             .block_on(gateway.embed("nomic-embed-text", "a very long note"))
             .unwrap_err();
@@ -590,7 +593,8 @@ mod tests {
         let (url, handle) = spawn_http_response(
             r#"{"models":[{"name":"nomic-embed-text:latest"},{"name":"llama3:8b"}]}"#,
         );
-        let gateway = OllamaEmbeddingGateway::with_base_url(Client::new(), url);
+        let gateway =
+            OllamaEmbeddingGateway::with_base_url(crate::http_client::default_client(), url);
         let models = runtime().block_on(gateway.list_models()).unwrap();
         assert_eq!(models, vec!["nomic-embed-text:latest", "llama3:8b"]);
         handle.join().unwrap();
@@ -598,7 +602,10 @@ mod tests {
 
     #[test]
     fn list_models_reports_connection_failure_without_panicking() {
-        let gateway = OllamaEmbeddingGateway::with_base_url(Client::new(), "http://127.0.0.1:1");
+        let gateway = OllamaEmbeddingGateway::with_base_url(
+            crate::http_client::default_client(),
+            "http://127.0.0.1:1",
+        );
         let error = runtime().block_on(gateway.list_models()).unwrap_err();
         assert!(!error.0.is_empty());
     }
@@ -610,7 +617,8 @@ mod tests {
             r#"{"status":"downloading","completed":50,"total":100}"#,
             r#"{"status":"success"}"#,
         ]);
-        let gateway = OllamaEmbeddingGateway::with_base_url(Client::new(), url);
+        let gateway =
+            OllamaEmbeddingGateway::with_base_url(crate::http_client::default_client(), url);
         let events = Mutex::new(Vec::new());
         let result = runtime().block_on(gateway.pull_model("nomic-embed-text", &|event| {
             events.lock().unwrap().push(event);
