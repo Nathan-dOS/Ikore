@@ -206,6 +206,9 @@ pub struct StagePublicationReport {
     pub rejected: Vec<(String, ToolErrorCode)>,
     /// Notes written, as paths inside `observatory/`.
     pub notes: Vec<String>,
+    /// All repository-relative paths written by this publication (`observatory/sky.toml` if
+    /// initialized, `observatory/<note>`, and `observatory/.sky/stars/<id>.md`, `4-Q80`).
+    pub published_paths: Vec<String>,
 }
 
 /// The planned writes of one attempt and the keys they carry.
@@ -480,18 +483,39 @@ pub fn publish_prepared_stage(
         let unchanged = notes_unchanged(&checkout_root, &plan.writes)
             .map_err(|failure| observatory_tool_error(&failure))?;
         if unchanged {
+            let mut report = plan.report;
             if !plan.writes.is_empty() || !plan.metadata.is_empty() {
+                let manifest_existed = checkout_root
+                    .join(OBSERVATORY_DIR)
+                    .join("sky.toml")
+                    .exists();
                 probe.record(PublicationPhaseEvent::Rename);
                 let committed = commit_stage_writes(&checkout_root, &plan.writes, &plan.metadata);
                 probe.record(PublicationPhaseEvent::GuardRelease);
                 drop(locked);
                 committed.map_err(|failure| observatory_tool_error(&failure))?;
+                let mut repo_paths = BTreeSet::new();
+                if !manifest_existed
+                    && checkout_root
+                        .join(OBSERVATORY_DIR)
+                        .join("sky.toml")
+                        .is_file()
+                {
+                    repo_paths.insert(format!("{OBSERVATORY_DIR}/sky.toml"));
+                }
+                for write in &plan.writes {
+                    repo_paths.insert(format!("{OBSERVATORY_DIR}/{}", write.relative_path));
+                }
+                for (star_id, _) in &plan.metadata {
+                    repo_paths.insert(format!("{OBSERVATORY_DIR}/.sky/stars/{}.md", star_id.0));
+                }
+                report.published_paths = repo_paths.into_iter().collect();
             } else {
                 probe.record(PublicationPhaseEvent::GuardRelease);
                 drop(locked);
             }
-            finish_stage(host, execution, &project, &plan.report);
-            return Ok(plan.report);
+            finish_stage(host, execution, &project, &report);
+            return Ok(report);
         }
         probe.record(PublicationPhaseEvent::GuardRelease);
         drop(locked);

@@ -2870,10 +2870,10 @@ impl PersistenceService {
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
         self.adopt_custom_pipelines(&project.id)?;
-        if let Err(error) =
-            crate::sky_host::app::sky_app(self.database_path()).recover_project_events(&project.id)
+        if let Err(error) = crate::sky_host::app::sky_app(self.database_path())
+            .open_project_sky(&project.id, Path::new(&project.workspace_path))
         {
-            eprintln!("Sky event recovery failed: {}", error.error.message);
+            eprintln!("Sky project open recovery failed: {}", error.message);
         }
 
         Ok(OpenProjectResponse { project })

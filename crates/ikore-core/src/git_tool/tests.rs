@@ -1281,3 +1281,374 @@ async fn pull_ff_only_enforces_guards_updates_baselines_and_reports_local_confli
             .any(|v| v.code == super::violation_codes::NON_FAST_FORWARD)
     );
 }
+
+#[tokio::test]
+async fn sky_publication_trailers_cover_all_four_bs_r14_cases_and_bind_only_after_update_ref() {
+    use ikore_contracts::git_tool::BranchMode;
+    use ikore_sky::git_branch::{PublicationReceipt, import_git_commit, issue_publication_id};
+
+    let repo = init_real_repo_with_initial_files(&[("README.md", "# Sky BS-R14\n")]);
+    let (_data_dir, core) = init_test_core();
+    let project = create_test_project(&core, "Sky BS-R14 Project", repo.path());
+    // Stay on the current branch (`main`) for deterministic receipt branch matching (`BS-R14`).
+    let mut rules = CommitRulesV1::default();
+    rules.branch.mode = BranchMode::CurrentBranch;
+    rules.branch.protected.clear();
+    core.save_project_git_rules(SaveProjectGitRulesRequest {
+        project_id: project.id.clone(),
+        enabled: true,
+        rules,
+    })
+    .unwrap();
+
+    let con_id = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+    let star_id = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
+    let note_rel = "observatory/billing/order.md";
+    let meta_rel = format!("observatory/.sky/stars/{star_id}.md");
+    let valid_note = format!(
+        "\
+---
+type: component
+id: {con_id}
+title: Order billing
+region: src/billing
+---
+## Purpose
+
+Calculates order totals cleanly.
+
+## Stars
+"
+    );
+    let tombstone_meta = format!("tombstone {star_id} {con_id}\n");
+    std::fs::create_dir_all(repo.path().join("observatory/billing")).unwrap();
+    std::fs::create_dir_all(repo.path().join("observatory/.sky/stars")).unwrap();
+    std::fs::write(
+        repo.path().join("observatory/sky.toml"),
+        "format_version = 1\n",
+    )
+    .unwrap();
+    run_git_cmd(repo.path(), &["add", "observatory/sky.toml"]);
+    run_git_cmd(repo.path(), &["commit", "-m", "chore: add sky manifest"]);
+
+    // Case 1: Complete group contains note + tombstone matching receipt -> trailer appended once
+    // and receipt bound strictly after `update-ref` succeeds (`BS-R14`, `4-Q81`).
+    let base_1 = run_git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    std::fs::write(repo.path().join(note_rel), &valid_note).unwrap();
+    std::fs::write(repo.path().join(&meta_rel), &tombstone_meta).unwrap();
+    let blob_note = run_git_cmd(
+        repo.path(),
+        &["hash-object", &format!("--path={note_rel}"), note_rel],
+    );
+    let blob_meta = run_git_cmd(
+        repo.path(),
+        &["hash-object", &format!("--path={meta_rel}"), &meta_rel],
+    );
+    let pub_1 = issue_publication_id();
+    {
+        let db = core.persistence().connection().unwrap();
+        crate::sky_host::git_state::save_publication_receipt(
+            &db,
+            &PublicationReceipt {
+                publication_id: pub_1.clone(),
+                project_id: project.id.clone(),
+                branch_ref: "main".to_owned(),
+                base_oid: base_1.clone(),
+                path_blobs: vec![
+                    (note_rel.to_owned(), Some(blob_note.clone())),
+                    (meta_rel.clone(), Some(blob_meta.clone())),
+                ],
+            },
+        )
+        .unwrap();
+    }
+    seed_done_pulsation_for_git(
+        &core,
+        &project.id,
+        "pulse-bsr14-1",
+        "Complete Sky publication",
+        "2026-12-05T01:00:00Z",
+        &[SeedTask {
+            id: "t-c1",
+            position: 1,
+            title: "retire order star",
+            kind: "Feature",
+        }],
+        &[
+            SeedArtifact {
+                id: "art-c1-note",
+                rel_path: note_rel,
+                content: &valid_note,
+                base_content: None,
+                stage: "Code",
+                job_id: "job-c1",
+                output_position: 0,
+                task_ids: &["t-c1"],
+            },
+            SeedArtifact {
+                id: "art-c1-meta",
+                rel_path: &meta_rel,
+                content: &tombstone_meta,
+                base_content: None,
+                stage: "Code",
+                job_id: "job-c1",
+                output_position: 1,
+                task_ids: &["t-c1"],
+            },
+        ],
+    );
+    {
+        let db = core.persistence().connection().unwrap();
+        super::queue::enqueue_done_pulsation_in_tx(
+            &db,
+            &project.id,
+            "pulse-bsr14-1",
+            "2026-12-05T01:00:00Z",
+        )
+        .unwrap();
+    }
+    let out_1 = core
+        .execute_git_commit(&project.id, "pulse-bsr14-1", None)
+        .await
+        .unwrap();
+    assert_eq!(out_1.status, super::GitOperationStatus::Succeeded);
+    let receipt_1 = out_1.receipt.expect("commit receipt 1");
+    assert_eq!(receipt_1.commits.len(), 1);
+    let commit_1_sha = &receipt_1.commits[0].sha;
+    let commit_1_msg = run_git_cmd(repo.path(), &["show", "-s", "--format=%B", commit_1_sha]);
+    let expected_trailer_1 = format!("Ikore-Publication: {pub_1}");
+    assert_eq!(
+        commit_1_msg.matches(&expected_trailer_1).count(),
+        1,
+        "complete group must receive trailer exactly once: {commit_1_msg}"
+    );
+    {
+        let db = core.persistence().connection().unwrap();
+        let (_, bound) = crate::sky_host::git_state::load_publication_receipt(&db, &pub_1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.as_deref(), Some(commit_1_sha.as_str()));
+    }
+
+    // Case 2: Split across two commit groups (note in group 1, tombstone in group 2) -> group 1
+    // gets NO trailer, group 2 gets trailer when candidate tree completes the receipt (`BS-R14`).
+    let base_2 = run_git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    let note_v2 = valid_note.replace("cleanly.", "deterministically.");
+    let star_2 = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0D";
+    let meta_2_rel = format!("observatory/.sky/stars/{star_2}.md");
+    let meta_2 = format!("tombstone {star_2} {con_id}\n");
+    std::fs::write(repo.path().join(note_rel), &note_v2).unwrap();
+    std::fs::write(repo.path().join(&meta_2_rel), &meta_2).unwrap();
+    let blob_note_2 = run_git_cmd(
+        repo.path(),
+        &["hash-object", &format!("--path={note_rel}"), note_rel],
+    );
+    let blob_meta_2 = run_git_cmd(
+        repo.path(),
+        &["hash-object", &format!("--path={meta_2_rel}"), &meta_2_rel],
+    );
+    let pub_2 = issue_publication_id();
+    {
+        let db = core.persistence().connection().unwrap();
+        crate::sky_host::git_state::save_publication_receipt(
+            &db,
+            &PublicationReceipt {
+                publication_id: pub_2.clone(),
+                project_id: project.id.clone(),
+                branch_ref: "main".to_owned(),
+                base_oid: base_2,
+                path_blobs: vec![
+                    (note_rel.to_owned(), Some(blob_note_2)),
+                    (meta_2_rel.clone(), Some(blob_meta_2)),
+                ],
+            },
+        )
+        .unwrap();
+    }
+    seed_done_pulsation_for_git(
+        &core,
+        &project.id,
+        "pulse-bsr14-2",
+        "Split Sky publication",
+        "2026-12-05T02:00:00Z",
+        &[
+            SeedTask {
+                id: "t-c2-a",
+                position: 1,
+                title: "update billing note",
+                kind: "Feature",
+            },
+            SeedTask {
+                id: "t-c2-b",
+                position: 2,
+                title: "retire second star",
+                kind: "Feature",
+            },
+        ],
+        &[
+            SeedArtifact {
+                id: "art-c2-note",
+                rel_path: note_rel,
+                content: &note_v2,
+                base_content: Some(&valid_note),
+                stage: "Code",
+                job_id: "job-c2-a",
+                output_position: 0,
+                task_ids: &["t-c2-a"],
+            },
+            SeedArtifact {
+                id: "art-c2-meta",
+                rel_path: &meta_2_rel,
+                content: &meta_2,
+                base_content: None,
+                stage: "Code",
+                job_id: "job-c2-b",
+                output_position: 0,
+                task_ids: &["t-c2-b"],
+            },
+        ],
+    );
+    {
+        let db = core.persistence().connection().unwrap();
+        super::queue::enqueue_done_pulsation_in_tx(
+            &db,
+            &project.id,
+            "pulse-bsr14-2",
+            "2026-12-05T02:00:00Z",
+        )
+        .unwrap();
+    }
+    let out_2 = core
+        .execute_git_commit(&project.id, "pulse-bsr14-2", None)
+        .await
+        .unwrap();
+    assert_eq!(out_2.status, super::GitOperationStatus::Succeeded);
+    let receipt_2 = out_2.receipt.expect("commit receipt 2");
+    assert_eq!(receipt_2.commits.len(), 2);
+    let msg_g1 = run_git_cmd(
+        repo.path(),
+        &["show", "-s", "--format=%B", &receipt_2.commits[0].sha],
+    );
+    let msg_g2 = run_git_cmd(
+        repo.path(),
+        &["show", "-s", "--format=%B", &receipt_2.commits[1].sha],
+    );
+    assert!(
+        !msg_g1.contains(&pub_2),
+        "group 1 missing tombstone must NOT receive trailer: {msg_g1}"
+    );
+    assert_eq!(
+        msg_g2
+            .matches(&format!("Ikore-Publication: {pub_2}"))
+            .count(),
+        1,
+        "group 2 completing publication must receive trailer once: {msg_g2}"
+    );
+
+    // Case 3: Manual edit after publication causes blob to diverge -> NO trailer added and receipt
+    // remains unbound (`BS-R14`).
+    let base_3 = run_git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    let note_v3_manual = note_v2.replace("deterministically.", "with manual override.");
+    std::fs::write(repo.path().join(note_rel), &note_v3_manual).unwrap();
+    let pub_3 = issue_publication_id();
+    {
+        let db = core.persistence().connection().unwrap();
+        crate::sky_host::git_state::save_publication_receipt(
+            &db,
+            &PublicationReceipt {
+                publication_id: pub_3.clone(),
+                project_id: project.id.clone(),
+                branch_ref: "main".to_owned(),
+                base_oid: base_3,
+                path_blobs: vec![(
+                    note_rel.to_owned(),
+                    Some("0000000000000000000000000000000000000000".to_owned()),
+                )],
+            },
+        )
+        .unwrap();
+    }
+    seed_done_pulsation_for_git(
+        &core,
+        &project.id,
+        "pulse-bsr14-3",
+        "Diverged manual edit",
+        "2026-12-05T03:00:00Z",
+        &[SeedTask {
+            id: "t-c3",
+            position: 1,
+            title: "manual note edit",
+            kind: "Feature",
+        }],
+        &[SeedArtifact {
+            id: "art-c3-note",
+            rel_path: note_rel,
+            content: &note_v3_manual,
+            base_content: Some(&note_v2),
+            stage: "Code",
+            job_id: "job-c3",
+            output_position: 0,
+            task_ids: &["t-c3"],
+        }],
+    );
+    {
+        let db = core.persistence().connection().unwrap();
+        super::queue::enqueue_done_pulsation_in_tx(
+            &db,
+            &project.id,
+            "pulse-bsr14-3",
+            "2026-12-05T03:00:00Z",
+        )
+        .unwrap();
+    }
+    let out_3 = core
+        .execute_git_commit(&project.id, "pulse-bsr14-3", None)
+        .await
+        .unwrap();
+    assert_eq!(out_3.status, super::GitOperationStatus::Succeeded);
+    let receipt_3 = out_3.receipt.expect("commit receipt 3");
+    let msg_3 = run_git_cmd(
+        repo.path(),
+        &["show", "-s", "--format=%B", &receipt_3.commits[0].sha],
+    );
+    assert!(
+        !msg_3.contains(&pub_3),
+        "diverged blob must NOT receive publication trailer: {msg_3}"
+    );
+    {
+        let db = core.persistence().connection().unwrap();
+        let (_, bound) = crate::sky_host::git_state::load_publication_receipt(&db, &pub_3)
+            .unwrap()
+            .unwrap();
+        assert!(bound.is_none(), "unqualified receipt must remain unbound");
+    }
+
+    // Case 4: External Git client uses `"Copy publication trailer"` (keeps HEAD and staging intact);
+    // committing without pasting the trailer imports with empty declared publication IDs (`BS-R09`/`BS-R14`).
+    let head_before_copy = run_git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    let status_before_copy = run_git_cmd(repo.path(), &["status", "--porcelain"]);
+    let copied = crate::sky_host::git_state::copy_publication_trailer_line(&pub_3).unwrap();
+    assert_eq!(copied, format!("Ikore-Publication: {pub_3}"));
+    assert_eq!(
+        run_git_cmd(repo.path(), &["rev-parse", "HEAD"]),
+        head_before_copy
+    );
+    assert_eq!(
+        run_git_cmd(repo.path(), &["status", "--porcelain"]),
+        status_before_copy
+    );
+
+    let note_v4_ext = note_v3_manual.replace("with manual override.", "from external client.");
+    std::fs::write(repo.path().join(note_rel), &note_v4_ext).unwrap();
+    run_git_cmd(repo.path(), &["add", note_rel]);
+    run_git_cmd(repo.path(), &["commit", "-m", "External manual edit"]);
+    let ext_report = import_git_commit(
+        repo.path(),
+        "External Dev",
+        "External manual edit",
+        &[note_rel.to_owned()],
+    )
+    .unwrap();
+    assert_eq!(ext_report.git_author, "External Dev");
+    assert!(ext_report.declared_publication_ids.is_empty());
+}

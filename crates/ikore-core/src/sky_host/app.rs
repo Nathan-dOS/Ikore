@@ -804,6 +804,23 @@ impl SkyApp {
         let tools = self.transport.tools();
         let report = publish_prepared_stage(tools, execution, &mut NoProbe)?;
         let source = crate::orchestration::mandate::guard::WriteSource::SkyPublication;
+        if !report.published_paths.is_empty()
+            && workspace_root
+                .ancestors()
+                .any(|dir| dir.join(".git").exists())
+            && let Ok(git) = super::git_runner::CoreGitRunner::from_system_path()
+            && let Err(error) = self.record_publication_receipt_for_paths_with_runner(
+                project_id,
+                workspace_root,
+                &report.published_paths,
+                &git,
+            )
+        {
+            eprintln!(
+                "Sky publication receipt recording failed: {}",
+                error.message
+            );
+        }
         self.reindex_sky_publication(project_id, workspace_root, source, &report.notes)?;
         self.writer.flush();
         Ok((source, report))
