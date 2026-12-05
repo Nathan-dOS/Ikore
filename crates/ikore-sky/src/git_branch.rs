@@ -7,12 +7,21 @@ use serde::{Deserialize, Serialize};
 use crate::coordinates::StarState;
 use crate::observatory::StarId;
 
+mod arrival;
 mod context;
 mod git_runner;
 mod pure;
 #[cfg(test)]
 mod pure_tests;
 mod switch;
+
+pub use arrival::{
+    BASE_CHANGED_PAUSE_MESSAGE, BASE_CHANGED_PAUSE_REASON, ExternalHeadChangeExecutionResult,
+    GIT_ARRIVAL_QUARANTINE_NOTICE, GitArrivalCommitMeta, HEAD_WATCHER_FIRST_BATCH_MS,
+    HEAD_WATCHER_NEXT_BATCH_MS, HEAD_WATCHER_OVERFLOW_LIMIT, HeadEventBatch, HeadEventBatcher,
+    HeadWatchTargets, collect_git_arrival_commits, compute_head_watch_targets,
+    handle_external_head_change_with, import_git_commit_with, read_star_runtime_state_with,
+};
 
 pub use context::{
     CheckoutExecutionActivity, DEFAULT_KEEP_GENERATIONS_PER_BRANCH, SkyGitHostContext,
@@ -275,21 +284,37 @@ pub struct ExternalHeadChangeInput {
 
 /// Reconciles an external HEAD or symbolic ref change (including same-OID branch switch, `BS-R06`).
 pub fn handle_external_head_change(
-    _repo_root: &Path,
-    _input: &ExternalHeadChangeInput,
-    _watchers: &mut dyn WatcherControl,
-    _pulsation: &mut dyn PulsationControl,
-    _notifier: &mut dyn BranchNotifier,
+    repo_root: &Path,
+    input: &ExternalHeadChangeInput,
+    watchers: &mut dyn WatcherControl,
+    pulsation: &mut dyn PulsationControl,
+    notifier: &mut dyn BranchNotifier,
 ) -> Result<ExternalHeadChangeOutcome, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        let result = handle_external_head_change_with(
+            ctx,
+            input,
+            CheckoutExecutionActivity::from_pulsation_active(input.pulsation_active),
+            watchers,
+            pulsation,
+            notifier,
+        )?;
+        let _ = crate::index::prune_retired_generations(
+            ctx.index,
+            &result.outcome.new_branch,
+            ctx.keep_generations_per_branch,
+            ctx.pinned_generations,
+        );
+        Ok(result.outcome)
+    })
 }
 
 /// Reads the persisted runtime quarantine state and human-attempt counter for a Star (`BS-R09`, `BS-R11`).
 pub fn read_star_runtime_state(
-    _repo_root: &Path,
-    _star_id: &StarId,
+    repo_root: &Path,
+    star_id: &StarId,
 ) -> Result<StarRuntimeStatus, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| read_star_runtime_state_with(ctx, star_id))
 }
 
 /// Reads the persisted isolation status (`Searchable` vs `IsolatedConflict`) of a Constellation (`BS-R10`, `BS-R15`).
@@ -330,12 +355,16 @@ pub fn classify_change_origin(
 
 /// Imports a Git commit, parsing author and `Ikore-Publication` trailers without bypassing validation (`BS-R09`).
 pub fn import_git_commit(
-    _repo_root: &Path,
-    _commit_author: &str,
-    _commit_message: &str,
-    _changed_paths: &[String],
+    repo_root: &Path,
+    commit_author: &str,
+    commit_message: &str,
+    changed_paths: &[String],
 ) -> Result<GitImportReport, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        let (report, _) =
+            import_git_commit_with(ctx, commit_author, commit_message, changed_paths)?;
+        Ok(report)
+    })
 }
 
 /// Resolves a textual merge conflict in a Constellation note (`BS-R10`).

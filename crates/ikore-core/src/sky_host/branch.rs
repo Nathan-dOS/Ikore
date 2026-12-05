@@ -93,6 +93,10 @@ pub fn project_execution_activity(
     })
 }
 
+pub(crate) fn is_writing_pipeline_step(kind: &str, step_id: &str, definition_json: &str) -> bool {
+    step_writes_checkout(kind, step_id, definition_json)
+}
+
 fn step_writes_checkout(kind: &str, step_id: &str, definition_json: &str) -> bool {
     if kind == "gate" {
         return false;

@@ -18,9 +18,9 @@ use ikore_sky::tools::mcp::{
     tool_family,
 };
 use ikore_sky::tools::{
-    ExecutionId, ExecutorSkyPolicy, IpcConnectionAdmission, IpcListenerLimits, SkyToolHost,
-    StepRegistration, StepStateSnapshot, ToolErrorCode, ToolErrorEnvelope, admit_ipc_connection,
-    dispatch_api_tool_call,
+    ExecutionId, ExecutorSkyPolicy, IpcConnectionAdmission, IpcListenerLimits, SkyCapability,
+    SkyToolHost, StepRegistration, StepStateSnapshot, ToolErrorCode, ToolErrorEnvelope,
+    admit_ipc_connection, dispatch_api_tool_call,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -141,19 +141,16 @@ impl SkyTransportHost {
         self.bindings()
             .values()
             .filter(|binding| {
-                binding.context.project_id == project_id
-                    && binding.policy.proposal_limit == 0
-                    && !binding.policy.capabilities.iter().any(|cap| {
-                        matches!(
-                            cap,
-                            ikore_sky::tools::SkyCapability::ProposeStarsUpsert(_)
-                                | ikore_sky::tools::SkyCapability::ProposeStarsDelete(_)
-                                | ikore_sky::tools::SkyCapability::ProposeConstellationEnsure(_)
-                                | ikore_sky::tools::SkyCapability::ProposeConstellationSetProse(_)
-                        )
-                    })
+                binding.context.project_id == project_id && !policy_has_writes(&binding.policy)
             })
             .count()
+    }
+
+    /// True when the bound open step has any Sky write grant (`4-Q76`).
+    pub fn is_writing_step(&self, execution: &ExecutionId) -> bool {
+        self.bindings()
+            .get(execution)
+            .is_some_and(|binding| policy_has_writes(&binding.policy))
     }
 
     /// Opens a step with its context and policy and issues the token of this invocation.
@@ -206,6 +203,19 @@ impl SkyTransportHost {
     fn still_valid(&self, execution: &ExecutionId, token: &str) -> bool {
         self.registry().authorize(execution, token).is_ok()
     }
+}
+
+fn policy_has_writes(policy: &ExecutorSkyPolicy) -> bool {
+    policy.proposal_limit > 0
+        || policy.capabilities.iter().any(|cap| {
+            matches!(
+                cap,
+                SkyCapability::ProposeStarsUpsert(_)
+                    | SkyCapability::ProposeStarsDelete(_)
+                    | SkyCapability::ProposeConstellationEnsure(_)
+                    | SkyCapability::ProposeConstellationSetProse(_)
+            )
+        })
 }
 
 /// A sanitized listener event: never a token, never a query (`4-Q4`, `E8`).

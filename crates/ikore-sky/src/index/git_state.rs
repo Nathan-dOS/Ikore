@@ -63,6 +63,7 @@ pub struct IsolatedRebuildOutcome {
     pub accepted_stars: Vec<StarId>,
     pub quarantined_stars: Vec<StarId>,
     pub isolated_constellations: Vec<String>,
+    pub star_constellation_paths: HashMap<StarId, String>,
 }
 
 /// Returns the active generation for `branch_ref`, if one has been published.
@@ -613,6 +614,7 @@ pub fn rebuild_index_isolating_invalid_stars(
     let mut accepted_stars: Vec<StarId> = Vec::new();
     let mut quarantined_stars: Vec<StarId> = Vec::new();
     let mut isolated_constellations: Vec<String> = Vec::new();
+    let mut star_constellation_paths: HashMap<StarId, String> = HashMap::new();
     let mut seen_con_ids = HashSet::new();
     let mut seen_star_ids: HashSet<StarId> = retired_ids.clone();
 
@@ -653,6 +655,7 @@ pub fn rebuild_index_isolating_invalid_stars(
                 continue;
             }
             if conflicted_meta_ids.contains(&star_id) || forced_q_set.contains(&star_id) {
+                star_constellation_paths.insert(star_id.clone(), repo_rel.clone());
                 quarantined_rows.push((star_id.clone(), scan.frontmatter.id.clone()));
                 quarantined_stars.push(star_id);
                 continue;
@@ -674,9 +677,11 @@ pub fn rebuild_index_isolating_invalid_stars(
                 None
             };
             if let Some(star) = valid_star {
+                star_constellation_paths.insert(star.id.clone(), repo_rel.clone());
                 accepted_stars.push(star.id.clone());
                 valid_stars.push(star);
             } else {
+                star_constellation_paths.insert(star_id.clone(), repo_rel.clone());
                 quarantined_rows.push((star_id.clone(), scan.frontmatter.id.clone()));
                 quarantined_stars.push(star_id);
             }
@@ -761,6 +766,7 @@ pub fn rebuild_index_isolating_invalid_stars(
         accepted_stars,
         quarantined_stars,
         isolated_constellations,
+        star_constellation_paths,
     })
 }
 

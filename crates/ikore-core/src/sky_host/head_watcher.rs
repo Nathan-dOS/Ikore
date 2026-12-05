@@ -1,0 +1,1259 @@
+//! Host HEAD watcher (`I9` batching), app-commit suppression (`E2`, `4-Q77`), external HEAD
+//! reconciliation (`BS-R06`–`BS-R09`, `BS-R13`), and writing-execution pausing (`4-Q76`).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ikore_sky::git_branch::{
+    BASE_CHANGED_PAUSE_MESSAGE, BASE_CHANGED_PAUSE_REASON, BranchNotifier, BranchSwitchError,
+    BranchSwitchErrorCode, ExternalHeadChangeInput, ExternalHeadChangeOutcome, GitRunner,
+    HeadEventBatcher, HeadWatchTargets, PulsationControl, SkyGitHostContext, WatcherControl,
+    compute_head_watch_targets, handle_external_head_change_with, is_object_readable,
+    plan_interruption_recovery, read_current_branch_name, read_head_oid,
+    recover_index_after_interruption,
+};
+use ikore_sky::human_edits::HumanEditStore;
+use ikore_sky::index::{
+    PersistedGitImportReport, active_generation_for_branch, open_sky_index,
+    prune_retired_generations,
+};
+use ikore_sky::tools::{ExecutionId, ToolErrorCode, ToolErrorEnvelope};
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use rusqlite::{Connection, TransactionBehavior, params};
+
+use crate::persistence_service::PersistenceServiceError;
+
+use super::app::SkyApp;
+use super::branch::project_execution_activity;
+use super::git_runner::CoreGitRunner;
+
+/// Host [`PulsationControl`] pausing only writing executions for `project_id` through the `4f`
+/// pause path (`SkyApp::pause_step`, `4-Q76`).
+///
+/// Read-only executions (Companion, read-only API steps) are never paused.
+pub struct HostPulsationPauser<'a> {
+    app: &'a SkyApp,
+    project_id: &'a str,
+    pause_reason: &'a str,
+    pause_message: &'a str,
+    pub paused_pulsations: Vec<String>,
+    pub paused_pipeline_runs: Vec<String>,
+    pub paused_sky_steps: Vec<ExecutionId>,
+}
+
+impl<'a> HostPulsationPauser<'a> {
+    pub fn new(
+        app: &'a SkyApp,
+        project_id: &'a str,
+        pause_reason: &'a str,
+        pause_message: &'a str,
+    ) -> Self {
+        Self {
+            app,
+            project_id,
+            pause_reason,
+            pause_message,
+            paused_pulsations: Vec::new(),
+            paused_pipeline_runs: Vec::new(),
+            paused_sky_steps: Vec::new(),
+        }
+    }
+
+    fn pause_in_db(&mut self) -> Result<(), PersistenceServiceError> {
+        // Drain E8 writer before taking the SQLite write transaction (`4-Q66`).
+        self.app.writer().flush();
+        let mut db = Connection::open(self.app.db_path())?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        // 1. Pause running pulsations for `project_id` and save their Sky step state via `pause_step`.
+        let running_pulsations: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM pulsations WHERE project_id = ?1 AND status = 'running'",
+            )?;
+            stmt.query_map([self.project_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for pulse_id in running_pulsations {
+            tx.execute(
+                "UPDATE pulsations SET status = 'paused', updated_at = ?2 WHERE id = ?1",
+                params![pulse_id, now],
+            )?;
+            // Pause any live Sky step keys belonging to running jobs of this pulsation.
+            let job_ids: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT id FROM jobs WHERE pulsation_id = ?1")?;
+                stmt.query_map([&pulse_id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            for job_id in job_ids {
+                let serial_key = super::agent_session::stage_unit_key(&job_id, "serial");
+                if self.app.pause_step(&tx, &serial_key)? {
+                    self.paused_sky_steps.push(serial_key);
+                }
+                let unit_keys: Vec<ExecutionId> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT e.id, u.id FROM stage_executions e
+                         JOIN stage_work_units u ON u.execution_id = e.id
+                         WHERE e.job_id = ?1",
+                    )?;
+                    stmt.query_map([&job_id], |row| {
+                        let exec: String = row.get(0)?;
+                        let unit: String = row.get(1)?;
+                        Ok(super::agent_session::stage_unit_key(&exec, &unit))
+                    })?
+                    .collect::<Result<_, _>>()?
+                };
+                for key in unit_keys {
+                    if self.app.pause_step(&tx, &key)? {
+                        self.paused_sky_steps.push(key);
+                    }
+                }
+            }
+            self.paused_pulsations.push(pulse_id);
+        }
+
+        // 2. Pause running writing custom pipeline steps (`agent` / `host_tool` / writing `canonical`)
+        //    recording the reason/message and saving Sky step state via `pause_step` (`4-Q76`).
+        let running_steps: Vec<(String, u32, String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT s.run_id, s.step_index, s.kind, s.step_id, r.resolved_definition_json
+                 FROM custom_pipeline_step_runs s
+                 JOIN custom_pipeline_runs r ON r.id = s.run_id
+                 WHERE r.project_id = ?1 AND r.status = 'running' AND s.status = 'running'",
+            )?;
+            stmt.query_map([self.project_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        let mut paused_runs = HashSet::new();
+        for (run_id, step_index, kind, step_id, def_json) in running_steps {
+            if !super::branch::is_writing_pipeline_step(&kind, &step_id, &def_json) {
+                continue;
+            }
+            let notice = format!("{}: {}", self.pause_reason, self.pause_message);
+            tx.execute(
+                "UPDATE custom_pipeline_step_runs
+                    SET status = 'interrupted', error = ?3, finished_at = ?4
+                  WHERE run_id = ?1 AND step_index = ?2 AND status = 'running'",
+                params![run_id, step_index, notice, now],
+            )?;
+            if paused_runs.insert(run_id.clone()) {
+                tx.execute(
+                    "UPDATE custom_pipeline_runs
+                        SET status = 'interrupted', error = ?2, updated_at = ?3
+                      WHERE id = ?1",
+                    params![run_id, notice, now],
+                )?;
+                self.paused_pipeline_runs.push(run_id.clone());
+            }
+            let key = super::agent_session::custom_step_key(&run_id, step_index);
+            if self.app.pause_step(&tx, &key)? {
+                self.paused_sky_steps.push(key);
+            }
+        }
+
+        // Also catch any remaining live Sky steps tied to this project that carry write capabilities.
+        for execution in self
+            .app
+            .transport()
+            .tools()
+            .states()
+            .steps_of_project(self.project_id)
+        {
+            if !self.paused_sky_steps.contains(&execution)
+                && self.app.transport().is_writing_step(&execution)
+                && self.app.pause_step(&tx, &execution)?
+            {
+                self.paused_sky_steps.push(execution);
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl PulsationControl for HostPulsationPauser<'_> {
+    fn pause_active_pulsation(&mut self) {
+        if let Err(error) = self.pause_in_db() {
+            eprintln!(
+                "Sky failed to pause writing executions on project {}: {error}",
+                self.project_id
+            );
+        }
+    }
+}
+
+/// Live filesystem watcher attached to a project's Git administrative paths (`4-Q77`).
+pub struct SkyGitHeadWatcher {
+    _watcher: RecommendedWatcher,
+    targets: HeadWatchTargets,
+    batcher: Arc<Mutex<HeadEventBatcher>>,
+}
+
+impl SkyGitHeadWatcher {
+    /// Starts watching `HEAD`, current branch ref, `packed-refs`, `MERGE_HEAD`, and rebase folders
+    /// using the `I9` batcher (`75 ms` / `100 ms` / `> 5_000` overflow, `4-Q77`).
+    pub fn start(repo_root: &Path, git: &dyn GitRunner) -> Result<Self, BranchSwitchError> {
+        let targets = compute_head_watch_targets(git, repo_root)?;
+        let batcher = Arc::new(Mutex::new(HeadEventBatcher::new()));
+        let batcher_cb = Arc::clone(&batcher);
+        let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+            if let Ok(event) = result {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                let mut guard = batcher_cb.lock().unwrap_or_else(PoisonError::into_inner);
+                for path in event.paths {
+                    guard.push(now_ms, path);
+                }
+            }
+        })
+        .map_err(|error| BranchSwitchError {
+            code: BranchSwitchErrorCode::SwitchFailed,
+            message: format!("Failed to start Git HEAD watcher: {error}"),
+        })?;
+
+        // Watch `git_dir` (and `git_common_dir` when distinct for worktrees) non-recursively,
+        // plus `refs/heads` recursively so branch ref updates are observed even before creation.
+        let mut watched = HashSet::new();
+        let mut watch_dir = |dir: &Path, mode: RecursiveMode| {
+            if dir.is_dir() && watched.insert((dir.to_path_buf(), mode)) {
+                let _ = watcher.watch(dir, mode);
+            }
+        };
+        watch_dir(&targets.git_dir, RecursiveMode::NonRecursive);
+        watch_dir(&targets.git_common_dir, RecursiveMode::NonRecursive);
+        watch_dir(
+            &targets.git_common_dir.join("refs").join("heads"),
+            RecursiveMode::Recursive,
+        );
+        watch_dir(
+            &targets.git_dir.join("rebase-merge"),
+            RecursiveMode::NonRecursive,
+        );
+        watch_dir(
+            &targets.git_dir.join("rebase-apply"),
+            RecursiveMode::NonRecursive,
+        );
+
+        Ok(Self {
+            _watcher: watcher,
+            targets,
+            batcher,
+        })
+    }
+
+    pub fn targets(&self) -> &HeadWatchTargets {
+        &self.targets
+    }
+
+    pub fn poll_ready_batch(&self, now_ms: u64) -> Option<ikore_sky::git_branch::HeadEventBatch> {
+        self.batcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .poll_ready(now_ms)
+    }
+
+    pub fn record_event_for_test(&self, now_ms: u64, path: PathBuf) {
+        self.batcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(now_ms, path);
+    }
+}
+
+/// Summary of host-level external HEAD reconciliation (`BS-R06`, `4-Q76`, `4-Q77`, `4-Q79`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostExternalHeadOutcome {
+    pub app_authored_commit: bool,
+    pub outcome: ExternalHeadChangeOutcome,
+    pub import_reports: Vec<PersistedGitImportReport>,
+    pub paused_pulsations: Vec<String>,
+    pub paused_pipeline_runs: Vec<String>,
+    pub paused_sky_steps: Vec<ExecutionId>,
+    pub pause_reason: Option<&'static str>,
+}
+
+struct NoopWatchers;
+impl WatcherControl for NoopWatchers {
+    fn pause_watchers(&mut self) {}
+    fn resume_watchers(&mut self) {}
+}
+
+struct LogBranchNotifier;
+impl BranchNotifier for LogBranchNotifier {
+    fn notify(&mut self, message: &str) {
+        eprintln!("Sky Git HEAD notice: {message}");
+    }
+}
+
+fn has_git_entry_in_ancestors(path: &Path) -> bool {
+    path.ancestors().any(|dir| dir.join(".git").exists())
+}
+
+impl SkyApp {
+    /// Marks `(branch_ref, head_oid)` as produced by Ikore's own `git_tool` commit so the HEAD
+    /// watcher treats it as an app commit rather than an external switch (`4-Q77`, `E2`).
+    pub fn mark_app_commit_head(&self, project_id: &str, branch_ref: &str, head_oid: &str) {
+        self.record_app_commit_marker(project_id, branch_ref, head_oid);
+    }
+
+    /// Reconciles an observed HEAD change using `CoreGitRunner` (`BS-R06`–`BS-R09`, `4-Q76`, `4-Q77`, `4-Q79`).
+    pub fn reconcile_external_head_change(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        old_branch: &str,
+        old_oid: &str,
+        watchers: &mut dyn WatcherControl,
+        notifier: &mut dyn BranchNotifier,
+    ) -> Result<HostExternalHeadOutcome, BranchSwitchError> {
+        let git = CoreGitRunner::from_system_path()?;
+        self.reconcile_external_head_change_with_runner(
+            project_id,
+            workspace_root,
+            old_branch,
+            old_oid,
+            watchers,
+            notifier,
+            &git,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconcile_external_head_change_with_runner(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        old_branch: &str,
+        old_oid: &str,
+        watchers: &mut dyn WatcherControl,
+        notifier: &mut dyn BranchNotifier,
+        git: &dyn GitRunner,
+    ) -> Result<HostExternalHeadOutcome, BranchSwitchError> {
+        let guard_arc = self.project_branch_lock(project_id);
+        let _project_guard = guard_arc.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let new_branch = read_current_branch_name(git, workspace_root)?;
+        let new_oid = read_head_oid(git, workspace_root)?;
+
+        // 4-Q77 & E2: app-authored commits never pause executions and never revoke tokens.
+        if old_branch == new_branch
+            && self.consume_app_commit_marker(project_id, &new_branch, &new_oid)
+        {
+            let mut handle =
+                open_sky_index(self.index_dir(), project_id).map_err(|_| BranchSwitchError {
+                    code: BranchSwitchErrorCode::IndexUnavailable,
+                    message: "The Sky index is not ready.".to_owned(),
+                })?;
+            let generation =
+                if let Ok(Some(prev)) = active_generation_for_branch(&handle, &new_branch) {
+                    ikore_sky::index::relabel_generation_same_tree(&mut handle, &prev, &new_oid)
+                        .map(|(gen_id, _)| gen_id)
+                        .map_err(|_| BranchSwitchError {
+                            code: BranchSwitchErrorCode::IndexUnavailable,
+                            message: "The Sky index is not ready.".to_owned(),
+                        })?
+                } else {
+                    ikore_sky::index::rebuild_index_with_cause(
+                        &mut handle,
+                        workspace_root,
+                        &new_branch,
+                        &new_oid,
+                        &ikore_sky::events::SkyEventCause {
+                            kind: ikore_sky::events::SkyEventCauseKind::Reindex,
+                            paths: Vec::new(),
+                        },
+                    )
+                    .map_err(|_| BranchSwitchError {
+                        code: BranchSwitchErrorCode::IndexUnavailable,
+                        message: "The Sky index is not ready.".to_owned(),
+                    })?
+                };
+            let canonical_root = workspace_root
+                .canonicalize()
+                .unwrap_or_else(|_| workspace_root.to_path_buf());
+            let _ = self.attach_synced_generation(project_id, canonical_root, handle, &generation);
+            return Ok(HostExternalHeadOutcome {
+                app_authored_commit: true,
+                outcome: ExternalHeadChangeOutcome {
+                    new_branch,
+                    new_oid,
+                    diff_paths: Vec::new(),
+                },
+                import_reports: Vec::new(),
+                paused_pulsations: Vec::new(),
+                paused_pipeline_runs: Vec::new(),
+                paused_sky_steps: Vec::new(),
+                pause_reason: None,
+            });
+        }
+
+        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+            code: BranchSwitchErrorCode::IndexUnavailable,
+            message: "The Sky index is not ready.".to_owned(),
+        })?;
+        let activity =
+            project_execution_activity(&db, project_id, self.transport()).map_err(|_| {
+                BranchSwitchError {
+                    code: BranchSwitchErrorCode::IndexUnavailable,
+                    message: "The Sky index is not ready.".to_owned(),
+                }
+            })?;
+        drop(db);
+
+        let mut handle =
+            open_sky_index(self.index_dir(), project_id).map_err(|_| BranchSwitchError {
+                code: BranchSwitchErrorCode::IndexUnavailable,
+                message: "The Sky index is not ready.".to_owned(),
+            })?;
+        let mut edits = self
+            .human_edits_map()
+            .get(&(project_id.to_owned(), new_branch.clone(), new_oid.clone()))
+            .cloned()
+            .unwrap_or_else(HumanEditStore::new);
+        let pinned = self.transport().pinned_generations(project_id);
+        let mut ctx =
+            SkyGitHostContext::new(project_id, workspace_root, &mut handle, &mut edits, git);
+        ctx.pinned_generations = &pinned;
+
+        let input = ExternalHeadChangeInput {
+            old_branch: old_branch.to_owned(),
+            old_oid: old_oid.to_owned(),
+            new_branch: new_branch.clone(),
+            new_oid: new_oid.clone(),
+            pulsation_active: activity.writing_running > 0,
+        };
+        let (reason, message) = if old_branch == new_branch && old_oid != new_oid {
+            (BASE_CHANGED_PAUSE_REASON, BASE_CHANGED_PAUSE_MESSAGE)
+        } else {
+            (
+                "branch switched",
+                "The project branch changed externally. Review the execution and resume.",
+            )
+        };
+        let mut pauser = HostPulsationPauser::new(self, project_id, reason, message);
+        let result = handle_external_head_change_with(
+            &mut ctx,
+            &input,
+            activity,
+            watchers,
+            &mut pauser,
+            notifier,
+        )?;
+
+        // Emit `sky_events` before pruning (`4-Q82`).
+        self.emit_generation_events(&handle, &result.generation)
+            .map_err(|_| BranchSwitchError {
+                code: BranchSwitchErrorCode::IndexUnavailable,
+                message: "The Sky index is not ready.".to_owned(),
+            })?;
+        self.writer().flush();
+
+        // E2 & 4-Q76: only branch changes revoke tokens; same-branch `pull` keeps tokens valid.
+        if result.branch_changed {
+            let revoked = self
+                .transport()
+                .revoke_branch_tokens(project_id, old_branch);
+            if !revoked.is_empty() {
+                eprintln!(
+                    "Sky revoked {} token(s) on project {} after external switch from {} to {}.",
+                    revoked.len(),
+                    project_id,
+                    old_branch,
+                    result.outcome.new_branch
+                );
+            }
+        }
+
+        let pinned_after = self.transport().pinned_generations(project_id);
+        let _ =
+            prune_retired_generations(&mut handle, &result.outcome.new_branch, 2, &pinned_after);
+
+        let canonical_root = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
+        self.attach_synced_generation(project_id, canonical_root, handle, &result.generation)
+            .map_err(|_| BranchSwitchError {
+                code: BranchSwitchErrorCode::IndexUnavailable,
+                message: "The Sky index is not ready.".to_owned(),
+            })?;
+
+        Ok(HostExternalHeadOutcome {
+            app_authored_commit: false,
+            outcome: result.outcome,
+            import_reports: result.import_reports,
+            paused_pulsations: pauser.paused_pulsations,
+            paused_pipeline_runs: pauser.paused_pipeline_runs,
+            paused_sky_steps: pauser.paused_sky_steps,
+            pause_reason: result.pause_reason,
+        })
+    }
+
+    /// Checks whether the persisted active generation in `sky/<project_id>.sqlite` matches the
+    /// checkout's current `(branch, HEAD)` (`BS-R13`, `4-Q77`).
+    ///
+    /// Returns `Err(index_unavailable — "The Sky index is not ready.")` while an interruption left
+    /// the persisted index pointing at a different branch or HEAD until recovery completes.
+    pub fn verify_index_consistent_with_head(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        git: &dyn GitRunner,
+    ) -> Result<(), BranchSwitchError> {
+        let observed_branch = read_current_branch_name(git, workspace_root)?;
+        let observed_oid = read_head_oid(git, workspace_root)?;
+        let handle =
+            open_sky_index(self.index_dir(), project_id).map_err(|_| BranchSwitchError {
+                code: BranchSwitchErrorCode::IndexUnavailable,
+                message: "The Sky index is not ready.".to_owned(),
+            })?;
+        let Some(persisted) = handle.active_generation.as_ref() else {
+            return Err(BranchSwitchError {
+                code: BranchSwitchErrorCode::IndexUnavailable,
+                message: "The Sky index is not ready.".to_owned(),
+            });
+        };
+        let readable = is_object_readable(git, workspace_root, &persisted.head_oid);
+        recover_index_after_interruption(
+            &persisted.branch_ref,
+            &persisted.head_oid,
+            &observed_branch,
+            &observed_oid,
+            readable,
+            false,
+        )
+    }
+
+    /// Checks HEAD before pinning a step's generation (`4-Q77`, `BS-R13`), reconciling any
+    /// drift before serving results.
+    pub fn ensure_head_consistent_for_step(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+    ) -> Result<(), ToolErrorEnvelope> {
+        if !has_git_entry_in_ancestors(workspace_root) {
+            return Ok(());
+        }
+        let git = CoreGitRunner::from_system_path()
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        self.ensure_head_consistent_for_step_with_runner(project_id, workspace_root, &git)
+    }
+
+    pub fn ensure_head_consistent_for_step_with_runner(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        git: &dyn GitRunner,
+    ) -> Result<(), ToolErrorEnvelope> {
+        // Non-Git workspaces (for example Nebula or plain test directories) have no HEAD to check.
+        let probe = git
+            .run(workspace_root, &["rev-parse", "--git-dir"], None, true)
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        if !probe.success {
+            return Ok(());
+        }
+        let observed_branch = read_current_branch_name(git, workspace_root)
+            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        let observed_oid = match read_head_oid(git, workspace_root) {
+            Ok(oid) => oid,
+            Err(_) => return Ok(()), // Unborn HEAD before first commit.
+        };
+        let binding = match self.transport().tools().binding(project_id) {
+            Ok(binding) => binding,
+            Err(_) => return Ok(()),
+        };
+        let current = binding.generation();
+        let diff_readable = is_object_readable(git, workspace_root, &current.head_oid);
+        match plan_interruption_recovery(
+            &current.branch_ref,
+            &current.head_oid,
+            &observed_branch,
+            &observed_oid,
+            diff_readable,
+        ) {
+            ikore_sky::git_branch::InterruptionRecoveryPlan::AlreadyConsistent => Ok(()),
+            ikore_sky::git_branch::InterruptionRecoveryPlan::IncrementalDiff
+            | ikore_sky::git_branch::InterruptionRecoveryPlan::FullRebuild => {
+                let mut watchers = NoopWatchers;
+                let mut notifier = LogBranchNotifier;
+                self.reconcile_external_head_change_with_runner(
+                    project_id,
+                    workspace_root,
+                    &current.branch_ref,
+                    &current.head_oid,
+                    &mut watchers,
+                    &mut notifier,
+                    git,
+                )
+                .map(|_| ())
+                .map_err(|error| match error.code {
+                    BranchSwitchErrorCode::UnsupportedObservatoryFormat => {
+                        ToolErrorEnvelope::of(ToolErrorCode::UnsupportedObservatoryFormat)
+                    }
+                    _ => ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable),
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use ikore_contracts::custom_pipeline::{
+        AgentSkyGrantV1, AgentSkySearchType, AgentStep, CustomPipelineDefinitionV1, PipelineStep,
+        PipelineTrigger, StepAgent, StepOutput, StepTransport,
+    };
+    use ikore_sky::git_branch::{
+        BASE_CHANGED_PAUSE_MESSAGE, BASE_CHANGED_PAUSE_REASON, BranchNotifier,
+        BranchSwitchErrorCode, HEAD_WATCHER_FIRST_BATCH_MS, HEAD_WATCHER_NEXT_BATCH_MS,
+        HEAD_WATCHER_OVERFLOW_LIMIT, HeadEventBatcher, SystemGit, WatcherControl,
+    };
+    use ikore_sky::index::{GitArrivalAction, list_git_import_reports, open_sky_index};
+    use ikore_sky::observatory::{ConstellationId, StarId, compute_star_base};
+    use ikore_sky::search::HostSearchContext;
+    use ikore_sky::tools::{ExecutionId, ExecutorSkyPolicy, SkyCapability, StepRegistration};
+    use rusqlite::params;
+
+    use super::*;
+    use crate::persistence_service::{CreateProjectRequest, PersistenceService};
+    use crate::sky_host::app::SkyApp;
+    use crate::sky_host::listener::StepBinding;
+    use crate::sky_host::step_state::load_paused_step;
+
+    struct RecordingWatchers(Vec<&'static str>);
+    impl WatcherControl for RecordingWatchers {
+        fn pause_watchers(&mut self) {
+            self.0.push("pause");
+        }
+        fn resume_watchers(&mut self) {
+            self.0.push("resume");
+        }
+    }
+
+    struct RecordingNotifier(Vec<String>);
+    impl BranchNotifier for RecordingNotifier {
+        fn notify(&mut self, message: &str) {
+            self.0.push(message.to_owned());
+        }
+    }
+
+    fn git_ok(repo: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(repo)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .args([
+                "-c",
+                "user.name=Sky Test",
+                "-c",
+                "user.email=sky-test@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn write_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    const CON_ID: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0F";
+    const STAR_ID: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0G";
+    const PUB_ID: &str = "pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+
+    fn valid_charges_note(prose: &str) -> String {
+        format!(
+            "\
+---
+type: component
+id: {CON_ID}
+title: Billing charges
+region: src
+---
+## Purpose
+
+Calculates bills cleanly.
+
+## Stars
+
+> [!star] {STAR_ID} · behavior
+> {prose}
+> coordinates: `src/bill.rs` · symbol: `crate::bill::compute_bill` · fp: `amount + fee`
+"
+        )
+    }
+
+    fn seed_project() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        PersistenceService,
+        String,
+    ) {
+        let data_dir = tempfile::tempdir().unwrap();
+        let repo_dir = tempfile::tempdir().unwrap();
+        git_ok(repo_dir.path(), &["init", "-b", "main"]);
+        let note = valid_charges_note("Bill totals include the processing fee.");
+        let callout = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0G · behavior
+> Bill totals include the processing fee.
+> coordinates: `src/bill.rs` · symbol: `crate::bill::compute_bill` · fp: `amount + fee`";
+        let base = compute_star_base(callout, &ConstellationId(CON_ID.to_owned()), "Stars");
+        write_file(
+            repo_dir.path(),
+            "observatory/sky.toml",
+            "format_version = 1\n",
+        );
+        write_file(repo_dir.path(), "observatory/billing/charges.md", &note);
+        write_file(
+            repo_dir.path(),
+            &format!("observatory/.sky/stars/{STAR_ID}.md"),
+            &format!("live {STAR_ID} {CON_ID} {} agent p1 p1\n", base.0),
+        );
+        write_file(
+            repo_dir.path(),
+            "src/bill.rs",
+            "pub fn compute_bill(amount: i64, fee: i64) -> i64 {\n    amount + fee\n}\n",
+        );
+        git_ok(repo_dir.path(), &["add", "."]);
+        git_ok(repo_dir.path(), &["commit", "-m", "Init billing"]);
+
+        let service = PersistenceService::initialize(data_dir.path()).unwrap();
+        let project = service
+            .create_project(CreateProjectRequest {
+                workspace_path: repo_dir.path().to_string_lossy().into_owned(),
+                name: Some("Head Watcher Test".to_owned()),
+            })
+            .unwrap()
+            .project;
+        (data_dir, repo_dir, service, project.id)
+    }
+
+    #[test]
+    fn head_event_batcher_enforces_i9_windows_no_deadline_reset_and_overflow() {
+        let mut batcher = HeadEventBatcher::new();
+        batcher.push(100, PathBuf::from(".git/HEAD"));
+        assert_eq!(
+            batcher.next_deadline_ms(),
+            Some(100 + HEAD_WATCHER_FIRST_BATCH_MS)
+        );
+        // Subsequent event does NOT reset the 75 ms deadline (`4-Q77`).
+        batcher.push(150, PathBuf::from(".git/refs/heads/main"));
+        assert_eq!(
+            batcher.next_deadline_ms(),
+            Some(100 + HEAD_WATCHER_FIRST_BATCH_MS)
+        );
+        assert!(batcher.poll_ready(174).is_none());
+        let first = batcher.poll_ready(175).expect("first batch at 75ms");
+        assert!(!first.overflow);
+        assert_eq!(first.paths.len(), 2);
+
+        // Next batch in the burst uses 100 ms.
+        batcher.push(200, PathBuf::from(".git/packed-refs"));
+        assert_eq!(
+            batcher.next_deadline_ms(),
+            Some(200 + HEAD_WATCHER_NEXT_BATCH_MS)
+        );
+        assert!(batcher.poll_ready(299).is_none());
+        let second = batcher.poll_ready(300).expect("second batch at 100ms");
+        assert!(!second.overflow);
+        assert_eq!(second.event_count, 1);
+
+        // Exceeding 5,000 events triggers overflow immediate re-read (`4-Q77`).
+        batcher.mark_idle();
+        for idx in 0..=HEAD_WATCHER_OVERFLOW_LIMIT {
+            batcher.push(1_000, PathBuf::from(format!("f{idx}")));
+        }
+        let overflow = batcher
+            .poll_ready(1_000)
+            .expect("overflow flushes immediately");
+        assert!(overflow.overflow);
+        assert!(overflow.paths.is_empty());
+        assert_eq!(overflow.event_count, HEAD_WATCHER_OVERFLOW_LIMIT + 1);
+    }
+
+    #[test]
+    fn external_same_oid_switch_and_app_commit_suppression_behave_distinctly() {
+        let (_data, repo, service, project_id) = seed_project();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.ensure_project(&project_id, repo.path()).unwrap();
+        let oid_initial = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+
+        // 1. App-authored commit on `main`: does NOT pause execution or revoke E2 token (`4-Q77`, `E2`).
+        let db = service.connection().unwrap();
+        db.execute(
+            "INSERT INTO pulsations(id, project_id, feature_name, stage, status, created_at, updated_at, pipeline_version)
+             VALUES ('p-app', ?1, 'AppCommit', 'Code', 'running', '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z', 4)",
+            [&project_id],
+        )
+        .unwrap();
+        drop(db);
+
+        let exec = ExecutionId("pulsation:job-1:serial".to_owned());
+        let token = app
+            .transport()
+            .open_step(
+                StepRegistration::own_project(exec.clone(), &project_id, 5, 5),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: oid_initial.clone(),
+                        execution_id: exec.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "code".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![SkyCapability::ReadStar],
+                        query_limit: 5,
+                        proposal_limit: 5,
+                    },
+                },
+            )
+            .unwrap();
+
+        git_ok(
+            repo.path(),
+            &["commit", "--allow-empty", "-m", "Host commit"],
+        );
+        let oid_after_app = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+        app.mark_app_commit_head(&project_id, "main", &oid_after_app);
+
+        let mut watchers = RecordingWatchers(Vec::new());
+        let mut notifier = RecordingNotifier(Vec::new());
+        let app_res = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &oid_initial,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+        assert!(app_res.app_authored_commit);
+        assert!(app_res.paused_pulsations.is_empty());
+        assert!(notifier.0.is_empty());
+        assert!(
+            app.transport()
+                .authorize_step_token(&exec, &token.plaintext_token)
+                .is_ok(),
+            "app commit must preserve E2 token"
+        );
+
+        // 2. External switch to another branch at the exact same OID (`BS-R06`).
+        git_ok(repo.path(), &["checkout", "-b", "feat/same-oid"]);
+        let ext_res = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &oid_after_app,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+        assert!(!ext_res.app_authored_commit);
+        assert_eq!(ext_res.outcome.new_branch, "feat/same-oid");
+        assert!(ext_res.outcome.diff_paths.is_empty());
+        assert_eq!(ext_res.paused_pulsations, vec!["p-app".to_owned()]);
+        assert!(!notifier.0.is_empty());
+        assert!(
+            app.transport()
+                .authorize_step_token(&exec, &token.plaintext_token)
+                .is_err(),
+            "external branch switch must revoke E2 token"
+        );
+    }
+
+    #[test]
+    fn pull_on_same_branch_pauses_only_writing_executions_keeps_tokens_and_imports_rebase_once() {
+        let (_data, repo, service, project_id) = seed_project();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.ensure_project(&project_id, repo.path()).unwrap();
+        let base_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+
+        // Seed one writing CLI step (must pause with "base changed" + pause_step) and one read-only
+        // API step (must NOT pause, and keeps its token on same-branch pull, `4-Q76` / `E2`).
+        let write_def = CustomPipelineDefinitionV1 {
+            schema_version: 1,
+            trigger: PipelineTrigger::Manual,
+            steps: vec![PipelineStep::Agent(AgentStep {
+                id: "writer".to_owned(),
+                label: "Writer".to_owned(),
+                agent: StepAgent {
+                    transport: StepTransport::Cli,
+                    backend: Some("claude".to_owned()),
+                    model: None,
+                    model_profile: None,
+                    thinking_level: "default".to_owned(),
+                    api_route_id: None,
+                },
+                instructions: "Edit".to_owned(),
+                output: StepOutput::Text,
+                sky: None,
+            })],
+        };
+        let ro_def = CustomPipelineDefinitionV1 {
+            schema_version: 1,
+            trigger: PipelineTrigger::Manual,
+            steps: vec![PipelineStep::Agent(AgentStep {
+                id: "reader".to_owned(),
+                label: "Reader".to_owned(),
+                agent: StepAgent {
+                    transport: StepTransport::Api,
+                    backend: None,
+                    model: None,
+                    model_profile: None,
+                    thinking_level: "default".to_owned(),
+                    api_route_id: Some("r1".to_owned()),
+                },
+                instructions: "Read".to_owned(),
+                output: StepOutput::Text,
+                sky: Some(Box::new(AgentSkyGrantV1 {
+                    search_types: vec![AgentSkySearchType::Project],
+                    read_star: true,
+                    ..Default::default()
+                })),
+            })],
+        };
+        let write_json = serde_json::to_string(&write_def).unwrap();
+        let ro_json = serde_json::to_string(&ro_def).unwrap();
+        let db = service.connection().unwrap();
+        for (pid, name, def_json, rid, sid) in [
+            ("p-w", "WriterPipe", &write_json, "run-w", "writer"),
+            ("p-r", "ReaderPipe", &ro_json, "run-r", "reader"),
+        ] {
+            db.execute(
+                "INSERT INTO custom_pipelines(id, scope, project_id, name, description, current_version, archived, created_at, updated_at)
+                 VALUES (?1, 'project', ?2, ?3, '', 1, 0, '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+                params![pid, project_id, name],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO custom_pipeline_versions(pipeline_id, version, definition_json, definition_sha256, created_at)
+                 VALUES (?1, 1, ?2, 'sha', '2026-12-05T00:00:00Z')",
+                params![pid, def_json],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO custom_pipeline_runs(id, pipeline_id, version, project_id, trigger_kind, trigger_payload_json, resolved_definition_json, resolved_sha256, status, current_step, created_at, updated_at)
+                 VALUES (?1, ?2, 1, ?3, 'manual', '{}', ?4, 'sha', 'running', 0, '2026-12-05T00:00:00Z', '2026-12-05T00:00:00Z')",
+                params![rid, pid, project_id, def_json],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO custom_pipeline_step_runs(run_id, step_index, attempt, step_id, kind, status)
+                 VALUES (?1, 0, 1, ?2, 'agent', 'running')",
+                params![rid, sid],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let writer_key = crate::sky_host::agent_session::custom_step_key("run-w", 0);
+        let ro_key = crate::sky_host::agent_session::custom_step_key("run-r", 0);
+        let _writer_tok = app
+            .transport()
+            .open_step(
+                StepRegistration::own_project(writer_key.clone(), &project_id, 5, 5),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: base_oid.clone(),
+                        execution_id: writer_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "writer".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![SkyCapability::ReadStar],
+                        query_limit: 5,
+                        proposal_limit: 5,
+                    },
+                },
+            )
+            .unwrap();
+        let ro_tok = app
+            .transport()
+            .open_step(
+                StepRegistration::own_project(ro_key.clone(), &project_id, 5, 0),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: base_oid.clone(),
+                        execution_id: ro_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "reader".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![SkyCapability::ReadStar],
+                        query_limit: 5,
+                        proposal_limit: 0,
+                    },
+                },
+            )
+            .unwrap();
+
+        // Advance `main` with two commits (simulating a pull / rebase) where the second introduces
+        // an invalid Star and carries a valid `Ikore-Publication` trailer (`4-Q79`).
+        write_file(
+            repo.path(),
+            "observatory/billing/charges.md",
+            &valid_charges_note("Bill totals include the processing fee cleanly."),
+        );
+        git_ok(repo.path(), &["add", "observatory/billing/charges.md"]);
+        git_ok(
+            repo.path(),
+            &[
+                "-c",
+                "user.name=Casey",
+                "-c",
+                "user.email=casey@example.test",
+                "commit",
+                "-m",
+                "First arrival",
+            ],
+        );
+
+        let broken_note = valid_charges_note("Invalid arrival without terminal punctuation");
+        write_file(repo.path(), "observatory/billing/charges.md", &broken_note);
+        git_ok(repo.path(), &["add", "observatory/billing/charges.md"]);
+        let msg = format!("Second arrival\n\nIkore-Publication: {PUB_ID}\n");
+        git_ok(
+            repo.path(),
+            &[
+                "-c",
+                "user.name=Alex",
+                "-c",
+                "user.email=alex@example.test",
+                "commit",
+                "-m",
+                &msg,
+            ],
+        );
+
+        let mut watchers = RecordingWatchers(Vec::new());
+        let mut notifier = RecordingNotifier(Vec::new());
+        let res = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &base_oid,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+
+        assert_eq!(res.pause_reason, Some(BASE_CHANGED_PAUSE_REASON));
+        assert!(notifier.0.iter().any(|m| m == BASE_CHANGED_PAUSE_MESSAGE));
+        assert_eq!(res.paused_pipeline_runs, vec!["run-w".to_owned()]);
+        assert!(res.paused_sky_steps.contains(&writer_key));
+
+        // Writer step saved to `sky_step_state` via `pause_step`; read-only run stays `running` and keeps its token (`E2`).
+        let db = service.connection().unwrap();
+        assert!(load_paused_step(&db, &writer_key).unwrap().is_some());
+        let ro_status: String = db
+            .query_row(
+                "SELECT status FROM custom_pipeline_runs WHERE id = 'run-r'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ro_status, "running");
+        assert!(
+            app.transport()
+                .authorize_step_token(&ro_key, &ro_tok.plaintext_token)
+                .is_ok(),
+            "same-branch pull must keep read-only step token intact"
+        );
+
+        // Persisted import reports stored in `sky_git_import_reports` in commit order, with each
+        // Star attributed to the last commit touching its note or metadata (`4-Q79`).
+        assert_eq!(res.import_reports.len(), 2);
+        assert_eq!(res.import_reports[0].git_author, "Casey");
+        assert!(res.import_reports[0].quarantined_stars.is_empty());
+        let report = &res.import_reports[1];
+        assert_eq!(report.git_author, "Alex");
+        assert_eq!(report.declared_publication_ids, vec![PUB_ID.to_owned()]);
+        assert_eq!(report.quarantined_stars, vec![StarId(STAR_ID.to_owned())]);
+        assert_eq!(
+            report.actions,
+            vec![
+                GitArrivalAction::Open,
+                GitArrivalAction::FixWithCompanion,
+                GitArrivalAction::KeepQuarantined,
+            ]
+        );
+        let handle = open_sky_index(app.index_dir(), &project_id).unwrap();
+        let stored = list_git_import_reports(&handle, report.generation_seq).unwrap();
+        assert_eq!(stored, res.import_reports);
+
+        // `sky_events` recorded `stars.quarantined` with `git_arrival` cause (`4-Q82`).
+        let envelope: String = db
+            .query_row(
+                "SELECT envelope_json FROM sky_events
+                 WHERE project_id = ?1 AND branch_ref = 'main' AND event = 'stars.quarantined'
+                 ORDER BY generation_seq DESC LIMIT 1",
+                [&project_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(envelope.contains("\"git_arrival\""));
+    }
+
+    #[test]
+    fn crash_between_switch_and_reindex_returns_index_unavailable_until_rebuilt() {
+        let (_data, repo, service, project_id) = seed_project();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.ensure_project(&project_id, repo.path()).unwrap();
+
+        // Simulate crash between `git switch` and reindexing: checkout moves to `feat/crashed`
+        // while `sky/<project_id>.sqlite` still points at `main`.
+        git_ok(repo.path(), &["checkout", "-b", "feat/crashed"]);
+        git_ok(repo.path(), &["commit", "--allow-empty", "-m", "Moved"]);
+
+        let err = app
+            .verify_index_consistent_with_head(&project_id, repo.path(), &SystemGit)
+            .expect_err("inconsistent persisted branch/HEAD must return index_unavailable");
+        assert_eq!(err.code, BranchSwitchErrorCode::IndexUnavailable);
+        assert_eq!(err.message, "The Sky index is not ready.");
+
+        // Pre-step reconciliation rebuilds coherent generation on `feat/crashed`.
+        app.ensure_head_consistent_for_step(&project_id, repo.path())
+            .expect("reconciliation restores consistent generation");
+        assert!(
+            app.verify_index_consistent_with_head(&project_id, repo.path(), &SystemGit)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn head_watcher_resolves_linked_worktree_git_dirs_and_separates_overlaid_local_edits() {
+        let (_data, repo, service, project_id) = seed_project();
+        let worktree_parent = tempfile::tempdir().unwrap();
+        let worktree_dir = worktree_parent.path().join("linked-wt");
+        git_ok(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/wt",
+                worktree_dir.to_str().unwrap(),
+            ],
+        );
+
+        // Linked worktree has `.git` as a file and distinct `git_dir` vs `git_common_dir` (`4-Q77`).
+        assert!(worktree_dir.join(".git").is_file());
+        let watcher = SkyGitHeadWatcher::start(&worktree_dir, &SystemGit)
+            .expect("start HEAD watcher on linked worktree");
+        assert_ne!(watcher.targets().git_dir, watcher.targets().git_common_dir);
+        assert!(
+            watcher
+                .targets()
+                .watch_paths
+                .contains(&watcher.targets().git_dir.join("HEAD"))
+        );
+        assert!(
+            watcher
+                .targets()
+                .watch_paths
+                .contains(&watcher.targets().git_common_dir.join("packed-refs"))
+        );
+
+        // Separate committed bytes from overlaid local working-tree edits (`BS-R08`, `4-Q79`):
+        // Commit a valid Star on `main`, then leave an INVALID local uncommitted edit on disk.
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.ensure_project(&project_id, repo.path()).unwrap();
+        let before_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+
+        let valid_committed =
+            valid_charges_note("Bill totals include handling and processing fees.");
+        write_file(
+            repo.path(),
+            "observatory/billing/charges.md",
+            &valid_committed,
+        );
+        git_ok(repo.path(), &["add", "observatory/billing/charges.md"]);
+        git_ok(repo.path(), &["commit", "-m", "Valid git arrival"]);
+
+        let local_dirty_invalid = valid_charges_note("Unsaved broken human edit without period");
+        write_file(
+            repo.path(),
+            "observatory/billing/charges.md",
+            &local_dirty_invalid,
+        );
+
+        let mut watchers = RecordingWatchers(Vec::new());
+        let mut notifier = RecordingNotifier(Vec::new());
+        let outcome = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &before_oid,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+        assert_eq!(outcome.import_reports.len(), 1);
+        assert_eq!(
+            outcome.import_reports[0].accepted_stars,
+            vec![StarId(STAR_ID.to_owned())],
+            "committed valid Star must be accepted independently of overlaid local edit"
+        );
+        assert!(outcome.import_reports[0].quarantined_stars.is_empty());
+        assert_eq!(
+            fs::read_to_string(repo.path().join("observatory/billing/charges.md")).unwrap(),
+            local_dirty_invalid,
+            "Git arrival import must never overwrite local working-tree bytes"
+        );
+    }
+}

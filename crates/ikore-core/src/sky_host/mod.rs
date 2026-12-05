@@ -13,6 +13,7 @@ pub mod audit;
 pub mod branch;
 pub mod events;
 pub mod git_runner;
+pub mod head_watcher;
 pub mod listener;
 #[cfg(test)]
 mod listener_tests;

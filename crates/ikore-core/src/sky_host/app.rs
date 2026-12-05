@@ -51,6 +51,7 @@ pub struct SkyApp {
     attached: Mutex<BTreeSet<String>>,
     branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
+    app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
     human_edits: Mutex<HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>>,
     background_embeddings: bool,
     #[cfg(windows)]
@@ -233,6 +234,7 @@ impl SkyApp {
             attached: Mutex::new(BTreeSet::new()),
             branch_locks: Mutex::new(HashMap::new()),
             paused_watcher_paths: Mutex::new(HashMap::new()),
+            app_commit_markers: Mutex::new(HashMap::new()),
             human_edits: Mutex::new(HashMap::new()),
             background_embeddings,
             #[cfg(windows)]
@@ -278,6 +280,42 @@ impl SkyApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         map.remove(project_id).unwrap_or_default()
+    }
+
+    pub(crate) fn record_app_commit_marker(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) {
+        let mut map = self
+            .app_commit_markers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.entry((project_id.to_owned(), branch_ref.to_owned()))
+            .or_default()
+            .insert(head_oid.to_owned());
+    }
+
+    pub(crate) fn consume_app_commit_marker(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) -> bool {
+        let mut map = self
+            .app_commit_markers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (project_id.to_owned(), branch_ref.to_owned());
+        let Some(oids) = map.get_mut(&key) else {
+            return false;
+        };
+        let found = oids.remove(head_oid);
+        if oids.is_empty() {
+            map.remove(&key);
+        }
+        found
     }
 
     pub(crate) fn human_edits_map(
@@ -378,6 +416,7 @@ impl SkyApp {
             None
         };
         self.ensure_project(project_id, root)?;
+        self.ensure_head_consistent_for_step(project_id, root)?;
         let binding = self.transport.tools().binding(project_id)?;
         let source = binding.source();
         let generation = source.snapshot().generation();
