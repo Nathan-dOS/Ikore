@@ -11,6 +11,7 @@ pub(crate) mod agent_session;
 pub mod app;
 pub mod audit;
 pub mod branch;
+pub mod conflicts;
 pub mod events;
 pub mod git_runner;
 pub mod head_watcher;

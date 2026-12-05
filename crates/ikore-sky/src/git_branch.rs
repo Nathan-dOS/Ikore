@@ -8,6 +8,7 @@ use crate::coordinates::StarState;
 use crate::observatory::StarId;
 
 mod arrival;
+mod conflicts;
 mod context;
 mod git_runner;
 mod pure;
@@ -21,6 +22,14 @@ pub use arrival::{
     HEAD_WATCHER_NEXT_BATCH_MS, HEAD_WATCHER_OVERFLOW_LIMIT, HeadEventBatch, HeadEventBatcher,
     HeadWatchTargets, collect_git_arrival_commits, compute_head_watch_targets,
     handle_external_head_change_with, import_git_commit_with, read_star_runtime_state_with,
+};
+pub use conflicts::{
+    ConflictResolutionExecutionResult, DUPLICATE_STAR_ID_MESSAGE, MERGE_CONFLICT_MESSAGE,
+    MetadataConflictSide, STAR_METADATA_CONFLICT_MESSAGE, StarConflictSides,
+    StarMetadataConflictView, apply_approved_duplicate_star_id_with,
+    read_constellation_conflict_sides_with, read_constellation_runtime_state_with,
+    read_star_metadata_conflict_sides_with, resolve_constellation_merge_conflict_with,
+    resolve_duplicate_star_id_with, resolve_star_metadata_conflict_with,
 };
 
 pub use context::{
@@ -319,10 +328,12 @@ pub fn read_star_runtime_state(
 
 /// Reads the persisted isolation status (`Searchable` vs `IsolatedConflict`) of a Constellation (`BS-R10`, `BS-R15`).
 pub fn read_constellation_runtime_state(
-    _repo_root: &Path,
-    _constellation_path: &str,
+    repo_root: &Path,
+    constellation_path: &str,
 ) -> Result<ConstellationRuntimeStatus, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        read_constellation_runtime_state_with(ctx, constellation_path)
+    })
 }
 
 /// Checks whether a pending `stale`/`quarantined` repair is eligible on the active branch (`BS-R07`).
@@ -369,21 +380,28 @@ pub fn import_git_commit(
 
 /// Resolves a textual merge conflict in a Constellation note (`BS-R10`).
 pub fn resolve_constellation_merge_conflict(
-    _repo_root: &Path,
-    _constellation_path: &str,
-    _choices: &[(StarId, ConflictSide)],
+    repo_root: &Path,
+    constellation_path: &str,
+    choices: &[(StarId, ConflictSide)],
 ) -> Result<MergeConflictResolutionOutcome, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        let result = resolve_constellation_merge_conflict_with(ctx, constellation_path, choices)?;
+        Ok(result.outcome)
+    })
 }
 
 /// Detects and isolates a duplicate Star ID in `repo_root` while honoring tombstones on disk (`BS-R11`).
 pub fn resolve_duplicate_star_id(
-    _repo_root: &Path,
-    _star_id: &StarId,
-    _occurrences: &[(String, usize)],
-    _previously_accepted_path: Option<&str>,
+    repo_root: &Path,
+    star_id: &StarId,
+    occurrences: &[(String, usize)],
+    previously_accepted_path: Option<&str>,
 ) -> Result<DuplicateIdOutcome, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        let (outcome, _) =
+            resolve_duplicate_star_id_with(ctx, star_id, occurrences, previously_accepted_path)?;
+        Ok(outcome)
+    })
 }
 
 /// Validates `observatory/sky.toml` `format_version` before interpreting Stars (`BS-R12`).
@@ -437,9 +455,12 @@ pub fn append_publication_trailers(
 
 /// Resolves a conflict isolated to `observatory/.sky/stars/<id>.md` preserving callout + metadata coherence (`BS-R15`).
 pub fn resolve_star_metadata_conflict(
-    _repo_root: &Path,
-    _star_id: &StarId,
-    _chosen_side: ConflictSide,
+    repo_root: &Path,
+    star_id: &StarId,
+    chosen_side: ConflictSide,
 ) -> Result<MergeConflictResolutionOutcome, BranchSwitchError> {
-    todo!("sky:4g")
+    context::with_wrapper_context(repo_root, |ctx| {
+        let result = resolve_star_metadata_conflict_with(ctx, star_id, chosen_side)?;
+        Ok(result.outcome)
+    })
 }
