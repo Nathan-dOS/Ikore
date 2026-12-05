@@ -53,9 +53,11 @@ pub struct SkyApp {
     branch_switch_active: Mutex<HashMap<String, usize>>,
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
     app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
+    app_acknowledged_heads: Mutex<HashMap<(String, String), String>>,
     human_edits: Mutex<HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>>,
     persistence: Mutex<Option<PersistenceService>>,
     git_runner: OnceLock<Result<super::git_runner::CoreGitRunner, String>>,
+    head_watcher_runtime: Arc<super::head_watcher::HeadWatcherRuntime>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -97,6 +99,12 @@ impl Drop for BranchSwitchSignalGuard<'_> {
         if released && let Some(service) = self.app.attached_persistence() {
             service.wake_scheduler();
         }
+    }
+}
+
+impl Drop for SkyApp {
+    fn drop(&mut self) {
+        self.head_watcher_runtime.shutdown();
     }
 }
 
@@ -273,9 +281,11 @@ impl SkyApp {
             branch_switch_active: Mutex::new(HashMap::new()),
             paused_watcher_paths: Mutex::new(HashMap::new()),
             app_commit_markers: Mutex::new(HashMap::new()),
+            app_acknowledged_heads: Mutex::new(HashMap::new()),
             human_edits: Mutex::new(HashMap::new()),
             persistence: Mutex::new(None),
             git_runner: OnceLock::new(),
+            head_watcher_runtime: Arc::new(super::head_watcher::HeadWatcherRuntime::new()),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
@@ -420,6 +430,47 @@ impl SkyApp {
             map.remove(&key);
         }
         found
+    }
+
+    pub(crate) fn acknowledge_app_commit_head(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) {
+        self.app_acknowledged_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (project_id.to_owned(), branch_ref.to_owned()),
+                head_oid.to_owned(),
+            );
+    }
+
+    pub(crate) fn is_acknowledged_app_commit(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) -> bool {
+        let marked = self
+            .app_commit_markers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(project_id.to_owned(), branch_ref.to_owned()))
+            .is_some_and(|oids| oids.contains(head_oid));
+        if marked {
+            return true;
+        }
+        self.app_acknowledged_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(project_id.to_owned(), branch_ref.to_owned()))
+            .is_some_and(|oid| oid == head_oid)
+    }
+
+    pub(crate) fn head_watcher_runtime(&self) -> &Arc<super::head_watcher::HeadWatcherRuntime> {
+        &self.head_watcher_runtime
     }
 
     pub(crate) fn human_edits_map(

@@ -1,9 +1,11 @@
 //! Host HEAD watcher (`I9` batching), app-commit suppression (`E2`, `4-Q77`), external HEAD
 //! reconciliation (`BS-R06`–`BS-R09`, `BS-R13`), and writing-execution pausing (`4-Q76`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ikore_sky::git_branch::{
     BASE_CHANGED_PAUSE_MESSAGE, BASE_CHANGED_PAUSE_REASON, BranchNotifier, BranchSwitchError,
@@ -14,10 +16,7 @@ use ikore_sky::git_branch::{
     recover_index_after_interruption,
 };
 use ikore_sky::human_edits::HumanEditStore;
-use ikore_sky::index::{
-    PersistedGitImportReport, active_generation_for_branch, open_sky_index,
-    prune_retired_generations,
-};
+use ikore_sky::index::{PersistedGitImportReport, open_sky_index, prune_retired_generations};
 use ikore_sky::tools::{ToolErrorCode, ToolErrorEnvelope};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::Connection;
@@ -162,11 +161,250 @@ impl SkyGitHeadWatcher {
             .poll_ready(now_ms)
     }
 
-    pub fn record_event_for_test(&self, now_ms: u64, path: PathBuf) {
-        self.batcher
+    pub(crate) fn poll_ready_or_mark_idle(
+        &self,
+        now_ms: u64,
+    ) -> Option<ikore_sky::git_branch::HeadEventBatch> {
+        let mut guard = self.batcher.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(batch) = guard.poll_ready(now_ms) {
+            return Some(batch);
+        }
+        if guard.next_deadline_ms().is_none() {
+            guard.mark_idle();
+        }
+        None
+    }
+
+    pub(crate) fn clear_pending_events(&self) {
+        *self.batcher.lock().unwrap_or_else(PoisonError::into_inner) = HeadEventBatcher::new();
+    }
+}
+
+/// Structured notice emitted by the live Git HEAD watcher for log output and `4h` UI display (`4-Q94`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadWatcherNotice {
+    pub project_id: String,
+    pub branch_ref: String,
+    pub head_oid: String,
+    pub message: String,
+    pub recorded_at_ms: u64,
+}
+
+const HEAD_WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const HEAD_WATCHER_MAX_NOTICES_PER_PROJECT: usize = 64;
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+struct WatchedProjectHead {
+    token: u64,
+    workspace_root: PathBuf,
+    last_branch: String,
+    last_oid: String,
+    watcher: SkyGitHeadWatcher,
+}
+
+#[derive(Default)]
+struct HeadWatcherState {
+    shutdown: bool,
+    next_token: u64,
+    watchers: HashMap<String, WatchedProjectHead>,
+    notices: HashMap<String, Vec<HeadWatcherNotice>>,
+}
+
+/// Per-`SkyApp` coordinator owning one live [`SkyGitHeadWatcher`] per open Git project and a
+/// single background polling loop enforcing `I9` batching (`4-Q94`).
+pub(crate) struct HeadWatcherRuntime {
+    state: Mutex<HeadWatcherState>,
+    wakeup: Condvar,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl HeadWatcherRuntime {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(HeadWatcherState::default()),
+            wakeup: Condvar::new(),
+            worker: Mutex::new(None),
+        }
+    }
+
+    fn ensure_worker_started(self: &Arc<Self>, db_path: PathBuf) {
+        let mut slot = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return;
+        }
+        let runtime = Arc::clone(self);
+        if let Ok(handle) = thread::Builder::new()
+            .name("sky-head-watcher".to_owned())
+            .spawn(move || run_head_watcher_loop(db_path, runtime))
+        {
+            *slot = Some(handle);
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.shutdown = true;
+            state.watchers.clear();
+            self.wakeup.notify_all();
+        }
+        let handle = self
+            .worker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(now_ms, path);
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct CollectingBranchNotifier {
+    messages: Vec<String>,
+}
+
+impl BranchNotifier for CollectingBranchNotifier {
+    fn notify(&mut self, message: &str) {
+        eprintln!("Sky Git HEAD notice: {message}");
+        self.messages.push(message.to_owned());
+    }
+}
+
+struct ReadyWatchedProject {
+    project_id: String,
+    token: u64,
+    workspace_root: PathBuf,
+}
+
+fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
+    loop {
+        let app = super::app::existing_sky_app(&db_path);
+        let ready: Vec<ReadyWatchedProject> = {
+            let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.shutdown {
+                break;
+            }
+            if state.watchers.is_empty() {
+                drop(app);
+                let _guard = runtime
+                    .wakeup
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let now_ms = current_epoch_ms();
+            let mut batch_ready = Vec::new();
+            for (project_id, entry) in &state.watchers {
+                if app
+                    .as_ref()
+                    .is_some_and(|sky| sky.is_branch_switch_active(project_id))
+                {
+                    continue;
+                }
+                if entry.watcher.poll_ready_or_mark_idle(now_ms).is_some() {
+                    batch_ready.push(ReadyWatchedProject {
+                        project_id: project_id.clone(),
+                        token: entry.token,
+                        workspace_root: entry.workspace_root.clone(),
+                    });
+                }
+            }
+            if batch_ready.is_empty() {
+                let (next_state, _) = runtime
+                    .wakeup
+                    .wait_timeout(state, HEAD_WATCHER_POLL_INTERVAL)
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = next_state;
+                if state.shutdown {
+                    break;
+                }
+                continue;
+            }
+            batch_ready
+        };
+
+        let Some(app) = app else {
+            continue;
+        };
+        let Ok(git) = app.shared_git_runner() else {
+            continue;
+        };
+
+        for item in ready {
+            if app.is_branch_switch_active(&item.project_id) {
+                continue;
+            }
+            let Ok(observed_branch) = read_current_branch_name(git, &item.workspace_root) else {
+                continue;
+            };
+            let Ok(observed_oid) = read_head_oid(git, &item.workspace_root) else {
+                continue;
+            };
+            let Some((last_branch, last_oid)) = ({
+                let state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state
+                    .watchers
+                    .get(&item.project_id)
+                    .filter(|entry| entry.token == item.token)
+                    .map(|entry| (entry.last_branch.clone(), entry.last_oid.clone()))
+            }) else {
+                continue;
+            };
+            if observed_branch == last_branch && observed_oid == last_oid {
+                continue;
+            }
+
+            let mut watchers = NoopWatchers;
+            let mut notifier = CollectingBranchNotifier::default();
+            match app.reconcile_external_head_change_with_runner(
+                &item.project_id,
+                &item.workspace_root,
+                &last_branch,
+                &last_oid,
+                &mut watchers,
+                &mut notifier,
+                git,
+            ) {
+                Ok(host_outcome) => {
+                    let recorded_at_ms = current_epoch_ms();
+                    let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(entry) = state.watchers.get_mut(&item.project_id)
+                        && entry.token == item.token
+                    {
+                        entry.last_branch = host_outcome.outcome.new_branch.clone();
+                        entry.last_oid = host_outcome.outcome.new_oid.clone();
+                    }
+                    if !notifier.messages.is_empty() {
+                        let notices = state.notices.entry(item.project_id.clone()).or_default();
+                        for message in notifier.messages {
+                            notices.push(HeadWatcherNotice {
+                                project_id: item.project_id.clone(),
+                                branch_ref: host_outcome.outcome.new_branch.clone(),
+                                head_oid: host_outcome.outcome.new_oid.clone(),
+                                message,
+                                recorded_at_ms,
+                            });
+                        }
+                        if notices.len() > HEAD_WATCHER_MAX_NOTICES_PER_PROJECT {
+                            let excess = notices.len() - HEAD_WATCHER_MAX_NOTICES_PER_PROJECT;
+                            notices.drain(..excess);
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "Sky Git HEAD watcher failed to reconcile project {}: {}",
+                        item.project_id, error.message
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -204,6 +442,121 @@ impl SkyApp {
     /// watcher treats it as an app commit rather than an external switch (`4-Q77`, `E2`).
     pub fn mark_app_commit_head(&self, project_id: &str, branch_ref: &str, head_oid: &str) {
         self.record_app_commit_marker(project_id, branch_ref, head_oid);
+    }
+
+    /// Removes a previously marked `(branch_ref, head_oid)` when `git update-ref` fails (`4-Q94`).
+    pub fn unmark_app_commit_head(&self, project_id: &str, branch_ref: &str, head_oid: &str) {
+        let _ = self.consume_app_commit_marker(project_id, branch_ref, head_oid);
+    }
+
+    /// Starts (or replaces on reopen) the live Git HEAD watcher for `project_id` (`4-Q94`).
+    ///
+    /// Returns `Ok(false)` without spawning any watcher when `workspace_root` is not a Git repository.
+    pub fn start_head_watcher(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+    ) -> Result<bool, BranchSwitchError> {
+        if !has_git_entry_in_ancestors(workspace_root) {
+            self.stop_head_watcher(project_id);
+            return Ok(false);
+        }
+        let git = self.shared_git_runner()?;
+        let probe = git.run(workspace_root, &["rev-parse", "--git-dir"], None, true)?;
+        if !probe.success {
+            self.stop_head_watcher(project_id);
+            return Ok(false);
+        }
+        let last_branch = read_current_branch_name(git, workspace_root)?;
+        let last_oid = read_head_oid(git, workspace_root).unwrap_or_default();
+        let watcher = SkyGitHeadWatcher::start(workspace_root, git)?;
+        let runtime = self.head_watcher_runtime();
+        {
+            let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.next_token = state.next_token.saturating_add(1);
+            let token = state.next_token;
+            state.watchers.insert(
+                project_id.to_owned(),
+                WatchedProjectHead {
+                    token,
+                    workspace_root: workspace_root.to_path_buf(),
+                    last_branch,
+                    last_oid,
+                    watcher,
+                },
+            );
+            runtime.wakeup.notify_all();
+        }
+        runtime.ensure_worker_started(self.db_path().to_path_buf());
+        Ok(true)
+    }
+
+    /// Stops and drops the live Git HEAD watcher for `project_id` (`4-Q94`).
+    pub fn stop_head_watcher(&self, project_id: &str) -> bool {
+        let runtime = self.head_watcher_runtime();
+        let mut state = runtime.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed = state.watchers.remove(project_id).is_some();
+        runtime.wakeup.notify_all();
+        removed
+    }
+
+    /// Returns `true` when `project_id` currently has an active Git HEAD watcher (`4-Q94`).
+    pub fn is_head_watcher_active(&self, project_id: &str) -> bool {
+        self.head_watcher_runtime()
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watchers
+            .contains_key(project_id)
+    }
+
+    /// Returns the monotonic instance token of `project_id`'s active HEAD watcher (`4-Q94`).
+    pub fn head_watcher_token(&self, project_id: &str) -> Option<u64> {
+        self.head_watcher_runtime()
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watchers
+            .get(project_id)
+            .map(|entry| entry.token)
+    }
+
+    /// Returns the last HEAD OID observed and reconciled by `project_id`'s live HEAD watcher (`4-Q94`).
+    pub fn head_watcher_observed_oid(&self, project_id: &str) -> Option<String> {
+        self.head_watcher_runtime()
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watchers
+            .get(project_id)
+            .map(|entry| entry.last_oid.clone())
+    }
+
+    /// Returns structured notices recorded by the live Git HEAD watcher for `project_id` (`4-Q94`).
+    pub fn head_watcher_notices(&self, project_id: &str) -> Vec<HeadWatcherNotice> {
+        self.head_watcher_runtime()
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notices
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Updates the watched `(branch_ref, head_oid)` after an app-driven branch switch and drops
+    /// queued self-triggered watcher events (`4-Q94`).
+    pub(crate) fn update_watched_head(&self, project_id: &str, branch_ref: &str, head_oid: &str) {
+        let mut state = self
+            .head_watcher_runtime()
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = state.watchers.get_mut(project_id) {
+            entry.last_branch = branch_ref.to_owned();
+            entry.last_oid = head_oid.to_owned();
+            entry.watcher.clear_pending_events();
+        }
     }
 
     /// Reconciles an observed HEAD change using the shared `CoreGitRunner` (`BS-R06`–`BS-R09`, `4-Q76`, `4-Q77`, `4-Q79`, `4-Q95`).
@@ -248,43 +601,13 @@ impl SkyApp {
         let new_branch = read_current_branch_name(git, workspace_root)?;
         let new_oid = read_head_oid(git, workspace_root)?;
 
-        // 4-Q77 & E2: app-authored commits never pause executions and never revoke tokens.
+        // 4-Q77, 4-Q94 & E2: app-authored commits never swap the active generation, never pause
+        // executions, never revoke E2 tokens, and never emit external-change notices.
         if old_branch == new_branch
             && self.consume_app_commit_marker(project_id, &new_branch, &new_oid)
         {
-            let mut handle =
-                open_sky_index(self.index_dir(), project_id).map_err(|_| BranchSwitchError {
-                    code: BranchSwitchErrorCode::IndexUnavailable,
-                    message: "The Sky index is not ready.".to_owned(),
-                })?;
-            let generation =
-                if let Ok(Some(prev)) = active_generation_for_branch(&handle, &new_branch) {
-                    ikore_sky::index::relabel_generation_same_tree(&mut handle, &prev, &new_oid)
-                        .map(|(gen_id, _)| gen_id)
-                        .map_err(|_| BranchSwitchError {
-                            code: BranchSwitchErrorCode::IndexUnavailable,
-                            message: "The Sky index is not ready.".to_owned(),
-                        })?
-                } else {
-                    ikore_sky::index::rebuild_index_with_cause(
-                        &mut handle,
-                        workspace_root,
-                        &new_branch,
-                        &new_oid,
-                        &ikore_sky::events::SkyEventCause {
-                            kind: ikore_sky::events::SkyEventCauseKind::Reindex,
-                            paths: Vec::new(),
-                        },
-                    )
-                    .map_err(|_| BranchSwitchError {
-                        code: BranchSwitchErrorCode::IndexUnavailable,
-                        message: "The Sky index is not ready.".to_owned(),
-                    })?
-                };
-            let canonical_root = workspace_root
-                .canonicalize()
-                .unwrap_or_else(|_| workspace_root.to_path_buf());
-            let _ = self.attach_synced_generation(project_id, canonical_root, handle, &generation);
+            self.acknowledge_app_commit_head(project_id, &new_branch, &new_oid);
+            self.update_watched_head(project_id, &new_branch, &new_oid);
             return Ok(HostExternalHeadOutcome {
                 app_authored_commit: true,
                 outcome: ExternalHeadChangeOutcome {
@@ -389,6 +712,11 @@ impl SkyApp {
                 code: BranchSwitchErrorCode::IndexUnavailable,
                 message: "The Sky index is not ready.".to_owned(),
             })?;
+        self.update_watched_head(
+            project_id,
+            &result.outcome.new_branch,
+            &result.outcome.new_oid,
+        );
 
         Ok(HostExternalHeadOutcome {
             app_authored_commit: false,
@@ -425,6 +753,11 @@ impl SkyApp {
                 message: "The Sky index is not ready.".to_owned(),
             });
         };
+        if observed_branch == persisted.branch_ref
+            && self.is_acknowledged_app_commit(project_id, &observed_branch, &observed_oid)
+        {
+            return Ok(());
+        }
         let readable = is_object_readable(git, workspace_root, &persisted.head_oid);
         recover_index_after_interruption(
             &persisted.branch_ref,
@@ -476,6 +809,11 @@ impl SkyApp {
             Err(_) => return Ok(()),
         };
         let current = binding.generation();
+        if observed_branch == current.branch_ref
+            && self.is_acknowledged_app_commit(project_id, &observed_branch, &observed_oid)
+        {
+            return Ok(());
+        }
         let diff_readable = is_object_readable(git, workspace_root, &current.head_oid);
         match plan_interruption_recovery(
             &current.branch_ref,
@@ -545,8 +883,8 @@ mod tests {
     use crate::llm::{RouteTarget, UpsertProviderConnectionRequest, UpsertProviderRouteRequest};
     use crate::orchestration::composition::settings::CompositionSettings;
     use crate::persistence_service::{
-        CreateProjectRequest, OpenProjectRequest, PersistenceService, PulsationStatus,
-        ResolveStageFailureRequest, StageFailureDecision,
+        ArchiveProjectRequest, CreateProjectRequest, OpenProjectRequest, PersistenceService,
+        PulsationStatus, ResolveStageFailureRequest, StageFailureDecision,
     };
     use crate::sky_host::app::{SkyApp, sky_app};
     use crate::sky_host::listener::StepBinding;
@@ -769,6 +1107,11 @@ Calculates bills cleanly.
             )
             .unwrap();
 
+        let gen_before_app = open_sky_index(app.index_dir(), &project_id)
+            .unwrap()
+            .active_generation
+            .expect("active generation before app commit");
+
         git_ok(
             repo.path(),
             &["commit", "--allow-empty", "-m", "Host commit"],
@@ -793,6 +1136,14 @@ Calculates bills cleanly.
         assert!(app_res.paused_pulsations.is_empty());
         assert!(!service.has_base_changed_job("job-1"));
         assert!(notifier.0.is_empty());
+        let gen_after_app = open_sky_index(app.index_dir(), &project_id)
+            .unwrap()
+            .active_generation
+            .expect("active generation after app commit");
+        assert_eq!(
+            gen_after_app.seq, gen_before_app.seq,
+            "app-authored commit must not swap the active generation"
+        );
         assert!(
             app.transport()
                 .authorize_step_token(&exec, &token.plaintext_token)
@@ -1377,6 +1728,10 @@ Calculates bills cleanly.
             })
             .unwrap();
         let app = sky_app(service.database_path());
+        // This test drives `reconcile_external_head_change_with_runner` synchronously with custom
+        // recording hooks, so stop the background watcher started by `open_project` to keep the
+        // manual call deterministic (`open_project_live_head_watcher_...` covers the live loop).
+        app.stop_head_watcher(&project_id);
         let base_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
 
         let pulse_server = BlockingSseServer::spawn(None);
@@ -1884,6 +2239,132 @@ Calculates bills cleanly.
             PipelineRunStatus::Done,
             "read-only pipeline step error={:?}",
             finished_ro.error
+        );
+    }
+
+    #[test]
+    fn open_project_live_head_watcher_reconciles_external_git_switch_reopens_archives_and_skips_non_git()
+     {
+        use std::time::{Duration, Instant};
+
+        let (_data, repo, service, project_id) = seed_project();
+
+        // Create a second branch with a real commit, then return to `main` before opening.
+        git_ok(repo.path(), &["checkout", "-b", "feat/live-watch"]);
+        write_file(
+            repo.path(),
+            "observatory/billing/charges.md",
+            &valid_charges_note("Bill totals reflect the watched branch."),
+        );
+        git_ok(repo.path(), &["add", "observatory/billing/charges.md"]);
+        git_ok(repo.path(), &["commit", "-m", "Update note on live-watch"]);
+        let target_oid = git_ok(repo.path(), &["rev-parse", "HEAD"]);
+        git_ok(repo.path(), &["switch", "main"]);
+
+        // 1. Non-Git projects never start a HEAD watcher (`4-Q94`).
+        let non_git_dir = tempfile::tempdir().unwrap();
+        let non_git_project = service
+            .create_project(CreateProjectRequest {
+                workspace_path: non_git_dir.path().to_string_lossy().into_owned(),
+                name: Some("Plain Non-Git Project".to_owned()),
+            })
+            .unwrap()
+            .project;
+        service
+            .open_project(OpenProjectRequest {
+                project_id: non_git_project.id.clone(),
+            })
+            .unwrap();
+        let app = sky_app(service.database_path());
+        assert!(
+            !app.is_head_watcher_active(&non_git_project.id),
+            "non-Git project must not start a HEAD watcher"
+        );
+
+        // 2. Opening a Git project starts a watcher; attaching Sky indexes `main`, and reopening
+        //    replaces the watcher (`4-Q94`).
+        service
+            .open_project(OpenProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+        assert!(app.is_head_watcher_active(&project_id));
+        let token_1 = app
+            .head_watcher_token(&project_id)
+            .expect("first watcher token");
+        app.ensure_project(&project_id, repo.path()).unwrap();
+        let initial_gen = open_sky_index(app.index_dir(), &project_id)
+            .unwrap()
+            .active_generation
+            .expect("initial active generation on main");
+        assert_eq!(initial_gen.branch_ref, "main");
+
+        service
+            .open_project(OpenProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+        let token_2 = app
+            .head_watcher_token(&project_id)
+            .expect("replaced watcher token");
+        assert!(
+            token_2 > token_1,
+            "reopening project must replace its HEAD watcher (token_1={token_1}, token_2={token_2})"
+        );
+
+        // 3. External `git switch` with real Git is detected asynchronously by the live watcher
+        //    loop and moves the active generation to `feat/live-watch` (polled, no fixed sleep).
+        git_ok(repo.path(), &["switch", "feat/live-watch"]);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let switched_gen = loop {
+            if let Ok(handle) = open_sky_index(app.index_dir(), &project_id)
+                && let Some(active) = handle.active_generation
+                && active.branch_ref == "feat/live-watch"
+                && active.head_oid == target_oid
+            {
+                break active;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "live HEAD watcher did not reconcile external git switch within 15s (observed_oid={:?})",
+                app.head_watcher_observed_oid(&project_id)
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert_eq!(switched_gen.branch_ref, "feat/live-watch");
+        assert_eq!(switched_gen.head_oid, target_oid);
+        assert!(switched_gen.seq > initial_gen.seq);
+
+        // Notices are recorded as structured data for slice 4h (`4-Q94`).
+        let notices = loop {
+            let current = app.head_watcher_notices(&project_id);
+            if !current.is_empty() {
+                break current;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "live HEAD watcher did not record a structured notice after external switch"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.branch_ref == "feat/live-watch"
+                    && notice.head_oid == target_oid),
+            "expected structured notice for feat/live-watch, got {notices:?}"
+        );
+
+        // 4. Archiving the project stops and drops its HEAD watcher (`4-Q94`).
+        service
+            .archive_project(ArchiveProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+        assert!(
+            !app.is_head_watcher_active(&project_id),
+            "archiving a project must stop its HEAD watcher"
         );
     }
 }

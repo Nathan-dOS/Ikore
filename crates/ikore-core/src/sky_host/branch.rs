@@ -469,6 +469,11 @@ impl SkyApp {
                 code: BranchSwitchErrorCode::IndexUnavailable,
                 message: "The Sky index is not ready.".to_owned(),
             })?;
+        self.update_watched_head(
+            project_id,
+            &result.outcome.target_branch,
+            &result.outcome.head_oid,
+        );
 
         Ok(result.outcome)
     }

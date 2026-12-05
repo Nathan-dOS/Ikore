@@ -637,6 +637,12 @@ async fn execute_commit_locked(
         let expected_old = tip_sha
             .as_deref()
             .unwrap_or("0000000000000000000000000000000000000000");
+        // Mark the upcoming commit BEFORE `update-ref` so the live HEAD watcher never races
+        // with `.git/refs/heads/<branch>` notification and treats an app commit as external (`4-Q94`).
+        let sky_app = crate::sky_host::app::sky_app(persistence.database_path());
+        sky_app.attach_persistence(persistence.clone());
+        sky_app.mark_app_commit_head(project_id, &plan.branch, &new_commit_sha);
+
         let update_ref = run_git_rw(
             &git_bin,
             repo_root,
@@ -646,14 +652,14 @@ async fn execute_commit_locked(
         )
         .await?;
         if !update_ref.success {
+            sky_app.unmark_app_commit_head(project_id, &plan.branch, &new_commit_sha);
             return Err(PersistenceServiceError::Runtime(format!(
                 "Concurrent ref change blocked update-ref on {ref_name}: {}",
                 update_ref.stderr.trim()
             )));
         }
 
-        // Bind qualifying Sky publication receipts strictly AFTER `update-ref` succeeds (`4-Q81`),
-        // and mark this commit as app-authored so the HEAD watcher keeps E2 tokens alive (`4-Q77`).
+        // Bind qualifying Sky publication receipts strictly AFTER `update-ref` succeeds (`4-Q81`).
         if !qualified_publication_ids.is_empty() {
             let db = persistence.connection()?;
             crate::sky_host::git_state::bind_publication_receipts_to_commit(
@@ -662,9 +668,6 @@ async fn execute_commit_locked(
                 &new_commit_sha,
             )?;
         }
-        let app = crate::sky_host::app::sky_app(persistence.database_path());
-        app.attach_persistence(persistence.clone());
-        app.mark_app_commit_head(project_id, &plan.branch, &new_commit_sha);
 
         tip_sha = Some(new_commit_sha.clone());
         committed_entries.push(CommitReceiptEntryV1 {

@@ -1652,3 +1652,219 @@ Calculates order totals cleanly.
     assert_eq!(ext_report.git_author, "External Dev");
     assert!(ext_report.declared_publication_ids.is_empty());
 }
+
+#[tokio::test]
+async fn git_tool_commit_on_watched_project_keeps_generation_and_preserves_token() {
+    use std::time::{Duration, Instant};
+
+    use ikore_contracts::git_tool::BranchMode;
+    use ikore_sky::git_branch::SystemGit;
+    use ikore_sky::index::open_sky_index;
+    use ikore_sky::search::HostSearchContext;
+    use ikore_sky::tools::{ExecutionId, ExecutorSkyPolicy, SkyCapability, StepRegistration};
+
+    use crate::persistence_service::{ArchiveProjectRequest, OpenProjectRequest};
+    use crate::sky_host::app::sky_app;
+    use crate::sky_host::listener::StepBinding;
+
+    let repo = init_real_repo_with_initial_files(&[
+        ("observatory/sky.toml", "format_version = 1\n"),
+        ("src/app.rs", "pub fn version() -> u32 { 1 }\n"),
+    ]);
+    let (_data_dir, core) = init_test_core();
+    let project = create_test_project(&core, "Sky 4-Q94 Watched Commit", repo.path());
+    let mut rules = CommitRulesV1::default();
+    rules.branch.mode = BranchMode::CurrentBranch;
+    rules.branch.protected.clear();
+    core.save_project_git_rules(SaveProjectGitRulesRequest {
+        project_id: project.id.clone(),
+        enabled: true,
+        rules,
+    })
+    .unwrap();
+
+    // Opening the project starts its live `SkyGitHeadWatcher`; attaching Sky indexes `main` (`4-Q94`).
+    core.persistence()
+        .open_project(OpenProjectRequest {
+            project_id: project.id.clone(),
+        })
+        .unwrap();
+    let app = sky_app(core.persistence().database_path());
+    assert!(
+        app.is_head_watcher_active(&project.id),
+        "open_project must start the live HEAD watcher for a Git repository"
+    );
+    app.ensure_project(&project.id, repo.path()).unwrap();
+
+    let gen_before = open_sky_index(app.index_dir(), &project.id)
+        .unwrap()
+        .active_generation
+        .expect("active generation before git_tool commit");
+    assert_eq!(gen_before.branch_ref, "main");
+    let head_before = run_git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(gen_before.head_oid, head_before);
+
+    // Open a live E2 token pinned to `main`; an app-authored commit must keep it valid (`E2`, `4-Q94`).
+    let exec_id = ExecutionId("pulsation:q94-watched-commit:serial".to_owned());
+    let step_token = app
+        .transport()
+        .open_step(
+            StepRegistration::own_project(exec_id.clone(), &project.id, 5, 5),
+            StepBinding {
+                context: HostSearchContext {
+                    project_id: project.id.clone(),
+                    branch_ref: "main".to_owned(),
+                    head_oid: head_before.clone(),
+                    execution_id: exec_id.0.clone(),
+                    active_feature_constellation: None,
+                    required_context_paths: Vec::new(),
+                    active_stage_role: None,
+                    stage_allowed_kinds: None,
+                },
+                policy: ExecutorSkyPolicy {
+                    executor_id: "code".to_owned(),
+                    host_context_only: false,
+                    capabilities: vec![SkyCapability::ReadStar],
+                    query_limit: 5,
+                    proposal_limit: 5,
+                },
+            },
+        )
+        .unwrap();
+
+    // Execute a real commit through `git_tool` (code + companion test to satisfy commit rules).
+    let updated_src = "pub fn version() -> u32 { 2 }\n";
+    let app_test = "#[test]\nfn version_is_two() { assert_eq!(2, 2); }\n";
+    std::fs::write(repo.path().join("src/app.rs"), updated_src).unwrap();
+    std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+    std::fs::write(repo.path().join("tests/app_test.rs"), app_test).unwrap();
+    seed_done_pulsation_for_git(
+        &core,
+        &project.id,
+        "pulse-q94-commit",
+        "Bump app version",
+        "2026-12-05T04:00:00Z",
+        &[SeedTask {
+            id: "t-q94",
+            position: 1,
+            title: "bump version to 2",
+            kind: "Feature",
+        }],
+        &[
+            SeedArtifact {
+                id: "art-q94",
+                rel_path: "src/app.rs",
+                content: updated_src,
+                base_content: Some("pub fn version() -> u32 { 1 }\n"),
+                stage: "Code",
+                job_id: "job-q94",
+                output_position: 0,
+                task_ids: &["t-q94"],
+            },
+            SeedArtifact {
+                id: "art-q94-test",
+                rel_path: "tests/app_test.rs",
+                content: app_test,
+                base_content: None,
+                stage: "Test",
+                job_id: "job-q94-test",
+                output_position: 1,
+                task_ids: &["t-q94"],
+            },
+        ],
+    );
+    {
+        let db = core.persistence().connection().unwrap();
+        super::queue::enqueue_done_pulsation_in_tx(
+            &db,
+            &project.id,
+            "pulse-q94-commit",
+            "2026-12-05T04:00:00Z",
+        )
+        .unwrap();
+    }
+    let commit_out = core
+        .execute_git_commit(&project.id, "pulse-q94-commit", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        commit_out.status,
+        super::GitOperationStatus::Succeeded,
+        "violations={:?}",
+        commit_out.violations
+    );
+    let new_sha = commit_out
+        .receipt
+        .expect("git_tool commit receipt")
+        .commits
+        .first()
+        .expect("at least one commit")
+        .sha
+        .clone();
+    assert_ne!(new_sha, head_before);
+
+    // Poll until the live HEAD watcher observes and reconciles the new commit SHA (no fixed sleep).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if app.head_watcher_observed_oid(&project.id).as_deref() == Some(new_sha.as_str()) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "live HEAD watcher did not observe git_tool commit {new_sha} within 15s (observed={:?})",
+            app.head_watcher_observed_oid(&project.id)
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Active generation MUST stay the same (no generation swap) and the E2 token MUST remain valid.
+    let gen_after = open_sky_index(app.index_dir(), &project.id)
+        .unwrap()
+        .active_generation
+        .expect("active generation after git_tool commit");
+    assert_eq!(
+        gen_after.seq, gen_before.seq,
+        "git_tool commit must NOT swap the active Sky generation"
+    );
+    assert_eq!(
+        app.transport()
+            .tools()
+            .binding(&project.id)
+            .unwrap()
+            .generation()
+            .seq,
+        gen_before.seq
+    );
+    assert!(
+        app.transport()
+            .authorize_step_token(&exec_id, &step_token.plaintext_token)
+            .is_ok(),
+        "git_tool commit must NOT revoke E2 step token"
+    );
+    assert!(
+        app.head_watcher_notices(&project.id).is_empty(),
+        "git_tool commit must NOT emit external-change notices: {:?}",
+        app.head_watcher_notices(&project.id)
+    );
+
+    // Subsequent step-start HEAD consistency check also keeps the generation intact.
+    app.ensure_head_consistent_for_step(&project.id, repo.path())
+        .expect("step check after acknowledged app commit must succeed");
+    assert!(
+        app.verify_index_consistent_with_head(&project.id, repo.path(), &SystemGit)
+            .is_ok()
+    );
+    let gen_after_step_check = open_sky_index(app.index_dir(), &project.id)
+        .unwrap()
+        .active_generation
+        .expect("active generation after step check");
+    assert_eq!(gen_after_step_check.seq, gen_before.seq);
+
+    // Stop watcher cleanly before TempDir teardown.
+    core.persistence()
+        .archive_project(ArchiveProjectRequest {
+            project_id: project.id.clone(),
+        })
+        .unwrap();
+    assert!(!app.is_head_watcher_active(&project.id));
+}

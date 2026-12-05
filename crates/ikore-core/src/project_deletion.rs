@@ -108,6 +108,9 @@ impl PersistenceService {
         confirmation: &str,
     ) -> Result<ProjectDeletionOutcome, Error> {
         let preview = self.validate_project_deletion_request(id, confirmation)?;
+        if let Some(sky) = crate::sky_host::app::existing_sky_app(self.database_path()) {
+            sky.stop_head_watcher(id);
+        }
         let root = fs::canonicalize(&preview.project.workspace_path)?;
         let parent = root
             .parent()

@@ -3091,6 +3091,10 @@ impl PersistenceService {
         if let Err(error) = sky.open_project_sky(&project.id, Path::new(&project.workspace_path)) {
             eprintln!("Sky project open recovery failed: {}", error.message);
         }
+        if let Err(error) = sky.start_head_watcher(&project.id, Path::new(&project.workspace_path))
+        {
+            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
+        }
 
         Ok(OpenProjectResponse { project })
     }
@@ -3120,6 +3124,9 @@ impl PersistenceService {
             .ok_or_else(|| {
                 PersistenceServiceError::NotFound("Archived project not found.".to_string())
             })?;
+        if let Some(sky) = crate::sky_host::app::existing_sky_app(self.database_path()) {
+            sky.stop_head_watcher(&project.id);
+        }
 
         Ok(ArchiveProjectResponse { project })
     }
