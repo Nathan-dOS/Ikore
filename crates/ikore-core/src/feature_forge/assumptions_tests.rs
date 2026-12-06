@@ -4,7 +4,14 @@ use crate::feature_forge::{AssumptionReviewAction, ReviewAssumptionRequest};
 #[tokio::test]
 async fn forge_assumptions_security_default_cannot_bypass_a_reported_policy_conflict() {
     let f = Fixture::new();
-    f.write("knowledge/obsidian/decisions/retention.md", "---\ntype: decision\nstatus: accepted\n---\n# Export retention\nDelete exports after one day.\n");
+    f.seed_sky_decision_constellation(
+        "decisions/retention.md",
+        "Export retention",
+        &[(
+            "Delete exports after one day.",
+            ikore_sky::observatory::StarKind::Decision,
+        )],
+    );
     let feature = f.feature("Export retention");
     let mut brief = feature.brief.clone();
     brief.assumptions.push(

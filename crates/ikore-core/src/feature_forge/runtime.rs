@@ -772,14 +772,12 @@ impl FeatureAgentRuntime {
             |r| r.get(0),
         )?;
         let root = std::path::PathBuf::from(root);
-        let linked = super::preflight::linked_from_sources(
+        let decisions = super::preflight::read_decisions(
+            self.persistence.database_path(),
+            &f.project_id,
             &root,
-            f.brief
-                .sources
-                .iter()
-                .map(|source| source.relative_path.as_str()),
+            Some(&f.id),
         );
-        let decisions = super::preflight::read_decisions(&root, &linked);
         let sanitization =
             crate::sanitization::SanitizationStore::new(self.persistence.database_path());
         let policy = sanitization

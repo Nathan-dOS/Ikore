@@ -267,6 +267,33 @@ pub(crate) fn initial_package_prompt(package: &InitialFeaturePackage) -> String 
     crate::exchange::render::render_for_model(&item, "Sky — initial feature package", &body).text
 }
 
+/// Host-internal M6 pre-flight reader (`1b-Q4`, `4-Q120`): reads decision
+/// Constellations and `kind: decision` Stars from the active generation of the
+/// project's current branch without grants, budget debits, or search traces.
+/// Returns `None` when the project has no Sky index or active generation on disk.
+pub(crate) fn host_internal_read_decisions(
+    db_path: &Path,
+    project_id: &str,
+    root: &Path,
+    feature_id: Option<&str>,
+) -> Option<Vec<ikore_sky::index::SkyDecisionUnit>> {
+    let index_dir = db_path.parent()?.join("sky");
+    let [index_file, ..] = sky_index_artifact_paths(&index_dir, project_id).ok()?;
+    if !index_file.is_file() {
+        return None;
+    }
+    let handle = open_sky_index(&index_dir, project_id).ok()?;
+    let branch =
+        git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "HEAD".to_owned());
+    let generations = active_branch_generations(&handle).ok()?;
+    let generation = generations
+        .into_iter()
+        .find(|candidate| candidate.branch_ref == branch)?;
+    let feature_path = feature_id.map(ikore_sky::observatory::feature_constellation_relative_path);
+    ikore_sky::index::read_host_internal_decisions(&handle, &generation, feature_path.as_deref())
+        .ok()
+}
+
 impl SkyApp {
     /// A Sky over `db_path` with `provider` for queries; `background_embeddings` repairs the
     /// document embeddings through Ollama after each attach.

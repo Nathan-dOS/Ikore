@@ -3532,9 +3532,11 @@ fn the_forge_snapshot_reports_whether_new_batches_are_composed() {
 // Pre-flight architectural conformance (ADR-034 M6)
 // ---------------------------------------------------------------------------
 
-use crate::feature_forge::preflight::{PreflightAction, PreflightResolution};
+use crate::feature_forge::preflight::{
+    DecisionInputsState, PreflightAction, PreflightResolution, SKY_INDEX_UNAVAILABLE_NOTE,
+};
 
-const NATIVE_DECISION: &str = "---\ntype: decision\nstatus: accepted\n---\n# Native Rust\nThe app is one Rust process; no Electron, no IPC.\n";
+const NATIVE_DECISION_TEXT: &str = "The app is one Rust process; no Electron, no IPC.";
 
 impl Fixture {
     fn write(&self, relative: &str, content: &str) {
@@ -3542,14 +3544,109 @@ impl Fixture {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
-    /// One accepted decision, one superseded one and the project agent file.
+
+    fn seed_sky_decision_constellation(
+        &self,
+        rel_path: &str,
+        title: &str,
+        stars: &[(&str, ikore_sky::observatory::StarKind)],
+    ) -> (ikore_sky::observatory::ConstellationId, Vec<String>) {
+        use ikore_sky::observatory::{
+            ConstellationType, EnsureConstellationInput, StarAuthor, StarPublishMutation,
+            ensure_constellation, load_observatory_snapshot, publish_star_mutations,
+        };
+        let root = self.workspace.path();
+        let ensured = ensure_constellation(
+            root,
+            &EnsureConstellationInput {
+                relative_path: rel_path.to_owned(),
+                constellation_type: ConstellationType::Decision,
+                title: title.to_owned(),
+                region: None,
+            },
+        )
+        .unwrap();
+        let mutations: Vec<_> = stars
+            .iter()
+            .map(|(text, kind)| StarPublishMutation {
+                star_id: None,
+                expected_base: None,
+                heading: "Decision".to_owned(),
+                kind: *kind,
+                text: (*text).to_owned(),
+                primary_coordinate: None,
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Human,
+                pulse_id: None,
+            })
+            .collect();
+        let published = publish_star_mutations(root, rel_path, &mutations).unwrap();
+        assert!(published.conflicts.is_empty(), "{:?}", published.conflicts);
+        let snap = load_observatory_snapshot(root).unwrap();
+        let note = snap
+            .constellations
+            .iter()
+            .find(|c| c.id == ensured.id)
+            .unwrap();
+        let ids = note.stars.iter().map(|s| s.id.0.clone()).collect();
+        self.reindex_sky(rel_path);
+        (ensured.id, ids)
+    }
+
+    fn reindex_sky(&self, rel_path: &str) {
+        let app = crate::sky_host::app::SkyApp::new_with(self.service.database_path(), None, false);
+        app.ensure_project(&self.project, self.workspace.path())
+            .unwrap();
+        app.reindex_after_human_edit(
+            &self.project,
+            self.workspace.path(),
+            &format!("observatory/{rel_path}"),
+        )
+        .unwrap();
+    }
+
+    /// One Sky decision Constellation (with a quarantined second Star), one legacy
+    /// decision note on disk that must be ignored, and the project agent file.
     fn decisions(&self) {
         self.write("PROJECT_AGENT.md", "Work in small, reviewed steps.\n");
-        self.write("knowledge/obsidian/decisions/a-native.md", NATIVE_DECISION);
-        self.write(
-            "knowledge/obsidian/decisions/b-old.md",
-            "---\ntype: decision\nstatus: superseded\n---\n# Old shell\nUse Electron for the shell.\n",
+        let (_con_id, star_ids) = self.seed_sky_decision_constellation(
+            "decisions/a-native.md",
+            "Native Rust",
+            &[
+                (
+                    NATIVE_DECISION_TEXT,
+                    ikore_sky::observatory::StarKind::Decision,
+                ),
+                (
+                    "Use Electron for the shell.",
+                    ikore_sky::observatory::StarKind::Decision,
+                ),
+            ],
         );
+        // Quarantine the second Star in the active Sky generation so it is excluded.
+        let index_dir = self.service.database_path().parent().unwrap().join("sky");
+        let [index_file, ..] =
+            ikore_sky::index::sky_index_artifact_paths(&index_dir, &self.project).unwrap();
+        let index_db = rusqlite::Connection::open(index_file).unwrap();
+        index_db
+            .execute(
+                "UPDATE stars SET state='quarantined' WHERE id=?1 AND to_generation IS NULL",
+                [&star_ids[1]],
+            )
+            .unwrap();
+        // Legacy note under knowledge/obsidian/decisions/ must never be read (4-Q120).
+        let legacy_path = std::path::Path::new("knowledge")
+            .join("obsidian")
+            .join("decisions")
+            .join("legacy-ignored.md");
+        std::fs::create_dir_all(self.workspace.path().join(&legacy_path).parent().unwrap())
+            .unwrap();
+        std::fs::write(
+            self.workspace.path().join(&legacy_path),
+            "---\ntype: decision\nstatus: accepted\n---\n# Legacy Vault ADR\nLEGACY_DECISION_SENTINEL_MUST_NOT_APPEAR\n",
+        )
+        .unwrap();
     }
 }
 
@@ -3606,14 +3703,15 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
     )
     .await;
 
-    // The accepted decision and the agent file reach the model under their
-    // handles; the superseded one does not.
+    // The Sky decision Constellation and the agent file reach the model under their
+    // handles; the quarantined Star and the legacy decision note on disk do not.
     let prompt = gateway.prompts().pop().unwrap();
     assert!(prompt.contains("ARCHITECTURAL CONFORMANCE"));
     assert!(prompt.contains("### `project_agent` (PROJECT_AGENT.md)"));
-    assert!(prompt.contains("### `decision_1` (knowledge/obsidian/decisions/a-native.md)"));
+    assert!(prompt.contains("### `decision_1` (observatory/decisions/a-native.md)"));
     assert!(prompt.contains("no Electron, no IPC"));
     assert!(!prompt.contains("Use Electron for the shell"));
+    assert!(!prompt.contains("LEGACY_DECISION_SENTINEL_MUST_NOT_APPEAR"));
 
     // The approve recommendation is not applied over a blocking conflict.
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
@@ -3627,7 +3725,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
     assert_eq!(finding.resolution, PreflightResolution::Pending);
     assert_eq!(
         finding.decision_path(&finding.conflicts[0]),
-        Some("knowledge/obsidian/decisions/a-native.md")
+        Some("observatory/decisions/a-native.md")
     );
     assert_eq!(finding.inputs.delivered().count(), 2);
     // Only paths and digests are recorded, never the decisions' text.
@@ -3723,7 +3821,7 @@ async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
     assert!(
         proposal
             .original_idea
-            .contains("knowledge/obsidian/decisions/a-native.md")
+            .contains("observatory/decisions/a-native.md")
     );
     assert!(
         f.forge()
@@ -3778,11 +3876,15 @@ async fn a_changed_decision_or_a_new_revision_needs_a_new_triage() {
         )
         .unwrap();
 
-    // The decision changed after the triage: the dismissal judged old text.
-    f.write(
-        "knowledge/obsidian/decisions/a-native.md",
-        &NATIVE_DECISION.replace("no IPC", "no IPC and no helper processes"),
-    );
+    // The decision Star changed in a newer Sky generation: the dismissal judged old text.
+    let decision_file = f.workspace.path().join("observatory/decisions/a-native.md");
+    let before = std::fs::read_to_string(&decision_file).unwrap();
+    std::fs::write(
+        &decision_file,
+        before.replace("no IPC", "no IPC and no helper processes"),
+    )
+    .unwrap();
+    f.reindex_sky("decisions/a-native.md");
     assert!(
         f.forge()
             .approve(&f.project, &feature.id, feature.revision)
@@ -3895,15 +3997,198 @@ async fn a_conflict_citing_a_decision_that_was_not_sent_fails_the_triage() {
 #[tokio::test]
 async fn decisions_are_sanitized_before_they_reach_the_triage() {
     let f = Fixture::new();
-    f.write(
-        "knowledge/obsidian/decisions/a-native.md",
-        "---\ntype: decision\nstatus: accepted\n---\n# Native Rust\nDeploy key: AKIAIOSFODNN7EXAMPLE\n",
+    let (_con_id, star_ids) = f.seed_sky_decision_constellation(
+        "decisions/a-native.md",
+        "Native Rust",
+        &[(
+            "Deploy key placeholder.",
+            ikore_sky::observatory::StarKind::Decision,
+        )],
     );
+    // Inject a secret directly into the active Sky index row to verify host-side
+    // sanitization still strips secrets before the triage prompt is assembled.
+    let index_dir = f.service.database_path().parent().unwrap().join("sky");
+    let [index_file, ..] =
+        ikore_sky::index::sky_index_artifact_paths(&index_dir, &f.project).unwrap();
+    let index_db = rusqlite::Connection::open(index_file).unwrap();
+    index_db
+        .execute(
+            "UPDATE stars SET text='Deploy key: AKIAIOSFODNN7EXAMPLE' WHERE id=?1 AND to_generation IS NULL",
+            [&star_ids[0]],
+        )
+        .unwrap();
     let feature = f.feature("Export workflow");
     let gateway = triaged(&f, &feature, triage_with_conflicts("approve", json!([]))).await;
     let prompt = gateway.prompts().pop().unwrap();
-    assert!(prompt.contains("### `decision_1`"));
+    assert!(prompt.contains("### `decision_1` (observatory/decisions/a-native.md)"));
     assert!(!prompt.contains("AKIAIOSFODNN7EXAMPLE"));
+}
+
+#[tokio::test]
+async fn preflight_without_sky_index_delivers_only_project_agent_with_partial_state() {
+    let f = Fixture::new();
+    f.write("PROJECT_AGENT.md", "Work in small, reviewed steps.\n");
+    let legacy_path = std::path::Path::new("knowledge")
+        .join("obsidian")
+        .join("decisions")
+        .join("legacy.md");
+    std::fs::create_dir_all(f.workspace.path().join(&legacy_path).parent().unwrap()).unwrap();
+    std::fs::write(
+        f.workspace.path().join(&legacy_path),
+        "---\ntype: decision\nstatus: accepted\n---\n# Legacy\nShould never be read.\n",
+    )
+    .unwrap();
+    let feature = f.feature("No Sky index feature");
+    let gateway = triaged(&f, &feature, triage_with_conflicts("approve", json!([]))).await;
+    let prompt = gateway.prompts().pop().unwrap();
+    assert!(prompt.contains("### `project_agent` (PROJECT_AGENT.md)"));
+    assert!(!prompt.contains("decision_1"));
+    assert!(!prompt.contains("Should never be read."));
+    let finding = &f.forge().snapshot(&f.project).unwrap().preflight[0];
+    assert_eq!(finding.inputs.state, DecisionInputsState::Partial);
+    assert_eq!(
+        finding.inputs.note.as_deref(),
+        Some(SKY_INDEX_UNAVAILABLE_NOTE)
+    );
+    assert_eq!(finding.inputs.delivered().count(), 1);
+}
+
+#[tokio::test]
+async fn preflight_prioritizes_feature_linked_sky_decisions_and_marks_stale_and_component_decisions()
+ {
+    use ikore_sky::observatory::{
+        BootstrapFeatureInput, ConstellationType, EnsureConstellationInput, LineType, StarAuthor,
+        StarKind, StarPublishMutation, bootstrap_feature_constellation, ensure_constellation,
+        load_observatory_snapshot, publish_star_mutations,
+    };
+
+    let f = Fixture::new();
+    let root = f.workspace.path();
+    let feature = f.feature("Billing export");
+
+    // 1. Unlinked decision Constellation (alphabetically earlier: a-unlinked.md)
+    let (_unlinked_id, _) = f.seed_sky_decision_constellation(
+        "decisions/a-unlinked.md",
+        "Unlinked Policy",
+        &[("Keep logs local.", StarKind::Decision)],
+    );
+    // 2. Feature-linked decision Constellation (alphabetically later: z-linked.md) with stale Star
+    let (linked_id, linked_stars) = f.seed_sky_decision_constellation(
+        "decisions/z-linked.md",
+        "Billing Rules",
+        &[("Use integer cents.", StarKind::Decision)],
+    );
+    // 3. Component Constellation containing a kind: decision Star and a kind: behavior Star
+    let comp = ensure_constellation(
+        root,
+        &EnsureConstellationInput {
+            relative_path: "components/ledger.md".to_owned(),
+            constellation_type: ConstellationType::Component,
+            title: "Ledger".to_owned(),
+            region: Some("src/ledger".to_owned()),
+        },
+    )
+    .unwrap();
+    let pub_comp = publish_star_mutations(
+        root,
+        "components/ledger.md",
+        &[
+            StarPublishMutation {
+                star_id: None,
+                expected_base: None,
+                heading: "Stars".to_owned(),
+                kind: StarKind::Decision,
+                text: "Ledger entries are append-only.".to_owned(),
+                primary_coordinate: None,
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Human,
+                pulse_id: None,
+            },
+            StarPublishMutation {
+                star_id: None,
+                expected_base: None,
+                heading: "Stars".to_owned(),
+                kind: StarKind::Behavior,
+                text: "Non-decision behavior star must stay out.".to_owned(),
+                primary_coordinate: Some(ikore_sky::coordinates::CoordinateSpec::Pending),
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Human,
+                pulse_id: None,
+            },
+        ],
+    )
+    .unwrap();
+    assert!(pub_comp.conflicts.is_empty());
+
+    // 4. Feature Constellation with a Line pointing to z-linked.md
+    let feat_note = bootstrap_feature_constellation(
+        root,
+        &BootstrapFeatureInput {
+            feature_id: feature.id.clone(),
+            source_title: feature.title.clone(),
+        },
+    )
+    .unwrap();
+    let pub_feat = publish_star_mutations(
+        root,
+        &feat_note.relative_path,
+        &[StarPublishMutation {
+            star_id: None,
+            expected_base: None,
+            heading: "Stars".to_owned(),
+            kind: StarKind::Behavior,
+            text: "Exports billing summary.".to_owned(),
+            primary_coordinate: Some(ikore_sky::coordinates::CoordinateSpec::Pending),
+            also: Vec::new(),
+            lines: vec![ikore_sky::observatory::StarLine {
+                line_type: LineType::Link,
+                target_raw: "decisions/z-linked".to_owned(),
+                target_constellation: Some(linked_id.clone()),
+            }],
+            author: StarAuthor::Agent,
+            pulse_id: None,
+        }],
+    )
+    .unwrap();
+    assert!(pub_feat.conflicts.is_empty());
+    let _ = (comp, load_observatory_snapshot(root).unwrap());
+    f.reindex_sky(&feat_note.relative_path);
+
+    // Mark the Star in z-linked.md as stale in the active generation.
+    let index_dir = f.service.database_path().parent().unwrap().join("sky");
+    let [index_file, ..] =
+        ikore_sky::index::sky_index_artifact_paths(&index_dir, &f.project).unwrap();
+    let index_db = rusqlite::Connection::open(index_file).unwrap();
+    index_db
+        .execute(
+            "UPDATE stars SET state='stale' WHERE id=?1 AND to_generation IS NULL",
+            [&linked_stars[0]],
+        )
+        .unwrap();
+
+    let gateway = triaged(&f, &feature, triage_with_conflicts("approve", json!([]))).await;
+    let prompt = gateway.prompts().pop().unwrap();
+    let finding = &f.forge().snapshot(&f.project).unwrap().preflight[0];
+    assert_eq!(finding.inputs.state, DecisionInputsState::Loaded);
+    assert_eq!(
+        finding.inputs.handle_path("decision_1"),
+        Some("observatory/decisions/z-linked.md"),
+        "feature-linked Constellation must come first"
+    );
+    assert_eq!(
+        finding.inputs.handle_path("decision_2"),
+        Some("observatory/components/ledger.md")
+    );
+    assert_eq!(
+        finding.inputs.handle_path("decision_3"),
+        Some("observatory/decisions/a-unlinked.md")
+    );
+    assert!(prompt.contains("(may be outdated): Use integer cents."));
+    assert!(prompt.contains("# Decisions in Ledger"));
+    assert!(prompt.contains("Ledger entries are append-only."));
+    assert!(!prompt.contains("Non-decision behavior star must stay out."));
 }
 
 #[tokio::test]
@@ -3958,7 +4243,7 @@ async fn a_dismissed_conflict_reaches_the_specification_brief_of_the_batch() {
     );
     assert_eq!(
         items[0].refs,
-        vec!["knowledge/obsidian/decisions/a-native.md".to_owned()]
+        vec!["observatory/decisions/a-native.md".to_owned()]
     );
 }
 #[test]

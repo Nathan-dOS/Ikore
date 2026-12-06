@@ -38,13 +38,14 @@ pub(crate) fn blocking_finding(
             state: DecisionInputsState::Loaded,
             files: vec![DecisionFile {
                 handle: Some("decision_1".into()),
-                path: "knowledge/obsidian/decisions/a-native.md".into(),
+                path: "observatory/decisions/a-native.md".into(),
                 state: DecisionFileState::Loaded,
                 sha256: Some("digest".into()),
                 bytes: 64,
                 content: None,
             }],
             omitted: vec![],
+            note: None,
         },
         inputs_sha256: "digest".into(),
         conflicts: vec![ArchitectureConflict {

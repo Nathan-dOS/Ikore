@@ -43,8 +43,9 @@ pub use metrics::{
 pub use rebuild::{rebuild_index, rebuild_index_with_cause};
 pub use reconcile::{DocumentTokenCounter, reconcile_pending_embeddings};
 pub use snapshot::{
-    GenerationRows, QuarantinedStarRow, SnapshotConstellation, SnapshotCoordinate, SnapshotLine,
-    SnapshotStar, feature_star_ids_in_document_order, read_generation_rows, read_quarantined_stars,
+    DecisionStarRecord, GenerationRows, QuarantinedStarRow, SkyDecisionUnit, SnapshotConstellation,
+    SnapshotCoordinate, SnapshotLine, SnapshotStar, feature_star_ids_in_document_order,
+    read_generation_rows, read_host_internal_decisions, read_quarantined_stars,
 };
 pub use wordpiece::{VOCABULARY_SHA256, WordPieceTokenCounter, wordpiece_tokens};
 
