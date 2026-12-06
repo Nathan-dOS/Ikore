@@ -7008,19 +7008,7 @@ impl PersistenceService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let sky = if !anticipatory
-            && terminal_service.as_ref().is_some_and(|terminal| {
-                terminal
-                    .repository()
-                    .get_config(
-                        &current.project_id,
-                        AgentRole::for_stage(stage.as_db_value()),
-                    )
-                    .ok()
-                    .is_some_and(|config| {
-                        config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
-                    })
-            }) {
+        let sky = if !anticipatory {
             let key = crate::sky_host::agent_session::stage_unit_key(&job.id, "serial");
             let grant = crate::sky_host::agent_session::pulsation_grant(stage);
             self.prepare_sky_agent_session(

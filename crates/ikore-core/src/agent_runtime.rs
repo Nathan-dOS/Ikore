@@ -748,8 +748,11 @@ pub(crate) async fn dispatch_llm(
     if sky.is_some() || request.pulsation_id.is_some() {
         crate::sky_host::agent_session::unavailable_api_route();
     }
+    let package = sky.and_then(|session| session.initial_feature_package_prompt());
+    let effective_request =
+        crate::sky_host::agent_session::request_with_initial_package(request, package.as_deref());
     let response = gateway
-        .execute(request, cancellation)
+        .execute(&effective_request, cancellation)
         .await
         .map_err(AgentRuntimeError::Llm)?;
     if response.execution_id != request.execution_id

@@ -686,10 +686,16 @@ impl SkyApp {
         .map_err(index_failure)?;
         let stars =
             project_initial_feature_stars(&step.transport.context, config, &step.source, &ids);
-        let budget = tools.states().budget(
-            &ExecutionId(step.transport.context.execution_id.clone()),
-            step.transport.policy.query_limit,
-        )?;
+        let budget = tools
+            .states()
+            .budget(
+                &ExecutionId(step.transport.context.execution_id.clone()),
+                step.transport.policy.query_limit,
+            )
+            .unwrap_or(ikore_sky::search::SearchBudget {
+                used: 0,
+                limit: step.transport.policy.query_limit,
+            });
         let package =
             build_initial_feature_package(&step.transport.context, &stars, &budget, config);
         eprintln!(

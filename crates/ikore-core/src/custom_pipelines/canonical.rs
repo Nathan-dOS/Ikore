@@ -232,13 +232,38 @@ impl PersistenceService {
                 ..Default::default()
             },
         };
+        let learning_sky = if step.role == CanonicalPipelineRole::LearningAgent {
+            let service = self.clone();
+            let project_id = claim.project_id.clone();
+            let run_id = claim.run_id.clone();
+            let sky_key = claim.sky_key();
+            tokio::task::spawn_blocking(move || {
+                let root = service.project_workspace_path(&project_id).ok()?;
+                let pulse = service.source_pulsation_for_run(&run_id).ok()?;
+                service
+                    .prepare_sky_agent_session(
+                        &project_id,
+                        &root,
+                        &sky_key,
+                        &AgentSkyGrantV1::template(AgentSkyRole::Learning),
+                        pulse.as_deref(),
+                    )
+                    .map_err(|error| eprintln!("Sky is unavailable for this step: {error}"))
+                    .ok()
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         let terminals = self
             .terminal_service
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(terminals) = terminals {
-            let completion = if step.role == CanonicalPipelineRole::LearningAgent
+            let completion = if let Some(sky) = learning_sky.as_ref()
                 && terminals
                     .repository()
                     .get_config(&claim.project_id, role)
@@ -246,24 +271,6 @@ impl PersistenceService {
                     .is_some_and(|config| {
                         config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
                     }) {
-                let root = match terminals.repository().project_workspace(&claim.project_id) {
-                    Ok(root) => root,
-                    Err(error) => return StepResult::failed(error.to_string()),
-                };
-                let pulse = match self.source_pulsation_for_run(&claim.run_id) {
-                    Ok(pulse) => pulse,
-                    Err(error) => return StepResult::failed(error.to_string()),
-                };
-                let sky = match self.prepare_sky_agent_session(
-                    &claim.project_id,
-                    &root,
-                    &claim.sky_key(),
-                    &AgentSkyGrantV1::template(AgentSkyRole::Learning),
-                    pulse.as_deref(),
-                ) {
-                    Ok(sky) => sky,
-                    Err(error) => return StepResult::failed(error.to_string()),
-                };
                 sky.run_llm_cli(&terminals, &request, token).await
             } else {
                 terminals.execute_llm_request(&request, token).await
@@ -297,10 +304,17 @@ impl PersistenceService {
                 }
             }
         }
-        if step.role == CanonicalPipelineRole::LearningAgent {
+        let sky_package = if step.role == CanonicalPipelineRole::LearningAgent {
             crate::sky_host::agent_session::unavailable_api_route();
-        }
-        match self.llm_router.execute(&request, token).await {
+            learning_sky.and_then(|sky| sky.initial_feature_package_prompt())
+        } else {
+            None
+        };
+        let effective_request = crate::sky_host::agent_session::request_with_initial_package(
+            &request,
+            sky_package.as_deref(),
+        );
+        match self.llm_router.execute(&effective_request, token).await {
             Ok(response) => match crate::llm::adapter::sanitize_model_text(&response.content) {
                 Ok(clean) => StepResult {
                     outcome: Ok(StepOutcome::Text(clean)),

@@ -986,50 +986,53 @@ impl PersistenceService {
                 };
                 let completion = if let Some(grant) = agent_step.sky.as_deref() {
                     let (version, mcp, resume) = terminals.automation_sky_transport(backend).await;
-                    if mcp || resume {
-                        let root = terminals
-                            .repository()
-                            .project_workspace(&claim.project_id)
-                            .map_err(|error| StepFailure::Failed(error.to_string()))?;
-                        let pulse = self
-                            .source_pulsation_for_run(&claim.run_id)
-                            .map_err(|error| StepFailure::Failed(error.to_string()))?;
-                        let sky = self
-                            .prepare_sky_agent_session(
+                    let sky_session = terminals
+                        .repository()
+                        .project_workspace(&claim.project_id)
+                        .map_err(|error| error.to_string())
+                        .and_then(|root| {
+                            let pulse = self
+                                .source_pulsation_for_run(&claim.run_id)
+                                .map_err(|error| error.to_string())?;
+                            self.prepare_sky_agent_session(
                                 &claim.project_id,
                                 &root,
                                 &claim.sky_key(),
                                 grant,
                                 pulse.as_deref(),
                             )
-                            .map_err(|error| StepFailure::Failed(error.to_string()))?;
-                        let capability = ikore_sky::tools::CliTransportCapabilities {
-                            backend: backend.as_str().to_owned(),
-                            adapter_version: version.unwrap_or_default(),
-                            supports_mcp: mcp,
-                            native_resume: resume,
-                        };
-                        let prefix = format!("{}:{call}", claim.slot_owner_id());
-                        sky.run_cli(capability, &prefix, |turn| {
-                            let request = request.clone();
-                            let terminals = &terminals;
-                            async move {
-                                terminals
-                                    .execute_automation_sky_turn(request, token, turn)
-                                    .await
-                                    .map(Some)
-                            }
-                        })
-                        .await
-                        .and_then(|value| {
-                            value.ok_or_else(|| TerminalError::Process("No CLI response.".into()))
-                        })
-                    } else {
-                        eprintln!(
-                            "transport_unavailable: {}",
-                            ikore_sky::tools::TRANSPORT_DISABLED_ALERT
-                        );
-                        terminals.execute_automation_step(request, token).await
+                            .map_err(|error| error.to_string())
+                        });
+                    match sky_session {
+                        Ok(sky) => {
+                            let capability = ikore_sky::tools::CliTransportCapabilities {
+                                backend: backend.as_str().to_owned(),
+                                adapter_version: version.unwrap_or_default(),
+                                supports_mcp: mcp,
+                                native_resume: resume,
+                            };
+                            let prefix = format!("{}:{call}", claim.slot_owner_id());
+                            sky.run_cli(capability, &prefix, |turn| {
+                                let request = request.clone();
+                                let terminals = &terminals;
+                                async move {
+                                    terminals
+                                        .execute_automation_sky_turn(request, token, turn)
+                                        .await
+                                        .map(Some)
+                                }
+                            })
+                            .await
+                            .and_then(|value| {
+                                value.ok_or_else(|| {
+                                    TerminalError::Process("No CLI response.".into())
+                                })
+                            })
+                        }
+                        Err(error) => {
+                            eprintln!("Sky is unavailable for this step: {error}");
+                            terminals.execute_automation_step(request, token).await
+                        }
                     }
                 } else {
                     terminals.execute_automation_step(request, token).await
@@ -1045,9 +1048,48 @@ impl PersistenceService {
                 })
             }
             StepTransport::Api => {
-                if agent_step.sky.is_some() {
+                let sky_package = if let Some(grant) = agent_step.sky.as_deref() {
                     crate::sky_host::agent_session::unavailable_api_route();
-                }
+                    let service = self.clone();
+                    let project_id = claim.project_id.clone();
+                    let run_id = claim.run_id.clone();
+                    let sky_key = claim.sky_key();
+                    let grant = grant.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let root = match service.project_workspace_path(&project_id) {
+                            Ok(root) => root,
+                            Err(error) => {
+                                eprintln!("Sky is unavailable for this step: {error}");
+                                return None;
+                            }
+                        };
+                        let pulse = match service.source_pulsation_for_run(&run_id) {
+                            Ok(pulse) => pulse,
+                            Err(error) => {
+                                eprintln!("Sky is unavailable for this step: {error}");
+                                return None;
+                            }
+                        };
+                        match service.prepare_sky_agent_session(
+                            &project_id,
+                            &root,
+                            &sky_key,
+                            &grant,
+                            pulse.as_deref(),
+                        ) {
+                            Ok(sky) => sky.initial_feature_package_prompt(),
+                            Err(error) => {
+                                eprintln!("Sky is unavailable for this step: {error}");
+                                None
+                            }
+                        }
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                } else {
+                    None
+                };
                 let route_id = agent
                     .api_route_id
                     .clone()
@@ -1072,7 +1114,10 @@ impl PersistenceService {
                     target: AgentExecutionTarget::automation(slot_id, route_id),
                     stage: "Automation".into(),
                     system_prompt: system.to_owned(),
-                    user_prompt: user.to_owned(),
+                    user_prompt: crate::sky_host::agent_session::append_initial_package(
+                        user,
+                        sky_package.as_deref(),
+                    ),
                     response_format: if verdict {
                         ResponseFormat::JsonSchema {
                             name: "stage_verdict_v1".into(),
