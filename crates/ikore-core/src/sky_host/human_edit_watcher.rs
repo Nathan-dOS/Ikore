@@ -141,11 +141,10 @@ impl HumanEditGraceQueue {
         let mut due: Vec<String> = self
             .pending
             .iter()
-            .filter_map(|(path, &last_at)| {
-                evaluate_grace_period(last_at, now_seconds, false, config)
-                    .should_validate_now
-                    .then(|| path.clone())
+            .filter(|&(_, &last_at)| {
+                evaluate_grace_period(last_at, now_seconds, false, config).should_validate_now
             })
+            .map(|(path, _)| path.clone())
             .collect();
         due.sort();
         for path in &due {

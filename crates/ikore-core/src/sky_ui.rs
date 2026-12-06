@@ -533,10 +533,11 @@ fn dismissed_git_imports() -> &'static Mutex<HashMap<String, HashSet<u64>>> {
     DISMISSED.get_or_init(Mutex::default)
 }
 
-fn cached_duplicate_proposals() -> &'static Mutex<HashMap<(String, String, String, usize), String>>
-{
-    static CACHE: OnceLock<Mutex<HashMap<(String, String, String, usize), String>>> =
-        OnceLock::new();
+type DuplicateProposalKey = (String, String, String, usize);
+type DuplicateProposalCache = Mutex<HashMap<DuplicateProposalKey, String>>;
+
+fn cached_duplicate_proposals() -> &'static DuplicateProposalCache {
+    static CACHE: OnceLock<DuplicateProposalCache> = OnceLock::new();
     CACHE.get_or_init(Mutex::default)
 }
 
