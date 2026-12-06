@@ -354,6 +354,7 @@ impl Render for AppModel {
                 model.move_keyboard_focus(false, window, cx);
             }))
             .child(header(self, unread, window, cx))
+            .children(crate::sky_view::persistent_red_banner(self, cx))
             .child(
                 div()
                     .id("shell-body")

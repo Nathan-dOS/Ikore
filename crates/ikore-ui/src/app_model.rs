@@ -324,6 +324,8 @@ pub struct AppModel {
     canvas_close_window: Option<gpui::AnyWindowHandle>,
     /// ADR-034 M5: notes whose linked code changed.
     pub(crate) doc_drift: crate::doc_drift::DocDriftUi,
+    /// Sky Layer 4h minimal Observatory UI state and backend facade (`4-Q98`–`4-Q103`).
+    pub(crate) sky: crate::sky::SkyUi,
     session_persistence: Option<Arc<dyn SessionPersistence>>,
     workspace_backend: Option<Arc<dyn WorkspaceBackend>>,
     pub(crate) pulsations_backend: Option<Arc<dyn PulsationsBackend>>,
@@ -611,6 +613,8 @@ impl AppModel {
         let canvas_authoring_backend = Arc::new(
             crate::canvas_authoring_ui::CoreCanvasAuthoringBackend::new(Arc::clone(&core)),
         );
+        let sky_backend: Arc<dyn crate::sky::SkyBackend> =
+            Arc::new(crate::sky::CoreSkyBackend::new(Arc::clone(&core)));
         let mut model = Self::build(
             Some(core),
             Some(session_persistence),
@@ -624,6 +628,7 @@ impl AppModel {
         model.logs_backend = Some(logs_backend);
         model.chat_backend = Some(chat_backend);
         model.canvas_authoring.backend = Some(canvas_authoring_backend);
+        model.sky.backend = Some(sky_backend);
         model.start_lifecycle(cx);
         model.start_quota_poller(cx);
         cx.on_app_quit(|model, cx| model.flush_pending_session(cx))
@@ -949,6 +954,7 @@ impl AppModel {
             canvas_project_switching: false,
             canvas_close_window: None,
             doc_drift: crate::doc_drift::DocDriftUi::new(cx),
+            sky: crate::sky::SkyUi::default(),
             session_persistence,
             workspace_backend,
             pulsations_backend: None,
@@ -1435,7 +1441,14 @@ impl AppModel {
             AppView::Canvas => self.refresh_canvas(cx),
             // Both explorers show the same tree; either one opening consumes the stale marker.
             AppView::Vault | AppView::Workspace if self.vault.read(cx).stale => {
-                self.schedule_vault_refresh(cx)
+                self.schedule_vault_refresh(cx);
+                if view == AppView::Vault && self.sky.vault_section == crate::sky::VaultSection::Sky
+                {
+                    self.refresh_sky_overview(cx);
+                }
+            }
+            AppView::Vault if self.sky.vault_section == crate::sky::VaultSection::Sky => {
+                self.refresh_sky_overview(cx);
             }
             AppView::Agents => self.refresh_agents(cx),
             AppView::Logs => self.refresh_logs(cx),
@@ -3476,6 +3489,7 @@ impl AppModel {
         }
         // The indicator follows the Vault: same moments, its own query.
         self.refresh_doc_drift(cx);
+        self.refresh_sky_overview(cx);
         let Some(backend) = self.vault_backend.clone() else {
             return;
         };
@@ -8966,6 +8980,7 @@ impl AppModel {
                     if model.workspace.read(cx).project_id.is_some() {
                         model.refresh_resolution_chips(cx);
                         model.poll_resolution_turn_if_pending(cx);
+                        model.refresh_sky_overview(cx);
                     }
                     model.refresh_projects_sidebar(cx);
                     // A queued message whose conversation came free without an event (an error

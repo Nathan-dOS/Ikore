@@ -114,6 +114,7 @@ impl AppModel {
             self.close_dropdown(cx);
         }
         self.notifications.queue.set_project(project);
+        self.sync_sky_notifications_into_queue();
         let notices = [
             ("Agents", self.agents.update(cx, |m, _| m.notice.take())),
             (
@@ -127,6 +128,7 @@ impl AppModel {
             ),
             ("Vault", self.vault.update(cx, |m, _| m.notice.take())),
             ("Forge", self.forge.notice.take()),
+            ("Sky", self.sky.notice.take()),
         ];
         // The Settings modal shows its own outcome in a status line; its notices still reach the
         // history, just without a toast over the modal.
@@ -185,6 +187,7 @@ impl AppModel {
             ("Pulsations", self.pulsations.read(cx).error.clone()),
             ("Vault", self.vault.read(cx).error.clone()),
             ("Forge", self.forge.error.clone()),
+            ("Sky", self.sky.error.clone()),
         ];
         for (source, error) in errors {
             if let Some(error) = error {
@@ -304,6 +307,8 @@ impl AppModel {
                 .get_or_insert_with(|| cx.focus_handle())
                 .clone();
             let history = self.notifications.queue.history();
+            let sky_cards = crate::sky_view::actionable_notice_cards(self, "bell", cx);
+            let empty = history.is_empty() && sky_cards.is_empty();
             let panel = div()
                 .id("notification-history")
                 .debug_selector(|| "notification-history".into())
@@ -345,13 +350,16 @@ impl AppModel {
                             |m, window, cx| m.toggle_notification_history(window, cx),
                         )),
                 )
-                .when(history.is_empty(), |d| {
+                .when(empty, |d| {
                     d.child(
                         div()
                             .py_3()
                             .text_color(theme::text_muted())
                             .child("No notifications in this project"),
                     )
+                })
+                .when(!sky_cards.is_empty(), |d| {
+                    d.child(div().mt_2().flex().flex_col().gap_1p5().children(sky_cards))
                 })
                 .children(history.iter().map(|n| notification_card(n, true, cx)));
             return deferred(div().absolute().top(top).right(right_inset).child(panel))
