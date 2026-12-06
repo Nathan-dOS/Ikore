@@ -78,7 +78,7 @@ pub enum DomainEvent {
     FeatureApproved,
     /// Companion Notes captured a new note.
     NoteCaptured,
-    /// Doc Reconciliation detected stale documentation after code changed.
+    /// Sky detected stale documentation Stars after code changed.
     DocsStale,
     /// A pulsation opened a checkpoint for review.
     CheckpointReady,
@@ -115,7 +115,13 @@ impl DomainEvent {
     }
 }
 
-/// The five out-of-pulsation canonical roles permitted in a canonical pipeline step.
+/// Exact warning returned when a pipeline references the retired Documentation Reconciler role (E12, 4-Q118).
+pub const RETIRED_RECONCILER_WARNING: &str =
+    "This pipeline uses the retired Documentation Reconciler role.";
+
+/// Out-of-pulsation canonical roles permitted in a canonical pipeline step.
+/// `DocumentationReconciler` is retired (E12, 1b-Q5, 4-Q118) and kept only so
+/// persisted pipeline JSON remains deserializable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CanonicalPipelineRole {
@@ -123,6 +129,7 @@ pub enum CanonicalPipelineRole {
     LearningAgent,
     Visualizer,
     NotesScribe,
+    /// Retired in Sky slice 4i (E12, 1b-Q5, 4-Q118). Kept for reading persisted JSON only.
     DocumentationReconciler,
 }
 
@@ -134,6 +141,19 @@ impl CanonicalPipelineRole {
         Self::NotesScribe,
         Self::DocumentationReconciler,
     ];
+
+    /// Active canonical roles offered when creating or editing pipeline steps.
+    pub const ACTIVE: [Self; 4] = [
+        Self::FeatureAgent,
+        Self::LearningAgent,
+        Self::Visualizer,
+        Self::NotesScribe,
+    ];
+
+    /// True when the role is retired and rejected for execution or new pipeline edits.
+    pub const fn is_retired(self) -> bool {
+        matches!(self, Self::DocumentationReconciler)
+    }
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -151,7 +171,7 @@ impl CanonicalPipelineRole {
             Self::LearningAgent => "Learning agent",
             Self::Visualizer => "Visualizer",
             Self::NotesScribe => "Notes Scribe",
-            Self::DocumentationReconciler => "Documentation Reconciler",
+            Self::DocumentationReconciler => "Documentation Reconciler (retired)",
         }
     }
 
@@ -416,6 +436,18 @@ pub fn validate_trigger(trigger: &PipelineTrigger) -> Vec<PipelineValidationErro
     errors
 }
 
+/// Returns the retired-role warning when a definition contains a retired canonical role (E12, 4-Q118).
+pub fn definition_retired_role_warning(
+    definition: &CustomPipelineDefinitionV1,
+) -> Option<&'static str> {
+    definition.steps.iter().find_map(|step| match step {
+        PipelineStep::Canonical(canonical) if canonical.role.is_retired() => {
+            Some(RETIRED_RECONCILER_WARNING)
+        }
+        _ => None,
+    })
+}
+
 /// Every problem of a definition at once. `host_tools` says whether the
 /// git tool of the host is available to pipelines (feature 25, M5).
 pub fn validate_definition(
@@ -505,6 +537,13 @@ pub fn validate_definition(
                 }
             }
             PipelineStep::Canonical(canonical) => {
+                if canonical.role.is_retired() {
+                    errors.push(PipelineValidationError::new(
+                        "role_retired",
+                        Some(id),
+                        RETIRED_RECONCILER_WARNING,
+                    ));
+                }
                 if canonical.instructions_append.len() > MAX_INSTRUCTIONS_BYTES {
                     errors.push(PipelineValidationError::new(
                         "instructions_too_long",

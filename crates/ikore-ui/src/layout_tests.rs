@@ -10701,6 +10701,117 @@ fn feature_27_default_pipelines_canonical_steps_and_domain_triggers_render(
     }));
 }
 
+/// Sky 4i (`4-Q118`): retired Documentation Reconciler role disappears from
+/// step creation lists, while an existing pipeline referencing it renders with
+/// the retired label and warning and keeps Run disabled.
+#[gpui::test]
+fn retired_reconciler_pipeline_renders_warning_and_hides_role_from_creation_lists(
+    cx: &mut TestAppContext,
+) {
+    use ikore_core::custom_pipelines::{
+        CanonicalPipelineRole, CanonicalStep, CustomPipelineDefinitionV1, CustomPipelineView,
+        DomainEvent, PipelineStep, PipelineTrigger, RETIRED_RECONCILER_WARNING,
+    };
+    assert_eq!(
+        CanonicalPipelineRole::DocumentationReconciler.label(),
+        "Documentation Reconciler (retired)"
+    );
+    assert!(
+        !CanonicalPipelineRole::ACTIVE.contains(&CanonicalPipelineRole::DocumentationReconciler)
+    );
+
+    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    visual.simulate_resize(size(px(1440.0), px(2200.0)));
+    select(&model, visual, AppView::Agents);
+
+    let retired = CustomPipelineView {
+        id: "pipe-legacy-reconciler".into(),
+        scope: "project".into(),
+        project_id: Some("layout-project".into()),
+        name: "Legacy Reconciler".into(),
+        description: "Pre-4i pipeline".into(),
+        current_version: 1,
+        adopted_version: 1,
+        position: 0,
+        ready: false,
+        needs_edit_reason: Some(RETIRED_RECONCILER_WARNING.to_owned()),
+        archived: false,
+        definition: CustomPipelineDefinitionV1 {
+            schema_version: 1,
+            trigger: PipelineTrigger::DomainEvent {
+                event: DomainEvent::DocsStale,
+                stage: None,
+            },
+            steps: vec![PipelineStep::Canonical(CanonicalStep {
+                id: "reconcile-docs".into(),
+                label: "Documentation Reconciler".into(),
+                role: CanonicalPipelineRole::DocumentationReconciler,
+                instructions_append: String::new(),
+            })],
+        },
+        run_count: 0,
+        updated_at: "now".into(),
+        parent_pipeline_id: None,
+        parent_name: None,
+        adopted_parent_version: None,
+        children: 0,
+        projects: 1,
+        trigger_override: None,
+        template_key: None,
+    };
+
+    model.update(visual, |model, cx| {
+        model.agents.update(cx, |agents, _| {
+            agents.pipelines.project_id = "layout-project".into();
+            agents.pipelines.pipelines = vec![retired.clone()];
+        });
+        model.select_canvas_pipeline("pipe-legacy-reconciler".into(), cx);
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("agents-pipeline-needs-edit").is_some());
+
+    // Open the retired pipeline in the editor: retired chip and warning appear.
+    click(visual, "pipeline-edit");
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:0:retired")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-retired-role-warning:0")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:0:documentation_reconciler")
+            .is_none()
+    );
+
+    // A newly created canonical step omits the retired role from its choices.
+    click(visual, "pipeline-editor-canonical");
+    visual.run_until_parked();
+    for selector in [
+        "pipeline-editor-role:1:feature_agent",
+        "pipeline-editor-role:1:learning_agent",
+        "pipeline-editor-role:1:visualizer",
+        "pipeline-editor-role:1:notes_scribe",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:1:documentation_reconciler")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:1:retired")
+            .is_none()
+    );
+}
+
 #[gpui::test]
 fn forge_redesigned_tabs_fit_supported_window_sizes_and_wire_direct_controls(
     cx: &mut TestAppContext,

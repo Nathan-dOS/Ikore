@@ -27,7 +27,6 @@ fn input(free_forms: usize, archived: usize) -> LayoutInput {
         "visualizer",
         "learning_agent",
         "notes_scribe",
-        "documentation_reconciler",
     ]
     .into_iter()
     .map(|role| format!("role:{role}"))
@@ -154,10 +153,10 @@ fn loose_nodes_follow_support_then_free_form_then_the_ghost_in_six_columns() {
         .map(|node| node.key.as_str())
         .collect::<Vec<_>>();
     assert_eq!(keys[0], "role:feature_agent");
-    assert_eq!(keys[4], "role:documentation_reconciler");
-    assert_eq!(&keys[5..8], ["slot:free-0", "slot:free-1", "slot:free-2"]);
-    assert_eq!(keys[8], GHOST_KEY);
-    assert_eq!(loose[8].kind, NodeKind::Ghost);
+    assert_eq!(keys[3], "role:notes_scribe");
+    assert_eq!(&keys[4..7], ["slot:free-0", "slot:free-1", "slot:free-2"]);
+    assert_eq!(keys[7], GHOST_KEY);
+    assert_eq!(loose[7].kind, NodeKind::Ghost);
     // Six to a row, left to right; the seventh starts the next row.
     assert_eq!(loose[5].column, 5);
     assert_eq!(loose[6].column, 0);
@@ -174,7 +173,7 @@ fn loose_nodes_follow_support_then_free_form_then_the_ghost_in_six_columns() {
 #[test]
 fn a_role_in_neither_list_goes_to_the_loose_area() {
     let mut agents = input(0, 0);
-    agents.loose.insert(5, "role:a_newer_role".into());
+    agents.loose.insert(4, "role:a_newer_role".into());
     let canvas = layout(&agents);
     let node = &canvas.nodes[canvas.index_of("role:a_newer_role").unwrap()];
     assert_eq!(node.kind, NodeKind::Loose);

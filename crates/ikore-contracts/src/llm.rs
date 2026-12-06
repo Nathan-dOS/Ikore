@@ -22,9 +22,8 @@ pub enum AgentRole {
     /// Companion note, through a closed, host-validated contract. It has no
     /// tools and never sees the repository.
     NotesScribe,
-    /// ADR-034 M5: proposes the update of one Vault note after its linked
-    /// code changed, only when the developer asks. It has no tools, never
-    /// sees the repository and may only edit that note.
+    /// Retired in Sky slice 4i (1b-Q5, 4-Q118). Kept so persisted history
+    /// (runs, events, CLI configs) remains readable.
     DocumentationReconciler,
 }
 
@@ -42,6 +41,25 @@ impl AgentRole {
         Self::NotesScribe,
         Self::DocumentationReconciler,
     ];
+
+    /// Non-retired canonical roles available for active execution and UI selection.
+    pub const ACTIVE: [Self; 10] = [
+        Self::IntakeRouter,
+        Self::TaskSpecifier,
+        Self::ContractAgent,
+        Self::BackendAgent,
+        Self::TestAgent,
+        Self::Integrator,
+        Self::LearningAgent,
+        Self::FeatureAgent,
+        Self::Visualizer,
+        Self::NotesScribe,
+    ];
+
+    /// True when this role has been retired and is retained only to read persisted history.
+    pub const fn is_retired(self) -> bool {
+        matches!(self, Self::DocumentationReconciler)
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {

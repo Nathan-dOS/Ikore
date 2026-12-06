@@ -179,37 +179,6 @@ fn notes_scribe_route_does_not_inherit_a_custom_feature_agent_route() {
     assert!(scribe.model.is_none());
 }
 
-/// ADR-034 M5: the Documentation Reconciler starts from the Feature Agent's
-/// route, as the Notes Scribe does, and never inherits a Custom one.
-#[test]
-fn the_documentation_reconciler_route_follows_the_feature_agent_but_never_custom() {
-    for (backend, inherited) in [("claude", true), ("custom", false)] {
-        let (_data, _workspace, repository, project) = scribe_route_fixture(backend);
-        repository
-            .connection()
-            .unwrap()
-            .execute(
-                "DELETE FROM cli_agent_configs WHERE project_id=?1 AND agent_role='documentation_reconciler'",
-                [&project],
-            )
-            .unwrap();
-        repository.ensure_project_configs(&project, false).unwrap();
-        let route = repository
-            .get_config(&project, AgentRole::DocumentationReconciler)
-            .unwrap();
-        if inherited {
-            assert_eq!(route.execution_mode, AgentExecutionMode::CliProcess);
-            assert_eq!(route.backend, CliBackend::Claude);
-            assert_eq!(route.model.as_deref(), Some("sonnet"));
-        } else {
-            assert_eq!(route.execution_mode, AgentExecutionMode::ApiDirect);
-            assert_eq!(route.backend, CliBackend::Codex);
-            assert!(route.model.is_none());
-        }
-        assert!(route.custom_executable.is_none() && !route.custom_risk_ack);
-    }
-}
-
 #[test]
 fn schema_suffix_keeps_artifacts_english_except_for_the_notes_scribe() {
     for role in AgentRole::ALL {

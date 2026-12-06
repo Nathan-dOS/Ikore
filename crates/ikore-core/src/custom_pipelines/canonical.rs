@@ -1,7 +1,7 @@
 //! Feature 27 (Camada B): canonical role step execution.
 //!
-//! Runs the five out-of-pulsation canonical roles (`FeatureAgent`,
-//! `LearningAgent`, `Visualizer`, `NotesScribe`, `DocumentationReconciler`)
+//! Runs the four active out-of-pulsation canonical roles (`FeatureAgent`,
+//! `LearningAgent`, `Visualizer`, `NotesScribe`)
 //! using their hardened role prompts, token budgets, timeout policies, and
 //! project role routing while emitting a plain Markdown `StepOutcome::Text`.
 
@@ -16,7 +16,9 @@ use super::custom_pipeline_store::load_step_runs;
 use super::{PersistenceService, PersistenceServiceError};
 use crate::agent_timeout::{AgentTimeoutPolicy, CliTimeoutBudget};
 use crate::custom_pipelines::prompt::{self, GateNote, PreviousOutput, STEP_TOOL_CONTRACT};
-use crate::custom_pipelines::{CanonicalPipelineRole, CanonicalStep, PipelineStep};
+use crate::custom_pipelines::{
+    CanonicalPipelineRole, CanonicalStep, PipelineStep, RETIRED_RECONCILER_WARNING,
+};
 use crate::exchange::render::PROVENANCE_LEGEND;
 use crate::llm::{
     AgentExecutionTarget, DispatchPolicy, ExecutionId, GenerationId, LlmErrorKind, LlmGateway,
@@ -30,7 +32,7 @@ fn role_routing_stage(role: CanonicalPipelineRole) -> &'static str {
         CanonicalPipelineRole::LearningAgent => "Learning",
         CanonicalPipelineRole::Visualizer => "Review",
         CanonicalPipelineRole::NotesScribe => "Notes",
-        CanonicalPipelineRole::DocumentationReconciler => "Docs",
+        _ => "Retired",
     }
 }
 
@@ -41,9 +43,6 @@ fn role_system_prompt(pipeline_name: &str, step: &CanonicalStep) -> String {
         CanonicalPipelineRole::NotesScribe => {
             "This is Notes Scribe in strict isolation: no tools, no shell, no repository access, and no workspace inspection. Base your Markdown reply strictly on the developer's note and prompt inputs provided here."
         }
-        CanonicalPipelineRole::DocumentationReconciler => {
-            "This is Documentation Reconciler in strict isolation: no tools, no shell, no repository browsing, and no direct file edits. Propose concise Markdown guidance strictly from the inputs provided here."
-        }
         CanonicalPipelineRole::Visualizer => {
             "This is Visualizer in strict read-only no-tools isolation: return brief, non-normative Markdown review highlights from the checkpoint and trigger context provided here. Never claim files or behaviors not shown in the inputs."
         }
@@ -53,6 +52,7 @@ fn role_system_prompt(pipeline_name: &str, step: &CanonicalStep) -> String {
         CanonicalPipelineRole::FeatureAgent => {
             "This is Feature agent in read-only planning mode. Return a crisp Markdown readiness summary, open risks, and scope verification without writing files or running commands."
         }
+        _ => "",
     };
     let tools = if step.role.is_no_tools_no_repo() {
         "TOOLS: All tools, filesystem access, and commands are disabled by the host."
@@ -174,6 +174,9 @@ impl PersistenceService {
     ) -> StepResult {
         if token.is_cancelled() {
             return StepResult::cancelled();
+        }
+        if step.role.is_retired() {
+            return StepResult::failed(RETIRED_RECONCILER_WARNING);
         }
         if let Err(failure) = self.reject_custom_cli_for_canonical(&claim.project_id, step.role) {
             return StepResult::with_failure(failure);
