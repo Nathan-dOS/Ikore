@@ -1,7 +1,12 @@
 //! Run through scripts/sky-baseline.ps1 to include the child process working set.
 //! Legacy baseline phases remain pinned on the pre-4i baseline tag (D-L2-1, 4-Q116).
-use ikore_test_support::sky_bench::{self as bench, Corpus, Result, experiments};
-use std::{env, fs, path::Path};
+use ikore_sky::search::SearchConfig;
+use ikore_test_support::sky_bench::{
+    self as bench, Corpus, Result, experiments,
+    search::{EmbeddingSetup, SkyBuild, SkySearch},
+};
+use std::{env, fs, io, path::Path};
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if let [command, config, directory] = args.as_slice()
@@ -11,8 +16,11 @@ fn main() -> Result<()> {
         let directory = empty_destination(directory)?;
         return config.generate()?.render(directory);
     }
+    if args.first().map(String::as_str) == Some("sky-serve") {
+        return run_sky_serve(&args[1..]);
+    }
     let [phase, out] = args.as_slice() else {
-        return Err("expected a measurement and output file, generate <empty-directory>, or generate-scale <config.yaml> <empty-directory>".into());
+        return Err("expected a measurement and output file, sky-serve [--config <path>] [--scale <N>], generate <empty-directory>, or generate-scale <config.yaml> <empty-directory>".into());
     };
     let manifest = bench::manifest()?;
     let corpus = Corpus::load()?;
@@ -32,19 +40,92 @@ fn main() -> Result<()> {
             paired.diagnosis_value(&manifest)
         }
         // The Sky search with the deterministic provider, with and without each ablation.
-        // Layer 5 injects the real model and pairs these rows with the tagged legacy baseline.
         "sky-search" => bench::search::run_deterministic(&corpus, 1)?,
+        // Real Ollama ablations over the paired corpus (4-Q45, 5-Q2).
+        "sky-ablations-real" => {
+            let setup = EmbeddingSetup::ollama_pinned()?;
+            let mut mode = ready_sky(SkySearch::prepare_frozen(&corpus, setup)?)?;
+            mode.run_ablations(&corpus)?
+        }
+        // Separate BM25 degraded record (5-Q2).
+        "sky-degraded-bm25" => {
+            let setup = EmbeddingSetup::deterministic();
+            let mut mode = ready_sky(SkySearch::prepare_frozen(&corpus, setup)?)?;
+            mode.run_degraded_bm25(&corpus)?
+        }
         _ => return Err("unknown measurement".into()),
     };
     let output = serde_json::json!({"phase":phase,"manifest_sha256":manifest,"results":raw});
     let path = Path::new(out);
-    let bytes = if phase == "paired-corpus-diagnosis" {
+    let bytes = if matches!(
+        phase.as_str(),
+        "paired-corpus-diagnosis" | "sky-ablations-real" | "sky-degraded-bm25"
+    ) {
         serde_json::to_vec_pretty(&output)?
     } else {
         serde_json::to_vec(&output)?
     };
     fs::write(path, bytes)?;
     Ok(())
+}
+
+fn ready_sky(build: SkyBuild) -> Result<Box<SkySearch>> {
+    match build {
+        SkyBuild::Ready(mode) => Ok(mode),
+        SkyBuild::Blocked(blocked) => {
+            Err(format!("Sky corpus unexpectedly blocked: {:?}", blocked.blocked_by).into())
+        }
+    }
+}
+
+fn run_sky_serve(args: &[String]) -> Result<()> {
+    let mut config_path: Option<String> = None;
+    let mut scale_n: Option<usize> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                i += 1;
+                config_path = Some(args.get(i).ok_or("--config requires a path")?.clone());
+            }
+            "--scale" => {
+                i += 1;
+                scale_n = Some(
+                    args.get(i)
+                        .ok_or("--scale requires a note count")?
+                        .parse()?,
+                );
+            }
+            other => return Err(format!("unknown sky-serve flag: {other}").into()),
+        }
+        i += 1;
+    }
+
+    let setup = EmbeddingSetup::ollama_pinned()?;
+    let (corpus, mut mode) = if let Some(n) = scale_n {
+        let configs: Vec<bench::scale::Scale> = bench::data("scale.yaml")?;
+        let cfg = configs
+            .iter()
+            .find(|c| c.notes == n)
+            .ok_or("unknown scale")?;
+        let generated = cfg.generate()?;
+        let root = tempfile::tempdir()?;
+        let mode = ready_sky(SkySearch::prepare_in(root, &generated, setup)?)?;
+        (generated, mode)
+    } else {
+        let corpus = Corpus::load()?;
+        let mode = ready_sky(SkySearch::prepare_frozen(&corpus, setup)?)?;
+        (corpus, mode)
+    };
+
+    if let Some(path) = config_path {
+        let custom: SearchConfig = serde_json::from_slice(&fs::read(path)?)?;
+        mode.set_config(custom);
+    }
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    mode.serve_jsonl(&corpus, stdin.lock(), stdout.lock())
 }
 
 fn empty_destination(directory: &str) -> Result<&Path> {
