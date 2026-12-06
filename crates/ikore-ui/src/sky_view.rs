@@ -5,9 +5,9 @@
 
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::sky_ui::{
-    SKY_EXECUTION_HOLDS_FILES_MESSAGE, SKY_INITIAL_ENGLISH_NOTICE, SkyApplySymbolUpdateRequest,
-    SkyApproveDuplicateStarIdRequest, SkyBlockedJournalView, SkyConflictSide,
-    SkyConstellationConflictView, SkyDirtyWorktreeAction, SkyDuplicateStarIdView,
+    SKY_COMPANION_NO_STAR_MESSAGE, SKY_EXECUTION_HOLDS_FILES_MESSAGE, SKY_INITIAL_ENGLISH_NOTICE,
+    SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdRequest, SkyBlockedJournalView,
+    SkyConflictSide, SkyConstellationConflictView, SkyDirtyWorktreeAction, SkyDuplicateStarIdView,
     SkyGitImportReportView, SkyHumanEditAction, SkyHumanEditNoticeView, SkyJournalAction,
     SkyPublicationReceiptView, SkyResolveJournalRequest, SkyRevertHumanEditRequest,
     SkyStarMetadataConflictView, SkyStarState, SkyStarView,
@@ -2027,16 +2027,85 @@ pub(crate) fn companion_fix_card(
         );
     }
 
-    if let Some(input) = model.sky.companion_fix_input.clone() {
-        card = card
-            .child(
+    match &pending.status {
+        crate::sky::SkyCompanionFixStatus::SecretBlocked => {}
+        crate::sky::SkyCompanionFixStatus::CreatingConversation { .. } => {
+            let sel = format!("{id_prefix}-sky-companion-waiting");
+            card = card.child(
                 div()
+                    .id(SharedString::from(sel.clone()))
+                    .debug_selector(move || sel.clone())
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::surface())
                     .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text_muted())
-                    .child("Proposed Star Markdown (Companion never writes on its own)"),
-            )
-            .child(input);
+                    .child("Starting a Companion conversation to send the sanitized Star context…"),
+            );
+        }
+        crate::sky::SkyCompanionFixStatus::WaitingForReply { .. } => {
+            let sel = format!("{id_prefix}-sky-companion-waiting");
+            card = card.child(
+                div()
+                    .id(SharedString::from(sel.clone()))
+                    .debug_selector(move || sel.clone())
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::accent())
+                    .bg(theme::surface())
+                    .text_xs()
+                    .text_color(theme::text())
+                    .child("Sent sanitized Star context to Companion. Waiting for reply…"),
+            );
+        }
+        crate::sky::SkyCompanionFixStatus::BlockedInComposer { reason, .. } => {
+            let sel = format!("{id_prefix}-sky-companion-blocked-composer");
+            card = card.child(
+                div()
+                    .id(SharedString::from(sel.clone()))
+                    .debug_selector(move || sel.clone())
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::warning())
+                    .bg(theme::warning_soft())
+                    .text_xs()
+                    .text_color(theme::text())
+                    .child(format!("{reason} The message is waiting in the composer.")),
+            );
+        }
+        crate::sky::SkyCompanionFixStatus::NoStarInReply { .. } => {
+            let sel = format!("{id_prefix}-sky-companion-no-star");
+            card = card.child(
+                div()
+                    .id(SharedString::from(sel.clone()))
+                    .debug_selector(move || sel.clone())
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::warning())
+                    .bg(theme::warning_soft())
+                    .text_xs()
+                    .text_color(theme::text())
+                    .child(SKY_COMPANION_NO_STAR_MESSAGE),
+            );
+        }
+        crate::sky::SkyCompanionFixStatus::ProposalReady { .. } => {
+            if let Some(input) = model.sky.companion_fix_input.clone() {
+                card = card
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text_muted())
+                            .child("Companion proposal (review or edit, then click Apply — Companion never writes on its own)"),
+                    )
+                    .child(input);
+            }
+        }
     }
 
     if let Some(ref error) = pending.error {
@@ -2056,49 +2125,61 @@ pub(crate) fn companion_fix_card(
         );
     }
 
-    let apply_btn_id = apply_selector.clone();
-    card = card.child(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id(SharedString::from(format!("{apply_selector}-wrap")))
-                    .debug_selector(move || apply_selector.clone())
-                    .child(btn(
-                        SharedString::from(apply_btn_id),
-                        if pending.applying {
-                            "Applying…"
-                        } else {
-                            "Apply"
-                        },
-                        ButtonVariant::Primary,
-                        !pending.applying && !pending.proposed_markdown.trim().is_empty(),
-                        cx,
-                        |m, cx| m.apply_pending_sky_companion_fix(cx),
-                    )),
-            )
-            .child(btn(
-                SharedString::from(format!("{id_prefix}-sky-companion-insert-prompt")),
-                "Insert prompt in chat",
-                ButtonVariant::Secondary,
-                !pending.applying,
-                cx,
-                |m, cx| m.insert_sky_companion_prompt(cx),
-            ))
-            .child(btn(
-                SharedString::from(format!("{id_prefix}-sky-companion-open-file")),
-                "Open file",
-                ButtonVariant::Ghost,
-                true,
-                cx,
-                move |m, cx| {
-                    m.open_sky_constellation_file(open_path.clone(), error_lines.clone(), cx);
-                },
-            )),
-    );
+    let mut actions = div().flex().flex_wrap().items_center().gap_2();
+    if matches!(
+        pending.status,
+        crate::sky::SkyCompanionFixStatus::ProposalReady { .. }
+    ) {
+        let apply_btn_id = apply_selector.clone();
+        actions = actions.child(
+            div()
+                .id(SharedString::from(format!("{apply_selector}-wrap")))
+                .debug_selector(move || apply_selector.clone())
+                .child(btn(
+                    SharedString::from(apply_btn_id),
+                    if pending.applying {
+                        "Applying…"
+                    } else {
+                        "Apply"
+                    },
+                    ButtonVariant::Primary,
+                    !pending.applying && !pending.proposed_markdown.trim().is_empty(),
+                    cx,
+                    |m, cx| m.apply_pending_sky_companion_fix(cx),
+                )),
+        );
+    }
+    if matches!(
+        pending.status,
+        crate::sky::SkyCompanionFixStatus::BlockedInComposer { .. }
+    ) {
+        actions = actions.child(btn(
+            SharedString::from(format!("{id_prefix}-sky-companion-retry-send")),
+            "Send now",
+            ButtonVariant::Primary,
+            !pending.applying,
+            cx,
+            |m, cx| m.retry_send_sky_companion_fix(cx),
+        ));
+    }
+    actions = actions.child(btn(
+        SharedString::from(format!("{id_prefix}-sky-companion-open-file")),
+        "Open file",
+        if matches!(
+            pending.status,
+            crate::sky::SkyCompanionFixStatus::NoStarInReply { .. }
+        ) {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Ghost
+        },
+        true,
+        cx,
+        move |m, cx| {
+            m.open_sky_constellation_file(open_path.clone(), error_lines.clone(), cx);
+        },
+    ));
+    card = card.child(actions);
 
     Some(card.into_any_element())
 }

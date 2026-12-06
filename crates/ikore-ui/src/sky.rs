@@ -20,6 +20,7 @@ use ikore_core::sky_ui::{
     SkyHumanEditNoticeView, SkyProjectOverview, SkyResolveConstellationConflictRequest,
     SkyResolveJournalOutcome, SkyResolveJournalRequest, SkyResolveStarMetadataConflictRequest,
     SkyRevertHumanEditOutcome, SkyRevertHumanEditRequest, SkyStarView, SkyUiError,
+    build_companion_fix_message, extract_companion_star_proposal,
     sky_open_observatory_editor_session,
 };
 use ikore_editor::TextPosition;
@@ -409,10 +410,37 @@ pub(crate) enum VaultSection {
     Sky,
 }
 
-/// Companion fix session staged for explicit human `[Apply]` (`HE-R06`, `4-Q100`).
+/// Lifecycle state of an active `[Fix with Companion]` flow (`HE-R06`, `4-Q110`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SkyCompanionFixStatus {
+    /// Edit appears to contain a secret (`HE-R10`): nothing is sent, only `[Open file]` is offered.
+    SecretBlocked,
+    /// Creating a new Companion conversation before sending the sanitized message.
+    CreatingConversation { prompt: String },
+    /// Conversation could not send immediately (e.g. privacy notice unaccepted, streaming reply,
+    /// or no available target); message is left in the composer.
+    BlockedInComposer {
+        conversation_id: Option<String>,
+        reason: String,
+        prompt: String,
+    },
+    /// Message sent to `conversation_id`; waiting for the assistant turn to finish.
+    WaitingForReply {
+        conversation_id: String,
+        baseline_assistant_count: usize,
+        prompt: String,
+    },
+    /// Extracted a fenced `> [!star] <star_id>` block from Companion's reply (editable before `[Apply]`).
+    ProposalReady { conversation_id: String },
+    /// Companion replied without a valid fenced `> [!star] <star_id>` block.
+    NoStarInReply { conversation_id: String },
+}
+
+/// Companion fix session staged for explicit human `[Apply]` (`HE-R06`, `4-Q100`, `4-Q110`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingCompanionFix {
     pub(crate) context: SkyCompanionFixView,
+    pub(crate) status: SkyCompanionFixStatus,
     pub(crate) proposed_markdown: String,
     pub(crate) applying: bool,
     pub(crate) error: Option<String>,
@@ -1056,7 +1084,306 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Triggers `[Fix with Companion]`, preparing sanitized context via `HE-R10` (`4-Q99`, `4-Q100`).
+    fn set_companion_fix_input_value(&mut self, value: String, cx: &mut Context<Self>) {
+        if let Some(input) = self.sky.companion_fix_input.clone() {
+            input.update(cx, |field, cx| {
+                field.set_value(value, cx);
+            });
+        } else {
+            let input = cx.new(move |cx| {
+                let mut field = NativeTextInput::new(
+                    "Proposed Star Markdown (applied only when you click Apply)",
+                    cx,
+                )
+                .multiline()
+                .max_rows(8);
+                field.set_value(value, cx);
+                field
+            });
+            cx.observe(&input, |model, field, cx| {
+                if let Some(pending) = model.sky.companion_fix.as_mut() {
+                    pending.proposed_markdown = field.read(cx).value().to_owned();
+                }
+                cx.notify();
+            })
+            .detach();
+            self.sky.companion_fix_input = Some(input);
+        }
+    }
+
+    fn place_prompt_in_chat_composer(
+        &mut self,
+        conversation_id: Option<&str>,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(conv_id) = conversation_id {
+            let composer = self.ensure_chat_composer(conv_id, cx);
+            composer.update(cx, |field, cx| field.set_value(prompt.to_owned(), cx));
+            let is_active = self
+                .chat
+                .read(cx)
+                .active_conversation
+                .as_ref()
+                .map(AsRef::as_ref)
+                == Some(conv_id);
+            if is_active {
+                self.chat_draft_input
+                    .update(cx, |field, cx| field.set_value(prompt.to_owned(), cx));
+            }
+        } else {
+            self.chat_draft_input
+                .update(cx, |field, cx| field.set_value(prompt.to_owned(), cx));
+        }
+    }
+
+    fn attempt_send_sky_companion_prompt(
+        &mut self,
+        conversation_id: String,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (block_reason, baseline_assistant_count) = {
+            let chat = self.chat.read(cx);
+            let reason = if self.chat_backend.is_none() {
+                Some("Companion chat is unavailable.".to_owned())
+            } else if chat.target_deferred_for(&conversation_id) {
+                Some("Waiting for the selected model change to finish.".to_owned())
+            } else if !chat.disclosure_accepted_for(&conversation_id) {
+                Some("Accept the privacy notice in chat before sending.".to_owned())
+            } else if chat.is_streaming(&conversation_id) {
+                Some("A Companion reply is already in progress.".to_owned())
+            } else if chat.is_busy(&conversation_id) {
+                Some("Companion is busy with another chat operation.".to_owned())
+            } else if !chat.composer_available_for(&conversation_id) {
+                Some("Select an available Companion connection or model first.".to_owned())
+            } else {
+                None
+            };
+            let count = chat
+                .messages_for(&conversation_id)
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .count();
+            (reason, count)
+        };
+
+        self.place_prompt_in_chat_composer(Some(&conversation_id), &prompt, cx);
+        if let Some(reason) = block_reason {
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.status = SkyCompanionFixStatus::BlockedInComposer {
+                    conversation_id: Some(conversation_id),
+                    reason,
+                    prompt,
+                };
+            }
+            return;
+        }
+
+        if let Some(pending) = self.sky.companion_fix.as_mut() {
+            pending.status = SkyCompanionFixStatus::WaitingForReply {
+                conversation_id: conversation_id.clone(),
+                baseline_assistant_count,
+                prompt: prompt.clone(),
+            };
+        }
+        let started = self.send_chat_message_to(conversation_id.clone(), prompt.clone(), cx);
+        if !started {
+            self.place_prompt_in_chat_composer(Some(&conversation_id), &prompt, cx);
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.status = SkyCompanionFixStatus::BlockedInComposer {
+                    conversation_id: Some(conversation_id),
+                    reason: "Could not send automatically right now.".to_owned(),
+                    prompt,
+                };
+            }
+        }
+    }
+
+    pub(crate) fn sky_companion_chat_creation_finished(
+        &mut self,
+        created_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = match self.sky.companion_fix.as_ref().map(|p| &p.status) {
+            Some(SkyCompanionFixStatus::CreatingConversation { prompt }) => prompt.clone(),
+            _ => return,
+        };
+        if let Some(conv_id) = created_id {
+            self.attempt_send_sky_companion_prompt(conv_id, prompt, cx);
+        } else {
+            self.place_prompt_in_chat_composer(None, &prompt, cx);
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.status = SkyCompanionFixStatus::BlockedInComposer {
+                    conversation_id: None,
+                    reason: "Could not start a Companion conversation.".to_owned(),
+                    prompt,
+                };
+            }
+        }
+    }
+
+    pub(crate) fn note_sky_companion_send_started(
+        &mut self,
+        conversation_id: &str,
+        baseline_assistant_count: usize,
+    ) {
+        let Some(pending) = self.sky.companion_fix.as_mut() else {
+            return;
+        };
+        if let SkyCompanionFixStatus::BlockedInComposer {
+            conversation_id: expected,
+            prompt,
+            ..
+        } = &pending.status
+            && expected
+                .as_deref()
+                .is_none_or(|expected_id| expected_id == conversation_id)
+        {
+            pending.status = SkyCompanionFixStatus::WaitingForReply {
+                conversation_id: conversation_id.to_owned(),
+                baseline_assistant_count,
+                prompt: prompt.clone(),
+            };
+        }
+    }
+
+    pub(crate) fn sky_companion_send_finished(
+        &mut self,
+        conversation_id: &str,
+        accepted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting_prompt = match self.sky.companion_fix.as_ref().map(|p| &p.status) {
+            Some(SkyCompanionFixStatus::WaitingForReply {
+                conversation_id: active_id,
+                prompt,
+                ..
+            }) if active_id == conversation_id => prompt.clone(),
+            _ => return,
+        };
+        if !accepted {
+            self.place_prompt_in_chat_composer(Some(conversation_id), &waiting_prompt, cx);
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.status = SkyCompanionFixStatus::BlockedInComposer {
+                    conversation_id: Some(conversation_id.to_owned()),
+                    reason: "Companion rejected the send request.".to_owned(),
+                    prompt: waiting_prompt,
+                };
+            }
+            return;
+        }
+        self.sync_sky_companion_fix_reply(cx);
+    }
+
+    /// Inspects the pending `[Fix with Companion]` conversation once its reply completes and
+    /// extracts the last fenced `> [!star] <star_id>` block (`HE-R06`, `4-Q110`).
+    pub(crate) fn sync_sky_companion_fix_reply(&mut self, cx: &mut Context<Self>) {
+        let (conversation_id, baseline_assistant_count, prompt, star_id) =
+            match self.sky.companion_fix.as_ref() {
+                Some(pending) => match &pending.status {
+                    SkyCompanionFixStatus::WaitingForReply {
+                        conversation_id,
+                        baseline_assistant_count,
+                        prompt,
+                    } => (
+                        conversation_id.clone(),
+                        *baseline_assistant_count,
+                        prompt.clone(),
+                        pending.context.star_id.clone(),
+                    ),
+                    _ => return,
+                },
+                None => return,
+            };
+
+        let latest_reply = {
+            let chat = self.chat.read(cx);
+            if chat.is_streaming(&conversation_id) || chat.is_busy(&conversation_id) {
+                return;
+            }
+            let assistants: Vec<_> = chat
+                .messages_for(&conversation_id)
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .collect();
+            if assistants.len() <= baseline_assistant_count {
+                return;
+            }
+            let latest = *assistants.last().expect("checked non-empty");
+            if matches!(latest.status.as_str(), "pending" | "streaming") {
+                return;
+            }
+            (latest.status.clone(), latest.content.clone())
+        };
+
+        let (status_str, reply_text) = latest_reply;
+        if status_str != "completed" {
+            self.place_prompt_in_chat_composer(Some(&conversation_id), &prompt, cx);
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.status = SkyCompanionFixStatus::BlockedInComposer {
+                    conversation_id: Some(conversation_id),
+                    reason: format!("Companion reply ended ({status_str})."),
+                    prompt,
+                };
+            }
+            cx.notify();
+            return;
+        }
+
+        if let Some(proposal) = extract_companion_star_proposal(&reply_text, &star_id) {
+            self.set_companion_fix_input_value(proposal.clone(), cx);
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.proposed_markdown = proposal;
+                pending.error = None;
+                pending.status = SkyCompanionFixStatus::ProposalReady { conversation_id };
+            }
+        } else {
+            self.set_companion_fix_input_value(String::new(), cx);
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.proposed_markdown.clear();
+                pending.error = None;
+                pending.status = SkyCompanionFixStatus::NoStarInReply { conversation_id };
+            }
+        }
+        cx.notify();
+    }
+
+    /// Retries sending a `[Fix with Companion]` message currently sitting in the chat composer
+    /// (for instance after accepting the privacy notice or when an earlier reply finishes).
+    pub(crate) fn retry_send_sky_companion_fix(&mut self, cx: &mut Context<Self>) {
+        let (target_conv, prompt) = match self.sky.companion_fix.as_ref().map(|p| &p.status) {
+            Some(SkyCompanionFixStatus::BlockedInComposer {
+                conversation_id,
+                prompt,
+                ..
+            }) => (conversation_id.clone(), prompt.clone()),
+            _ => return,
+        };
+        let active = target_conv.or_else(|| {
+            self.chat
+                .read(cx)
+                .active_conversation
+                .as_ref()
+                .map(ToString::to_string)
+        });
+        if let Some(conv_id) = active {
+            self.attempt_send_sky_companion_prompt(conv_id, prompt, cx);
+        } else if self.chat_backend.is_some()
+            && self.chat.read(cx).project_id.is_some()
+            && self.chat.read(cx).panel_target().is_some()
+            && self.chat.read(cx).new_conversation_target_available()
+        {
+            if let Some(pending) = self.sky.companion_fix.as_mut() {
+                pending.status = SkyCompanionFixStatus::CreatingConversation { prompt };
+            }
+            self.create_chat_conversation(cx);
+        }
+        cx.notify();
+    }
+
+    /// Triggers `[Fix with Companion]`, preparing sanitized context via `HE-R10`, opening the
+    /// Companion chat, and sending the formatted fix message via `send_chat_message_to` (`HE-R06`, `4-Q110`).
     pub(crate) fn start_sky_companion_fix(
         &mut self,
         constellation_path: String,
@@ -1081,49 +1408,71 @@ impl AppModel {
         cx.notify();
         self.sky.action_task = Some(cx.spawn(async move |this, cx| {
             let result = backend
-                .prepare_companion_fix(project_id, constellation_path, star_id, error_code)
+                .prepare_companion_fix(project_id.clone(), constellation_path, star_id, error_code)
                 .await;
             let _ = this.update(cx, |model, cx| {
                 model.sky.busy = false;
                 match result {
                     Ok(ctx) => {
-                        let initial_proposal = ctx
-                            .sanitized_edit
-                            .clone()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or_else(|| ctx.last_valid_markdown.clone());
-                        if let Some(input) = model.sky.companion_fix_input.clone() {
-                            input.update(cx, |field, cx| {
-                                field.set_value(initial_proposal.clone(), cx);
+                        model.set_companion_fix_input_value(String::new(), cx);
+                        let Some(prompt) = build_companion_fix_message(&ctx) else {
+                            // HE-R10 / 4-Q110: secret detected — send nothing and offer only [Open file].
+                            model.sky.companion_fix = Some(PendingCompanionFix {
+                                context: ctx,
+                                status: SkyCompanionFixStatus::SecretBlocked,
+                                proposed_markdown: String::new(),
+                                applying: false,
+                                error: None,
                             });
-                        } else {
-                            let initial_copy = initial_proposal.clone();
-                            let input = cx.new(move |cx| {
-                                let mut field = NativeTextInput::new(
-                                    "Proposed Star Markdown (applied only when you click Apply)",
-                                    cx,
-                                )
-                                .multiline()
-                                .max_rows(8);
-                                field.set_value(initial_copy, cx);
-                                field
-                            });
-                            cx.observe(&input, |model, field, cx| {
-                                if let Some(pending) = model.sky.companion_fix.as_mut() {
-                                    pending.proposed_markdown = field.read(cx).value().to_owned();
-                                }
-                                cx.notify();
-                            })
-                            .detach();
-                            model.sky.companion_fix_input = Some(input);
-                        }
+                            model.select_view(AppView::Chat, cx);
+                            cx.notify();
+                            return;
+                        };
+
                         model.sky.companion_fix = Some(PendingCompanionFix {
                             context: ctx,
-                            proposed_markdown: initial_proposal,
+                            status: SkyCompanionFixStatus::CreatingConversation {
+                                prompt: prompt.clone(),
+                            },
+                            proposed_markdown: String::new(),
                             applying: false,
                             error: None,
                         });
                         model.select_view(AppView::Chat, cx);
+
+                        let (active_conv, can_create) = {
+                            let chat = model.chat.read(cx);
+                            let same_project = chat.project_id.as_ref().map(AsRef::as_ref)
+                                == Some(project_id.as_str());
+                            let active = if same_project {
+                                chat.active_conversation.as_ref().map(ToString::to_string)
+                            } else {
+                                None
+                            };
+                            let creatable = model.chat_backend.is_some()
+                                && same_project
+                                && chat.panel_target().is_some()
+                                && chat.new_conversation_target_available()
+                                && !chat.busy;
+                            (active, creatable)
+                        };
+
+                        if let Some(conv_id) = active_conv {
+                            model.attempt_send_sky_companion_prompt(conv_id, prompt, cx);
+                        } else if can_create {
+                            model.create_chat_conversation(cx);
+                        } else {
+                            model.place_prompt_in_chat_composer(None, &prompt, cx);
+                            if let Some(pending) = model.sky.companion_fix.as_mut() {
+                                pending.status = SkyCompanionFixStatus::BlockedInComposer {
+                                    conversation_id: None,
+                                    reason:
+                                        "No Companion conversation is ready to send automatically."
+                                            .to_owned(),
+                                    prompt,
+                                };
+                            }
+                        }
                     }
                     Err(err) => {
                         model.sky.error = Some(err.message);
@@ -1134,8 +1483,8 @@ impl AppModel {
         }));
     }
 
-    /// Explicitly applies the pending Companion Star fix (`4-Q100`). Companion never writes alone;
-    /// a `human_edit_changed` refusal surfaces as a notification.
+    /// Explicitly applies the pending Companion Star fix (`4-Q100`, `4-Q110`). Companion never
+    /// writes alone; a `human_edit_changed` refusal surfaces as a notification.
     pub(crate) fn apply_pending_sky_companion_fix(&mut self, cx: &mut Context<Self>) {
         let Some(project_id) = self
             .workspace
@@ -1152,7 +1501,11 @@ impl AppModel {
         let Some(pending) = self.sky.companion_fix.as_mut() else {
             return;
         };
-        if pending.applying || pending.context.send_blocked_for_secret {
+        if pending.applying
+            || pending.context.send_blocked_for_secret
+            || !matches!(pending.status, SkyCompanionFixStatus::ProposalReady { .. })
+            || pending.proposed_markdown.trim().is_empty()
+        {
             return;
         }
         let request = SkyApplyCompanionFixRequest {
@@ -1199,56 +1552,6 @@ impl AppModel {
 
     pub(crate) fn dismiss_pending_sky_companion_fix(&mut self, cx: &mut Context<Self>) {
         self.sky.companion_fix = None;
-        cx.notify();
-    }
-
-    /// Inserts the sanitized Companion fix context (`HE-R10`) into the active chat composer
-    /// (or copies it to the clipboard when no conversation is open). Never runs when the edit is
-    /// blocked for secrets, and never writes to disk.
-    pub(crate) fn insert_sky_companion_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(pending) = self.sky.companion_fix.as_ref() else {
-            return;
-        };
-        let ctx = &pending.context;
-        if ctx.send_blocked_for_secret {
-            return;
-        }
-        let mut prompt = format!(
-            "Help fix Sky Star `{}` in `{}`.\nProblem: {}\nDo not edit files directly; return only valid English Markdown so I can review and click Apply.\n",
-            ctx.star_id, ctx.constellation_path, ctx.diagnostic
-        );
-        if ctx.rule_reminder_only {
-            prompt.push_str(&format!(
-                "\nRule reminder: {}\n",
-                ikore_core::sky_ui::SKY_INITIAL_ENGLISH_NOTICE
-            ));
-        } else if let Some(ref sanitized) = ctx.sanitized_edit {
-            prompt.push_str(&format!(
-                "\nSanitized edit:\n```markdown\n{sanitized}\n```\n"
-            ));
-        }
-        if !ctx.last_valid_markdown.trim().is_empty() {
-            prompt.push_str(&format!(
-                "\nLast valid Star version:\n```markdown\n{}\n```\n",
-                ctx.last_valid_markdown
-            ));
-        }
-        let active_id = self
-            .chat
-            .read(cx)
-            .active_conversation
-            .as_ref()
-            .map(ToString::to_string);
-        if let Some(id) = active_id
-            && let Some(input) = self.chat_composer_for(&id)
-        {
-            input.update(cx, |field, cx| field.set_value(prompt, cx));
-            self.sky.notice = Some("Inserted sanitized Sky fix prompt into chat composer.".into());
-        } else {
-            cx.write_to_clipboard(ClipboardItem::new_string(prompt));
-            self.sky.notice =
-                Some("Copied sanitized Sky fix prompt to clipboard (open a chat to paste).".into());
-        }
         cx.notify();
     }
 
@@ -2568,40 +2871,277 @@ pub(crate) mod tests {
         );
     }
 
+    struct FakeSkyChatBackend {
+        sent: Mutex<Vec<(String, String)>>,
+        created_count: Mutex<usize>,
+        reply_content: Mutex<String>,
+        reply_status: Mutex<String>,
+    }
+
+    impl FakeSkyChatBackend {
+        fn new(reply_content: &str, reply_status: &str) -> Self {
+            Self {
+                sent: Mutex::new(Vec::new()),
+                created_count: Mutex::new(0),
+                reply_content: Mutex::new(reply_content.to_owned()),
+                reply_status: Mutex::new(reply_status.to_owned()),
+            }
+        }
+
+        fn conversation(id: &str) -> ikore_core::chat_service::ChatConversation {
+            ikore_core::chat_service::ChatConversation {
+                id: id.into(),
+                project_id: "proj-sky".into(),
+                connection_id: Some("conn-1".into()),
+                provider_id: "openai".into(),
+                model_id: "gpt-test".into(),
+                transport: ikore_core::chat_service::ChatTransportKind::Api,
+                cli_backend: None,
+                model_profile: None,
+                model_source: ikore_core::terminals::CliModelSelectionSource::Default,
+                title: "Sky Companion fix".into(),
+                connection_available: true,
+                created_at: "now".into(),
+                updated_at: "now".into(),
+            }
+        }
+
+        fn assistant_msg(
+            conversation_id: &str,
+            id: &str,
+            ordinal: i64,
+            content: &str,
+            status: &str,
+        ) -> ikore_core::chat_service::ChatMessage {
+            ikore_core::chat_service::ChatMessage {
+                id: id.into(),
+                conversation_id: conversation_id.into(),
+                ordinal,
+                role: "assistant".into(),
+                content: content.into(),
+                status: status.into(),
+                execution_id: Some(format!("exec-{id}")),
+                generation_id: Some(format!("gen-{id}")),
+                last_sequence: 1,
+                input_tokens: None,
+                output_tokens: None,
+                estimated_cost_usd: None,
+                error_code: None,
+                error_message: None,
+                target_label: None,
+                model_evidence: None,
+                created_at: "now".into(),
+                updated_at: "now".into(),
+            }
+        }
+    }
+
+    impl crate::chat::ChatBackend for FakeSkyChatBackend {
+        fn hydrate(
+            &self,
+            _: String,
+            _: Option<String>,
+        ) -> crate::chat::ChatFuture<crate::chat::ChatHydration> {
+            Box::pin(async { Err(crate::errors::UiCommandError::worker("unused")) })
+        }
+        fn load_conversation(
+            &self,
+            id: String,
+        ) -> crate::chat::ChatFuture<ikore_core::chat_service::GetChatConversationResponse>
+        {
+            Box::pin(async move {
+                Ok(ikore_core::chat_service::GetChatConversationResponse {
+                    conversation: Self::conversation(&id),
+                    messages: Vec::new(),
+                    tool_calls: Vec::new(),
+                })
+            })
+        }
+        fn create_conversation(
+            &self,
+            _: String,
+            _: ikore_core::chat_service::ChatExecutionTargetRequest,
+        ) -> crate::chat::ChatFuture<ikore_core::chat_service::GetChatConversationResponse>
+        {
+            let mut n = self.created_count.lock().unwrap();
+            *n += 1;
+            let id = format!("conv-created-{}", *n);
+            Box::pin(async move {
+                Ok(ikore_core::chat_service::GetChatConversationResponse {
+                    conversation: Self::conversation(&id),
+                    messages: Vec::new(),
+                    tool_calls: Vec::new(),
+                })
+            })
+        }
+        fn delete_conversation(&self, _: String) -> crate::chat::ChatFuture<bool> {
+            Box::pin(async { Ok(true) })
+        }
+        fn send_message(
+            &self,
+            conversation_id: String,
+            content: String,
+            _: Option<ikore_core::chat_service::ChatExecutionTargetRequest>,
+        ) -> crate::chat::ChatFuture<(
+            ikore_core::chat_service::SendChatMessageResponse,
+            ikore_core::chat_service::GetChatConversationResponse,
+        )> {
+            let mut sent = self.sent.lock().unwrap();
+            sent.push((conversation_id.clone(), content));
+            let turn = sent.len();
+            let reply = self.reply_content.lock().unwrap().clone();
+            let status = self.reply_status.lock().unwrap().clone();
+            let msg = Self::assistant_msg(
+                &conversation_id,
+                &format!("assistant-{turn}"),
+                (turn * 2) as i64,
+                &reply,
+                &status,
+            );
+            Box::pin(async move {
+                Ok((
+                    ikore_core::chat_service::SendChatMessageResponse {
+                        execution_id: format!("exec-assistant-{turn}"),
+                        generation_id: format!("gen-assistant-{turn}"),
+                        user_message_id: format!("user-{turn}"),
+                        assistant_message_id: msg.id.clone(),
+                    },
+                    ikore_core::chat_service::GetChatConversationResponse {
+                        conversation: Self::conversation(&conversation_id),
+                        messages: vec![msg],
+                        tool_calls: Vec::new(),
+                    },
+                ))
+            })
+        }
+        fn cancel_turn(&self, _: String) -> crate::chat::ChatFuture<bool> {
+            Box::pin(async { Ok(true) })
+        }
+        fn turn_snapshot(
+            &self,
+            _: String,
+        ) -> crate::chat::ChatFuture<ikore_core::chat_service::GetChatTurnSnapshotResponse>
+        {
+            Box::pin(async { Err(crate::errors::UiCommandError::worker("unused")) })
+        }
+        fn update_conversation_target(
+            &self,
+            _: String,
+            _: ikore_core::chat_service::ChatExecutionTargetRequest,
+        ) -> crate::chat::ChatFuture<ikore_core::chat_service::GetChatConversationResponse>
+        {
+            Box::pin(async { Err(crate::errors::UiCommandError::worker("unused")) })
+        }
+        fn save_default_target(
+            &self,
+            _: String,
+            _: ikore_core::chat_service::ChatExecutionTargetRequest,
+        ) -> crate::chat::ChatFuture<()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn setup_active_chat_conversation(
+        model: &mut AppModel,
+        chat_backend: Arc<FakeSkyChatBackend>,
+        conv_id: &str,
+        acknowledge_disclosure: bool,
+        streaming: bool,
+        cx: &mut Context<AppModel>,
+    ) {
+        model.workspace.update(cx, |w, _| {
+            w.project_id = Some("proj-sky".into());
+            w.root_path = Some("/tmp/proj".into());
+        });
+        model.chat_backend = Some(chat_backend);
+        model.chat.update(cx, |chat, _| {
+            chat.project_id = Some("proj-sky".into());
+            chat.selected_transport = ikore_core::chat_service::ChatTransportKind::Api;
+            chat.selected_connection_id = Some("conn-1".into());
+            chat.conversations = vec![FakeSkyChatBackend::conversation(conv_id)];
+            chat.active_conversation = Some(conv_id.to_owned().into());
+            if acknowledge_disclosure {
+                chat.acknowledge_disclosure();
+            }
+            if streaming {
+                chat.messages_by_conversation.insert(
+                    conv_id.to_owned(),
+                    vec![FakeSkyChatBackend::assistant_msg(
+                        conv_id,
+                        "assistant-in-flight",
+                        1,
+                        "Thinking...",
+                        "streaming",
+                    )],
+                );
+            }
+        });
+    }
+
     #[gpui::test]
-    fn companion_fix_applies_proposal_and_reports_human_edit_changed(
+    fn companion_fix_sends_to_chat_extracts_last_fenced_star_and_reports_human_edit_changed(
         cx: &mut gpui::TestAppContext,
     ) {
+        const STAR_ID: &str = "star_01ARZ3NDEKTSV4RRFFQ69G5FAV";
         let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
-        *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
+        let expected_ctx = SkyCompanionFixView {
             constellation_path: "billing.md".to_owned(),
             workspace_relative_path: "observatory/billing.md".to_owned(),
-            star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            star_id: STAR_ID.to_owned(),
             expected_edit_hash: "sha256-before".to_owned(),
-            last_valid_markdown: "### Star: Valid\nBody.".to_owned(),
-            sanitized_edit: Some("### Star: Fixed\nClean English body.".to_owned()),
-            diagnostic: "This Star is missing required details.".to_owned(),
+            last_valid_markdown: format!("> [!star] {STAR_ID} · decision\n> Valid body."),
+            sanitized_edit: Some(format!("> [!star] {STAR_ID} · decision\n> Broken body")),
+            diagnostic: "Missing terminal punctuation.".to_owned(),
             rule_reminder_only: false,
             send_blocked_for_secret: false,
-        });
+        };
+        let expected_prompt = build_companion_fix_message(&expected_ctx).unwrap();
+        *backend.companion_fix_ctx.lock().unwrap() = Some(expected_ctx);
+
+        let reply_markdown = format!(
+            "Here is a first draft:\n```markdown\n> [!star] {STAR_ID} · decision\n> First draft.\n```\n\
+             And the final corrected Star:\n```markdown\n> [!star] {STAR_ID} · decision\n> Clean English body.\n```"
+        );
+        let chat_backend = Arc::new(FakeSkyChatBackend::new(&reply_markdown, "pending"));
+
         let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
         model.update(visual, |m, cx| {
-            m.workspace.update(cx, |w, _| {
-                w.project_id = Some("proj-sky".into());
-                w.root_path = Some("/tmp/proj".into());
-            });
+            setup_active_chat_conversation(m, chat_backend.clone(), "conv-1", true, false, cx);
             m.set_sky_backend_for_test(backend.clone());
-            m.start_sky_companion_fix(
-                "billing.md".to_owned(),
-                "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
-                None,
-                cx,
-            );
+            m.start_sky_companion_fix("billing.md".to_owned(), STAR_ID.to_owned(), None, cx);
         });
         visual.run_until_parked();
 
+        // Exact sanitized message was sent via send_chat_message_to (`4-Q110`).
+        let sent = chat_backend.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "conv-1");
+        assert_eq!(sent[0].1, expected_prompt);
+
+        // While assistant reply is pending/streaming, card waits and hides [Apply].
         assert!(visual.debug_bounds("sky-companion-fix-card").is_some());
+        assert!(visual.debug_bounds("sky-companion-fix-apply").is_none());
+        assert!(backend.calls.lock().unwrap().applied_fixes.is_empty());
+
+        // Complete the assistant turn: proposal is extracted and [Apply] appears.
+        model.update(visual, |m, cx| {
+            m.chat.update(cx, |chat, _| {
+                for msg in chat.messages_by_conversation.get_mut("conv-1").unwrap() {
+                    msg.status = "completed".into();
+                }
+            });
+            m.sync_sky_companion_fix_reply(cx);
+        });
+        visual.run_until_parked();
+
         assert!(visual.debug_bounds("sky-companion-fix-apply").is_some());
+        model.read_with(visual, |m, _| {
+            let pending = m.sky.companion_fix.as_ref().expect("pending fix");
+            assert_eq!(
+                pending.proposed_markdown,
+                format!("> [!star] {STAR_ID} · decision\n> Clean English body.")
+            );
+        });
         // Companion never writes on its own before clicking [Apply].
         assert!(backend.calls.lock().unwrap().applied_fixes.is_empty());
 
@@ -2630,7 +3170,7 @@ pub(crate) mod tests {
                 .is_some()
         );
 
-        // Clear refusal and click [Apply]: succeeds and records request.
+        // Clear refusal and click [Apply]: succeeds and passes the extracted block.
         *backend.apply_fix_err.lock().unwrap() = None;
         model.update(visual, |m, cx| m.apply_pending_sky_companion_fix(cx));
         visual.run_until_parked();
@@ -2643,8 +3183,124 @@ pub(crate) mod tests {
         assert_eq!(applied[1].expected_edit_hash, "sha256-before");
         assert_eq!(
             applied[1].proposed_markdown,
-            "### Star: Fixed\nClean English body."
+            format!("> [!star] {STAR_ID} · decision\n> Clean English body.")
         );
+    }
+
+    #[gpui::test]
+    fn companion_fix_handles_reply_without_star_and_blocked_composer_states(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const STAR_ID: &str = "star_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
+        *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
+            constellation_path: "billing.md".to_owned(),
+            workspace_relative_path: "observatory/billing.md".to_owned(),
+            star_id: STAR_ID.to_owned(),
+            expected_edit_hash: "sha256-nostar".to_owned(),
+            last_valid_markdown: format!("> [!star] {STAR_ID} · decision\n> Valid body."),
+            sanitized_edit: Some(format!("> [!star] {STAR_ID} · decision\n> Broken body")),
+            diagnostic: "Missing terminal punctuation.".to_owned(),
+            rule_reminder_only: false,
+            send_blocked_for_secret: false,
+        });
+
+        // 1. Reply without any fenced Star block -> shows exact NoStarInReply state + [Open file], no [Apply].
+        let chat_no_star = Arc::new(FakeSkyChatBackend::new(
+            "Sorry, please add a period at the end of the sentence.",
+            "completed",
+        ));
+        let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        model.update(visual, |m, cx| {
+            setup_active_chat_conversation(m, chat_no_star.clone(), "conv-nostar", true, false, cx);
+            m.set_sky_backend_for_test(backend.clone());
+            m.start_sky_companion_fix("billing.md".to_owned(), STAR_ID.to_owned(), None, cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(chat_no_star.sent.lock().unwrap().len(), 1);
+        assert!(
+            visual.debug_bounds("chat-sky-companion-no-star").is_some(),
+            "missing fenced Star block must render the no-star message (4-Q110)"
+        );
+        assert!(visual.debug_bounds("sky-companion-fix-apply").is_none());
+
+        // 2. Unaccepted privacy notice -> nothing sent, message stays in composer, card shows blocked state.
+        let chat_blocked = Arc::new(FakeSkyChatBackend::new("unused", "completed"));
+        model.update(visual, |m, cx| {
+            setup_active_chat_conversation(
+                m,
+                chat_blocked.clone(),
+                "conv-privacy",
+                false,
+                false,
+                cx,
+            );
+            m.start_sky_companion_fix("billing.md".to_owned(), STAR_ID.to_owned(), None, cx);
+        });
+        visual.run_until_parked();
+        assert!(chat_blocked.sent.lock().unwrap().is_empty());
+        assert!(
+            visual
+                .debug_bounds("chat-sky-companion-blocked-composer")
+                .is_some()
+        );
+        model.read_with(visual, |m, cx| {
+            let composer = m.chat_composer_for("conv-privacy").expect("composer");
+            assert!(composer.read(cx).value().contains(STAR_ID));
+            assert!(matches!(
+                m.sky.companion_fix.as_ref().map(|p| &p.status),
+                Some(SkyCompanionFixStatus::BlockedInComposer { .. })
+            ));
+        });
+
+        // 3. Streaming conversation -> nothing sent, message stays in composer.
+        let chat_streaming = Arc::new(FakeSkyChatBackend::new("unused", "completed"));
+        model.update(visual, |m, cx| {
+            setup_active_chat_conversation(
+                m,
+                chat_streaming.clone(),
+                "conv-stream",
+                true,
+                true,
+                cx,
+            );
+            m.start_sky_companion_fix("billing.md".to_owned(), STAR_ID.to_owned(), None, cx);
+        });
+        visual.run_until_parked();
+        assert!(chat_streaming.sent.lock().unwrap().is_empty());
+        model.read_with(visual, |m, cx| {
+            let composer = m.chat_composer_for("conv-stream").expect("composer");
+            assert!(composer.read(cx).value().contains(STAR_ID));
+        });
+
+        // 4. No active conversation -> automatically creates a new conversation and stages prompt.
+        let chat_create = Arc::new(FakeSkyChatBackend::new("unused", "completed"));
+        model.update(visual, |m, cx| {
+            m.chat_backend = Some(chat_create.clone());
+            m.chat.update(cx, |chat, _| {
+                chat.project_id = Some("proj-sky".into());
+                chat.selected_transport = ikore_core::chat_service::ChatTransportKind::Api;
+                chat.selected_connection_id = Some("conn-1".into());
+                chat.conversations.clear();
+                chat.active_conversation = None;
+                chat.messages_by_conversation.clear();
+            });
+            m.start_sky_companion_fix("billing.md".to_owned(), STAR_ID.to_owned(), None, cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(*chat_create.created_count.lock().unwrap(), 1);
+        model.read_with(visual, |m, cx| {
+            assert_eq!(
+                m.chat
+                    .read(cx)
+                    .active_conversation
+                    .as_ref()
+                    .map(AsRef::as_ref),
+                Some("conv-created-1")
+            );
+            let composer = m.chat_composer_for("conv-created-1").expect("new composer");
+            assert!(composer.read(cx).value().contains(STAR_ID));
+        });
     }
 
     #[gpui::test]
@@ -2652,12 +3308,14 @@ pub(crate) mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
+        let chat_backend = Arc::new(FakeSkyChatBackend::new("unused", "pending"));
         *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
             constellation_path: "billing.md".to_owned(),
             workspace_relative_path: "observatory/billing.md".to_owned(),
-            star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            star_id: "star_01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
             expected_edit_hash: "sha256-secret".to_owned(),
-            last_valid_markdown: "### Star: Valid\nBody.".to_owned(),
+            last_valid_markdown: "> [!star] star_01ARZ3NDEKTSV4RRFFQ69G5FAV · decision\n> Body."
+                .to_owned(),
             sanitized_edit: None,
             diagnostic: "A note contains text that looks like a secret.".to_owned(),
             rule_reminder_only: false,
@@ -2665,20 +3323,21 @@ pub(crate) mod tests {
         });
         let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
         model.update(visual, |m, cx| {
-            m.workspace.update(cx, |w, _| {
-                w.project_id = Some("proj-sky".into());
-                w.root_path = Some("/tmp/proj".into());
-            });
+            setup_active_chat_conversation(m, chat_backend.clone(), "conv-sec", true, false, cx);
             m.set_sky_backend_for_test(backend.clone());
             m.start_sky_companion_fix(
                 "billing.md".to_owned(),
-                "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                "star_01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
                 None,
                 cx,
             );
         });
         visual.run_until_parked();
 
+        assert!(
+            chat_backend.sent.lock().unwrap().is_empty(),
+            "secret-blocked fix must NEVER send a chat message (4-Q110, HE-R10)"
+        );
         assert!(
             visual
                 .debug_bounds("chat-sky-companion-secret-blocked")
@@ -2690,19 +3349,19 @@ pub(crate) mod tests {
         );
         model.update(visual, |m, cx| {
             m.apply_pending_sky_companion_fix(cx);
-            m.insert_sky_companion_prompt(cx);
         });
         visual.run_until_parked();
         assert!(backend.calls.lock().unwrap().applied_fixes.is_empty());
 
-        // Rule-reminder-only case (non-English edit, HE-R06).
+        // Rule-reminder-only case (non-English edit, HE-R06): sends ONLY rule + last valid version.
         *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
             constellation_path: "billing.md".to_owned(),
             workspace_relative_path: "observatory/billing.md".to_owned(),
-            star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            star_id: "star_01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
             expected_edit_hash: "sha256-lang".to_owned(),
-            last_valid_markdown: "### Star: Valid\nBody.".to_owned(),
-            sanitized_edit: None,
+            last_valid_markdown: "> [!star] star_01ARZ3NDEKTSV4RRFFQ69G5FAV · decision\n> Body."
+                .to_owned(),
+            sanitized_edit: Some("Rascunho em portugues proibido.".to_owned()),
             diagnostic: "All Observatory documentation must be written in English.".to_owned(),
             rule_reminder_only: true,
             send_blocked_for_secret: false,
@@ -2710,12 +3369,17 @@ pub(crate) mod tests {
         model.update(visual, |m, cx| {
             m.start_sky_companion_fix(
                 "billing.md".to_owned(),
-                "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                "star_01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
                 Some("english_required".to_owned()),
                 cx,
             );
         });
         visual.run_until_parked();
+        let sent = chat_backend.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains(SKY_INITIAL_ENGLISH_NOTICE));
+        assert!(!sent[0].1.contains("Rascunho em portugues"));
+        drop(sent);
         assert!(
             visual
                 .debug_bounds("chat-sky-companion-rule-reminder")
@@ -2725,7 +3389,7 @@ pub(crate) mod tests {
             m.revert_sky_human_edit(
                 SkyRevertHumanEditRequest {
                     constellation_path: "billing.md".to_owned(),
-                    star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                    star_id: "star_01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
                     incident_revision_hash: "sha256-lang".to_owned(),
                 },
                 cx,

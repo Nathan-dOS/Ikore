@@ -59,6 +59,164 @@ pub const SKY_PATH_C_WARNING: &str = PATH_C_WARNING;
 /// Fixed message shown when `[Stash and switch]` is disabled (`4-Q101`, `BS-R03`).
 pub const SKY_EXECUTION_HOLDS_FILES_MESSAGE: &str = EXECUTION_HOLDS_FILES_MESSAGE;
 
+/// Fixed message shown when a Companion fix reply contains no fenced Star callout (`4-Q110`).
+pub const SKY_COMPANION_NO_STAR_MESSAGE: &str = "The Companion reply has no Star to apply.";
+
+fn markdown_backtick_fence(content: &str) -> String {
+    let mut max_run = 0usize;
+    let mut current = 0usize;
+    for ch in content.chars() {
+        if ch == '`' {
+            current += 1;
+            max_run = max_run.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    "`".repeat(max_run.max(2) + 1)
+}
+
+fn push_fenced_markdown(out: &mut String, label: &str, body: &str) {
+    let fence = markdown_backtick_fence(body);
+    let trimmed = body.trim_end_matches(['\r', '\n']);
+    out.push_str(&format!(
+        "\n{label}:\n{fence}markdown\n{trimmed}\n{fence}\n"
+    ));
+}
+
+/// Builds the sanitized user message sent to Companion for `[Fix with Companion]` (`HE-R06`, `4-Q110`).
+///
+/// - Returns `None` when `ctx.send_blocked_for_secret` is `true` so nothing is ever sent.
+/// - When `ctx.rule_reminder_only` is `true` (e.g. non-English draft), includes ONLY the English
+///   rule and the last valid Star version — never the edited draft.
+/// - Otherwise includes the English rule, sanitized diagnostic, last valid Star version, and
+///   sanitized edit, requesting a single fenced Markdown block containing ONLY the fixed Star callout.
+pub fn build_companion_fix_message(ctx: &SkyCompanionFixView) -> Option<String> {
+    if ctx.send_blocked_for_secret {
+        return None;
+    }
+    let mut message = format!(
+        "Fix Sky Star `{}` in `{}`.\nRule: {}\n",
+        ctx.star_id, ctx.constellation_path, SKY_INITIAL_ENGLISH_NOTICE
+    );
+    if !ctx.rule_reminder_only {
+        let diag = ctx.diagnostic.trim();
+        if !diag.is_empty() {
+            message.push_str(&format!("Diagnostic: {diag}\n"));
+        }
+    }
+    if !ctx.last_valid_markdown.trim().is_empty() {
+        push_fenced_markdown(
+            &mut message,
+            "Last valid Star version",
+            &ctx.last_valid_markdown,
+        );
+    }
+    if !ctx.rule_reminder_only
+        && let Some(ref sanitized) = ctx.sanitized_edit
+        && !sanitized.trim().is_empty()
+    {
+        push_fenced_markdown(&mut message, "Sanitized human edit", sanitized);
+    }
+    message.push_str(&format!(
+        "\nReply with a single fenced Markdown block containing ONLY the fixed Star callout (`> [!star] {} ...`), preserving the human's information. Do not edit files directly.",
+        ctx.star_id
+    ));
+    Some(message)
+}
+
+fn strip_up_to_three_spaces(line: &str) -> &str {
+    let mut rest = line;
+    for _ in 0..3 {
+        if let Some(next) = rest.strip_prefix(' ') {
+            rest = next;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
+fn parse_fence_open(line: &str) -> Option<(char, usize)> {
+    let trimmed = strip_up_to_three_spaces(line);
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    if count < 3 {
+        return None;
+    }
+    let info = &trimmed[count..];
+    if first == '`' && info.contains('`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn is_fence_close(line: &str, fence_char: char, open_len: usize) -> bool {
+    let trimmed = strip_up_to_three_spaces(line);
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    count >= open_len && trimmed[count..].chars().all(|c| c == ' ' || c == '\t')
+}
+
+fn line_declares_star_id(line: &str, star_id: &str) -> bool {
+    let trimmed = line.trim_start();
+    let Some(after_gt) = trimmed.strip_prefix('>') else {
+        return false;
+    };
+    let after_space = after_gt.strip_prefix(' ').unwrap_or(after_gt);
+    let Some(after_tag) = after_space.strip_prefix("[!star]") else {
+        return false;
+    };
+    let rest = after_tag.trim_start();
+    if rest.len() == after_tag.len() {
+        return false;
+    }
+    let Some(after_id) = rest.strip_prefix(star_id) else {
+        return false;
+    };
+    matches!(after_id.chars().next(), None | Some('·'))
+        || after_id.chars().next().is_some_and(char::is_whitespace)
+}
+
+/// Extracts the proposed Star callout from a Companion reply (`HE-R06`, `4-Q110`).
+///
+/// Scans all closed Markdown fenced code blocks (`` ``` `` or `~~~`, any length >= 3) and returns
+/// the trimmed body of the **last** block containing a `> [!star] <star_id>` header line.
+pub fn extract_companion_star_proposal(reply: &str, star_id: &str) -> Option<String> {
+    let target_id = star_id.trim();
+    if target_id.is_empty() {
+        return None;
+    }
+    let mut open: Option<(char, usize, Vec<&str>)> = None;
+    let mut last_match: Option<String> = None;
+
+    for raw_line in reply.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fence_char, open_len, ref mut body_lines)) = open {
+            if is_fence_close(line, fence_char, open_len) {
+                if body_lines
+                    .iter()
+                    .any(|candidate| line_declares_star_id(candidate, target_id))
+                {
+                    let body = body_lines.join("\n").trim().to_owned();
+                    if !body.is_empty() {
+                        last_match = Some(body);
+                    }
+                }
+                open = None;
+            } else {
+                body_lines.push(line);
+            }
+        } else if let Some((fence_char, open_len)) = parse_fence_open(line) {
+            open = Some((fence_char, open_len, Vec::new()));
+        }
+    }
+
+    last_match
+}
+
 /// Returns whether a CLI backend at `version` supports Sky MCP (`4-Q102`, `4-Q105`).
 pub fn sky_cli_supports_mcp(backend: CliBackend, version: Option<&str>) -> bool {
     ikore_terminal::terminals::sky_mcp::sky_mcp_support(backend, version)
@@ -2078,6 +2236,120 @@ mod tests {
                 .notification
                 .include_first_time_orientation_card,
             "Project B must still receive the orientation card on its own first incident (4-Q111)"
+        );
+    }
+
+    #[test]
+    fn build_companion_fix_message_respects_normal_rule_reminder_and_secret_block() {
+        let secret = format!("{}_{}_{}", "sk", "live", "9".repeat(24));
+        let blocked_ctx = SkyCompanionFixView {
+            constellation_path: "billing/decisions.md".to_owned(),
+            workspace_relative_path: "observatory/billing/decisions.md".to_owned(),
+            star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+            expected_edit_hash: "h1".to_owned(),
+            last_valid_markdown: "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · decision\n> Valid."
+                .to_owned(),
+            sanitized_edit: Some(secret.clone()),
+            diagnostic: "Contains a secret.".to_owned(),
+            rule_reminder_only: false,
+            send_blocked_for_secret: true,
+        };
+        assert!(
+            build_companion_fix_message(&blocked_ctx).is_none(),
+            "secret-blocked context must never produce an outbound message (4-Q110)"
+        );
+
+        let reminder_ctx = SkyCompanionFixView {
+            constellation_path: "billing/decisions.md".to_owned(),
+            workspace_relative_path: "observatory/billing/decisions.md".to_owned(),
+            star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+            expected_edit_hash: "h2".to_owned(),
+            last_valid_markdown: "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · decision\n> Valid."
+                .to_owned(),
+            sanitized_edit: Some("Texto em portugues que nao pode ir ao modelo.".to_owned()),
+            diagnostic: "Non-English draft diagnostic.".to_owned(),
+            rule_reminder_only: true,
+            send_blocked_for_secret: false,
+        };
+        let reminder_msg = build_companion_fix_message(&reminder_ctx).expect("rule reminder msg");
+        assert!(reminder_msg.contains(SKY_INITIAL_ENGLISH_NOTICE));
+        assert!(reminder_msg.contains("> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · decision"));
+        assert!(!reminder_msg.contains("Texto em portugues"));
+        assert!(!reminder_msg.contains("Non-English draft diagnostic"));
+        assert!(reminder_msg.contains("single fenced Markdown block"));
+
+        let normal_ctx = SkyCompanionFixView {
+            constellation_path: "billing/decisions.md".to_owned(),
+            workspace_relative_path: "observatory/billing/decisions.md".to_owned(),
+            star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+            expected_edit_hash: "h3".to_owned(),
+            last_valid_markdown: "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · decision\n> Valid."
+                .to_owned(),
+            sanitized_edit: Some(
+                "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · decision\n> Contains ```inline``` fence"
+                    .to_owned(),
+            ),
+            diagnostic: "Missing terminal punctuation.".to_owned(),
+            rule_reminder_only: false,
+            send_blocked_for_secret: false,
+        };
+        let normal_msg = build_companion_fix_message(&normal_ctx).expect("normal msg");
+        assert!(normal_msg.contains(SKY_INITIAL_ENGLISH_NOTICE));
+        assert!(normal_msg.contains("Missing terminal punctuation."));
+        assert!(normal_msg.contains("> Valid."));
+        assert!(normal_msg.contains("Contains ```inline``` fence"));
+        assert!(normal_msg.contains("````markdown"));
+    }
+
+    #[test]
+    fn extract_companion_star_proposal_picks_last_matching_closed_fenced_block() {
+        let star_id = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
+
+        // No fenced block -> None.
+        assert!(
+            extract_companion_star_proposal(
+                &format!("> [!star] {star_id} · decision\n> Unfenced."),
+                star_id
+            )
+            .is_none()
+        );
+
+        // Unclosed fenced block -> None.
+        assert!(
+            extract_companion_star_proposal(
+                &format!("```markdown\n> [!star] {star_id} · decision\n> Truncated."),
+                star_id
+            )
+            .is_none()
+        );
+
+        // Prefix collision (`star_id` + `X`) must NOT match.
+        assert!(
+            extract_companion_star_proposal(
+                &format!("```markdown\n> [!star] {star_id}X · decision\n> Wrong star.\n```"),
+                star_id
+            )
+            .is_none()
+        );
+
+        // Multiple blocks: picks the LAST matching block, supports longer fences & `~~~`.
+        let reply = format!(
+            "First attempt:\n```markdown\n> [!star] {star_id} · decision\n> First version.\n```\n\
+             Other star:\n```md\n> [!star] star_OTHER · decision\n> Ignore me.\n```\n\
+             Final fix:\n````markdown\n> [!star] {star_id} · decision\n> Final version with ```code```.\n````\n\
+             Notes:\n~~~text\nNo star callout here.\n~~~\n"
+        );
+        let extracted = extract_companion_star_proposal(&reply, star_id).expect("proposal");
+        assert_eq!(
+            extracted,
+            format!("> [!star] {star_id} · decision\n> Final version with ```code```.")
+        );
+
+        // Tilde fence also works.
+        let tilde_reply = format!("~~~markdown\n> [!star] {star_id} · decision\n> Tilde ok.\n~~~");
+        assert_eq!(
+            extract_companion_star_proposal(&tilde_reply, star_id).as_deref(),
+            Some(format!("> [!star] {star_id} · decision\n> Tilde ok.").as_str())
         );
     }
 }

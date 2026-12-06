@@ -5064,7 +5064,8 @@ impl AppModel {
                 {
                     model.ensure_chat_composer(&id, cx);
                 }
-                model.companion_chat_creation_finished(created_id, cx);
+                model.companion_chat_creation_finished(created_id.clone(), cx);
+                model.sky_companion_chat_creation_finished(created_id, cx);
                 model.schedule_session_persistence(cx);
                 cx.notify();
             });
@@ -5217,6 +5218,14 @@ impl AppModel {
         }) else {
             return false;
         };
+        let baseline_assistant_count = self
+            .chat
+            .read(cx)
+            .messages_for(&conversation_id)
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count();
+        self.note_sky_companion_send_started(&conversation_id, baseline_assistant_count);
         let input = self.ensure_chat_composer(&conversation_id, cx);
         cx.notify();
         let task_key = (conversation_id.clone(), ChatOperation::Send);
@@ -5254,6 +5263,12 @@ impl AppModel {
                     input.update(cx, |input, cx| input.clear(cx));
                     model.companion_draft_changed(conversation_id.clone(), String::new(), cx);
                 }
+                if accepted && model.chat_draft_input.read(cx).value() == content {
+                    model
+                        .chat_draft_input
+                        .update(cx, |draft, cx| draft.clear(cx));
+                }
+                model.sky_companion_send_finished(&conversation_id, accepted, cx);
                 // A target chosen while this send was leaving waits for the reply; if the
                 // send failed there is no reply to wait for.
                 model.flush_deferred_chat_target(cx);
@@ -5354,6 +5369,7 @@ impl AppModel {
         self.flush_deferred_chat_target(cx);
         // The reply ended: the conversation's next queued message leaves.
         self.flush_chat_queue(cx);
+        self.sync_sky_companion_fix_reply(cx);
     }
 
     fn resync_chat_turn(
@@ -5392,6 +5408,7 @@ impl AppModel {
                             model.needs_resync = false;
                             model.status = "Turno do Chat ressincronizado".into();
                             model.refresh_canvas_authoring(cx);
+                            model.sync_sky_companion_fix_reply(cx);
                         }
                     }
                     Err(error) => model.chat.update(cx, |chat, _| {
@@ -9000,6 +9017,7 @@ impl AppModel {
                     // A queued message whose conversation came free without an event (an error
                     // the developer cleared, a target that was applied) leaves on the poll.
                     model.flush_chat_queue(cx);
+                    model.sync_sky_companion_fix_reply(cx);
                     model.tick_footer_clock(cx);
                     true
                 });
