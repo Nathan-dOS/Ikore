@@ -25,6 +25,12 @@ fn main() -> Result<()> {
     let raw = match phase.as_str() {
         "sqlite" => experiments::database::run()?,
         "e7" => tokio::runtime::Runtime::new()?.block_on(experiments::e7(&corpus))?,
+        "paired-corpus-diagnosis" => {
+            let root = tempfile::tempdir()?;
+            bench::materialize(root.path())?;
+            let paired = corpus.prepare_paired(root.path())?;
+            paired.diagnosis_value(&manifest)
+        }
         // The Sky search with the deterministic provider, with and without each ablation.
         // Layer 5 injects the real model and pairs these rows with the tagged legacy baseline.
         "sky-search" => bench::search::run_deterministic(&corpus, 1)?,
@@ -32,7 +38,12 @@ fn main() -> Result<()> {
     };
     let output = serde_json::json!({"phase":phase,"manifest_sha256":manifest,"results":raw});
     let path = Path::new(out);
-    fs::write(path, serde_json::to_vec(&output)?)?;
+    let bytes = if phase == "paired-corpus-diagnosis" {
+        serde_json::to_vec_pretty(&output)?
+    } else {
+        serde_json::to_vec(&output)?
+    };
+    fs::write(path, bytes)?;
     Ok(())
 }
 

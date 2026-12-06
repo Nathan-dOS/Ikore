@@ -205,8 +205,18 @@ fn blocking_facts(corpus: &Corpus, root: &std::path::Path) -> Vec<Blocker> {
 }
 
 impl SkySearch {
-    /// Prepares the mode over the frozen corpus, with the frozen mock repository as its code.
+    /// Prepares the mode over the frozen corpus using the `5-Q1` paired normalization rules, with
+    /// the frozen mock repository as its code. The frozen fixture files are never modified.
     pub fn prepare_frozen(corpus: &Corpus, setup: EmbeddingSetup) -> Result<SkyBuild> {
+        let root = tempfile::tempdir()?;
+        vault::materialize_with_history(root.path(), false)?;
+        let paired = corpus.prepare_paired(root.path())?;
+        Self::prepare_in(root, &paired.corpus, setup)
+    }
+
+    /// Prepares the mode over the raw (unpaired) frozen corpus without applying `5-Q1` rules,
+    /// preserving the `4-Q48` blocked-path check for unmodified corpora.
+    pub fn prepare_frozen_raw(corpus: &Corpus, setup: EmbeddingSetup) -> Result<SkyBuild> {
         let root = tempfile::tempdir()?;
         vault::materialize_with_history(root.path(), false)?;
         Self::prepare_in(root, corpus, setup)
@@ -628,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frozen_corpus_is_blocked_by_its_refused_fact_and_stays_untouched() {
+    fn the_raw_frozen_corpus_is_blocked_and_the_paired_corpus_indexes_cleanly() {
         let corpus = Corpus::load().expect("frozen corpus");
         let before = serde_json::to_string(&corpus.facts).expect("facts");
         let refused_fp = corpus
@@ -638,14 +648,31 @@ mod tests {
             .and_then(|fact| fact.code.as_ref())
             .map(|code| code.fp.clone())
             .expect("the refused fact");
-        let result = run_deterministic(&corpus, 1).expect("the phase reports the block");
-        assert_eq!(result["status"], "blocked");
+
+        // Raw (unpaired) corpus still triggers the 4-Q48 blocked path without leaking `fp`.
+        let raw_build = SkySearch::prepare_frozen_raw(&corpus, EmbeddingSetup::deterministic())
+            .expect("raw prepare");
+        let SkyBuild::Blocked(blocked) = raw_build else {
+            panic!("raw frozen corpus must remain blocked on F0162");
+        };
+        let raw_value = blocked.to_value();
+        assert_eq!(raw_value["status"], "blocked");
         assert_eq!(
-            result["blocked_by"],
+            raw_value["blocked_by"],
             json!([{"fact": "F0162", "code": "fp_secret"}])
         );
-        assert!(result.get("variants").is_none(), "no comparative table");
-        assert!(!result.to_string().contains(&refused_fp));
+        assert!(raw_value.get("variants").is_none(), "no comparative table");
+        assert!(!raw_value.to_string().contains(&refused_fp));
+
+        // Paired corpus (5-Q1 rules) indexes all 298 facts cleanly with status=ready.
+        let paired_build = SkySearch::prepare_frozen(&corpus, EmbeddingSetup::deterministic())
+            .expect("paired prepare");
+        let SkyBuild::Ready(mut mode) = paired_build else {
+            panic!("paired frozen corpus must index cleanly without blocked status");
+        };
+        let result = mode.run(&corpus, 12).expect("paired deterministic run");
+        assert_eq!(result["status"], "ready");
+        assert_eq!(result["questions"], 12);
         assert_eq!(serde_json::to_string(&corpus.facts).expect("facts"), before);
         super::super::manifest().expect("the frozen data and its manifest are unchanged");
     }

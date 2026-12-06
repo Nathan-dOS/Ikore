@@ -10,7 +10,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-pub use vault::{materialize, tree_hashes};
+pub use vault::{
+    CoordinateStateBeforeAfter, PairedCorpus, PairedFactDiagnosis, materialize, tree_hashes,
+};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub const MODEL: &str = "nomic-embed-text:137m-v1.5-fp16";
 pub fn fixtures() -> PathBuf {
