@@ -53,13 +53,35 @@ fn main() -> Result<()> {
             let mut mode = ready_sky(SkySearch::prepare_frozen(&corpus, setup)?)?;
             mode.run_degraded_bm25(&corpus)?
         }
+        // Calibration (5-Q6) + experimental Lines (5-Q7) with real Ollama.
+        "sky-calibrate" => {
+            let setup = EmbeddingSetup::ollama_pinned()?;
+            let raw_trials = Path::new("target/sky-layer5/calibration-trials.json");
+            bench::layer5::run_calibration_and_lines(&corpus, setup, raw_trials, true)?
+        }
+        // Coordinate robustness mutations (5-Q9, C40).
+        "sky-mutations" => bench::layer5::run_mutations(&corpus)?,
+        // Real Ollama scale measurements N=100, 1000, 10000 + open rebuild timing (5-Q10, 5-Q12(5)).
+        "sky-scale" => {
+            let cfg_path = env::var("IKORE_SKY_CONFIG_PATH").ok();
+            let cfg: SearchConfig = match cfg_path {
+                Some(p) => serde_json::from_slice(&fs::read(p)?)?,
+                None => ikore_sky::search::default_search_config(),
+            };
+            bench::layer5::run_scale_real(cfg, &[100, 1_000, 10_000])?
+        }
         _ => return Err("unknown measurement".into()),
     };
     let output = serde_json::json!({"phase":phase,"manifest_sha256":manifest,"results":raw});
     let path = Path::new(out);
     let bytes = if matches!(
         phase.as_str(),
-        "paired-corpus-diagnosis" | "sky-ablations-real" | "sky-degraded-bm25"
+        "paired-corpus-diagnosis"
+            | "sky-ablations-real"
+            | "sky-degraded-bm25"
+            | "sky-calibrate"
+            | "sky-mutations"
+            | "sky-scale"
     ) {
         serde_json::to_vec_pretty(&output)?
     } else {

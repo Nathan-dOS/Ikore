@@ -1,5 +1,6 @@
 //! Frozen parcel clearinghouse corpus and measurement-only adapters.
 pub mod experiments;
+pub mod layer5;
 pub mod metrics;
 pub mod scale;
 pub mod search;

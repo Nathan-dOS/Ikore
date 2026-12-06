@@ -29,10 +29,10 @@ use ikore_sky::index::{
 };
 use ikore_sky::observatory::{ConstellationId, StarId};
 use ikore_sky::search::{
-    HashingEmbeddingProvider, HostSearchContext, QueryEmbeddings, QueryVector, SearchAblations,
-    SearchBudget, SearchConfig, SearchInputs, SearchQuery, SearchRequest, SearchSource, StarHit,
-    WordTokenCounter, build_initial_feature_package, default_search_config, embed_search_queries,
-    execute_search, project_initial_feature_stars,
+    HashingEmbeddingProvider, HostSearchContext, LineWeightTable, QueryEmbeddings, QueryVector,
+    SearchAblations, SearchBudget, SearchConfig, SearchInputs, SearchQuery, SearchRequest,
+    SearchSource, StarHit, WordTokenCounter, build_initial_feature_package, default_search_config,
+    embed_search_queries, execute_search_with_weights, project_initial_feature_stars,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -224,20 +224,20 @@ pub fn variants() -> Vec<(&'static str, SearchAblations)> {
 
 /// The Sky search over a corpus fully held by the index, behind an injectable embedding provider.
 pub struct SkySearch {
-    _root: TempDir,
-    _data: TempDir,
-    handle: SkyIndexHandle,
-    generation: GenerationIdentity,
-    source: SearchSource,
-    star_to_fact: BTreeMap<StarId, String>,
-    constellation_ids: HashSet<ConstellationId>,
-    config: SearchConfig,
-    ablations: SearchAblations,
-    provider: Box<dyn EmbeddingProvider>,
-    strict_no_degradation: bool,
-    index_ms: f64,
-    db_bytes: u64,
-    model_digest: String,
+    pub(super) _root: TempDir,
+    pub(super) _data: TempDir,
+    pub(super) handle: SkyIndexHandle,
+    pub(super) generation: GenerationIdentity,
+    pub(super) source: SearchSource,
+    pub(super) star_to_fact: BTreeMap<StarId, String>,
+    pub(super) constellation_ids: HashSet<ConstellationId>,
+    pub(super) config: SearchConfig,
+    pub(super) ablations: SearchAblations,
+    pub(super) provider: Box<dyn EmbeddingProvider>,
+    pub(super) strict_no_degradation: bool,
+    pub(super) index_ms: f64,
+    pub(super) db_bytes: u64,
+    pub(super) model_digest: String,
 }
 
 /// Formats one delivered Star hit with its resolved Coordinates and without `fp` or code (`C6`, `5-Q2`).
@@ -503,7 +503,7 @@ impl SkySearch {
         }
     }
 
-    fn execute_with_vectors(
+    pub(super) fn execute_with_vectors(
         &self,
         question: &Question,
         scope: SkyScope,
@@ -511,6 +511,28 @@ impl SkySearch {
         embed_ms: f64,
         started: Instant,
         enforce_strict: bool,
+    ) -> Result<ScopedSkyDelivery> {
+        self.execute_with_vectors_and_weights(
+            question,
+            scope,
+            vectors,
+            embed_ms,
+            started,
+            enforce_strict,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_with_vectors_and_weights(
+        &self,
+        question: &Question,
+        scope: SkyScope,
+        vectors: &QueryEmbeddings,
+        embed_ms: f64,
+        started: Instant,
+        enforce_strict: bool,
+        line_weights_override: Option<LineWeightTable>,
     ) -> Result<ScopedSkyDelivery> {
         let (context, request) = self.build_context_and_request(question, scope);
         let package_stars: Vec<StarHit> = if scope == SkyScope::FeatureStage
@@ -536,15 +558,18 @@ impl SkySearch {
             Vec::new()
         };
 
-        let outcome = execute_search(&SearchInputs {
-            context: &context,
-            request: &request,
-            config: &self.config,
-            ablations: self.ablations,
-            sources: std::slice::from_ref(&self.source),
-            query_vectors: vectors,
-            budget: SearchBudget { used: 1, limit: 1 },
-        })
+        let outcome = execute_search_with_weights(
+            &SearchInputs {
+                context: &context,
+                request: &request,
+                config: &self.config,
+                ablations: self.ablations,
+                sources: std::slice::from_ref(&self.source),
+                query_vectors: vectors,
+                budget: SearchBudget { used: 1, limit: 1 },
+            },
+            line_weights_override,
+        )
         .map_err(describe)?;
 
         if enforce_strict && outcome.response.degraded.is_some() {
