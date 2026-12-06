@@ -695,14 +695,9 @@ fn configure_pilot(
             timeout_ms: None,
             max_retries: None,
             context_chars_limit: None,
-            max_context_files: None,
-            context_strategy: None,
             embedding_enabled: None,
             embedding_provider: None,
             embedding_model: None,
-            embedding_top_k: None,
-            adaptive_context_mode: None,
-            dynamic_context_policy: None,
             routing_v2_mode: None,
         })
         .unwrap();

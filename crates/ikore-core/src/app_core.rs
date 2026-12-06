@@ -28,13 +28,12 @@ use crate::persistence_service::{
 };
 use crate::terminals::{TerminalEventSink, TerminalService};
 use crate::workspace_service::{
-    self, BootstrapGreenfieldWorkspaceResponse, GetContextCandidatesRequest,
-    GetContextCandidatesResponse, GetWorkspaceVaultIndexRequest, GetWorkspaceVaultIndexResponse,
-    OpenWorkspaceRequest, OpenWorkspaceResponse, ReadWorkspaceFileRequest,
-    ReadWorkspaceFileResponse, RenameWorkspaceNoteRequest, RenameWorkspaceNoteResponse,
-    SearchWorkspaceTextRequest, SearchWorkspaceTextResponse, WorkspaceCommandError,
-    WorkspaceEventSink, WorkspaceServiceError, WorkspaceTreeResponse, WorkspaceWatcher,
-    WriteWorkspaceFileAtomicRequest, WriteWorkspaceFileAtomicResponse,
+    self, BootstrapGreenfieldWorkspaceResponse, GetWorkspaceVaultIndexRequest,
+    GetWorkspaceVaultIndexResponse, OpenWorkspaceRequest, OpenWorkspaceResponse,
+    ReadWorkspaceFileRequest, ReadWorkspaceFileResponse, RenameWorkspaceNoteRequest,
+    RenameWorkspaceNoteResponse, SearchWorkspaceTextRequest, SearchWorkspaceTextResponse,
+    WorkspaceCommandError, WorkspaceEventSink, WorkspaceServiceError, WorkspaceTreeResponse,
+    WorkspaceWatcher, WriteWorkspaceFileAtomicRequest, WriteWorkspaceFileAtomicResponse,
 };
 
 use crate::app_names::{
@@ -734,19 +733,6 @@ impl AppCore {
             .document_cache
             .with(&root, |cache| {
                 workspace_service::get_workspace_vault_index(&root, cache, request)
-            })
-            .map_err(WorkspaceCommandError::from)
-    }
-
-    pub fn get_context_candidates(
-        &self,
-        request: GetContextCandidatesRequest,
-    ) -> Result<GetContextCandidatesResponse, WorkspaceCommandError> {
-        let root = self.workspace_root()?;
-        self.persistence
-            .document_cache
-            .with(&root, |cache| {
-                workspace_service::get_context_candidates(&root, cache, request)
             })
             .map_err(WorkspaceCommandError::from)
     }

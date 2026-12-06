@@ -6,9 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::agent_runtime::{
-    AdaptiveContextMode, AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace,
-    ContextStrategy, DynamicContextPolicy, EmbeddingProvider, LlmProvider, ProviderKeyStatus,
-    StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
+    AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace, EmbeddingProvider, LlmProvider,
+    ProviderKeyStatus, StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
 };
 use crate::embedding_service::{
     EmbeddingGateway, ModelPullEvent, ModelPullEventSink, OllamaEmbeddingGateway,
@@ -230,14 +229,9 @@ const SETTING_RUNTIME_MAX_OUTPUT_TOKENS: &str = "runtime.max_output_tokens";
 const SETTING_RUNTIME_TIMEOUT_MS: &str = "runtime.timeout_ms";
 const SETTING_RUNTIME_MAX_RETRIES: &str = "runtime.max_retries";
 const SETTING_RUNTIME_CONTEXT_LIMIT: &str = "runtime.context_chars_limit";
-const SETTING_RUNTIME_MAX_CONTEXT_FILES: &str = "runtime.max_context_files";
-const SETTING_RUNTIME_CONTEXT_STRATEGY: &str = "runtime.context_strategy";
 const SETTING_RUNTIME_EMBEDDING_ENABLED: &str = "runtime.embedding_enabled";
 const SETTING_RUNTIME_EMBEDDING_PROVIDER: &str = "runtime.embedding_provider";
 const SETTING_RUNTIME_EMBEDDING_MODEL: &str = "runtime.embedding_model";
-const SETTING_RUNTIME_EMBEDDING_TOP_K: &str = "runtime.embedding_top_k";
-const SETTING_RUNTIME_ADAPTIVE_CONTEXT_MODE: &str = "runtime.adaptive_context_mode";
-const SETTING_RUNTIME_DYNAMIC_CONTEXT_POLICY: &str = "runtime.dynamic_context_policy_v1";
 const SETTING_RUNTIME_ROUTING_V2_MODE: &str = "runtime.routing_v2_mode";
 
 #[derive(Debug, Clone, Serialize)]
@@ -1286,14 +1280,9 @@ pub struct UpdateAgentRuntimeConfigRequest {
     pub timeout_ms: Option<u64>,
     pub max_retries: Option<u8>,
     pub context_chars_limit: Option<usize>,
-    pub max_context_files: Option<usize>,
-    pub context_strategy: Option<ContextStrategy>,
     pub embedding_enabled: Option<bool>,
     pub embedding_provider: Option<EmbeddingProvider>,
     pub embedding_model: Option<String>,
-    pub embedding_top_k: Option<usize>,
-    pub adaptive_context_mode: Option<AdaptiveContextMode>,
-    pub dynamic_context_policy: Option<DynamicContextPolicy>,
     pub routing_v2_mode: Option<RoutingMode>,
 }
 
@@ -2044,20 +2033,6 @@ impl PersistenceService {
             config.context_chars_limit = parsed;
         }
 
-        if let Some(raw_max_context_files) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_MAX_CONTEXT_FILES)?
-            && let Ok(parsed) = raw_max_context_files.parse::<usize>()
-        {
-            config.max_context_files = parsed;
-        }
-
-        if let Some(raw_strategy) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_CONTEXT_STRATEGY)?
-            && let Some(parsed) = ContextStrategy::parse(raw_strategy.trim())
-        {
-            config.context_strategy = parsed;
-        }
-
         if let Some(raw_embedding_enabled) =
             Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_ENABLED)?
         {
@@ -2078,27 +2053,6 @@ impl PersistenceService {
             Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_MODEL)?
         {
             config.embedding_model = raw_embedding_model;
-        }
-
-        if let Some(raw_embedding_top_k) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_TOP_K)?
-            && let Ok(parsed) = raw_embedding_top_k.parse::<usize>()
-        {
-            config.embedding_top_k = parsed;
-        }
-
-        if let Some(raw_mode) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_ADAPTIVE_CONTEXT_MODE)?
-            && let Some(parsed) = AdaptiveContextMode::parse(raw_mode.trim())
-        {
-            config.adaptive_context_mode = parsed;
-        }
-
-        if let Some(raw_policy) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_DYNAMIC_CONTEXT_POLICY)?
-            && let Ok(parsed) = serde_json::from_str::<DynamicContextPolicy>(&raw_policy)
-        {
-            config.dynamic_context_policy = parsed;
         }
 
         if let Some(raw_mode) =
@@ -2150,16 +2104,6 @@ impl PersistenceService {
         )?;
         Self::upsert_runtime_setting(
             &connection,
-            SETTING_RUNTIME_MAX_CONTEXT_FILES,
-            &sanitized.max_context_files.to_string(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_CONTEXT_STRATEGY,
-            sanitized.context_strategy.as_str(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
             SETTING_RUNTIME_EMBEDDING_ENABLED,
             if sanitized.embedding_enabled {
                 "true"
@@ -2176,22 +2120,6 @@ impl PersistenceService {
             &connection,
             SETTING_RUNTIME_EMBEDDING_MODEL,
             &sanitized.embedding_model,
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_TOP_K,
-            &sanitized.embedding_top_k.to_string(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_ADAPTIVE_CONTEXT_MODE,
-            sanitized.adaptive_context_mode.as_str(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_DYNAMIC_CONTEXT_POLICY,
-            &serde_json::to_string(&sanitized.dynamic_context_policy)
-                .map_err(|error| PersistenceServiceError::Validation(error.to_string()))?,
         )?;
         Self::upsert_runtime_setting(
             &connection,
@@ -4725,12 +4653,6 @@ impl PersistenceService {
         if let Some(context_chars_limit) = request.context_chars_limit {
             config.context_chars_limit = context_chars_limit;
         }
-        if let Some(max_context_files) = request.max_context_files {
-            config.max_context_files = max_context_files;
-        }
-        if let Some(context_strategy) = request.context_strategy {
-            config.context_strategy = context_strategy;
-        }
         if let Some(embedding_enabled) = request.embedding_enabled {
             config.embedding_enabled = embedding_enabled;
         }
@@ -4739,15 +4661,6 @@ impl PersistenceService {
         }
         if let Some(embedding_model) = request.embedding_model {
             config.embedding_model = embedding_model;
-        }
-        if let Some(embedding_top_k) = request.embedding_top_k {
-            config.embedding_top_k = embedding_top_k;
-        }
-        if let Some(adaptive_context_mode) = request.adaptive_context_mode {
-            config.adaptive_context_mode = adaptive_context_mode;
-        }
-        if let Some(dynamic_context_policy) = request.dynamic_context_policy {
-            config.dynamic_context_policy = dynamic_context_policy;
         }
         if let Some(routing_v2_mode) = request.routing_v2_mode {
             config.routing_v2_mode = routing_v2_mode;
@@ -6985,7 +6898,7 @@ impl PersistenceService {
 
         tokio::select! {
             _ = cancellation.cancelled() => {
-                let trace = ContextRetrievalTrace::empty(runtime_config, "not_started");
+                let trace = ContextRetrievalTrace::empty("not_started");
                 let connection = self.connection()?;
                 Self::persist_context_retrieval_trace(&connection, agent_run_id, job, &trace)?;
                 return Err(PersistenceServiceError::Cancelled(
@@ -7017,10 +6930,8 @@ impl PersistenceService {
             None
         };
         let execution = match execute_stage_with_sky(
-            self.embedding_gateway.as_ref(),
             self.llm_router.as_ref(),
             terminal_service.as_ref(),
-            &self.document_cache,
             runtime_config,
             &execution_input,
             cancellation,
@@ -9245,31 +9156,20 @@ mod tests {
                 timeout_ms: Some(20_000),
                 max_retries: Some(1),
                 context_chars_limit: Some(9_000),
-                max_context_files: Some(3),
-                context_strategy: Some(ContextStrategy::YamlGraphRag),
                 embedding_enabled: Some(true),
                 embedding_provider: Some(EmbeddingProvider::Ollama),
                 embedding_model: Some("nomic-embed-text".to_string()),
-                embedding_top_k: Some(7),
                 routing_v2_mode: Some(RoutingMode::Shadow),
-                adaptive_context_mode: Some(AdaptiveContextMode::On),
-                dynamic_context_policy: Some(DynamicContextPolicy {
-                    max_k: 2,
-                    ..DynamicContextPolicy::default()
-                }),
             })
             .expect("runtime config should update")
             .config;
         assert_eq!(updated.provider, LlmProvider::Anthropic);
         assert_eq!(updated.model, "claude-test-model");
         assert_eq!(updated.max_retries, 1);
-        assert_eq!(updated.context_strategy, ContextStrategy::YamlGraphRag);
+        assert_eq!(updated.context_chars_limit, 9_000);
         assert!(updated.embedding_enabled);
         assert_eq!(updated.embedding_provider, EmbeddingProvider::Ollama);
-        assert_eq!(updated.embedding_top_k, 7);
         assert_eq!(updated.routing_v2_mode, RoutingMode::Shadow);
-        assert_eq!(updated.adaptive_context_mode, AdaptiveContextMode::On);
-        assert_eq!(updated.dynamic_context_policy.max_k, 2);
 
         let reloaded = service
             .get_agent_runtime_config()
@@ -9277,7 +9177,8 @@ mod tests {
             .config;
         assert_eq!(reloaded.provider, LlmProvider::Anthropic);
         assert_eq!(reloaded.model, "claude-test-model");
-        assert_eq!(reloaded.context_strategy, ContextStrategy::YamlGraphRag);
+        assert_eq!(reloaded.context_chars_limit, 9_000);
+        assert_eq!(reloaded.routing_v2_mode, RoutingMode::Shadow);
         assert!(reloaded.embedding_enabled);
     }
 

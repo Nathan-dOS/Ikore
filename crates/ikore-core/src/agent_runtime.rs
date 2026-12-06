@@ -1,17 +1,9 @@
-use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
 
-use crate::document_cache::SharedDocumentCache;
-use crate::embedding_service::EmbeddingGateway;
-use crate::workspace_service::{
-    self, ContextPhysicalFileReference, GetContextCandidatesRequest, GetContextCandidatesResponse,
-};
 use chrono::Utc;
 use jsonschema::validator_for;
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -19,10 +11,6 @@ use uuid::Uuid;
 
 use crate::agent_output_language::{ENGLISH_ONLY_INSTRUCTION, validate_agent_artifact};
 use crate::exchange::render::{fence_for, provenance_line, render_for_model, single_line};
-use crate::orchestration::{
-    CodeContextDiscoveryMode, CodeContextRequest, CollectionBudget, RelativeSourcePath,
-    RoutedCodeContextService,
-};
 
 use crate::llm::{
     AgentExecutionTarget, AgentRole, ExecutionId, GenerationId, LlmError, LlmGateway, LlmRequest,
@@ -38,107 +26,6 @@ use ikore_contracts::exchange::{
 pub enum LlmProvider {
     Openai,
     Anthropic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextStrategy {
-    YamlGraph,
-    YamlGraphRag,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdaptiveContextMode {
-    Off,
-    #[default]
-    Shadow,
-    On,
-}
-
-impl AdaptiveContextMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Shadow => "shadow",
-            Self::On => "on",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "off" => Some(Self::Off),
-            "shadow" => Some(Self::Shadow),
-            "on" => Some(Self::On),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DynamicContextPolicy {
-    pub initial_k: usize,
-    pub max_k: usize,
-    pub min_similarity: f64,
-    pub min_candidates_count: usize,
-    pub max_notes_budget: usize,
-    pub beam_width: usize,
-    pub max_source_files: usize,
-    pub max_code_chars: usize,
-    pub timeout_ms: u64,
-}
-
-impl Default for DynamicContextPolicy {
-    fn default() -> Self {
-        Self {
-            initial_k: 1,
-            max_k: 3,
-            min_similarity: 0.65,
-            min_candidates_count: 3,
-            max_notes_budget: 8,
-            beam_width: 8,
-            max_source_files: 5,
-            max_code_chars: 32_000,
-            timeout_ms: 1_500,
-        }
-    }
-}
-
-impl DynamicContextPolicy {
-    pub fn sanitized(mut self) -> Self {
-        self.max_k = self.max_k.clamp(1, 3);
-        self.initial_k = self.initial_k.clamp(1, self.max_k);
-        self.min_similarity = if self.min_similarity.is_finite() {
-            self.min_similarity.clamp(0.0, 1.0)
-        } else {
-            Self::default().min_similarity
-        };
-        self.max_notes_budget = self.max_notes_budget.clamp(1, 20);
-        self.min_candidates_count = self.min_candidates_count.clamp(1, self.max_notes_budget);
-        self.beam_width = self.beam_width.clamp(1, self.max_notes_budget);
-        self.max_source_files = self.max_source_files.clamp(1, 12);
-        self.max_code_chars = self.max_code_chars.clamp(2_000, 80_000);
-        self.timeout_ms = self.timeout_ms.clamp(100, 5_000);
-        self
-    }
-}
-
-impl ContextStrategy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::YamlGraph => "yaml_graph",
-            Self::YamlGraphRag => "yaml_graph_rag",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "yaml_graph" => Some(Self::YamlGraph),
-            "yaml_graph_rag" => Some(Self::YamlGraphRag),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,16 +87,9 @@ pub struct AgentRuntimeConfig {
     pub timeout_ms: u64,
     pub max_retries: u8,
     pub context_chars_limit: usize,
-    pub max_context_files: usize,
-    pub context_strategy: ContextStrategy,
     pub embedding_enabled: bool,
     pub embedding_provider: EmbeddingProvider,
     pub embedding_model: String,
-    pub embedding_top_k: usize,
-    #[serde(default)]
-    pub adaptive_context_mode: AdaptiveContextMode,
-    #[serde(default)]
-    pub dynamic_context_policy: DynamicContextPolicy,
     pub routing_v2_mode: RoutingMode,
 }
 
@@ -223,14 +103,9 @@ impl Default for AgentRuntimeConfig {
             timeout_ms: 180_000,
             max_retries: 2,
             context_chars_limit: 16_000,
-            max_context_files: 4,
-            context_strategy: ContextStrategy::YamlGraph,
             embedding_enabled: false,
             embedding_provider: EmbeddingProvider::Ollama,
             embedding_model: "nomic-embed-text".to_string(),
-            embedding_top_k: 5,
-            adaptive_context_mode: AdaptiveContextMode::Shadow,
-            dynamic_context_policy: DynamicContextPolicy::default(),
             routing_v2_mode: RoutingMode::On,
         }
     }
@@ -293,7 +168,6 @@ impl AgentRuntimeConfig {
         }
 
         self.context_chars_limit = self.context_chars_limit.clamp(2000, 80_000);
-        self.max_context_files = self.max_context_files.clamp(1, 12);
 
         let normalized_embedding_model = self.embedding_model.trim();
         if normalized_embedding_model.is_empty() {
@@ -301,9 +175,6 @@ impl AgentRuntimeConfig {
         } else {
             self.embedding_model = normalized_embedding_model.to_string();
         }
-
-        self.embedding_top_k = self.embedding_top_k.clamp(1, 20);
-        self.dynamic_context_policy = self.dynamic_context_policy.sanitized();
 
         self
     }
@@ -626,11 +497,11 @@ pub struct ContextRetrievalTrace {
 }
 
 impl ContextRetrievalTrace {
-    pub(crate) fn empty(config: &AgentRuntimeConfig, strategy_used: &str) -> Self {
+    pub(crate) fn empty(strategy_used: &str) -> Self {
         Self {
-            requested_strategy: config.context_strategy.as_str().to_string(),
+            requested_strategy: "sky".to_string(),
             strategy_used: strategy_used.to_string(),
-            adaptive_mode: config.adaptive_context_mode.as_str().to_string(),
+            adaptive_mode: "off".to_string(),
             expansion_depth: None,
             fallback_used: false,
             max_similarity: None,
@@ -655,7 +526,7 @@ impl ContextRetrievalTrace {
 impl Default for ContextRetrievalTrace {
     fn default() -> Self {
         Self {
-            requested_strategy: "yaml_graph".to_string(),
+            requested_strategy: "sky".to_string(),
             strategy_used: "fixture".to_string(),
             adaptive_mode: "off".to_string(),
             expansion_depth: None,
@@ -665,34 +536,6 @@ impl Default for ContextRetrievalTrace {
             items: Vec::new(),
         }
     }
-}
-
-#[derive(Debug)]
-struct RetrievedContextCandidates {
-    considered: Vec<workspace_service::ContextCandidate>,
-    selected: Vec<workspace_service::ContextCandidate>,
-    physical_references: Vec<ContextPhysicalFileReference>,
-    fallback_used: bool,
-    strategy_used: String,
-    adaptive_trace: Value,
-    graph_scores: HashMap<String, usize>,
-    similarities: HashMap<String, f64>,
-}
-
-#[derive(Debug)]
-struct RagRanking {
-    candidates: Vec<(String, usize)>,
-    max_similarity: Option<f64>,
-    similarities: HashMap<String, f64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ToolTraceEntry {
-    tool: String,
-    input: Value,
-    output: Value,
-    at: String,
 }
 
 /// One completed model call, whichever transport carried it.
@@ -778,71 +621,41 @@ pub(crate) async fn dispatch_llm(
 }
 
 pub async fn execute_stage(
-    embedding_gateway: &dyn EmbeddingGateway,
     gateway: &dyn LlmGateway,
-    document_cache: &SharedDocumentCache,
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
 ) -> Result<StageExecutionResult, StageExecutionFailure> {
-    execute_stage_with_cli(
-        embedding_gateway,
-        gateway,
-        None,
-        document_cache,
-        config,
-        input,
-        cancellation,
-    )
-    .await
+    execute_stage_with_cli(gateway, None, config, input, cancellation).await
 }
 
 pub async fn execute_stage_with_cli(
-    embedding_gateway: &dyn EmbeddingGateway,
     gateway: &dyn LlmGateway,
     terminals: Option<&std::sync::Arc<TerminalService>>,
-    document_cache: &SharedDocumentCache,
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
 ) -> Result<StageExecutionResult, StageExecutionFailure> {
-    execute_stage_with_sky(
-        embedding_gateway,
-        gateway,
-        terminals,
-        document_cache,
-        config,
-        input,
-        cancellation,
-        None,
-    )
-    .await
+    execute_stage_with_sky(gateway, terminals, config, input, cancellation, None).await
 }
 
 pub(crate) async fn execute_stage_with_sky(
-    embedding_gateway: &dyn EmbeddingGateway,
     gateway: &dyn LlmGateway,
     terminals: Option<&std::sync::Arc<TerminalService>>,
-    document_cache: &SharedDocumentCache,
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
     sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<StageExecutionResult, StageExecutionFailure> {
-    let mut context_trace = ContextRetrievalTrace::empty(
-        config,
-        if input.anticipatory {
-            "not_requested"
-        } else {
-            "unavailable"
-        },
-    );
+    let mut context_trace = ContextRetrievalTrace::empty(if input.anticipatory {
+        "not_requested"
+    } else {
+        "sky"
+    });
     let mut failed_output = None;
     execute_stage_inner(
-        embedding_gateway,
         gateway,
         terminals,
-        document_cache,
         config,
         input,
         cancellation,
@@ -858,11 +671,10 @@ pub(crate) async fn execute_stage_with_sky(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_stage_inner(
-    embedding_gateway: &dyn EmbeddingGateway,
     gateway: &dyn LlmGateway,
     terminals: Option<&std::sync::Arc<TerminalService>>,
-    document_cache: &SharedDocumentCache,
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
@@ -888,29 +700,11 @@ async fn execute_stage_inner(
         }
     }
 
-    let mut tool_trace = Vec::new();
-    let context_documents = if input.anticipatory {
-        Vec::new()
-    } else {
-        let mut retrieval_config = config.clone();
-        if let Some(handoff) = &input.handoff {
-            let used = handoff.normative_chars()
-                + handoff
-                    .prompt_context_chars()
-                    .unwrap_or(config.context_chars_limit);
-            retrieval_config.context_chars_limit = config.context_chars_limit.saturating_sub(used);
-        }
-        tool_search_and_read_context(
-            embedding_gateway,
-            document_cache,
-            input,
-            &retrieval_config,
-            &mut tool_trace,
-            context_trace,
-            cancellation,
-        )
-        .await?
-    };
+    // Slice 4i (12.1): project knowledge reaches the stage via the handoff,
+    // the free Sky initial feature package (4-Q119), and Sky tools — legacy
+    // graph retrieval is retired.
+    let context_documents: Vec<ContextDocument> = Vec::new();
+    let tool_trace_json = json!([]);
     let mut schema_json = if input.stage_name == "SPECIFICATION" {
         specification_output_schema()
     } else {
@@ -983,7 +777,6 @@ async fn execute_stage_inner(
     validate_and_apply_context_usage(&structured_output, context_trace)?;
 
     let artifacts = parse_artifacts(&structured_output)?;
-    let tool_trace_json = serde_json::to_value(tool_trace).unwrap_or_else(|_| json!([]));
     let estimated_cost_usd = call_output.estimated_cost_usd;
 
     Ok(StageExecutionResult {
@@ -1319,718 +1112,6 @@ fn specification_output_schema() -> Value {
     schema
 }
 
-async fn tool_search_and_read_context(
-    embedding_gateway: &dyn EmbeddingGateway,
-    document_cache: &SharedDocumentCache,
-    input: &StageExecutionInput,
-    config: &AgentRuntimeConfig,
-    tool_trace: &mut Vec<ToolTraceEntry>,
-    context_trace: &mut ContextRetrievalTrace,
-    cancellation: &CancellationToken,
-) -> Result<Vec<ContextDocument>, AgentRuntimeError> {
-    let started = std::time::Instant::now();
-    let workspace_root = PathBuf::from(input.workspace_path.trim());
-    if !workspace_root.exists() || !workspace_root.is_dir() {
-        context_trace.strategy_used = "workspace_unavailable".to_string();
-        context_trace.fallback_used = true;
-        context_trace.duration_ms = started.elapsed().as_millis() as u64;
-        return Ok(Vec::new());
-    }
-
-    let stage_scope = scope_name_for_stage(&input.stage_name);
-    let retrieved = retrieve_context_candidates(
-        embedding_gateway,
-        document_cache,
-        input,
-        config,
-        stage_scope,
-        cancellation,
-    )
-    .await?;
-    context_trace.strategy_used = retrieved.strategy_used.clone();
-    context_trace.fallback_used = retrieved.fallback_used;
-    context_trace.expansion_depth = retrieved
-        .adaptive_trace
-        .get("selectedDepth")
-        .and_then(Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok());
-    context_trace.max_similarity = retrieved
-        .adaptive_trace
-        .get("maxSimilarity")
-        .and_then(Value::as_f64);
-    let expected_hashes = retrieved
-        .considered
-        .iter()
-        .map(|c| (c.relative_path.clone(), c.content_sha256.clone()))
-        .collect::<std::collections::HashMap<_, _>>();
-    let mut candidates = retrieved
-        .selected
-        .into_iter()
-        .map(|c| (c.relative_path, c.score))
-        .collect::<Vec<_>>();
-
-    if cancellation.is_cancelled() {
-        return Err(AgentRuntimeError::Cancelled);
-    }
-    candidates.sort_by_key(|(_, score)| Reverse(*score));
-    let note_limit = if config.adaptive_context_mode == AdaptiveContextMode::On {
-        config.dynamic_context_policy.max_notes_budget
-    } else {
-        config.max_context_files
-    };
-    candidates.truncate(note_limit.clamp(1, 20));
-    context_trace.items = retrieved
-        .considered
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| ContextRetrievalItemTrace {
-            relative_path: candidate.relative_path.clone(),
-            item_kind: "note".to_string(),
-            content_sha256: Some(candidate.content_sha256.clone()),
-            rank: index + 1,
-            graph_score: retrieved
-                .graph_scores
-                .get(&candidate.relative_path)
-                .copied(),
-            semantic_similarity: retrieved
-                .similarities
-                .get(&candidate.relative_path)
-                .copied(),
-            final_score: Some(candidate.score),
-            delivered: false,
-            delivered_chars: 0,
-            cited: false,
-            citation_reason: None,
-        })
-        .collect();
-
-    tool_trace.push(ToolTraceEntry {
-        tool: "context_candidates".to_string(),
-        input: json!({
-            "workspacePath": input.workspace_path,
-            "featureName": input.feature_name,
-            "stageName": input.stage_name,
-            "requestedStrategy": config.context_strategy.as_str(),
-            "scope": stage_scope,
-            "maxFiles": note_limit,
-            "embeddingEnabled": config.embedding_enabled,
-            "adaptiveMode": config.adaptive_context_mode.as_str()
-        }),
-        output: json!({
-            "strategyUsed": retrieved.strategy_used,
-            "fallbackUsed": retrieved.fallback_used,
-            "adaptive": retrieved.adaptive_trace,
-            "matches": candidates
-                .iter()
-                .map(|(relative_path, score)| {
-                    json!({
-                        "relativePath": relative_path,
-                        "score": score
-                    })
-                })
-                .collect::<Vec<Value>>()
-        }),
-        at: Utc::now().to_rfc3339(),
-    });
-
-    let mut documents = Vec::new();
-    let mut chars_budget = config.context_chars_limit;
-    for (relative_path, score) in candidates {
-        if chars_budget == 0 {
-            break;
-        }
-
-        let Ok(content) = workspace_service::read_context_document(&workspace_root, &relative_path)
-        else {
-            continue;
-        };
-        if !workspace_service::is_normative_document(&relative_path, &content) {
-            continue;
-        }
-        let content_hash = crate::orchestration::ContentSha256::of(content.as_bytes());
-        if expected_hashes
-            .get(&relative_path)
-            .is_some_and(|expected| expected != content_hash.as_str())
-        {
-            continue; // Selection was made from another revision; never use stale graph evidence.
-        }
-        let normalized = content.replace('\r', "");
-        let clipped = clip_text(&normalized, chars_budget);
-        if clipped.trim().is_empty() {
-            continue;
-        }
-
-        chars_budget = chars_budget.saturating_sub(clipped.chars().count());
-
-        tool_trace.push(ToolTraceEntry {
-            tool: "read_file".to_string(),
-            input: json!({ "relativePath": relative_path }),
-            output: json!({
-                "chars": clipped.chars().count(),
-                "contentSha256": content_hash,
-                "score": score
-            }),
-            at: Utc::now().to_rfc3339(),
-        });
-
-        documents.push(ContextDocument {
-            relative_path: relative_path.clone(),
-            score,
-            content: clipped,
-        });
-        if let Some(item) = context_trace
-            .items
-            .iter_mut()
-            .find(|item| item.relative_path == relative_path)
-        {
-            item.delivered = true;
-            item.delivered_chars = documents
-                .last()
-                .map_or(0, |document| document.content.chars().count());
-            item.content_sha256 = Some(content_hash.as_str().to_string());
-        }
-    }
-
-    if config.adaptive_context_mode == AdaptiveContextMode::On {
-        append_exact_code_context(
-            input,
-            config,
-            &retrieved.physical_references,
-            &mut documents,
-            tool_trace,
-            cancellation,
-        )
-        .await?;
-        if let Some(document) = documents
-            .iter()
-            .find(|document| document.relative_path == "vault://exact-code-context")
-        {
-            context_trace.items.push(ContextRetrievalItemTrace {
-                relative_path: document.relative_path.clone(),
-                item_kind: "exact_code_context".to_string(),
-                content_sha256: Some(
-                    crate::orchestration::ContentSha256::of(document.content.as_bytes())
-                        .as_str()
-                        .to_string(),
-                ),
-                rank: context_trace.items.len() + 1,
-                graph_score: None,
-                semantic_similarity: None,
-                final_score: Some(document.score),
-                delivered: true,
-                delivered_chars: document.content.len(),
-                cited: false,
-                citation_reason: None,
-            });
-        }
-    }
-
-    context_trace.duration_ms = started.elapsed().as_millis() as u64;
-    Ok(documents)
-}
-
-async fn retrieve_context_candidates(
-    embedding_gateway: &dyn EmbeddingGateway,
-    document_cache: &SharedDocumentCache,
-    input: &StageExecutionInput,
-    config: &AgentRuntimeConfig,
-    stage_scope: Option<&str>,
-    cancellation: &CancellationToken,
-) -> Result<RetrievedContextCandidates, AgentRuntimeError> {
-    let root = PathBuf::from(&input.workspace_path);
-    let policy = config.dynamic_context_policy.clone().sanitized();
-    let adaptive = config.adaptive_context_mode != AdaptiveContextMode::Off;
-    let started = std::time::Instant::now();
-    let semantic_requested = config.context_strategy == ContextStrategy::YamlGraphRag
-        && config.embedding_enabled
-        && config.embedding_provider == EmbeddingProvider::Ollama;
-    // Freeze the effective legacy selection before any external provider call. Besides
-    // making Shadow side-effect free, this preserves revision fencing if files change
-    // while the query embedding is in flight.
-    let legacy_prefetched = fetch_graph_candidates(
-        document_cache,
-        &root,
-        input,
-        stage_scope,
-        (config.max_context_files * 6).clamp(6, 80),
-        None,
-    )
-    .await;
-    let mut adaptive_prefetched = Vec::new();
-    if adaptive {
-        for depth in policy.initial_k..=policy.max_k {
-            if started.elapsed() >= std::time::Duration::from_millis(policy.timeout_ms) {
-                break;
-            }
-            match fetch_graph_candidates(
-                document_cache,
-                &root,
-                input,
-                stage_scope,
-                policy.max_notes_budget.saturating_mul(6).clamp(6, 120),
-                Some((depth, policy.beam_width)),
-            )
-            .await
-            {
-                Ok(response) => adaptive_prefetched.push((depth, response)),
-                Err(_) => break,
-            }
-        }
-    }
-    let remaining_timeout =
-        std::time::Duration::from_millis(policy.timeout_ms).saturating_sub(started.elapsed());
-    let query_embedding = if semantic_requested && !remaining_timeout.is_zero() {
-        let query = crate::secret_redactor::redact_context(&context_embedding_query(input))
-            .map_err(AgentRuntimeError::Validation)?
-            .text;
-        tokio::select! {
-            _ = cancellation.cancelled() => return Err(AgentRuntimeError::Cancelled),
-            result = tokio::time::timeout(
-                remaining_timeout,
-                embedding_gateway.embed(&config.embedding_model, &query),
-            ) => result.ok().and_then(Result::ok).filter(|vector| !vector.is_empty()),
-        }
-    } else {
-        None
-    };
-    let mut structural_fallback = semantic_requested && query_embedding.is_none();
-
-    let mut proposed: Option<(GetContextCandidatesResponse, RagRanking)> = None;
-    let mut depths_attempted = Vec::new();
-    let mut stopped_reason = "legacy";
-
-    if adaptive {
-        for (depth, response) in adaptive_prefetched {
-            if started.elapsed() >= std::time::Duration::from_millis(policy.timeout_ms) {
-                stopped_reason = "timeout";
-                break;
-            }
-            depths_attempted.push(depth);
-            let base = response
-                .candidates
-                .iter()
-                .map(|candidate| (candidate.relative_path.clone(), candidate.score))
-                .collect::<Vec<_>>();
-            let mut ranking = if let Some(embedding) = query_embedding.as_deref() {
-                rerank_candidates_with_embedding(input, config, &base, embedding)?
-            } else {
-                RagRanking {
-                    candidates: base,
-                    max_similarity: None,
-                    similarities: HashMap::new(),
-                }
-            };
-            pin_required_context(
-                &mut ranking.candidates,
-                response.feature_note_path.as_deref(),
-                &response.required_context_paths,
-            );
-            if query_embedding.is_some() && ranking.max_similarity.is_none() {
-                structural_fallback = true;
-            }
-            let selected_paths = ranking
-                .candidates
-                .iter()
-                .take(policy.max_notes_budget)
-                .map(|(path, _)| path.as_str())
-                .collect::<HashSet<_>>();
-            let required_covered = response
-                .required_context_paths
-                .iter()
-                .all(|path| selected_paths.contains(path.as_str()));
-            let count_sufficient = selected_paths.len() >= policy.min_candidates_count;
-            let semantic_sufficient = structural_fallback
-                || query_embedding.is_none()
-                || ranking
-                    .max_similarity
-                    .is_some_and(|score| score >= policy.min_similarity);
-            let sufficient = required_covered && count_sufficient && semantic_sufficient;
-            proposed = Some((response, ranking));
-            if sufficient {
-                stopped_reason = "sufficient";
-                break;
-            }
-            stopped_reason = if depth == policy.max_k {
-                "max_k"
-            } else {
-                "insufficient"
-            };
-        }
-    }
-
-    let proposed_depth = proposed
-        .as_ref()
-        .map(|(response, _)| response.expansion_depth);
-    let proposed_max_similarity = proposed
-        .as_ref()
-        .and_then(|(_, ranking)| ranking.max_similarity);
-    let proposed_candidates = proposed
-        .as_ref()
-        .map_or(0, |(_, ranking)| ranking.candidates.len());
-    let (response, ranking, effective_mode) = if config.adaptive_context_mode
-        == AdaptiveContextMode::On
-        && let Some(proposed) = proposed
-    {
-        (proposed.0, proposed.1, "adaptive")
-    } else {
-        match legacy_prefetched {
-            Ok(response) => {
-                let base = response
-                    .candidates
-                    .iter()
-                    .map(|candidate| (candidate.relative_path.clone(), candidate.score))
-                    .collect::<Vec<_>>();
-                let mut ranking = if let Some(embedding) = query_embedding.as_deref() {
-                    rerank_candidates_with_embedding(input, config, &base, embedding)?
-                } else {
-                    RagRanking {
-                        candidates: base,
-                        max_similarity: None,
-                        similarities: HashMap::new(),
-                    }
-                };
-                pin_required_context(
-                    &mut ranking.candidates,
-                    response.feature_note_path.as_deref(),
-                    &response.required_context_paths,
-                );
-                (response, ranking, "legacy")
-            }
-            Err(_) => {
-                let candidates = build_textual_candidates_for_context(input, &root)?;
-                let graph_scores = candidates
-                    .iter()
-                    .map(|candidate| (candidate.relative_path.clone(), candidate.score))
-                    .collect();
-                return Ok(RetrievedContextCandidates {
-                    considered: candidates.clone(),
-                    selected: candidates,
-                    physical_references: Vec::new(),
-                    fallback_used: true,
-                    strategy_used: "textual_fallback".to_string(),
-                    adaptive_trace: json!({
-                        "mode": config.adaptive_context_mode.as_str(),
-                        "depthsAttempted": depths_attempted,
-                        "stoppedReason": "graph_unavailable",
-                        "structuralFallback": structural_fallback,
-                    }),
-                    graph_scores,
-                    similarities: HashMap::new(),
-                });
-            }
-        }
-    };
-
-    let graph_scores = response
-        .candidates
-        .iter()
-        .map(|candidate| (candidate.relative_path.clone(), candidate.score))
-        .collect::<HashMap<_, _>>();
-    let similarities = ranking.similarities.clone();
-    let by_path = response
-        .candidates
-        .into_iter()
-        .map(|candidate| (candidate.relative_path.clone(), candidate))
-        .collect::<std::collections::HashMap<_, _>>();
-    let selection_limit = if effective_mode == "adaptive" {
-        policy.max_notes_budget
-    } else {
-        config.max_context_files
-    };
-    let considered = ranking
-        .candidates
-        .iter()
-        .filter_map(|(path, score)| {
-            by_path.get(path).cloned().map(|mut candidate| {
-                candidate.score = *score;
-                candidate
-            })
-        })
-        .collect::<Vec<_>>();
-    // The handoff already carries this pulsation's own published artifacts in
-    // full. Spending retrieval slots on them re-sends the same bytes in the
-    // same prompt and leaves genuinely new material below the cut: in the
-    // reference run every one of the Integrator's four delivered documents was
-    // a file the handoff had already supplied, and it cited none of them.
-    let already_in_handoff = input
-        .handoff
-        .as_ref()
-        .map(|handoff| {
-            handoff
-                .publication_bases
-                .iter()
-                .map(|base| base.relative_path.as_str().to_ascii_lowercase())
-                .collect::<HashSet<_>>()
-        })
-        .unwrap_or_default();
-    let selected = considered
-        .iter()
-        .filter(|candidate| {
-            !already_in_handoff.contains(&candidate.relative_path.to_ascii_lowercase())
-        })
-        .take(selection_limit)
-        .cloned()
-        .collect::<Vec<_>>();
-    let selected_paths = selected
-        .iter()
-        .map(|candidate| candidate.relative_path.as_str())
-        .collect::<HashSet<_>>();
-    let physical_references = response
-        .physical_file_references
-        .into_iter()
-        .filter(|reference| selected_paths.contains(reference.note_path.as_str()))
-        .collect::<Vec<_>>();
-    let strategy_used = if query_embedding.is_some() && ranking.max_similarity.is_some() {
-        ContextStrategy::YamlGraphRag.as_str()
-    } else {
-        ContextStrategy::YamlGraph.as_str()
-    };
-
-    Ok(RetrievedContextCandidates {
-        considered,
-        selected,
-        physical_references,
-        fallback_used: response.fallback_used || structural_fallback,
-        strategy_used: strategy_used.to_string(),
-        adaptive_trace: json!({
-            "mode": config.adaptive_context_mode.as_str(),
-            "effectiveMode": effective_mode,
-            "depthsAttempted": depths_attempted,
-            "selectedDepth": response.expansion_depth,
-            "proposedDepth": proposed_depth,
-            "proposedMaxSimilarity": proposed_max_similarity,
-            "proposedCandidates": proposed_candidates,
-            "stoppedReason": stopped_reason,
-            "maxSimilarity": ranking.max_similarity,
-            "structuralFallback": structural_fallback,
-            "elapsedMs": started.elapsed().as_millis(),
-        }),
-        graph_scores,
-        similarities,
-    })
-}
-
-async fn fetch_graph_candidates(
-    document_cache: &SharedDocumentCache,
-    root: &std::path::Path,
-    input: &StageExecutionInput,
-    stage_scope: Option<&str>,
-    max_candidates: usize,
-    expansion: Option<(usize, usize)>,
-) -> Result<GetContextCandidatesResponse, AgentRuntimeError> {
-    let request = GetContextCandidatesRequest {
-        feature_name: input.feature_name.clone(),
-        stage_name: Some(input.stage_name.clone()),
-        agent_scope: stage_scope.map(str::to_string),
-        max_candidates,
-        force_rebuild: false,
-    };
-    let cache = document_cache.clone();
-    let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        cache.with(&root, |cache| match expansion {
-            Some((depth, beam_width)) => workspace_service::get_context_candidates_with_expansion(
-                &root, cache, request, depth, beam_width,
-            ),
-            None => workspace_service::get_context_candidates(&root, cache, request),
-        })
-    })
-    .await
-    .map_err(|error| AgentRuntimeError::Validation(error.to_string()))?
-    .map_err(|error| {
-        let command_error: workspace_service::WorkspaceCommandError = error.into();
-        AgentRuntimeError::Validation(command_error.message)
-    })
-}
-
-#[cfg(feature = "bench-hooks")]
-tokio::task_local! { static BENCH_QUERY: String; }
-
-/// Runs the ordinary stage worker with only the legacy query text overridden.
-#[cfg(feature = "bench-hooks")]
-#[doc(hidden)]
-pub async fn bench_with_query<T>(query: String, stage: impl Future<Output = T>) -> T {
-    BENCH_QUERY.scope(query, stage).await
-}
-
-fn context_embedding_query(input: &StageExecutionInput) -> String {
-    #[cfg(feature = "bench-hooks")]
-    if let Ok(query) = BENCH_QUERY.try_with(Clone::clone) {
-        return query;
-    }
-    format!(
-        "feature: {}\nstage: {}\nproject: {}\n",
-        input.feature_name, input.stage_name, input.project_id
-    )
-}
-
-fn pin_required_context(
-    candidates: &mut Vec<(String, usize)>,
-    feature_note_path: Option<&str>,
-    required_paths: &[String],
-) {
-    let mut pinned = Vec::new();
-    if let Some(feature) = feature_note_path {
-        pinned.push(feature);
-    }
-    pinned.extend(required_paths.iter().map(String::as_str));
-    let pinned = pinned.into_iter().collect::<HashSet<_>>();
-    let mut ordered = Vec::with_capacity(candidates.len());
-    for path in feature_note_path
-        .into_iter()
-        .chain(required_paths.iter().map(String::as_str))
-    {
-        if let Some(index) = candidates.iter().position(|candidate| candidate.0 == path) {
-            ordered.push(candidates.remove(index));
-        }
-    }
-    ordered.extend(
-        candidates
-            .drain(..)
-            .filter(|candidate| !pinned.contains(candidate.0.as_str())),
-    );
-    *candidates = ordered;
-}
-
-async fn append_exact_code_context(
-    input: &StageExecutionInput,
-    config: &AgentRuntimeConfig,
-    references: &[ContextPhysicalFileReference],
-    documents: &mut Vec<ContextDocument>,
-    tool_trace: &mut Vec<ToolTraceEntry>,
-    cancellation: &CancellationToken,
-) -> Result<(), AgentRuntimeError> {
-    let policy = config.dynamic_context_policy.clone().sanitized();
-    let selected = select_physical_references_for_stage(
-        &input.stage_name,
-        references,
-        policy.max_source_files,
-    );
-    let mut hinted_paths = Vec::new();
-    let mut invalid_paths = Vec::new();
-    for reference in selected {
-        match RelativeSourcePath::new(reference.relative_path.clone()) {
-            Ok(path) => hinted_paths.push(path),
-            Err(error) => invalid_paths.push(format!("{}: {error}", reference.relative_path)),
-        }
-    }
-    if hinted_paths.is_empty() {
-        return Ok(());
-    }
-
-    let file_count = u32::try_from(hinted_paths.len())
-        .unwrap_or(u32::MAX)
-        .clamp(1, 12);
-    let max_file_bytes = 1024 * 1024;
-    let request = CodeContextRequest {
-        project_id: input.project_id.clone(),
-        workspace_root: PathBuf::from(&input.workspace_path),
-        query: format!(
-            "feature: {}; stage: {}; exact vault references: {}",
-            input.feature_name,
-            input.stage_name,
-            hinted_paths
-                .iter()
-                .map(RelativeSourcePath::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        hinted_paths,
-        discovery_mode: CodeContextDiscoveryMode::ExactPaths,
-        budget: CollectionBudget {
-            max_enumerations: 1,
-            max_files: file_count,
-            max_read_bytes: u64::from(file_count) * max_file_bytes,
-            max_file_bytes,
-            max_package_files: file_count,
-            max_snippet_bytes: u64::try_from(policy.max_code_chars.min(32 * 1024))
-                .unwrap_or(32 * 1024),
-            max_duration_ms: policy.timeout_ms.min(2_000),
-        },
-    };
-    let cancellation_for_worker = cancellation.clone();
-    let facts = tokio::task::spawn_blocking(move || {
-        RoutedCodeContextService::collect_blocking(&request, &cancellation_for_worker)
-    })
-    .await
-    .map_err(|error| AgentRuntimeError::Validation(error.to_string()))?
-    .map_err(|error| AgentRuntimeError::Validation(error.to_string()))?;
-    let projection = crate::orchestration::code_context_prompt_json(&facts)?;
-    let clipped = clip_text(&projection, policy.max_code_chars);
-
-    tool_trace.push(ToolTraceEntry {
-        tool: "resolve_exact_code_context".to_string(),
-        input: json!({
-            "source": "vault_physical_references",
-            "stage": input.stage_name,
-            "maxFiles": policy.max_source_files,
-            "invalidPaths": invalid_paths,
-        }),
-        output: json!({
-            "resolvedFiles": facts.sources.len(),
-            "snippets": facts.snippets.len(),
-            "chars": clipped.chars().count(),
-            "coverage": facts.coverage,
-        }),
-        at: Utc::now().to_rfc3339(),
-    });
-    if !facts.sources.is_empty() && !clipped.trim().is_empty() {
-        documents.push(ContextDocument {
-            relative_path: "vault://exact-code-context".to_string(),
-            score: 1_000,
-            content: clipped,
-        });
-    }
-    Ok(())
-}
-
-fn select_physical_references_for_stage<'a>(
-    stage_name: &str,
-    references: &'a [ContextPhysicalFileReference],
-    limit: usize,
-) -> Vec<&'a ContextPhysicalFileReference> {
-    let preferred_kind = if stage_name == "Test" {
-        "test"
-    } else {
-        "source"
-    };
-    let reserve_kind = if preferred_kind == "test" {
-        "source"
-    } else {
-        "test"
-    };
-    let mut selected = Vec::new();
-    let mut seen = HashSet::new();
-    for kind in [preferred_kind, reserve_kind] {
-        let take_limit =
-            if kind == preferred_kind && references.iter().any(|item| item.kind == reserve_kind) {
-                limit.saturating_sub(1)
-            } else {
-                limit
-            };
-        for reference in references.iter().filter(|item| item.kind == kind) {
-            if selected.len() >= take_limit && kind == preferred_kind {
-                break;
-            }
-            if selected.len() >= limit {
-                break;
-            }
-            if seen.insert(reference.relative_path.as_str()) {
-                selected.push(reference);
-            }
-        }
-    }
-    for reference in references {
-        if selected.len() >= limit {
-            break;
-        }
-        if seen.insert(reference.relative_path.as_str()) {
-            selected.push(reference);
-        }
-    }
-    selected
-}
-
 /// Clips to `max_chars` Unicode characters, never bytes.
 ///
 /// The orchestration side budgets strictly in characters (`normative_chars`,
@@ -2045,224 +1126,6 @@ pub(crate) fn clip_text(content: &str, max_chars: usize) -> String {
         None => content,
         Some((offset, _)) => format!("{}\n...[truncated]", &content[..offset]),
     }
-}
-
-fn scope_name_for_stage(stage_name: &str) -> Option<&'static str> {
-    match stage_name {
-        "Intake" => Some("intake_router"),
-        "SPECIFICATION" => Some("task_specifier"),
-        "Contract" => Some("contract_agent"),
-        "Code" => Some("backend_agent"),
-        "Test" => Some("test_agent"),
-        "Integrator" => Some("integrator"),
-        _ => None,
-    }
-}
-
-fn build_textual_candidates_for_context(
-    input: &StageExecutionInput,
-    workspace_root: &std::path::Path,
-) -> Result<Vec<workspace_service::ContextCandidate>, AgentRuntimeError> {
-    let terms = search_terms_for_context(input);
-    let mut candidates = Vec::new();
-    let mut seen = HashSet::new();
-
-    let paths = crate::repository_context::RepositoryContext::new(workspace_root)
-        .and_then(|repository| repository.document_paths(false))
-        .map_err(|e| AgentRuntimeError::Validation(e.to_string()))?;
-    for relative in paths {
-        if seen.contains(&relative) {
-            continue;
-        }
-        let Ok(content) = workspace_service::read_context_document(workspace_root, &relative)
-        else {
-            continue;
-        };
-        if !workspace_service::is_normative_document(&relative, &content) {
-            continue;
-        }
-
-        let mut score = 0usize;
-        let lowered = relative.to_ascii_lowercase();
-        for term in &terms {
-            if lowered.contains(term) {
-                score += 2;
-            }
-        }
-
-        if score == 0 {
-            let lowered_content = content.to_ascii_lowercase();
-            for term in &terms {
-                if lowered_content.contains(term) {
-                    score += 1;
-                }
-            }
-        }
-
-        if score > 0 {
-            seen.insert(relative.clone());
-            candidates.push(workspace_service::ContextCandidate {
-                relative_path: relative,
-                score,
-                content_sha256: crate::orchestration::ContentSha256::of(content.as_bytes())
-                    .as_str()
-                    .to_owned(),
-            });
-        }
-    }
-
-    candidates.sort_by_key(|candidate| Reverse(candidate.score));
-    Ok(candidates)
-}
-
-#[cfg(test)]
-async fn rerank_candidates_with_rag(
-    embedding_gateway: &dyn EmbeddingGateway,
-    input: &StageExecutionInput,
-    config: &AgentRuntimeConfig,
-    candidates: &[(String, usize)],
-) -> Result<Vec<(String, usize)>, AgentRuntimeError> {
-    let query = context_embedding_query(input);
-    let query_embedding = embedding_gateway
-        .embed(&config.embedding_model, &query)
-        .await
-        .map_err(|error| AgentRuntimeError::Provider(error.to_string()))?;
-    if query_embedding.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    Ok(rerank_candidates_with_embedding(input, config, candidates, &query_embedding)?.candidates)
-}
-
-fn rerank_candidates_with_embedding(
-    input: &StageExecutionInput,
-    config: &AgentRuntimeConfig,
-    candidates: &[(String, usize)],
-    query_embedding: &[f64],
-) -> Result<RagRanking, AgentRuntimeError> {
-    let connection = Connection::open(&input.runtime_db_path).map_err(|error| {
-        AgentRuntimeError::Provider(format!(
-            "Failed to open the database for embeddings: {error}"
-        ))
-    })?;
-    let canonical_root = PathBuf::from(&input.workspace_path)
-        .canonicalize()
-        .map_err(|e| AgentRuntimeError::Validation(e.to_string()))?;
-    let canonical_key = canonical_root.to_string_lossy();
-    let mut scored = Vec::new();
-    let mut max_similarity: Option<f64> = None;
-    let mut similarities = HashMap::new();
-
-    for (relative_path, base_score) in candidates {
-        let vector = connection
-            .query_row(
-                "SELECT embedding_vector_json, revision_hash
-                 FROM workspace_note_embeddings
-                 WHERE workspace_path = ?1 AND relative_path = ?2 AND embedding_model = ?3
-                   AND sanitization_policy_version = ?4
-                 LIMIT 1",
-                params![
-                    canonical_key.as_ref(),
-                    relative_path.as_str(),
-                    config.embedding_model.as_str(),
-                    crate::secret_redactor::SANITIZATION_POLICY_VERSION
-                ],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(|error| {
-                AgentRuntimeError::Provider(format!("Failed to read the embedding: {error}"))
-            })?;
-        let Some((vector_json, revision_hash)) = vector else {
-            continue;
-        };
-        let Ok(content) = workspace_service::read_context_document(
-            &PathBuf::from(&input.workspace_path),
-            relative_path,
-        ) else {
-            continue;
-        };
-        if !workspace_service::is_normative_document(relative_path, &content)
-            || crate::orchestration::ContentSha256::of(content.as_bytes()).as_str() != revision_hash
-        {
-            continue;
-        }
-        let candidate_embedding =
-            serde_json::from_str::<Vec<f64>>(&vector_json).map_err(|error| {
-                AgentRuntimeError::Provider(format!("Invalid embedding in the database: {error}"))
-            })?;
-        let similarity = cosine_similarity(query_embedding, &candidate_embedding);
-        similarities.insert(relative_path.clone(), similarity);
-        max_similarity = Some(max_similarity.map_or(similarity, |current| current.max(similarity)));
-        let rag_score = (((similarity + 1.0) * 50.0).max(0.0) as usize) + *base_score;
-        scored.push((relative_path.clone(), rag_score));
-    }
-
-    // A missing/stale vector must not remove valid lexical candidates.
-    for candidate in candidates {
-        if !scored.iter().any(|(path, _)| path == &candidate.0) {
-            scored.push(candidate.clone());
-        }
-    }
-    scored.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
-    Ok(RagRanking {
-        candidates: scored,
-        max_similarity,
-        similarities,
-    })
-}
-
-fn cosine_similarity(left: &[f64], right: &[f64]) -> f64 {
-    if left.len() != right.len() || left.iter().chain(right).any(|v| !v.is_finite()) {
-        return 0.0;
-    }
-    let length = left.len();
-    if length == 0 {
-        return 0.0;
-    }
-
-    let mut dot = 0.0_f64;
-    let mut left_norm = 0.0_f64;
-    let mut right_norm = 0.0_f64;
-
-    for index in 0..length {
-        dot += left[index] * right[index];
-        left_norm += left[index] * left[index];
-        right_norm += right[index] * right[index];
-    }
-
-    let denominator = left_norm.sqrt() * right_norm.sqrt();
-    if denominator == 0.0 {
-        0.0
-    } else {
-        dot / denominator
-    }
-}
-
-fn search_terms_for_context(input: &StageExecutionInput) -> Vec<String> {
-    let mut terms = Vec::new();
-
-    for value in [
-        input.feature_name.as_str(),
-        input.stage_name.as_str(),
-        "contract",
-        "spec",
-        "task",
-        "pulse",
-        "integration",
-        "test",
-    ] {
-        for token in value.split(|ch: char| !ch.is_alphanumeric()) {
-            let normalized = token.trim().to_ascii_lowercase();
-            if normalized.len() >= 4 {
-                terms.push(normalized);
-            }
-        }
-    }
-
-    terms.sort();
-    terms.dedup();
-    terms
 }
 
 fn build_local_fallback(
@@ -2881,255 +1744,6 @@ mod tests {
         );
     }
 }
-#[cfg(test)]
-mod m4_context_tests {
-    use super::*;
-    use crate::embedding_service::{EmbeddingError, EmbeddingFuture};
-    struct Query {
-        change: Option<PathBuf>,
-        fail: bool,
-    }
-    impl EmbeddingGateway for Query {
-        fn embed<'a>(&'a self, _: &'a str, _: &'a str) -> EmbeddingFuture<'a> {
-            Box::pin(async move {
-                if let Some(path) = &self.change {
-                    std::fs::write(path, "billing changed after selection").unwrap();
-                }
-                if self.fail {
-                    Err(EmbeddingError("offline fixture".into()))
-                } else {
-                    Ok(vec![1.0, 0.0])
-                }
-            })
-        }
-    }
-    fn input(root: &std::path::Path) -> StageExecutionInput {
-        StageExecutionInput {
-            anticipatory: false,
-            job_id: "j".into(),
-            pulsation_id: "p".into(),
-            project_id: "project".into(),
-            feature_name: "billing".into(),
-            stage_name: "SPECIFICATION".into(),
-            workspace_path: root.to_str().unwrap().into(),
-            runtime_db_path: root.join("test.db").to_str().unwrap().into(),
-            handoff: None,
-            previous_attempt: None,
-            verification_findings: Vec::new(),
-            agent_run_id: None,
-        }
-    }
-    #[cfg(feature = "bench-hooks")]
-    #[tokio::test]
-    async fn benchmark_query_is_scoped_to_the_wrapped_stage() {
-        let input = input(std::path::Path::new("."));
-        let native = context_embedding_query(&input);
-        let override_query = bench_with_query("parcel question".into(), async {
-            tokio::task::yield_now().await;
-            context_embedding_query(&input)
-        })
-        .await;
-        assert_eq!(override_query, "parcel question");
-        assert_eq!(context_embedding_query(&input), native);
-    }
-
-    fn db(input: &StageExecutionInput) -> Connection {
-        let db = Connection::open(&input.runtime_db_path).unwrap();
-        db.execute_batch("CREATE TABLE workspace_note_embeddings(workspace_path TEXT,relative_path TEXT,embedding_model TEXT,revision_hash TEXT,embedding_vector_json TEXT,sanitization_policy_version TEXT NOT NULL DEFAULT '');").unwrap();
-        db
-    }
-    #[test]
-    fn stale_vectors_never_boost_ranking_or_remove_unembedded_lexical_candidates() {
-        let root = tempfile::tempdir().unwrap();
-        let input = input(root.path());
-        let db = db(&input);
-        std::fs::write(root.path().join("a.md"), "current billing").unwrap();
-        std::fs::write(root.path().join("b.md"), "billing").unwrap();
-        let config = AgentRuntimeConfig::default();
-        db.execute(
-            "INSERT INTO workspace_note_embeddings VALUES(?1,'a.md',?2,'old','[1,0]',?3)",
-            params![
-                root.path().canonicalize().unwrap().to_string_lossy(),
-                config.embedding_model,
-                crate::secret_redactor::SANITIZATION_POLICY_VERSION
-            ],
-        )
-        .unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let result = runtime
-            .block_on(rerank_candidates_with_rag(
-                &Query {
-                    change: None,
-                    fail: false,
-                },
-                &input,
-                &config,
-                &[("a.md".into(), 1), ("b.md".into(), 2)],
-            ))
-            .unwrap();
-        assert_eq!(result, vec![("b.md".into(), 2), ("a.md".into(), 1)]);
-    }
-    #[test]
-    fn selected_note_changed_during_rag_is_skipped_but_provider_failure_keeps_textual_context() {
-        for fail in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let input = input(root.path());
-            let _db = db(&input);
-            let path = root.path().join("billing.md");
-            std::fs::write(&path, "billing original").unwrap();
-            let config = AgentRuntimeConfig {
-                embedding_enabled: true,
-                context_strategy: ContextStrategy::YamlGraphRag,
-                ..Default::default()
-            };
-            let query = Query {
-                change: if fail { None } else { Some(path) },
-                fail,
-            };
-            let mut trace = Vec::new();
-            let mut context_trace = ContextRetrievalTrace::default();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let documents = runtime
-                .block_on(tool_search_and_read_context(
-                    &query,
-                    &SharedDocumentCache::default(),
-                    &input,
-                    &config,
-                    &mut trace,
-                    &mut context_trace,
-                    &CancellationToken::new(),
-                ))
-                .unwrap();
-            if fail {
-                assert_eq!(documents.len(), 1);
-                assert!(documents[0].content.contains("original"));
-            } else {
-                assert!(documents.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn retrieval_trace_keeps_the_considered_pool_beyond_the_delivery_limit() {
-        let root = tempfile::tempdir().unwrap();
-        let input = input(root.path());
-        let _db = db(&input);
-        for name in ["billing-a.md", "billing-b.md", "billing-c.md"] {
-            std::fs::write(
-                root.path().join(name),
-                format!("# {name}\nbilling context\n"),
-            )
-            .unwrap();
-        }
-        let config = AgentRuntimeConfig {
-            max_context_files: 1,
-            ..Default::default()
-        };
-        let mut tool_trace = Vec::new();
-        let mut context_trace = ContextRetrievalTrace::default();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        let documents = runtime
-            .block_on(tool_search_and_read_context(
-                &Query {
-                    change: None,
-                    fail: false,
-                },
-                &SharedDocumentCache::default(),
-                &input,
-                &config,
-                &mut tool_trace,
-                &mut context_trace,
-                &CancellationToken::new(),
-            ))
-            .unwrap();
-
-        assert_eq!(documents.len(), 1);
-        assert!(context_trace.considered_total() >= 3);
-        assert_eq!(context_trace.delivered_total(), 1);
-        assert!(context_trace.items.iter().any(|item| !item.delivered));
-    }
-
-    #[test]
-    fn adaptive_on_expands_structurally_when_embedding_provider_is_unavailable() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("knowledge/obsidian/features")).unwrap();
-        for (name, content) in [
-            (
-                "billing.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# Billing\n[[knowledge/obsidian/features/ledger]]\n",
-            ),
-            (
-                "ledger.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# Ledger\n[[knowledge/obsidian/features/storage]]\n",
-            ),
-            (
-                "storage.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# Storage\n",
-            ),
-        ] {
-            std::fs::write(
-                root.path().join("knowledge/obsidian/features").join(name),
-                content,
-            )
-            .unwrap();
-        }
-        let input = input(root.path());
-        let _db = db(&input);
-        let config = AgentRuntimeConfig {
-            embedding_enabled: true,
-            context_strategy: ContextStrategy::YamlGraphRag,
-            adaptive_context_mode: AdaptiveContextMode::On,
-            max_context_files: 1,
-            dynamic_context_policy: DynamicContextPolicy {
-                max_k: 2,
-                min_candidates_count: 3,
-                max_notes_budget: 3,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut trace = Vec::new();
-        let mut context_trace = ContextRetrievalTrace::default();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let documents = runtime
-            .block_on(tool_search_and_read_context(
-                &Query {
-                    change: None,
-                    fail: true,
-                },
-                &SharedDocumentCache::default(),
-                &input,
-                &config,
-                &mut trace,
-                &mut context_trace,
-                &CancellationToken::new(),
-            ))
-            .unwrap();
-
-        assert_eq!(documents.len(), 3);
-        let retrieval = trace
-            .iter()
-            .find(|entry| entry.tool == "context_candidates")
-            .unwrap();
-        assert_eq!(retrieval.output["adaptive"]["effectiveMode"], "adaptive");
-        assert_eq!(retrieval.output["adaptive"]["selectedDepth"], 2);
-        assert_eq!(retrieval.output["adaptive"]["structuralFallback"], true);
-    }
-}
-
 #[cfg(test)]
 mod prompt_tests {
     use super::*;

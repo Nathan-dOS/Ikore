@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -366,53 +366,6 @@ pub struct GetWorkspaceVaultIndexRequest {
     pub force_rebuild: bool,
 }
 
-fn default_context_candidates_limit() -> usize {
-    24
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GetContextCandidatesRequest {
-    pub feature_name: String,
-    pub stage_name: Option<String>,
-    pub agent_scope: Option<String>,
-    #[serde(default = "default_context_candidates_limit")]
-    pub max_candidates: usize,
-    #[serde(default)]
-    pub force_rebuild: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextCandidate {
-    pub relative_path: String,
-    pub content_sha256: String,
-    pub score: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GetContextCandidatesResponse {
-    pub strategy: String,
-    pub fallback_used: bool,
-    pub feature_note_path: Option<String>,
-    pub scope_file: Option<String>,
-    pub candidates: Vec<ContextCandidate>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_context_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub physical_file_references: Vec<ContextPhysicalFileReference>,
-    pub expansion_depth: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextPhysicalFileReference {
-    pub note_path: String,
-    pub relative_path: String,
-    pub kind: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultLinkReference {
@@ -516,7 +469,6 @@ struct VaultCachedNote {
     links: Vec<VaultLinkMatch>,
     source_files: Vec<String>,
     test_files: Vec<String>,
-    content: String,
 }
 
 #[derive(Debug, Default)]
@@ -668,10 +620,8 @@ const REQUIRED_BOOTSTRAP_DIRECTORIES: &[&str] = &[
     "knowledge/obsidian/features",
     "knowledge/obsidian/tests",
     "knowledge/obsidian/contracts",
-    "knowledge/obsidian/decisions",
     "knowledge/obsidian/incidents",
     "knowledge/obsidian/business-rules",
-    "knowledge/obsidian/bases",
     "knowledge/obsidian/_templates",
     "knowledge/indexes",
 ];
@@ -696,16 +646,12 @@ pub fn bootstrap_greenfield_workspace(
         ));
     }
 
-    // Runs on every open: corrected scope-file defaults would otherwise never
-    // reach a workspace that was already bootstrapped.
-    let repaired = repair_stage_scope_files(root)?;
-
     if is_greenfield_bootstrapped(root) {
         return Ok(GreenfieldBootstrapStatus {
             mode: "greenfield".to_string(),
             initialized: false,
             message: "Greenfield workspace already set up.".to_string(),
-            created_paths: repaired,
+            created_paths: Vec::new(),
         });
     }
 
@@ -717,7 +663,7 @@ pub fn bootstrap_greenfield_workspace(
         )));
     }
 
-    let mut created_paths = repaired;
+    let mut created_paths = Vec::new();
     for relative in REQUIRED_BOOTSTRAP_DIRECTORIES {
         let absolute = root.join(relative);
         if !absolute.exists() {
@@ -819,9 +765,6 @@ fn is_greenfield_bootstrapped(root: &Path) -> bool {
         && root
             .join("knowledge/obsidian/_templates/feature-template.md")
             .is_file()
-        && root
-            .join("knowledge/obsidian/bases/task-specifier.base")
-            .is_file()
 }
 
 fn detect_disallowed_entries(root: &Path) -> Result<Vec<String>, WorkspaceServiceError> {
@@ -862,142 +805,6 @@ fn detect_disallowed_entries(root: &Path) -> Result<Vec<String>, WorkspaceServic
     Ok(disallowed)
 }
 
-/// Scope views for the six pipeline stages, keyed on the `type` vocabulary the
-/// core actually writes: `feature`, `feature_plan`, `contract`, `test`,
-/// `component`, `decision`, `learning_report`.
-///
-/// The previous defaults were written against the `_templates` vocabulary
-/// (`type: feature`), but the forge publishes plan notes as `type: feature_plan`
-/// ([`crate::feature_forge`]), so they either matched nothing - degrading to the
-/// fail-open branch in `get_context_candidates`, i.e. no scoping at all - or,
-/// for `status != deprecated`, matched everything, because an absent property
-/// makes `not-equals` true. Either way the agent scope never bit, and compact
-/// models received the entire vault.
-///
-/// A filter that matches nothing still degrades to fail-open, and the current
-/// feature note always passes via the scope bypass, so narrowing here can never
-/// starve a stage of context.
-const INTAKE_ROUTER_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "decision", "component"] }
-    ]
-  }
-}
-"#;
-
-const TASK_SPECIFIER_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "feature", "component", "contract", "decision"] }
-    ]
-  }
-}
-"#;
-
-const CONTRACT_AGENT_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["contract", "feature_plan", "component"] }
-    ]
-  }
-}
-"#;
-
-const BACKEND_AGENT_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "contract", "component", "feature"] }
-    ]
-  }
-}
-"#;
-
-const TEST_AGENT_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["test", "feature_plan", "contract", "feature"] }
-    ]
-  }
-}
-"#;
-
-const INTEGRATOR_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "contract", "test", "component", "decision"] }
-    ]
-  }
-}
-"#;
-
-/// The six stage scope files, in the order [`resolve_scope_file_name`] names them.
-const STAGE_SCOPE_FILES: [(&str, &str); 6] = [
-    (
-        "knowledge/obsidian/bases/intake_router.base",
-        INTAKE_ROUTER_BASE,
-    ),
-    (
-        "knowledge/obsidian/bases/task_specifier.base",
-        TASK_SPECIFIER_BASE,
-    ),
-    (
-        "knowledge/obsidian/bases/contract_agent.base",
-        CONTRACT_AGENT_BASE,
-    ),
-    (
-        "knowledge/obsidian/bases/backend_agent.base",
-        BACKEND_AGENT_BASE,
-    ),
-    ("knowledge/obsidian/bases/test_agent.base", TEST_AGENT_BASE),
-    ("knowledge/obsidian/bases/integrator.base", INTEGRATOR_BASE),
-];
-
-/// Stage scope files exactly as previously shipped. A file still byte-identical
-/// to one of these was never touched by the developer, so it is safe to realign.
-const STALE_STAGE_BASE_DEFAULTS: [&str; 5] = [
-    "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"status\", \"operator\": \"not-equals\", \"value\": \"deprecated\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"contract\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" },\n      { \"property\": \"domain\", \"operator\": \"equals\", \"value\": \"backend\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"test\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"incident\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"decision\" }\n    ]\n  }\n}\n",
-];
-
-/// Realigns stage scope files that a project bootstrapped before this change.
-///
-/// `greenfield_file_specs` skips files that already exist and the bootstrap
-/// itself returns early once a workspace is initialized, so corrected defaults
-/// would otherwise never reach an existing project. Only files missing or still
-/// byte-identical to a shipped default are rewritten; anything the developer
-/// edited is preserved. Idempotent: a second run rewrites nothing.
-pub fn repair_stage_scope_files(root: &Path) -> Result<Vec<String>, WorkspaceServiceError> {
-    // Repair only, never create: an unbootstrapped root has no bases directory
-    // and is served by `greenfield_file_specs`, which must not be pre-empted
-    // before `detect_disallowed_entries` has had its say.
-    if !root.join("knowledge/obsidian/bases").is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut repaired = Vec::new();
-    for (relative, desired) in STAGE_SCOPE_FILES {
-        let absolute = root.join(relative);
-        match fs::read_to_string(&absolute) {
-            Ok(current) => {
-                if current == desired || !STALE_STAGE_BASE_DEFAULTS.contains(&current.as_str()) {
-                    continue;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(WorkspaceServiceError::Io(error)),
-        }
-        if let Some(parent) = absolute.parent() {
-            fs::create_dir_all(parent).map_err(WorkspaceServiceError::Io)?;
-        }
-        fs::write(&absolute, desired).map_err(WorkspaceServiceError::Io)?;
-        repaired.push(relative.to_string());
-    }
-    Ok(repaired)
-}
-
 fn greenfield_file_specs() -> Vec<(&'static str, &'static str)> {
     vec![
         (
@@ -1017,52 +824,6 @@ fn greenfield_file_specs() -> Vec<(&'static str, &'static str)> {
             "knowledge/obsidian/_templates/contract-template.md",
             "---\ntype: contract\nproducers: []\nconsumers: []\naffects-features: []\nstatus: draft\ncontracted-literals: []\n---\n\n# Contract Name\n\n## Contracted literals\n\nEvery literal value this contract fixes (storage keys, field names, enum values), so later stages can be checked against it automatically:\n\n- key: \"storage.tasks.key\"\n  value: \"hvc_tasks\"\n",
         ),
-        (
-            "knowledge/obsidian/bases/task-specifier.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"status\", \"operator\": \"not-equals\", \"value\": \"deprecated\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/backend-agent.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" },\n      { \"property\": \"domain\", \"operator\": \"equals\", \"value\": \"backend\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/frontend-agent.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" },\n      { \"property\": \"domain\", \"operator\": \"equals\", \"value\": \"frontend\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/test-agent.base",
-            "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"test\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/contract-agent.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"contract\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/security-agent.base",
-            "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"risk\", \"operator\": \"equals\", \"value\": \"high\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"incident\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/learning-agent.base",
-            "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"incident\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"decision\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/intake_router.base",
-            INTAKE_ROUTER_BASE,
-        ),
-        (
-            "knowledge/obsidian/bases/task_specifier.base",
-            TASK_SPECIFIER_BASE,
-        ),
-        (
-            "knowledge/obsidian/bases/contract_agent.base",
-            CONTRACT_AGENT_BASE,
-        ),
-        (
-            "knowledge/obsidian/bases/backend_agent.base",
-            BACKEND_AGENT_BASE,
-        ),
-        ("knowledge/obsidian/bases/test_agent.base", TEST_AGENT_BASE),
-        ("knowledge/obsidian/bases/integrator.base", INTEGRATOR_BASE),
     ]
 }
 
@@ -1476,232 +1237,6 @@ pub fn get_workspace_vault_index(
     })
 }
 
-pub fn get_context_candidates(
-    root: &Path,
-    cache: &mut VaultIndexCache,
-    request: GetContextCandidatesRequest,
-) -> Result<GetContextCandidatesResponse, WorkspaceServiceError> {
-    get_context_candidates_inner(root, cache, request, None)
-}
-
-pub fn get_context_candidates_with_expansion(
-    root: &Path,
-    cache: &mut VaultIndexCache,
-    request: GetContextCandidatesRequest,
-    expansion_depth: usize,
-    beam_width: usize,
-) -> Result<GetContextCandidatesResponse, WorkspaceServiceError> {
-    get_context_candidates_inner(
-        root,
-        cache,
-        request,
-        Some((expansion_depth.clamp(1, 3), beam_width.clamp(1, 64))),
-    )
-}
-
-fn get_context_candidates_inner(
-    root: &Path,
-    cache: &mut VaultIndexCache,
-    request: GetContextCandidatesRequest,
-    expansion: Option<(usize, usize)>,
-) -> Result<GetContextCandidatesResponse, WorkspaceServiceError> {
-    let feature_name = request.feature_name.trim();
-    if feature_name.is_empty() {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "featureName cannot be empty.".to_string(),
-        ));
-    }
-
-    refresh_vault_index_cache(root, cache, request.force_rebuild)?;
-    let lookup = build_vault_lookup_maps(
-        cache
-            .notes
-            .values()
-            .filter(|note| normative_properties(&note.relative_path, note.frontmatter.as_ref()))
-            .map(|note| note.relative_path.as_str()),
-    );
-    let base_scope_file = resolve_scope_file_name(
-        request.agent_scope.as_deref(),
-        request.stage_name.as_deref(),
-    );
-    let scope_filter = load_scope_filter(root, &base_scope_file)?;
-    let scoped_paths = build_scoped_paths(cache, scope_filter.as_ref());
-    let fallback_candidates =
-        build_textual_fallback_candidates(cache, feature_name, request.stage_name.as_deref());
-
-    let Some(feature_note_path) = resolve_feature_note_path(cache, feature_name) else {
-        let max_candidates = request.max_candidates.clamp(1, 200);
-        return Ok(GetContextCandidatesResponse {
-            strategy: "yaml_graph".to_string(),
-            fallback_used: true,
-            feature_note_path: None,
-            scope_file: Some(base_scope_file),
-            candidates: fallback_candidates
-                .into_iter()
-                .take(max_candidates)
-                .collect(),
-            required_context_paths: Vec::new(),
-            physical_file_references: Vec::new(),
-            expansion_depth: 0,
-        });
-    };
-
-    let mut score_by_path: HashMap<String, usize> = HashMap::new();
-    score_by_path.insert(feature_note_path.clone(), 100);
-
-    let feature_note = match cache.notes.get(&feature_note_path) {
-        Some(note) => note,
-        None => {
-            let max_candidates = request.max_candidates.clamp(1, 200);
-            return Ok(GetContextCandidatesResponse {
-                strategy: "yaml_graph".to_string(),
-                fallback_used: true,
-                feature_note_path: None,
-                scope_file: Some(base_scope_file),
-                candidates: fallback_candidates
-                    .into_iter()
-                    .take(max_candidates)
-                    .collect(),
-                required_context_paths: Vec::new(),
-                physical_file_references: Vec::new(),
-                expansion_depth: 0,
-            });
-        }
-    };
-
-    let mut outgoing_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut backlinks_map: HashMap<String, Vec<String>> = HashMap::new();
-    for note in cache.notes.values() {
-        if !normative_properties(&note.relative_path, note.frontmatter.as_ref()) {
-            continue;
-        }
-        let mut outgoing = Vec::new();
-        for link in &note.links {
-            if let Some(target_path) =
-                resolve_wikilink_path(&note.relative_path, &link.target, &lookup)
-            {
-                outgoing.push(target_path.clone());
-                backlinks_map
-                    .entry(target_path)
-                    .or_default()
-                    .push(note.relative_path.clone());
-            }
-        }
-        outgoing_map.insert(note.relative_path.clone(), outgoing);
-    }
-
-    let required_context_paths = direct_context_links(feature_note, &lookup);
-    for path in &required_context_paths {
-        update_score(&mut score_by_path, path.clone(), 85);
-    }
-
-    let expansion_depth = expansion
-        .map(|(depth, _)| depth)
-        .unwrap_or_else(|| expansion_depth_from_risk(feature_note.frontmatter.as_ref()));
-    let beam_width = expansion.map(|(_, width)| width).unwrap_or(usize::MAX);
-    let mut frontier = vec![feature_note_path.clone()];
-    let mut visited: HashSet<String> = HashSet::new();
-
-    for depth in 0..expansion_depth {
-        let mut next_frontier = Vec::new();
-        for node in frontier {
-            if !visited.insert(node.clone()) {
-                continue;
-            }
-
-            let mut neighbors = Vec::new();
-            neighbors.extend(outgoing_map.get(&node).cloned().unwrap_or_default());
-            neighbors.extend(backlinks_map.get(&node).cloned().unwrap_or_default());
-
-            for neighbor in neighbors {
-                let depth_score = 70usize.saturating_sub(depth * 15);
-                update_score(&mut score_by_path, neighbor.clone(), depth_score.max(20));
-                next_frontier.push(neighbor);
-            }
-        }
-        next_frontier.sort_by(|left, right| {
-            score_by_path
-                .get(right)
-                .cmp(&score_by_path.get(left))
-                .then_with(|| left.cmp(right))
-        });
-        next_frontier.dedup();
-        next_frontier.truncate(beam_width);
-        frontier = next_frontier;
-    }
-
-    let feature_scope_bypass = feature_note_path.clone();
-    let mut candidates = score_by_path
-        .into_iter()
-        .filter(|(path, _)| {
-            if !cache
-                .notes
-                .get(path)
-                .is_some_and(|note| normative_properties(path, note.frontmatter.as_ref()))
-            {
-                return false;
-            }
-            if path == &feature_scope_bypass {
-                return true;
-            }
-            if scoped_paths.is_empty() {
-                return true;
-            }
-            scoped_paths.contains(path)
-        })
-        .map(|(relative_path, score)| ContextCandidate {
-            content_sha256: cache.notes[&relative_path].revision.clone(),
-            relative_path,
-            score,
-        })
-        .collect::<Vec<ContextCandidate>>();
-
-    candidates.sort_by(|left, right| {
-        right
-            .score
-            .cmp(&left.score)
-            .then_with(|| left.relative_path.cmp(&right.relative_path))
-    });
-    candidates.truncate(request.max_candidates.clamp(1, 200));
-    let physical_file_references = physical_references_for_candidates(cache, &candidates);
-
-    Ok(GetContextCandidatesResponse {
-        strategy: "yaml_graph".to_string(),
-        fallback_used: false,
-        feature_note_path: Some(feature_note_path),
-        scope_file: Some(base_scope_file),
-        candidates,
-        required_context_paths,
-        physical_file_references,
-        expansion_depth,
-    })
-}
-
-fn physical_references_for_candidates(
-    cache: &VaultIndexCache,
-    candidates: &[ContextCandidate],
-) -> Vec<ContextPhysicalFileReference> {
-    let mut seen = HashSet::new();
-    let mut references = Vec::new();
-    for candidate in candidates {
-        let Some(note) = cache.notes.get(&candidate.relative_path) else {
-            continue;
-        };
-        for (kind, paths) in [("source", &note.source_files), ("test", &note.test_files)] {
-            for path in paths {
-                if seen.insert((candidate.relative_path.clone(), kind, path.clone())) {
-                    references.push(ContextPhysicalFileReference {
-                        note_path: candidate.relative_path.clone(),
-                        relative_path: path.clone(),
-                        kind: kind.to_string(),
-                    });
-                }
-            }
-        }
-    }
-    references
-}
-
 pub fn rename_workspace_note(
     root: &Path,
     cache: &mut VaultIndexCache,
@@ -1872,7 +1407,6 @@ fn parse_vault_note(
         links,
         source_files,
         test_files,
-        content: content.chars().take(8192).collect(),
     })
 }
 
@@ -2342,126 +1876,6 @@ pub(crate) fn validate_generated_vault_note(
     Ok(())
 }
 
-fn resolve_scope_file_name(agent_scope: Option<&str>, stage_name: Option<&str>) -> String {
-    if let Some(scope) = agent_scope.map(str::trim).filter(|value| !value.is_empty()) {
-        let normalized = scope.replace('\\', "/");
-        if normalized.ends_with(".base") {
-            return normalized;
-        }
-        return format!("{normalized}.base");
-    }
-
-    match stage_name.unwrap_or_default().trim() {
-        "Intake" => "intake_router.base".to_string(),
-        "SPECIFICATION" => "task_specifier.base".to_string(),
-        "Contract" => "contract_agent.base".to_string(),
-        "Code" => "backend_agent.base".to_string(),
-        "Test" => "test_agent.base".to_string(),
-        "Integrator" => "integrator.base".to_string(),
-        _ => "task_specifier.base".to_string(),
-    }
-}
-
-fn load_scope_filter(
-    root: &Path,
-    scope_file: &str,
-) -> Result<Option<Value>, WorkspaceServiceError> {
-    let cleaned = scope_file.trim().trim_start_matches('/');
-    if cleaned.is_empty() {
-        return Ok(None);
-    }
-
-    let relative = if cleaned.contains('/') {
-        cleaned.to_string()
-    } else {
-        format!("knowledge/obsidian/bases/{cleaned}")
-    };
-    let absolute = root.join(&relative);
-    if !absolute.exists() || !absolute.is_file() {
-        return Ok(None);
-    }
-
-    let raw = fs::read_to_string(&absolute).map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            WorkspaceServiceError::InvalidUtf8(absolute.to_string_lossy().to_string())
-        } else {
-            WorkspaceServiceError::Io(error)
-        }
-    })?;
-    let parsed = serde_json::from_str::<Value>(&raw).map_err(|error| {
-        WorkspaceServiceError::InvalidQuery(format!("Invalid .base file `{relative}`: {error}"))
-    })?;
-    Ok(parsed.get("filters").cloned())
-}
-
-fn build_scoped_paths(cache: &VaultIndexCache, scope_filter: Option<&Value>) -> HashSet<String> {
-    let mut scoped = HashSet::new();
-    let Some(scope_filter) = scope_filter else {
-        return scoped;
-    };
-
-    for note in cache.notes.values() {
-        if note_matches_scope(note, scope_filter) {
-            scoped.insert(note.relative_path.clone());
-        }
-    }
-
-    scoped
-}
-
-fn note_matches_scope(note: &VaultCachedNote, filter: &Value) -> bool {
-    evaluate_scope_expression(note.frontmatter.as_ref(), filter)
-}
-
-fn evaluate_scope_expression(frontmatter: Option<&Value>, expression: &Value) -> bool {
-    let Some(object) = expression.as_object() else {
-        return true;
-    };
-
-    if let Some(and_values) = object.get("and").and_then(Value::as_array) {
-        return and_values
-            .iter()
-            .all(|item| evaluate_scope_expression(frontmatter, item));
-    }
-
-    if let Some(or_values) = object.get("or").and_then(Value::as_array) {
-        return or_values
-            .iter()
-            .any(|item| evaluate_scope_expression(frontmatter, item));
-    }
-
-    evaluate_scope_clause(frontmatter, expression)
-}
-
-fn evaluate_scope_clause(frontmatter: Option<&Value>, clause: &Value) -> bool {
-    let Some(object) = clause.as_object() else {
-        return true;
-    };
-    let property = object
-        .get("property")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let operator = object
-        .get("operator")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| "equals".to_string());
-    let expected = object.get("value");
-
-    let Some(property) = property else {
-        return true;
-    };
-    let actual = lookup_frontmatter_property(frontmatter, property);
-
-    match operator.as_str() {
-        "equals" => value_matches_equals(actual.as_ref(), expected),
-        "not-equals" => !value_matches_equals(actual.as_ref(), expected),
-        "in" => value_matches_in(actual.as_ref(), expected),
-        _ => true,
-    }
-}
-
 fn lookup_frontmatter_property(frontmatter: Option<&Value>, property: &str) -> Option<Value> {
     let object = frontmatter?.as_object()?;
     let normalized = property.trim().to_ascii_lowercase().replace('_', "-");
@@ -2482,228 +1896,6 @@ fn lookup_frontmatter_property(frontmatter: Option<&Value>, property: &str) -> O
     }
 
     None
-}
-
-fn value_matches_equals(actual: Option<&Value>, expected: Option<&Value>) -> bool {
-    match (actual, expected) {
-        (Some(Value::String(left)), Some(Value::String(right))) => {
-            left.trim().eq_ignore_ascii_case(right.trim())
-        }
-        (Some(Value::Array(actual_items)), Some(Value::String(right))) => {
-            actual_items.iter().any(|item| {
-                item.as_str()
-                    .map(|value| value.trim().eq_ignore_ascii_case(right.trim()))
-                    .unwrap_or(false)
-            })
-        }
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
-}
-
-fn value_matches_in(actual: Option<&Value>, expected: Option<&Value>) -> bool {
-    let Some(expected_values) = expected.and_then(Value::as_array) else {
-        return false;
-    };
-
-    expected_values
-        .iter()
-        .any(|item| value_matches_equals(actual, Some(item)))
-}
-
-fn resolve_feature_note_path(cache: &VaultIndexCache, feature_name: &str) -> Option<String> {
-    let tokens = feature_name
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| token.len() >= 3)
-        .collect::<Vec<String>>();
-    if tokens.is_empty() {
-        return None;
-    }
-
-    let mut best: Option<(String, usize)> = None;
-    for note in cache.notes.values() {
-        if !normative_properties(&note.relative_path, note.frontmatter.as_ref()) {
-            continue;
-        }
-        let note_type = lookup_frontmatter_property(note.frontmatter.as_ref(), "type")
-            .and_then(|value| value.as_str().map(|raw| raw.to_ascii_lowercase()));
-        if note_type.as_deref() != Some("feature") {
-            continue;
-        }
-
-        let relative_lower = note.relative_path.to_ascii_lowercase();
-        let title_lower = note.title.to_ascii_lowercase();
-        let mut score = 0usize;
-        for token in &tokens {
-            if relative_lower.contains(token) {
-                score += 3;
-            }
-            if title_lower.contains(token) {
-                score += 2;
-            }
-        }
-
-        if relative_lower.contains("knowledge/obsidian/features/") {
-            score += 4;
-        }
-
-        if score == 0 {
-            continue;
-        }
-
-        match &best {
-            Some((_, best_score)) if *best_score >= score => {}
-            _ => best = Some((note.relative_path.clone(), score)),
-        }
-    }
-
-    best.map(|(path, _)| path)
-}
-
-fn direct_context_links(feature_note: &VaultCachedNote, lookup: &VaultLookupMaps) -> Vec<String> {
-    let mut paths = Vec::new();
-    for key in [
-        "tested-by",
-        "affects",
-        "contracts",
-        "decisions",
-        "incidents",
-    ] {
-        for raw_target in extract_frontmatter_links(feature_note.frontmatter.as_ref(), key) {
-            if let Some(resolved) =
-                resolve_wikilink_path(&feature_note.relative_path, &raw_target, lookup)
-            {
-                paths.push(resolved);
-            }
-        }
-    }
-
-    paths
-}
-
-fn extract_frontmatter_links(frontmatter: Option<&Value>, key: &str) -> Vec<String> {
-    let mut links = Vec::new();
-    let Some(value) = lookup_frontmatter_property(frontmatter, key) else {
-        return links;
-    };
-
-    match value {
-        Value::String(raw) => {
-            let trimmed = raw
-                .trim()
-                .trim_start_matches("[[")
-                .trim_end_matches("]]")
-                .trim();
-            if !trimmed.is_empty() {
-                links.push(trimmed.to_string());
-            }
-        }
-        Value::Array(values) => {
-            for item in values {
-                if let Some(raw) = item.as_str() {
-                    let trimmed = raw
-                        .trim()
-                        .trim_start_matches("[[")
-                        .trim_end_matches("]]")
-                        .trim();
-                    if !trimmed.is_empty() {
-                        links.push(trimmed.to_string());
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-
-    links
-}
-
-fn expansion_depth_from_risk(frontmatter: Option<&Value>) -> usize {
-    let risk = lookup_frontmatter_property(frontmatter, "risk")
-        .and_then(|value| value.as_str().map(|raw| raw.to_ascii_lowercase()))
-        .unwrap_or_else(|| "low".to_string());
-
-    match risk.as_str() {
-        "high" => 3,
-        "medium" => 2,
-        _ => 1,
-    }
-}
-
-fn update_score(score_by_path: &mut HashMap<String, usize>, path: String, score: usize) {
-    score_by_path
-        .entry(path)
-        .and_modify(|current| {
-            if score > *current {
-                *current = score;
-            }
-        })
-        .or_insert(score);
-}
-
-fn build_textual_fallback_candidates(
-    cache: &VaultIndexCache,
-    feature_name: &str,
-    stage_name: Option<&str>,
-) -> Vec<ContextCandidate> {
-    let mut terms = feature_name
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| token.len() >= 3)
-        .collect::<Vec<String>>();
-
-    if let Some(stage) = stage_name {
-        terms.extend(
-            stage
-                .split(|ch: char| !ch.is_alphanumeric())
-                .map(|token| token.trim().to_ascii_lowercase())
-                .filter(|token| token.len() >= 3),
-        );
-    }
-    terms.sort();
-    terms.dedup();
-
-    let mut candidates = Vec::new();
-    for note in cache.notes.values() {
-        if !normative_properties(&note.relative_path, note.frontmatter.as_ref()) {
-            continue;
-        }
-        let relative = note.relative_path.clone();
-        let lowered_path = relative.to_ascii_lowercase();
-
-        let mut score = 0usize;
-        for term in &terms {
-            if lowered_path.contains(term) {
-                score += 2;
-            }
-        }
-
-        if score == 0 {
-            let content = note.content.to_ascii_lowercase();
-            for term in &terms {
-                if content.contains(term) {
-                    score += 1;
-                }
-            }
-        }
-
-        if score > 0 {
-            candidates.push(ContextCandidate {
-                content_sha256: note.revision.clone(),
-                relative_path: relative,
-                score,
-            });
-        }
-    }
-
-    candidates.sort_by(|left, right| {
-        right
-            .score
-            .cmp(&left.score)
-            .then_with(|| left.relative_path.cmp(&right.relative_path))
-    });
-    candidates
 }
 
 /// Read the same bounded bytes for both the hash and the content supplied to a model.
@@ -3983,12 +3175,20 @@ mod tests {
                 .is_file()
         );
         assert!(
-            root.path()
+            !root
+                .path()
                 .join("knowledge")
                 .join("obsidian")
                 .join("bases")
-                .join("backend-agent.base")
-                .is_file()
+                .exists()
+        );
+        assert!(
+            !root
+                .path()
+                .join("knowledge")
+                .join("obsidian")
+                .join("decisions")
+                .exists()
         );
     }
 
@@ -4307,126 +3507,6 @@ mod tests {
     }
 
     #[test]
-    fn context_candidates_follow_yaml_graph_with_scope() {
-        let root = prepare_root();
-        fs::write(root.path().join(".gitignore"), "node_modules/\n").expect("write gitignore");
-        bootstrap_greenfield_workspace(root.path()).expect("bootstrap should succeed");
-
-        fs::write(
-            root.path()
-                .join("knowledge")
-                .join("obsidian")
-                .join("features")
-                .join("auth-login.md"),
-            "---\ntype: feature\ndomain: backend\nrisk: high\nstatus: in-progress\ntested-by:\n  - \"[[knowledge/obsidian/tests/auth-login.test]]\"\naffects:\n  - \"[[knowledge/obsidian/features/session-management]]\"\n---\n# Auth Login\n",
-        )
-        .expect("write feature note");
-        fs::write(
-            root.path()
-                .join("knowledge")
-                .join("obsidian")
-                .join("features")
-                .join("session-management.md"),
-            "---\ntype: feature\ndomain: backend\nrisk: medium\nstatus: planned\n---\n# Session Management\n",
-        )
-        .expect("write affected feature note");
-        fs::write(
-            root.path()
-                .join("knowledge")
-                .join("obsidian")
-                .join("tests")
-                .join("auth-login.test.md"),
-            "---\ntype: test\nscope: integration\ncovers: \"[[knowledge/obsidian/features/auth-login]]\"\nstatus: green\n---\n# Auth Login Test\n",
-        )
-        .expect("write test note");
-
-        let root_path = fs::canonicalize(root.path()).expect("canonical root path");
-        let mut cache = VaultIndexCache::default();
-        let response = get_context_candidates(
-            &root_path,
-            &mut cache,
-            GetContextCandidatesRequest {
-                feature_name: "Auth Login".to_string(),
-                stage_name: Some("Test".to_string()),
-                agent_scope: None,
-                max_candidates: 10,
-                force_rebuild: true,
-            },
-        )
-        .expect("context candidates should build");
-
-        assert_eq!(response.strategy, "yaml_graph");
-        assert!(!response.candidates.is_empty());
-        assert_eq!(
-            response.candidates[0].relative_path,
-            "knowledge/obsidian/features/auth-login.md"
-        );
-        assert!(
-            response
-                .candidates
-                .iter()
-                .any(|item| item.relative_path == "knowledge/obsidian/tests/auth-login.test.md")
-        );
-    }
-
-    #[test]
-    fn explicit_graph_expansion_increases_depth_and_returns_physical_targets() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("knowledge/obsidian/features")).unwrap();
-        fs::write(root.path().join("src.rs"), "pub fn entry() {}\n").unwrap();
-        let notes = [
-            (
-                "root.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\nsource-files: [src.rs]\ntest-files: [src.rs]\n---\n# Root\n[[knowledge/obsidian/features/one]]\n",
-            ),
-            (
-                "one.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# One\n[[knowledge/obsidian/features/two]]\n",
-            ),
-            (
-                "two.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# Two\n",
-            ),
-        ];
-        for (name, content) in notes {
-            fs::write(
-                root.path().join("knowledge/obsidian/features").join(name),
-                content,
-            )
-            .unwrap();
-        }
-        let request = || GetContextCandidatesRequest {
-            feature_name: "Root".to_string(),
-            stage_name: Some("Code".to_string()),
-            agent_scope: None,
-            max_candidates: 10,
-            force_rebuild: true,
-        };
-        let mut cache = VaultIndexCache::default();
-        let depth_one =
-            get_context_candidates_with_expansion(root.path(), &mut cache, request(), 1, 8)
-                .unwrap();
-        let depth_two =
-            get_context_candidates_with_expansion(root.path(), &mut cache, request(), 2, 8)
-                .unwrap();
-
-        assert!(
-            !depth_one
-                .candidates
-                .iter()
-                .any(|item| item.relative_path.ends_with("two.md"))
-        );
-        assert!(
-            depth_two
-                .candidates
-                .iter()
-                .any(|item| item.relative_path.ends_with("two.md"))
-        );
-        assert_eq!(depth_two.expansion_depth, 2);
-        assert_eq!(depth_two.physical_file_references.len(), 2);
-    }
-
-    #[test]
     fn rename_workspace_note_updates_wikilinks_and_preserves_frontmatter() {
         let root = prepare_root();
         fs::create_dir_all(root.path().join("notes")).expect("create notes directory");
@@ -4473,15 +3553,13 @@ mod tests {
 mod document_cache_tests {
     use super::*;
     use crate::document_cache::SharedDocumentCache;
-    fn request() -> GetContextCandidatesRequest {
-        GetContextCandidatesRequest {
-            feature_name: "billing".into(),
-            stage_name: Some("SPECIFICATION".into()),
-            agent_scope: None,
-            max_candidates: 20,
+
+    fn vault_request() -> GetWorkspaceVaultIndexRequest {
+        GetWorkspaceVaultIndexRequest {
             force_rebuild: false,
         }
     }
+
     #[test]
     fn shared_cache_reuses_parsing_and_revalidates_same_size_edits_and_deletions() {
         let root = tempfile::tempdir().unwrap();
@@ -4489,7 +3567,7 @@ mod document_cache_tests {
         let shared = SharedDocumentCache::default();
         let first = shared
             .with(root.path(), |cache| {
-                let result = get_context_candidates(root.path(), cache, request())?;
+                let result = get_workspace_vault_index(root.path(), cache, vault_request())?;
                 assert_eq!(cache.parse_count, 1);
                 Ok(result)
             })
@@ -4497,7 +3575,7 @@ mod document_cache_tests {
         shared
             .clone()
             .with(&root.path().join("."), |cache| {
-                get_context_candidates(root.path(), cache, request())?;
+                get_workspace_vault_index(root.path(), cache, vault_request())?;
                 assert_eq!(cache.parse_count, 1);
                 Ok(())
             })
@@ -4506,113 +3584,56 @@ mod document_cache_tests {
         fs::write(root.path().join("billing.md"), "billing bravo").unwrap();
         let second = shared
             .with(root.path(), |cache| {
-                let result = get_context_candidates(root.path(), cache, request())?;
+                let result = get_workspace_vault_index(root.path(), cache, vault_request())?;
                 assert_eq!(cache.parse_count, 2);
                 Ok(result)
             })
             .unwrap();
-        assert_ne!(
-            first.candidates[0].content_sha256,
-            second.candidates[0].content_sha256
-        );
+        assert_ne!(first.notes[0].revision, second.notes[0].revision);
         fs::remove_file(root.path().join("billing.md")).unwrap();
         shared
             .with(root.path(), |cache| {
                 assert!(
-                    get_context_candidates(root.path(), cache, request())?
-                        .candidates
+                    get_workspace_vault_index(root.path(), cache, vault_request())?
+                        .notes
                         .is_empty()
                 );
                 Ok(())
             })
             .unwrap();
     }
+
     #[test]
     fn root_isolation_txt_fallback_and_ignored_documents_are_preserved() {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         fs::write(left.path().join("billing.txt"), "left billing").unwrap();
-        fs::write(right.path().join("billing.txt"), "right billing").unwrap();
+        fs::write(left.path().join("billing.md"), "# Left billing\n").unwrap();
+        fs::write(right.path().join("billing.md"), "# Right billing\n").unwrap();
         fs::write(left.path().join(".gitignore"), "ignored.md\n").unwrap();
         fs::write(left.path().join("ignored.md"), "billing hidden").unwrap();
         let shared = SharedDocumentCache::default();
-        let left_hash = shared
+        let left_rev = shared
             .with(left.path(), |cache| {
-                let result = get_context_candidates(left.path(), cache, request())?;
-                assert_eq!(result.candidates.len(), 1);
-                assert_eq!(result.candidates[0].relative_path, "billing.txt");
-                assert!(
-                    get_workspace_vault_index(
-                        left.path(),
-                        cache,
-                        GetWorkspaceVaultIndexRequest {
-                            force_rebuild: false
-                        }
-                    )?
-                    .notes
-                    .is_empty()
-                );
-                Ok(result.candidates[0].content_sha256.clone())
+                let result = get_workspace_vault_index(left.path(), cache, vault_request())?;
+                assert_eq!(result.notes.len(), 1);
+                assert_eq!(result.notes[0].relative_path, "billing.md");
+                Ok(result.notes[0].revision.clone())
             })
             .unwrap();
         shared
             .with(right.path(), |cache| {
-                let result = get_context_candidates(right.path(), cache, request())?;
-                assert_ne!(left_hash, result.candidates[0].content_sha256);
+                let result = get_workspace_vault_index(right.path(), cache, vault_request())?;
+                assert_eq!(result.notes.len(), 1);
+                assert_ne!(left_rev, result.notes[0].revision);
                 Ok(())
             })
             .unwrap();
-        assert!(read_context_document(left.path(), "ignored.md").is_err());
-    }
-    #[test]
-    fn learning_and_deprecated_notes_cannot_seed_or_bridge_normative_graph() {
-        let root = tempfile::tempdir().unwrap();
-        for (path, content) in [
-            (
-                "billing.md",
-                "---\ntype: feature\nrisk: high\n---\n# billing\n[[proposal]]",
-            ),
-            (
-                "proposal.md",
-                "---\ntype: learning_report\nstatus: proposed\n---\nbilling [[unrelated]]",
-            ),
-            (
-                "component.md",
-                "---\ntype: component\nmapping-status: proposed\n---\nbilling [[unrelated]]",
-            ),
-            ("deprecated.md", "---\nstatus: deprecated\n---\nbilling"),
-            ("unrelated.md", "must not be reached through a proposal"),
-        ] {
-            fs::write(root.path().join(path), content).unwrap();
-        }
-        let mut cache = VaultIndexCache::default();
-        let result = get_context_candidates(root.path(), &mut cache, request()).unwrap();
         assert_eq!(
-            result
-                .candidates
-                .iter()
-                .map(|c| c.relative_path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["billing.md"]
+            read_context_document(left.path(), "billing.txt").unwrap(),
+            "left billing"
         );
-        let mut query = request();
-        query.feature_name = "proposal".into();
-        let result = get_context_candidates(root.path(), &mut cache, query).unwrap();
-        assert!(
-            result
-                .candidates
-                .iter()
-                .all(|c| c.relative_path != "proposal.md")
-        );
-        let mut query = request();
-        query.feature_name = "component".into();
-        let result = get_context_candidates(root.path(), &mut cache, query).unwrap();
-        assert!(
-            result
-                .candidates
-                .iter()
-                .all(|candidate| candidate.relative_path != "component.md")
-        );
+        assert!(read_context_document(left.path(), "ignored.md").is_err());
     }
 
     #[test]
@@ -4673,123 +3694,5 @@ mod document_cache_tests {
         )));
         assert!(!is_watched_path(Path::new(".env")));
         assert!(!is_allowed_extension(Path::new("src/lib.rs")));
-    }
-}
-
-#[cfg(test)]
-mod stage_scope_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn matches(base_content: &str, frontmatter: serde_json::Value) -> bool {
-        let filters = serde_json::from_str::<Value>(base_content).unwrap()["filters"].clone();
-        evaluate_scope_expression(Some(&frontmatter), &filters)
-    }
-
-    fn base_for(stage: &str) -> &'static str {
-        let name = resolve_scope_file_name(None, Some(stage));
-        STAGE_SCOPE_FILES
-            .iter()
-            .find(|(path, _)| path.ends_with(&name))
-            .unwrap_or_else(|| panic!("{stage} resolves to {name}, which has no seeded spec"))
-            .1
-    }
-
-    /// The name the retrieval path asks for and the file the bootstrap writes
-    /// have to agree; today they only do by coincidence.
-    #[test]
-    fn every_stage_resolves_to_a_seeded_scope_file() {
-        let specs = greenfield_file_specs();
-        for (_, stage, _) in crate::orchestration::catalog::STAGES {
-            let name = resolve_scope_file_name(None, Some(stage));
-            let relative = format!("knowledge/obsidian/bases/{name}");
-            let (_, content) = specs
-                .iter()
-                .find(|(path, _)| *path == relative)
-                .unwrap_or_else(|| panic!("{stage} wants {relative}, which is never written"));
-            let parsed = serde_json::from_str::<Value>(content)
-                .unwrap_or_else(|error| panic!("{relative} is not valid JSON: {error}"));
-            assert!(
-                parsed.get("filters").is_some(),
-                "{relative} has no `filters` key"
-            );
-        }
-    }
-
-    /// The frontmatter the forge actually publishes, not the `_templates` one.
-    #[test]
-    fn the_published_plan_note_reaches_intake_and_the_integrator() {
-        let plan = json!({ "type": "feature_plan", "status": "approved_plan" });
-        assert!(matches(base_for("Intake"), plan.clone()));
-        assert!(
-            matches(base_for("Integrator"), plan.clone()),
-            "the Integrator reconciles plans; it used to filter for incidents only"
-        );
-        assert!(matches(base_for("SPECIFICATION"), plan.clone()));
-        assert!(matches(base_for("Code"), plan));
-    }
-
-    #[test]
-    fn triage_does_not_receive_test_notes_but_the_test_stage_does() {
-        let test_note = json!({ "type": "test", "status": "red" });
-        assert!(!matches(base_for("Intake"), test_note.clone()));
-        assert!(matches(base_for("Test"), test_note));
-    }
-
-    #[test]
-    fn a_filter_that_matches_nothing_still_degrades_to_no_scoping() {
-        let cache = VaultIndexCache::default();
-        let filter = serde_json::from_str::<Value>(base_for("Intake")).unwrap()["filters"].clone();
-        assert!(
-            build_scoped_paths(&cache, Some(&filter)).is_empty(),
-            "an empty scope set is what the retrieval fail-open branch keys on"
-        );
-    }
-
-    #[test]
-    fn repair_realigns_stale_defaults_and_preserves_developer_edits() {
-        let root = tempfile::tempdir().unwrap();
-        let bases = root.path().join("knowledge/obsidian/bases");
-        fs::create_dir_all(&bases).unwrap();
-
-        // A stale shipped default, a developer-authored file, and a gap.
-        fs::write(
-            bases.join("intake_router.base"),
-            STALE_STAGE_BASE_DEFAULTS[0],
-        )
-        .unwrap();
-        let authored = "{\n  \"filters\": { \"and\": [] }\n}\n";
-        fs::write(bases.join("integrator.base"), authored).unwrap();
-
-        let repaired = repair_stage_scope_files(root.path()).unwrap();
-        assert!(repaired.contains(&"knowledge/obsidian/bases/intake_router.base".to_string()));
-        assert!(!repaired.contains(&"knowledge/obsidian/bases/integrator.base".to_string()));
-
-        assert_eq!(
-            fs::read_to_string(bases.join("intake_router.base")).unwrap(),
-            INTAKE_ROUTER_BASE
-        );
-        assert_eq!(
-            fs::read_to_string(bases.join("integrator.base")).unwrap(),
-            authored,
-            "a customized scope file must survive byte for byte"
-        );
-        assert_eq!(
-            fs::read_to_string(bases.join("test_agent.base")).unwrap(),
-            TEST_AGENT_BASE,
-            "a missing stage file is filled in"
-        );
-
-        assert!(
-            repair_stage_scope_files(root.path()).unwrap().is_empty(),
-            "repair must be idempotent"
-        );
-    }
-
-    #[test]
-    fn repair_never_creates_files_in_an_unbootstrapped_workspace() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(repair_stage_scope_files(root.path()).unwrap().is_empty());
-        assert!(!root.path().join("knowledge").exists());
     }
 }

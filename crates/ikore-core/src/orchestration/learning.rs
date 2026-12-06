@@ -1,8 +1,8 @@
 //! Learning is an optional job after Done, never a seventh stage or project owner.
 use super::{
     AgentRuntimeConfig, CancellationToken, Connection, Duration, HashMap, HashSet,
-    OptionalExtension, PersistenceService, PersistenceServiceError, Uuid, Value, coordination,
-    indexing, params,
+    OptionalExtension, PersistenceService, PersistenceServiceError, Uuid, coordination, indexing,
+    params,
 };
 use crate::llm::{
     AgentExecutionTarget, AgentRole, LlmError, LlmErrorKind, LlmGateway, LlmRequest, ResponseFormat,
@@ -690,215 +690,14 @@ impl PersistenceService {
 
     fn learning_graph_candidates(
         &self,
-        db: &Connection,
-        project: &str,
-        pulse: &str,
-        input: &LearningInputV2,
+        _db: &Connection,
+        _project: &str,
+        _pulse: &str,
+        _input: &LearningInputV2,
     ) -> Result<Vec<LearningGraphCandidate>, PersistenceServiceError> {
-        let (workspace_path, feature_name): (String, String) = db.query_row(
-            "SELECT projects.workspace_path,pulsations.feature_name FROM pulsations JOIN projects ON projects.id=pulsations.project_id WHERE pulsations.id=?1 AND pulsations.project_id=?2",
-            params![pulse, project],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let root = std::path::PathBuf::from(workspace_path);
-        let feature_name_for_context = feature_name.clone();
-        let (context, index) = self
-            .document_cache
-            .with(&root, |cache| {
-                let context = crate::workspace_service::get_context_candidates(
-                    &root,
-                    cache,
-                    crate::workspace_service::GetContextCandidatesRequest {
-                        feature_name: feature_name_for_context,
-                        stage_name: None,
-                        agent_scope: None,
-                        max_candidates: 80,
-                        force_rebuild: false,
-                    },
-                )?;
-                let index = crate::workspace_service::get_workspace_vault_index(
-                    &root,
-                    cache,
-                    crate::workspace_service::GetWorkspaceVaultIndexRequest {
-                        force_rebuild: false,
-                    },
-                )?;
-                Ok((context, index))
-            })
-            .map_err(|error| {
-                let error: crate::workspace_service::WorkspaceCommandError = error.into();
-                invalid(error.message)
-            })?;
-        let Some(source_path) = context.feature_note_path else {
-            return Ok(Vec::new());
-        };
-        let Some(source_note) = index
-            .notes
-            .iter()
-            .find(|note| note.relative_path == source_path)
-        else {
-            return Ok(Vec::new());
-        };
-        let mut existing = context
-            .required_context_paths
-            .into_iter()
-            .collect::<HashSet<_>>();
-        existing.extend(
-            index
-                .edges
-                .iter()
-                .filter(|edge| edge.source_path == source_path)
-                .map(|edge| edge.target_path.clone()),
-        );
-
-        let mut operational_by_path: HashMap<String, Vec<String>> = HashMap::new();
-        for run in &input.context_runs {
-            for evidence_id in &run.evidence_ids {
-                let Some(evidence) = input.evidence.iter().find(|item| item.id == *evidence_id)
-                else {
-                    continue;
-                };
-                if let Some(path) = evidence
-                    .text
-                    .split("; path=")
-                    .nth(1)
-                    .and_then(|tail| tail.split(';').next())
-                {
-                    operational_by_path
-                        .entry(path.to_string())
-                        .or_default()
-                        .push(evidence_id.clone());
-                }
-            }
-        }
-
-        let artifact_paths = db.prepare(
-            "SELECT id,relative_path FROM artifacts WHERE pulsation_id=?1 AND acceptance='accepted' AND relative_path IS NOT NULL AND kind NOT IN ('learning_report','code_context') ORDER BY created_at DESC,id LIMIT 24",
-        )?.query_map([pulse], |row| Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?)))?
-            .collect::<Result<Vec<_>,_>>()?;
-        for (artifact_id, artifact_path) in artifact_paths {
-            let evidence_id = format!("artifact:{artifact_id}");
-            if !input.evidence.iter().any(|item| item.id == evidence_id) {
-                continue;
-            }
-            for note in &index.notes {
-                if note.relative_path == artifact_path
-                    || note.source_files.iter().any(|path| path == &artifact_path)
-                    || note.test_files.iter().any(|path| path == &artifact_path)
-                {
-                    operational_by_path
-                        .entry(note.relative_path.clone())
-                        .or_default()
-                        .push(evidence_id.clone());
-                }
-            }
-        }
-
-        for operational_text in input.evidence.iter().filter(|item| {
-            let kind = item.kind.to_ascii_lowercase();
-            item.kind == "human_feedback"
-                || ["fail", "error", "reject", "conflict", "cancel", "abandon"]
-                    .iter()
-                    .any(|marker| kind.contains(marker))
-        }) {
-            let terms = operational_text
-                .text
-                .split(|ch: char| !ch.is_alphanumeric())
-                .map(str::to_ascii_lowercase)
-                .filter(|term| term.chars().count() >= 4)
-                .collect::<HashSet<_>>();
-            for note in &index.notes {
-                let title = note.title.to_ascii_lowercase();
-                if terms.iter().any(|term| title.contains(term)) {
-                    let evidence = operational_by_path
-                        .entry(note.relative_path.clone())
-                        .or_default();
-                    if !evidence.contains(&operational_text.id) {
-                        evidence.push(operational_text.id.clone());
-                    }
-                }
-            }
-        }
-
-        let mut paths = operational_by_path.keys().cloned().collect::<Vec<_>>();
-        paths.sort_by(|left, right| {
-            let left_context = input
-                .context_runs
-                .iter()
-                .flat_map(|run| &run.evidence_ids)
-                .any(|id| {
-                    operational_by_path
-                        .get(left)
-                        .is_some_and(|ids| ids.contains(id))
-                });
-            let right_context = input
-                .context_runs
-                .iter()
-                .flat_map(|run| &run.evidence_ids)
-                .any(|id| {
-                    operational_by_path
-                        .get(right)
-                        .is_some_and(|ids| ids.contains(id))
-                });
-            right_context
-                .cmp(&left_context)
-                .then_with(|| left.cmp(right))
-        });
-        let mut candidates = Vec::new();
-        for target_path in paths {
-            if candidates.len() >= 8
-                || target_path == source_path
-                || existing.contains(&target_path)
-            {
-                continue;
-            }
-            let Some(target_note) = index
-                .notes
-                .iter()
-                .find(|note| note.relative_path == target_path)
-            else {
-                continue;
-            };
-            let Ok(content) = crate::workspace_service::read_context_document(&root, &target_path)
-            else {
-                continue;
-            };
-            if !crate::workspace_service::is_normative_document(&target_path, &content) {
-                continue;
-            }
-            let note_type = target_note
-                .normalized_properties
-                .as_ref()
-                .and_then(|value| value.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let relation = match note_type.as_str() {
-                "test" => "tested-by",
-                "contract" => "contracts",
-                "feature" => "affects",
-                _ => "wikilink",
-            };
-            let target_link = target_path.strip_suffix(".md").unwrap_or(&target_path);
-            let preview_diff = if relation == "wikilink" {
-                format!("@@ managed: learning-relations @@\n+ [[{target_link}]]")
-            } else {
-                format!("@@ frontmatter @@\n+ {relation}: [[{target_link}]]")
-            };
-            let candidate_hash =
-                ContentSha256::of(format!("{source_path}\0{target_path}\0{relation}").as_bytes());
-            candidates.push(LearningGraphCandidate {
-                candidate_id: format!("graph-{}", &candidate_hash.as_str()[..16]),
-                source_path: source_path.clone(),
-                target_path: target_path.clone(),
-                relation: relation.to_string(),
-                source_expected_sha256: source_note.revision.clone(),
-                target_expected_sha256: target_note.revision.clone(),
-                preview_diff,
-                evidence_ids: operational_by_path.remove(&target_path).unwrap_or_default(),
-            });
-        }
-        Ok(candidates)
+        // Legacy graph candidate discovery retired in slice 4i (12.1); the remaining
+        // graph proposal subsystem is removed in step 11 (12.3).
+        Ok(Vec::new())
     }
 
     fn learning_candidate(

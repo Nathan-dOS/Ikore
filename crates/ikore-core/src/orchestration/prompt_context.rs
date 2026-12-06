@@ -148,14 +148,6 @@ impl StageHandoffV1 {
         }
         serde_json::to_string(&value)
     }
-
-    pub(crate) fn prompt_context_chars(&self) -> Result<usize, serde_json::Error> {
-        self.context
-            .as_ref()
-            .map(ContextPackageV1::prompt_projection_chars)
-            .transpose()
-            .map(|value| value.unwrap_or(0))
-    }
 }
 
 fn prompt_projection(facts: &CodeContextFacts) -> PromptContextProjection<'_> {

@@ -10,9 +10,7 @@ use ikore_core::orchestration::{
 };
 use ikore_core::persistence_service::JobStatus;
 use ikore_core::repository_context::{ReadRepositoryFileArgs, RepositoryContext};
-use ikore_test_support::{
-    ControlledLlmGateway, FixedEmbeddingGateway, LegacyPulseLayout, PulsationFixture,
-};
+use ikore_test_support::{ControlledLlmGateway, LegacyPulseLayout, PulsationFixture};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -159,9 +157,7 @@ async fn production_runtime_uses_injected_gateway_and_validates_real_output() {
     let gateway = ControlledLlmGateway::new(valid_output());
     gateway.release_next();
     let result = execute_stage(
-        &FixedEmbeddingGateway::default(),
         &gateway,
-        &ikore_core::document_cache::SharedDocumentCache::default(),
         &AgentRuntimeConfig::default(),
         &input(&fixture),
         &CancellationToken::new(),
@@ -191,9 +187,7 @@ async fn production_runtime_rejects_invalid_schema_from_the_provider() {
     );
     gateway.release_next();
     let result = execute_stage(
-        &FixedEmbeddingGateway::default(),
         &gateway,
-        &ikore_core::document_cache::SharedDocumentCache::default(),
         &AgentRuntimeConfig::default(),
         &input(&fixture),
         &CancellationToken::new(),
@@ -219,9 +213,7 @@ async fn production_runtime_preserves_an_empty_trace_when_cancelled_before_the_p
     cancellation.cancel();
 
     let failure = execute_stage(
-        &FixedEmbeddingGateway::default(),
         &gateway,
-        &ikore_core::document_cache::SharedDocumentCache::default(),
         &AgentRuntimeConfig::default(),
         &input(&fixture),
         &cancellation,
@@ -236,10 +228,8 @@ async fn production_runtime_preserves_an_empty_trace_when_cancelled_before_the_p
 
 #[tokio::test]
 async fn controlled_late_response_is_rejected_after_input_revision_changes() {
-    let cache = ikore_core::document_cache::SharedDocumentCache::default();
     let fixture = PulsationFixture::new(LegacyPulseLayout::TwoQueued);
     let gateway = ControlledLlmGateway::new(valid_output());
-    let embeddings = FixedEmbeddingGateway::default();
     let config = AgentRuntimeConfig::default();
     let request = input(&fixture);
     let cancellation = CancellationToken::new();
@@ -247,14 +237,7 @@ async fn controlled_late_response_is_rejected_after_input_revision_changes() {
     // Timeout is a deadlock guard only; the semaphore establishes the ordering.
     let (result, current) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
-            execute_stage(
-                &embeddings,
-                &gateway,
-                &cache,
-                &config,
-                &request,
-                &cancellation
-            ),
+            execute_stage(&gateway, &config, &request, &cancellation),
             async {
                 gateway.wait_until_called().await;
                 let mut current = submitted.clone();
@@ -275,23 +258,14 @@ async fn controlled_late_response_is_rejected_after_input_revision_changes() {
 
 #[tokio::test]
 async fn controlled_provider_observes_cancellation_without_a_response_release() {
-    let cache = ikore_core::document_cache::SharedDocumentCache::default();
     let fixture = PulsationFixture::new(LegacyPulseLayout::TwoQueued);
     let gateway = ControlledLlmGateway::new(valid_output());
-    let embeddings = FixedEmbeddingGateway::default();
     let config = AgentRuntimeConfig::default();
     let request = input(&fixture);
     let cancellation = CancellationToken::new();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
-            execute_stage(
-                &embeddings,
-                &gateway,
-                &cache,
-                &config,
-                &request,
-                &cancellation
-            ),
+            execute_stage(&gateway, &config, &request, &cancellation),
             async {
                 gateway.wait_until_called().await;
                 cancellation.cancel();
