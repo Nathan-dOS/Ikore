@@ -1885,17 +1885,13 @@ impl PersistenceService {
                         tx.execute("UPDATE learning_runs SET state='published',diagnostic=NULL,updated_at=?2 WHERE artifact_id=?1",params![id,Self::now_iso()])?;
                     } else if kind == "knowledge_graph_patch" {
                         tx.execute("UPDATE learning_graph_proposals SET publication_state='applied',diagnostic=NULL,updated_at=?2 WHERE artifact_id=?1",params![id,Self::now_iso()])?;
-                        Self::mark_index_dirty(&tx, Path::new(&root))?;
                     } else if kind == "component" {
                         tx.execute("UPDATE brownfield_component_notes SET publication_state='published',diagnostic=NULL,updated_at=?2 WHERE publication_artifact_id=?1",params![id,Self::now_iso()])?;
                     }
                     super::preimages::record(&tx, &replaced, &Self::now_iso())?;
                     tx.commit()?;
-                    if matches!(kind.as_str(), "component" | "knowledge_graph_patch") {
-                        if kind == "knowledge_graph_patch" {
-                            self.document_cache.invalidate(Path::new(&root));
-                        }
-                        self.enqueue_embedding_path_change(Path::new(&root), &path)?;
+                    if kind == "knowledge_graph_patch" {
+                        self.document_cache.invalidate(Path::new(&root));
                     }
                     return Ok(());
                 }
@@ -1921,13 +1917,6 @@ impl PersistenceService {
                     )?;
                 }
                 super::preimages::record(&tx, &replaced, &Self::now_iso())?;
-                if path.starts_with("knowledge/obsidian/")
-                    && Path::new(&path)
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-                {
-                    Self::mark_index_dirty(&tx, Path::new(&root))?;
-                }
             }
             Err(error) => {
                 tx.execute("UPDATE artifact_publications SET state='conflict',last_error=?2,updated_at=?3 WHERE artifact_id=?1",params![id,error.to_string(),Self::now_iso()])?;

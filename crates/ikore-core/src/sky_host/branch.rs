@@ -40,8 +40,7 @@ pub enum ExecutionActivityClass {
 pub(crate) fn job_kind_writes_checkout(kind: &str) -> bool {
     match kind {
         // Background read-only / index maintenance jobs never write to the working tree.
-        "prepare_context" | "index_embedding" | "brownfield_map" | "brownfield_resolve"
-        | "brownfield_enrich" => false,
+        "prepare_context" | "brownfield_map" | "brownfield_resolve" | "brownfield_enrich" => false,
         // Pulsation stages (`run_stage::*`), legacy stage markers, and `learning_report` (which
         // holds Sky Observatory write grants per `4-Q62`) write to the checkout.
         other if other.starts_with("run_stage::") => true,

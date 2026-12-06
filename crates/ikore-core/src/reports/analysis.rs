@@ -1595,9 +1595,7 @@ pub fn render_text(report: &Value) -> String {
     if retrieval["runs"].as_i64().unwrap_or(0) > 0
         && retrieval["fallback_percent"].as_f64() == Some(100.0)
     {
-        out.push_str(
-            "  WARNING: every retrieval fell back to graph-only. The semantic half never ran - check that the embedding provider is reachable and that workspace_note_embeddings is populated.\n",
-        );
+        out.push_str("  WARNING: every retrieval fell back without semantic ranking.\n");
     }
     if retrieval["delivered_never_cited"].as_i64().unwrap_or(0) > 0 {
         out.push_str(&format!(

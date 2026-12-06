@@ -1,8 +1,7 @@
 //! Learning is an optional job after Done, never a seventh stage or project owner.
 use super::{
     AgentRuntimeConfig, CancellationToken, Connection, Duration, HashMap, HashSet,
-    OptionalExtension, PersistenceService, PersistenceServiceError, Uuid, coordination, indexing,
-    params,
+    OptionalExtension, PersistenceService, PersistenceServiceError, Uuid, coordination, params,
 };
 use crate::llm::{
     AgentExecutionTarget, AgentRole, LlmError, LlmErrorKind, LlmGateway, LlmRequest, ResponseFormat,
@@ -16,8 +15,7 @@ use crate::orchestration::{
         LearningRunSnapshot, ReviewLearningGraphRequest,
     },
 };
-use coordination::{invalid, model_output_invalid};
-use indexing::BackgroundClaim;
+use coordination::{BackgroundClaim, invalid, model_output_invalid};
 use rusqlite::TransactionBehavior;
 
 struct ApprovedGraphProposal {
@@ -417,7 +415,7 @@ impl PersistenceService {
     pub(super) fn recover_knowledge_background(
         db: &Connection,
     ) -> Result<(), PersistenceServiceError> {
-        db.execute("UPDATE jobs SET status='pending',generation=generation+1,cancellation_reason=NULL,cancel_requested_at=NULL,available_at=NULL WHERE kind IN ('learning_report','index_embedding') AND status IN ('pending','running','interrupted') AND (status IN ('running','interrupted') OR cancellation_reason='shutdown') AND (cancellation_reason IS NULL OR cancellation_reason IN ('shutdown','preempted'))",[])?;
+        db.execute("UPDATE jobs SET status='pending',generation=generation+1,cancellation_reason=NULL,cancel_requested_at=NULL,available_at=NULL WHERE kind='learning_report' AND status IN ('pending','running','interrupted') AND (status IN ('running','interrupted') OR cancellation_reason='shutdown') AND (cancellation_reason IS NULL OR cancellation_reason IN ('shutdown','preempted'))",[])?;
         db.execute("UPDATE jobs SET status='pending',generation=generation+1,cancellation_reason=NULL,cancel_requested_at=NULL,started_at=NULL,finished_at=NULL,available_at=NULL WHERE kind IN ('brownfield_map','brownfield_resolve','brownfield_enrich') AND status IN ('pending','running','interrupted') AND (status IN ('running','interrupted') OR cancellation_reason='shutdown') AND (cancellation_reason IS NULL OR cancellation_reason IN ('shutdown','preempted')) AND EXISTS(SELECT 1 FROM runtime_settings s WHERE s.key='brownfield.onboarding_consent.'||jobs.project_id AND s.value='true')",[])?;
         db.execute("UPDATE brownfield_refresh_queue SET state='pending',diagnostic='Refresh interrompido; retomada segura agendada.',updated_at=?1 WHERE state='in_progress' AND EXISTS(SELECT 1 FROM jobs WHERE kind='brownfield_map' AND project_id=brownfield_refresh_queue.project_id AND status='pending')",[Self::now_iso()])?;
         db.execute("UPDATE brownfield_frontier SET status='stale',priority_reason='recovered_refresh',updated_at=?1 WHERE status='in_progress' AND EXISTS(SELECT 1 FROM brownfield_refresh_queue queue WHERE queue.project_id=brownfield_frontier.project_id AND queue.relative_path=brownfield_frontier.relative_path AND queue.state='pending')",[Self::now_iso()])?;

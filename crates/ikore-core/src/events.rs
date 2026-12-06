@@ -6,7 +6,6 @@ use tokio::sync::broadcast;
 use crate::chat_service::{ChatEventEnvelope, ChatEventSink};
 use crate::embedding_service::{ModelPullEvent, ModelPullEventSink};
 use crate::llm::{LlmEventEnvelope, LlmEventSink};
-use crate::orchestration::{IndexingEvent, IndexingEventSink};
 use crate::persistence_service::PersistenceService;
 use crate::terminals::{AgentActivityPulseV1, TerminalEventEnvelope, TerminalEventSink};
 use crate::workspace_service::{WorkspaceChangedEvent, WorkspaceEventSink};
@@ -30,7 +29,6 @@ pub enum AppEvent {
     /// What a live CLI run is doing now (ADR-040 M5): never persisted, never in the exchange
     /// log, never in a prompt.
     TerminalActivity(Box<AgentActivityPulseV1>),
-    Indexing(IndexingEvent),
     ModelPull(ModelPullEvent),
     /// An exchange log item was committed (ADR-037 M2).
     Exchange(crate::exchange::log::ExchangeDoorbellV1),
@@ -68,12 +66,6 @@ impl AppEvent {
             Self::CanvasAuthoring(_) => "canvas-authoring://changed",
             Self::Terminal(envelope) => envelope.event_name(),
             Self::TerminalActivity(_) => "terminal://activity",
-            Self::Indexing(event) => match event {
-                IndexingEvent::Progress { .. } => "indexing://progress",
-                IndexingEvent::Paused { .. } => "indexing://paused",
-                IndexingEvent::Idle { .. } => "indexing://idle",
-                IndexingEvent::Failed { .. } => "indexing://failed",
-            },
             Self::ModelPull(event) => match event {
                 ModelPullEvent::Started { .. } => "model_pull://started",
                 ModelPullEvent::Progress { .. } => "model_pull://progress",
@@ -103,7 +95,6 @@ impl AppEvent {
             Self::Terminal(_) | Self::GitOperation(_) => EventClass::OwnSequence,
             Self::Llm(_)
             | Self::TerminalActivity(_)
-            | Self::Indexing(_)
             | Self::ModelPull(_)
             | Self::Voice(_)
             | Self::WorkspaceChanged(_) => EventClass::Ephemeral,
@@ -198,12 +189,6 @@ impl TerminalEventSink for AppEventBus {
 
     fn emit_activity(&self, pulse: &AgentActivityPulseV1) {
         self.publish(AppEvent::TerminalActivity(Box::new(pulse.clone())));
-    }
-}
-
-impl IndexingEventSink for AppEventBus {
-    fn emit(&self, event: &IndexingEvent) {
-        self.publish(AppEvent::Indexing(event.clone()));
     }
 }
 

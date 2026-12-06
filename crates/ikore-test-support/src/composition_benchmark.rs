@@ -695,9 +695,6 @@ fn configure_pilot(
             timeout_ms: None,
             max_retries: None,
             context_chars_limit: None,
-            embedding_enabled: None,
-            embedding_provider: None,
-            embedding_model: None,
             routing_v2_mode: None,
         })
         .unwrap();

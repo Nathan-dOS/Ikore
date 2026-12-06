@@ -8,7 +8,7 @@
 //! series and keeps the note that was available with the decision.
 use super::{
     AgentRuntimeConfig, CancellationToken, Connection, HitlCheckpoint, OptionalExtension,
-    PersistenceService, PersistenceServiceError, Uuid, coordination, indexing, params, serial,
+    PersistenceService, PersistenceServiceError, Uuid, coordination, params, serial,
 };
 use crate::llm::{
     AgentExecutionTarget, AgentRole, LlmError, LlmErrorKind, LlmGateway, LlmRequest, ResponseFormat,
@@ -16,8 +16,7 @@ use crate::llm::{
 use crate::orchestration::review_brief::{
     self, CheckpointVisualization, ReviewBriefV1, VisualizationState, VisualizerInputV1,
 };
-use coordination::invalid;
-use indexing::BackgroundClaim;
+use coordination::{BackgroundClaim, invalid};
 use rusqlite::TransactionBehavior;
 
 /// Calls one checkpoint may spend: the answer and one correction.

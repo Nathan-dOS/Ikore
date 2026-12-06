@@ -1,9 +1,16 @@
 //! SQLite admission and executor slots. Ownership survives HITL and process shutdown.
 use super::{
-    CancellationToken, Connection, Job, JobStatus, PersistenceService, PersistenceServiceError,
-    PulsationStatus, params,
+    CancellationToken, Connection, Job, JobStatus, OptionalExtension, PersistenceService,
+    PersistenceServiceError, PulsationStatus, params,
 };
 use crate::orchestration::JobClass;
+use rusqlite::TransactionBehavior;
+
+pub(super) struct BackgroundClaim {
+    pub job: Job,
+    pub generation: u64,
+    pub cancellation: CancellationToken,
+}
 
 #[cfg(test)]
 #[path = "coordination_tests.rs"]
@@ -103,6 +110,54 @@ impl PersistenceService {
 
     pub(crate) fn wake_scheduler(&self) {
         self.runtime_control.wakeup.notify_waiters();
+    }
+
+    pub(super) fn claim_background_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<BackgroundClaim>, PersistenceServiceError> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let job = tx.query_row("SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at FROM jobs j WHERE j.id=?1 AND j.job_class='background' AND j.status='pending' AND j.cancellation_reason IS NULL AND (j.available_at IS NULL OR j.available_at<=?2) AND (j.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=j.project_id AND p.is_archived=0))",params![id,self.clock.now().to_rfc3339()],Self::map_job).optional()?;
+        let Some(mut job) = job else {
+            return Ok(None);
+        };
+        job.attempts += 1;
+        let project: Option<String> =
+            tx.query_row("SELECT project_id FROM jobs WHERE id=?1", [id], |r| {
+                r.get(0)
+            })?;
+        if project.as_deref().is_some_and(|project_id| {
+            crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
+                && self.is_project_branch_switch_active(project_id)
+        }) {
+            return Ok(None);
+        }
+        if !Self::reserve_slot(
+            &tx,
+            JobClass::Background,
+            &Self::job_slot_token(&job),
+            project.as_deref(),
+            Some(id),
+        )? {
+            return Ok(None);
+        }
+        tx.execute("UPDATE jobs SET status='running',generation=generation+1,attempts=attempts+1,started_at=?2,updated_at=?2 WHERE id=?1",params![id,Self::now_iso()])?;
+        let generation = tx.query_row("SELECT generation FROM jobs WHERE id=?1", [id], |r| {
+            r.get(0)
+        })?;
+        let cancellation = CancellationToken::new();
+        self.register_job_cancellation(id, cancellation.clone());
+        if let Err(error) = tx.commit() {
+            self.unregister_job_cancellation(id);
+            return Err(error.into());
+        }
+        job.status = JobStatus::Running;
+        Ok(Some(BackgroundClaim {
+            job,
+            generation,
+            cancellation,
+        }))
     }
 
     pub(super) fn reserve_slot(

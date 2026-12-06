@@ -8,7 +8,7 @@ use rusqlite::TransactionBehavior;
 use super::{
     AgentRuntimeConfig, CancellationToken, Connection, Deserialize, Duration, OptionalExtension,
     PersistenceService, PersistenceServiceError, Pulsation, Serialize, Uuid, Value, coordination,
-    indexing, params,
+    params,
 };
 use crate::llm::{AgentExecutionTarget, AgentRole, LlmGateway, LlmRequest, ResponseFormat};
 use crate::orchestration::{
@@ -16,8 +16,7 @@ use crate::orchestration::{
     SourceRevision,
 };
 use crate::repository_context::RepositoryContext;
-use coordination::invalid;
-use indexing::BackgroundClaim;
+use coordination::{BackgroundClaim, invalid};
 
 const ENRICHMENT_MAX_PROPOSALS: usize = 2;
 const ENRICHMENT_MAX_TOKENS_PER_NOTE: u32 = 1_200;

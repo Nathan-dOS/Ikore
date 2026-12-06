@@ -112,10 +112,7 @@ impl PersistenceService {
         if self.process_brownfield_resolution(shutdown).await? {
             return Ok(true);
         }
-        if self.process_brownfield_enrichment(shutdown).await? {
-            return Ok(true);
-        }
-        self.process_indexing(shutdown).await
+        self.process_brownfield_enrichment(shutdown).await
     }
 
     async fn process_next_pending_job_until(

@@ -3,7 +3,7 @@
 //! The persistence facade enforces acceptance and publication through `serial.rs`.
 //! The persistence facade also owns FIFO admission, reconciliation and supervisor slots.
 //! Local preparation is opt-in; Specification uses safe code context independently.
-//! Consultative Learning and delta indexing use the bounded background executor.
+//! Consultative Learning uses the bounded background executor.
 
 pub mod brownfield;
 pub mod catalog;

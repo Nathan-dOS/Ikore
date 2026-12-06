@@ -21,8 +21,8 @@ use ikore_core::llm::{
     UpsertFreeFormProviderRouteBindingRequest, UpsertProviderConnectionRequest,
     UpsertProviderRouteBindingRequest, UpsertProviderRouteRequest,
 };
+use ikore_core::orchestration::CleanupFailedPulsationFilesRequest;
 use ikore_core::orchestration::brownfield::BrownfieldOnboardingStatus;
-use ikore_core::orchestration::{CleanupFailedPulsationFilesRequest, IndexingEvent};
 use ikore_core::persistence_service::{
     ClearExecutionOverrideRequest, CliFallbackDecision, EnsureProjectForWorkspaceRequest,
     HitlDecision, LoadUiSessionRequest, PulsationRuntimeSnapshot, PulsationStage, PulsationStatus,
@@ -464,7 +464,6 @@ pub struct AppModel {
     status: SharedString,
     event_count: u64,
     needs_resync: bool,
-    pub(crate) indexing_status: Option<ikore_core::orchestration::IndexingEvent>,
     pub(crate) model_pull_status: Option<ikore_core::embedding_service::ModelPullEvent>,
     /// Voice dictation setup and push-to-talk, as the core last reported it (ADR-029).
     pub(crate) voice_status: Option<ikore_core::voice::VoiceStatus>,
@@ -1058,7 +1057,6 @@ impl AppModel {
             status: "Ready".into(),
             event_count: 0,
             needs_resync: false,
-            indexing_status: None,
             model_pull_status: None,
             voice_status: None,
             notifications: crate::notifications::Notifications::default(),
@@ -1257,10 +1255,6 @@ impl AppModel {
 
     pub fn needs_resync(&self) -> bool {
         self.needs_resync
-    }
-
-    pub fn indexing_status(&self) -> Option<&ikore_core::orchestration::IndexingEvent> {
-        self.indexing_status.as_ref()
     }
 
     pub fn model_pull_status(&self) -> Option<&ikore_core::embedding_service::ModelPullEvent> {
@@ -7946,7 +7940,6 @@ impl AppModel {
         self.workspace.update(cx, |workspace, cx| {
             workspace.project_id = None;
             workspace.root_path = None;
-            workspace.root_path_canonical = None;
             workspace.tree.clear();
             workspace.tabs.clear();
             workspace.active_relative_path = None;
@@ -9016,14 +9009,9 @@ impl AppModel {
             session.and_then(|value| value.agent_dock.as_ref()),
         );
         self.activity.clear();
-        self.indexing_status = None;
         self.workspace.update(cx, |workspace, cx| {
             workspace.project_id = Some(restored.project_id.clone().into());
             workspace.root_path = Some(restored.root_path.clone().into());
-            workspace.root_path_canonical = std::path::Path::new(&restored.root_path)
-                .canonicalize()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned());
             workspace.tree = restored.tree.clone();
             workspace.active_relative_path = active_path.clone().map(Into::into);
             workspace.tabs = tabs;
@@ -9405,12 +9393,6 @@ impl AppModel {
         if matches!(&event, AppEvent::Llm(_)) {
             self.flush_pending_llm_deltas(cx);
         }
-        // Indexing progress ticks at supervisor cadence and must not steal the status bar's
-        // main text (see the generic "Event received: ..." below) on every delta.
-        if let AppEvent::Indexing(event) = event {
-            self.apply_indexing_event(event, cx);
-            return;
-        }
         // A pulse says what a live run does now (ADR-040 M5): it never counts as an event,
         // never changes the status line and repaints only a surface that shows its run.
         if let AppEvent::TerminalActivity(pulse) = event {
@@ -9681,52 +9663,10 @@ impl AppModel {
                 self.handle_chat_event(envelope, cx)
             }
             // Returned early above, before the generic event-count/status preamble.
-            AppEvent::Indexing(_) => unreachable!(),
             AppEvent::ModelPull(_) => unreachable!(),
             AppEvent::Exchange(_) => unreachable!(),
             AppEvent::TerminalActivity(_) => unreachable!(),
         }
-        cx.notify();
-    }
-
-    /// Applies a background embedding milestone, filtered to the workspace currently open in
-    /// the UI (the supervisor iterates every registered project, not just the active one).
-    fn apply_indexing_event(&mut self, event: IndexingEvent, cx: &mut Context<Self>) {
-        let active = self.workspace.read(cx).root_path_canonical.clone();
-        if active.as_deref() != Some(event.workspace_path()) {
-            return;
-        }
-        // A real failure is exactly when the developer needs to know *why* — re-run the
-        // readiness checklist so it points at the actual blocking step instead of a raw error.
-        if matches!(event, IndexingEvent::Failed { .. }) {
-            self.refresh_embedding_readiness(cx);
-        }
-        match &event {
-            IndexingEvent::Failed { error, .. } => self.record_activity(
-                ActivityKind::Indexing,
-                format!("Knowledge indexing failed: {error}"),
-                Some(FlowTarget::Settings(
-                    crate::settings::SettingsPage::Embeddings,
-                )),
-                true,
-            ),
-            // Only the transition into Idle is a milestone; the supervisor keeps repeating it.
-            IndexingEvent::Idle { .. }
-                if matches!(
-                    self.indexing_status,
-                    Some(IndexingEvent::Progress { .. } | IndexingEvent::Paused { .. })
-                ) =>
-            {
-                self.record_activity(
-                    ActivityKind::Indexing,
-                    "Knowledge index up to date",
-                    Some(FlowTarget::View(AppView::Vault)),
-                    false,
-                )
-            }
-            _ => {}
-        }
-        self.indexing_status = Some(event);
         cx.notify();
     }
 
@@ -9771,9 +9711,6 @@ pub(crate) fn runtime_config_update() -> UpdateAgentRuntimeConfigRequest {
         timeout_ms: None,
         max_retries: None,
         context_chars_limit: None,
-        embedding_enabled: None,
-        embedding_provider: None,
-        embedding_model: None,
         routing_v2_mode: None,
     }
 }

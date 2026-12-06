@@ -28,27 +28,6 @@ pub enum LlmProvider {
     Anthropic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EmbeddingProvider {
-    Ollama,
-}
-
-impl EmbeddingProvider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ollama => "ollama",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "ollama" => Some(Self::Ollama),
-            _ => None,
-        }
-    }
-}
-
 impl LlmProvider {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -87,9 +66,6 @@ pub struct AgentRuntimeConfig {
     pub timeout_ms: u64,
     pub max_retries: u8,
     pub context_chars_limit: usize,
-    pub embedding_enabled: bool,
-    pub embedding_provider: EmbeddingProvider,
-    pub embedding_model: String,
     pub routing_v2_mode: RoutingMode,
 }
 
@@ -103,9 +79,6 @@ impl Default for AgentRuntimeConfig {
             timeout_ms: 180_000,
             max_retries: 2,
             context_chars_limit: 16_000,
-            embedding_enabled: false,
-            embedding_provider: EmbeddingProvider::Ollama,
-            embedding_model: "nomic-embed-text".to_string(),
             routing_v2_mode: RoutingMode::On,
         }
     }
@@ -168,13 +141,6 @@ impl AgentRuntimeConfig {
         }
 
         self.context_chars_limit = self.context_chars_limit.clamp(2000, 80_000);
-
-        let normalized_embedding_model = self.embedding_model.trim();
-        if normalized_embedding_model.is_empty() {
-            self.embedding_model = "nomic-embed-text".to_string();
-        } else {
-            self.embedding_model = normalized_embedding_model.to_string();
-        }
 
         self
     }

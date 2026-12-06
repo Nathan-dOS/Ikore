@@ -7,7 +7,6 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::AgentTimeoutPolicy;
 use ikore_core::embedding_service::ModelPullEvent;
 use ikore_core::llm::AgentRole;
-use ikore_core::orchestration::IndexingEvent;
 use ikore_core::persistence_service::EmbeddingReadinessReport;
 
 use crate::app_model::AppModel;
@@ -886,20 +885,6 @@ pub(crate) fn embeddings_page(
     let pull_status = model.model_pull_status().cloned();
     let pinned_tag = ikore_core::sky_host::pinned_embedding_model_tag();
     let model_entry = entry_by_id("embedding-model");
-    let indexing = model.indexing_status().map(|event| match event {
-        IndexingEvent::Progress { remaining, .. } => (
-            theme::accent(),
-            format!("Indexing knowledge: {remaining} note(s) remaining"),
-        ),
-        IndexingEvent::Paused { remaining, .. } => (
-            theme::text_muted(),
-            format!("Indexing paused ({remaining} remaining) — a pulsation has priority"),
-        ),
-        IndexingEvent::Idle { .. } => (theme::success(), "Knowledge index synced".to_string()),
-        IndexingEvent::Failed { error, .. } => {
-            (theme::danger(), format!("Embedding failed: {error}"))
-        }
-    });
 
     PageContent::new(SettingsPage::Embeddings.label())
         .description(SettingsPage::Embeddings.description())
@@ -932,10 +917,7 @@ pub(crate) fn embeddings_page(
                         pull_status.as_ref(),
                         busy,
                         cx,
-                    )
-                    .when_some(indexing, |checklist, (color, label)| {
-                        checklist.child(div().pt_1().text_sm().text_color(color).child(label))
-                    }),
+                    ),
                 )],
             ),
         )

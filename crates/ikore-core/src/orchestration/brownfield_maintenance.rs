@@ -258,7 +258,6 @@ impl PersistenceService {
 
         if normalized_path.starts_with("knowledge/obsidian/components/") {
             self.synchronize_component_mapping_status(&db, &root, &project_id, event)?;
-            self.enqueue_embedding_path_change(&root, &event.relative_path)?;
         }
         Ok(())
     }

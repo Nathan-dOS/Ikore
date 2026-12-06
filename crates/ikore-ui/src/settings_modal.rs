@@ -295,24 +295,15 @@ impl AppModel {
     /// cooldowns, else the connections list.
     pub(crate) fn settings_health_page(&self, cx: &App) -> SettingsPage {
         use ikore_core::embedding_service::ModelPullEvent;
-        use ikore_core::orchestration::IndexingEvent;
         let settings = self.settings.read(cx);
         let readiness_failed = settings.embedding_readiness.as_ref().is_some_and(|report| {
             !(report.ollama_reachable && report.model_installed && report.embedding_call_ok)
         });
-        let indexing = matches!(
-            self.indexing_status(),
-            Some(
-                IndexingEvent::Progress { .. }
-                    | IndexingEvent::Paused { .. }
-                    | IndexingEvent::Failed { .. }
-            )
-        );
         let pulling = matches!(
             self.model_pull_status(),
             Some(ModelPullEvent::Started { .. } | ModelPullEvent::Progress { .. })
         );
-        if indexing || pulling || readiness_failed {
+        if pulling || readiness_failed {
             return SettingsPage::Embeddings;
         }
         let cooling = settings.snapshot.as_ref().is_some_and(|snapshot| {

@@ -1910,20 +1910,6 @@ pub(crate) fn read_context_document(
         .map_err(|e| WorkspaceServiceError::PathForbidden(e.to_string()))
 }
 
-pub(crate) fn is_normative_document(relative: &str, content: &str) -> bool {
-    if relative
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .starts_with("knowledge/obsidian/learning/")
-    {
-        return false;
-    }
-    let Ok(parsed) = parse_frontmatter_and_body(content) else {
-        return false;
-    };
-    normative_properties(relative, parsed.parsed.as_ref())
-}
-
 pub(crate) fn patch_learning_graph_relation(
     content: &str,
     relation: &str,
@@ -2126,10 +2112,6 @@ fn yaml_quote(value: &str) -> String {
     serde_json::to_string(value).expect("string serialization")
 }
 
-pub(crate) fn is_embedding_document(relative: &str, content: &str) -> bool {
-    is_normative_document(relative, content) || is_component_document(relative, content)
-}
-
 fn is_component_document(relative: &str, content: &str) -> bool {
     if !relative
         .replace('\\', "/")
@@ -2161,26 +2143,6 @@ pub(crate) fn component_mapping_status(relative: &str, content: &str) -> Option<
         Some(value) if value.eq_ignore_ascii_case("stale") => Some("stale"),
         _ => None,
     }
-}
-
-fn normative_properties(relative: &str, properties: Option<&Value>) -> bool {
-    if relative
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .starts_with("knowledge/obsidian/learning/")
-    {
-        return false;
-    }
-    !lookup_frontmatter_property(properties, "type")
-        .as_ref()
-        .and_then(Value::as_str)
-        .is_some_and(|v| {
-            v.eq_ignore_ascii_case("learning_report") || v.eq_ignore_ascii_case("component")
-        })
-        && !lookup_frontmatter_property(properties, "status")
-            .as_ref()
-            .and_then(Value::as_str)
-            .is_some_and(|v| v.eq_ignore_ascii_case("deprecated"))
 }
 
 fn split_wikilink_alias(target: &str) -> (&str, Option<&str>) {

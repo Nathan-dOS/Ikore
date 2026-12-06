@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::agent_runtime::{
-    AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace, EmbeddingProvider, LlmProvider,
-    ProviderKeyStatus, StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
+    AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace, LlmProvider, ProviderKeyStatus,
+    StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
 };
 use crate::embedding_service::{
     EmbeddingGateway, ModelPullEvent, ModelPullEventSink, OllamaEmbeddingGateway,
@@ -43,7 +43,6 @@ pub use crate::orchestration::decisions::{
 use crate::orchestration::brownfield::{
     BrownfieldConsentState, BrownfieldCoverageMetrics, BrownfieldOnboardingStatus,
 };
-use crate::orchestration::{IndexingEvent, IndexingEventSink};
 use crate::terminals::{
     CliBackend, CliObservationReport, CliObservationTrial, TerminalRepository, TerminalService,
 };
@@ -107,8 +106,6 @@ mod coordination;
 #[path = "feature_forge/persistence.rs"]
 mod forge_batches;
 pub(crate) use forge_batches::StructuredRequest;
-#[path = "orchestration/indexing.rs"]
-mod indexing;
 #[path = "orchestration/integration.rs"]
 mod integration;
 #[path = "orchestration/layers_persistence.rs"]
@@ -229,9 +226,6 @@ const SETTING_RUNTIME_MAX_OUTPUT_TOKENS: &str = "runtime.max_output_tokens";
 const SETTING_RUNTIME_TIMEOUT_MS: &str = "runtime.timeout_ms";
 const SETTING_RUNTIME_MAX_RETRIES: &str = "runtime.max_retries";
 const SETTING_RUNTIME_CONTEXT_LIMIT: &str = "runtime.context_chars_limit";
-const SETTING_RUNTIME_EMBEDDING_ENABLED: &str = "runtime.embedding_enabled";
-const SETTING_RUNTIME_EMBEDDING_PROVIDER: &str = "runtime.embedding_provider";
-const SETTING_RUNTIME_EMBEDDING_MODEL: &str = "runtime.embedding_model";
 const SETTING_RUNTIME_ROUTING_V2_MODE: &str = "runtime.routing_v2_mode";
 
 #[derive(Debug, Clone, Serialize)]
@@ -1280,9 +1274,6 @@ pub struct UpdateAgentRuntimeConfigRequest {
     pub timeout_ms: Option<u64>,
     pub max_retries: Option<u8>,
     pub context_chars_limit: Option<usize>,
-    pub embedding_enabled: Option<bool>,
-    pub embedding_provider: Option<EmbeddingProvider>,
-    pub embedding_model: Option<String>,
     pub routing_v2_mode: Option<RoutingMode>,
 }
 
@@ -1290,24 +1281,6 @@ pub struct UpdateAgentRuntimeConfigRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAgentRuntimeConfigResponse {
     pub config: AgentRuntimeConfig,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReindexWorkspaceEmbeddingsRequest {
-    pub model: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReindexWorkspaceEmbeddingsResponse {
-    pub queued_count: usize,
-    pub workspace_path: String,
-    pub model: String,
-    pub indexed_count: usize,
-    pub skipped_count: usize,
-    pub deleted_count: usize,
-    pub failed_count: usize,
 }
 
 /// Three independent, ordered facts about whether embeddings can work at all: each one gates
@@ -1602,11 +1575,7 @@ pub struct PersistenceService {
     api_model_catalog: ApiModelCatalogService,
     terminal_service: Arc<Mutex<Option<Arc<TerminalService>>>>,
     // Attached post-construction (not a constructor param) purely to avoid changing the
-    // signature of `initialize_with_dependencies`, which many tests call directly. Unlike
-    // `terminal_service`, there is no circular-dependency reason for this shape here.
-    indexing_events: Arc<Mutex<Option<Arc<dyn IndexingEventSink>>>>,
-    indexing_last_emitted: Arc<Mutex<HashMap<String, IndexingEvent>>>,
-    // Same "attach after construction" shape as `indexing_events`, for the same reason.
+    // signature of `initialize_with_dependencies`, which many tests call directly.
     model_pull_events: Arc<Mutex<Option<Arc<dyn ModelPullEventSink>>>>,
     pub(crate) document_cache: crate::document_cache::SharedDocumentCache,
     clock: Arc<dyn Clock>,
@@ -1708,8 +1677,6 @@ impl PersistenceService {
             llm_router,
             api_model_catalog,
             terminal_service: Arc::new(Mutex::new(None)),
-            indexing_events: Arc::new(Mutex::new(None)),
-            indexing_last_emitted: Arc::new(Mutex::new(HashMap::new())),
             model_pull_events: Arc::new(Mutex::new(None)),
             document_cache: Default::default(),
             clock,
@@ -1892,41 +1859,11 @@ impl PersistenceService {
         Ok(issues)
     }
 
-    pub fn attach_indexing_event_sink(&self, sink: Arc<dyn IndexingEventSink>) {
-        *self
-            .indexing_events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sink);
-    }
-
     pub fn attach_model_pull_event_sink(&self, sink: Arc<dyn ModelPullEventSink>) {
         *self
             .model_pull_events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sink);
-    }
-
-    /// Publishes `event` unless it is identical to the last event emitted for its workspace,
-    /// so a paused/steady state does not re-publish every supervisor tick.
-    fn emit_indexing_event(&self, event: IndexingEvent) {
-        let key = event.workspace_path().to_string();
-        let mut last = self
-            .indexing_last_emitted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.get(&key) == Some(&event) {
-            return;
-        }
-        last.insert(key, event.clone());
-        drop(last);
-        if let Some(sink) = self
-            .indexing_events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
-            sink.emit(&event);
-        }
     }
 
     fn emit_model_pull_event(&self, event: ModelPullEvent) {
@@ -2033,28 +1970,6 @@ impl PersistenceService {
             config.context_chars_limit = parsed;
         }
 
-        if let Some(raw_embedding_enabled) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_ENABLED)?
-        {
-            config.embedding_enabled = matches!(
-                raw_embedding_enabled.trim(),
-                "1" | "true" | "TRUE" | "yes" | "YES"
-            );
-        }
-
-        if let Some(raw_embedding_provider) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_PROVIDER)?
-            && let Some(parsed) = EmbeddingProvider::parse(raw_embedding_provider.trim())
-        {
-            config.embedding_provider = parsed;
-        }
-
-        if let Some(raw_embedding_model) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_MODEL)?
-        {
-            config.embedding_model = raw_embedding_model;
-        }
-
         if let Some(raw_mode) =
             Self::read_runtime_setting(connection, SETTING_RUNTIME_ROUTING_V2_MODE)?
         {
@@ -2101,25 +2016,6 @@ impl PersistenceService {
             &connection,
             SETTING_RUNTIME_CONTEXT_LIMIT,
             &sanitized.context_chars_limit.to_string(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_ENABLED,
-            if sanitized.embedding_enabled {
-                "true"
-            } else {
-                "false"
-            },
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_PROVIDER,
-            sanitized.embedding_provider.as_str(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_MODEL,
-            &sanitized.embedding_model,
         )?;
         Self::upsert_runtime_setting(
             &connection,
@@ -4653,21 +4549,11 @@ impl PersistenceService {
         if let Some(context_chars_limit) = request.context_chars_limit {
             config.context_chars_limit = context_chars_limit;
         }
-        if let Some(embedding_enabled) = request.embedding_enabled {
-            config.embedding_enabled = embedding_enabled;
-        }
-        if let Some(embedding_provider) = request.embedding_provider {
-            config.embedding_provider = embedding_provider;
-        }
-        if let Some(embedding_model) = request.embedding_model {
-            config.embedding_model = embedding_model;
-        }
         if let Some(routing_v2_mode) = request.routing_v2_mode {
             config.routing_v2_mode = routing_v2_mode;
         }
 
         let saved = self.persist_runtime_config(&config)?;
-        self.indexing_configuration_changed(&saved)?;
         Ok(UpdateAgentRuntimeConfigResponse { config: saved })
     }
 
@@ -7202,39 +7088,6 @@ impl PersistenceService {
     }
 }
 
-fn strip_frontmatter_for_embedding(content: &str) -> String {
-    let normalized = content.replace('\r', "");
-    if !normalized.starts_with("---\n") {
-        return normalized;
-    }
-
-    let mut lines = normalized.lines();
-    let Some(first) = lines.next() else {
-        return normalized;
-    };
-    if first.trim() != "---" {
-        return normalized;
-    }
-
-    let mut body_started = false;
-    let mut body_lines = Vec::new();
-    for line in lines {
-        if !body_started {
-            if line.trim() == "---" {
-                body_started = true;
-            }
-            continue;
-        }
-        body_lines.push(line);
-    }
-
-    if body_lines.is_empty() {
-        normalized
-    } else {
-        body_lines.join("\n")
-    }
-}
-
 fn is_unique_constraint(error: &SqlError) -> bool {
     match error {
         SqlError::SqliteFailure(result, _) => result.code == ErrorCode::ConstraintViolation,
@@ -9156,9 +9009,6 @@ mod tests {
                 timeout_ms: Some(20_000),
                 max_retries: Some(1),
                 context_chars_limit: Some(9_000),
-                embedding_enabled: Some(true),
-                embedding_provider: Some(EmbeddingProvider::Ollama),
-                embedding_model: Some("nomic-embed-text".to_string()),
                 routing_v2_mode: Some(RoutingMode::Shadow),
             })
             .expect("runtime config should update")
@@ -9167,8 +9017,6 @@ mod tests {
         assert_eq!(updated.model, "claude-test-model");
         assert_eq!(updated.max_retries, 1);
         assert_eq!(updated.context_chars_limit, 9_000);
-        assert!(updated.embedding_enabled);
-        assert_eq!(updated.embedding_provider, EmbeddingProvider::Ollama);
         assert_eq!(updated.routing_v2_mode, RoutingMode::Shadow);
 
         let reloaded = service
@@ -9179,7 +9027,6 @@ mod tests {
         assert_eq!(reloaded.model, "claude-test-model");
         assert_eq!(reloaded.context_chars_limit, 9_000);
         assert_eq!(reloaded.routing_v2_mode, RoutingMode::Shadow);
-        assert!(reloaded.embedding_enabled);
     }
 
     #[test]
