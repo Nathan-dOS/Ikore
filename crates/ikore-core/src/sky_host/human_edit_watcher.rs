@@ -28,12 +28,13 @@ use ikore_sky::git_branch::{
     read_git_objects_batch, read_head_oid,
 };
 use ikore_sky::human_edits::{
-    CompanionFixContext, HumanEditDiagnosticSummary, HumanEditError, HumanEditErrorCode,
-    HumanEditNotification, HumanEditOutcome, HumanEditStore, HumanEditsConfig,
+    CompanionFixContext, HumanEditActionButton, HumanEditDiagnosticSummary, HumanEditError,
+    HumanEditErrorCode, HumanEditNotification, HumanEditOutcome, HumanEditStore, HumanEditsConfig,
     LocalRevisionClassification, RevertOutcome, apply_companion_fix_with_store,
     build_human_edit_notification, classify_local_revision, default_human_edits_config,
     diagnose_constellation_human_edit, evaluate_grace_period, note_content_sha256,
-    prepare_companion_fix_context, process_human_edit_with_store, revert_human_edit_with_store,
+    prepare_companion_fix_context, process_human_edit_with_store,
+    reconcile_before_pulsation_with_store, revert_human_edit_with_store,
     seed_constellation_from_bytes, sync_published_constellation_into_store,
 };
 use ikore_sky::index::{
@@ -1442,6 +1443,157 @@ impl SkyApp {
             );
             Ok(outcome)
         })
+    }
+
+    /// Reconciles active unresolved human-edit incidents before starting any Sky agent session
+    /// (`4-Q107`, `HE-R08`, `HE-R10`, step 7 of section 9).
+    ///
+    /// Runs under the per-project `HumanEditStore` lock (`4-Q109`). Reverted notes are persisted
+    /// to `V83`, recorded as host hashes (avoiding watcher echo), reindexed, and announced via a
+    /// persistent notice carrying `RevertOutcome.banner_message` and `[Open]`. Preservation
+    /// refusals (such as secrets) leave the Star quarantined and the file untouched; any error
+    /// becomes a plain-English notice and never fails the agent step.
+    pub fn reconcile_active_incidents_before_session(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+    ) {
+        if !workspace_root.join("observatory").is_dir() {
+            return;
+        }
+        self.with_human_edit_store_lock(project_id, || {
+            let (branch_ref, head_oid, is_git) = current_checkout_identity(self, workspace_root);
+            let mut store =
+                self.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+            let active_paths = store.active_incident_constellations(project_id);
+            if active_paths.is_empty() {
+                return;
+            }
+
+            let mut store_dirty = false;
+            for rel in active_paths {
+                let seeded = self.seed_store_from_head_if_missing(
+                    &mut store,
+                    project_id,
+                    workspace_root,
+                    &head_oid,
+                    is_git,
+                    &rel,
+                    None,
+                );
+                if seeded {
+                    store_dirty = true;
+                }
+                let result = reconcile_before_pulsation_with_store(
+                    &mut store,
+                    project_id,
+                    workspace_root,
+                    &rel,
+                    true,
+                );
+                let disk_path = workspace_root.join("observatory").join(&rel);
+                match result {
+                    Ok(Some(outcome)) => {
+                        store_dirty = false;
+                        let _ = self.save_project_human_edit_store(
+                            project_id,
+                            &branch_ref,
+                            &head_oid,
+                            store.clone(),
+                        );
+                        self.record_host_note_hash(project_id, workspace_root, &rel);
+                        let post_hash = fs::read(&disk_path)
+                            .map(|bytes| note_content_sha256(&bytes))
+                            .unwrap_or_default();
+                        if !post_hash.is_empty() {
+                            self.record_seen_hash(project_id, &rel, post_hash.clone());
+                        }
+                        if !store
+                            .active_incident_constellations(project_id)
+                            .contains(&rel)
+                        {
+                            self.clear_non_persistent_notices_for_constellation(project_id, &rel);
+                        }
+                        self.rebuild_index_after_human_edit(
+                            project_id,
+                            workspace_root,
+                            &branch_ref,
+                            &head_oid,
+                            &rel,
+                        );
+                        let summary = outcome.banner_message.unwrap_or_else(|| {
+                            "Your edit was preserved in Human notes.".to_owned()
+                        });
+                        let notif = HumanEditNotification {
+                            constellation_path: rel.clone(),
+                            affected_stars: Vec::new(),
+                            plain_english_summary: summary,
+                            include_first_time_orientation_card: false,
+                            actions: vec![HumanEditActionButton::Open],
+                            editor_error_lines: vec![1],
+                            persistent_red_banner: true,
+                            auto_opened_file: false,
+                        };
+                        self.push_human_edit_notice(project_id, notif, post_hash, None, None);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let diag = diagnose_constellation_human_edit(
+                            &store,
+                            project_id,
+                            workspace_root,
+                            &rel,
+                        )
+                        .ok();
+                        let post_hash = diag
+                            .as_ref()
+                            .map(|d| d.note_sha256.clone())
+                            .or_else(|| {
+                                fs::read(&disk_path)
+                                    .ok()
+                                    .map(|bytes| note_content_sha256(&bytes))
+                            })
+                            .unwrap_or_default();
+                        let affected_stars = diag
+                            .as_ref()
+                            .map(|d| d.affected_stars.clone())
+                            .unwrap_or_default();
+                        let mut editor_error_lines = diag
+                            .as_ref()
+                            .map(|d| d.editor_error_lines.clone())
+                            .unwrap_or_default();
+                        if editor_error_lines.is_empty() {
+                            editor_error_lines.push(1);
+                        }
+                        let primary_star = diag
+                            .as_ref()
+                            .and_then(|d| d.star_diagnostics.first().map(|s| s.star_id.clone()))
+                            .or_else(|| affected_stars.first().cloned());
+                        let notif = HumanEditNotification {
+                            constellation_path: rel.clone(),
+                            affected_stars,
+                            plain_english_summary: error.message,
+                            include_first_time_orientation_card: false,
+                            actions: vec![HumanEditActionButton::OpenFile],
+                            editor_error_lines,
+                            persistent_red_banner: false,
+                            auto_opened_file: false,
+                        };
+                        self.push_human_edit_notice(
+                            project_id,
+                            notif,
+                            post_hash,
+                            primary_star,
+                            Some(error.code),
+                        );
+                    }
+                }
+            }
+            if store_dirty {
+                let _ =
+                    self.save_project_human_edit_store(project_id, &branch_ref, &head_oid, store);
+            }
+        });
     }
 
     pub(crate) fn load_or_cached_human_edit_store(
@@ -2941,5 +3093,277 @@ mod tests {
             "invalid STAR_B on target branch must be quarantined via branch switch"
         );
         app.stop_human_edit_watcher(&project_id);
+    }
+
+    #[test]
+    fn prepare_sky_agent_session_reconciles_active_incident_and_queues_persistent_banner() {
+        use crate::sky_host::agent_session::custom_step_key;
+        use crate::sky_host::app::sky_app;
+        use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkyRole};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, branch, head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+
+        let app = sky_app(service.database_path());
+        app.attach_persistence(service.clone());
+        app.open_project_sky(&project_id, workspace.path()).unwrap();
+
+        // Create an active safe-English invalid human edit on STAR_B (1st failure -> quarantined).
+        let dec_path = workspace.path().join("observatory/billing/decisions.md");
+        let broken = fs::read_to_string(&dec_path).unwrap().replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Unfinished draft surcharge rule without dot",
+        );
+        fs::write(&dec_path, &broken).unwrap();
+        let mut embedder = FakeEmbedder { calls: 0 };
+        let proc_out = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert!(
+            proc_out
+                .outcome
+                .as_ref()
+                .is_some_and(|o| o.quarantined_stars.contains(&StarId(STAR_B.to_owned())))
+        );
+        assert_eq!(app.human_edit_notices(&project_id).len(), 1);
+        assert!(
+            !app.human_edit_notices(&project_id)[0]
+                .notification
+                .persistent_red_banner
+        );
+
+        // Starting a Sky agent session reconciles before returning (`4-Q107`, step 7).
+        let _session = service
+            .prepare_sky_agent_session(
+                &project_id,
+                workspace.path(),
+                &custom_step_key("reconcile-ok", 0),
+                &AgentSkyGrantV1::template(AgentSkyRole::Code),
+                None,
+            )
+            .expect("prepare_sky_agent_session must succeed");
+
+        let reconciled_text = fs::read_to_string(&dec_path).unwrap();
+        assert!(
+            reconciled_text.contains("Shipping surcharges are calculated after discounts."),
+            "STAR_B must be reverted to its last valid version before pulsation"
+        );
+        assert!(
+            reconciled_text.contains("## Human notes")
+                && reconciled_text.contains("Unfinished draft surcharge rule without dot"),
+            "safe English human edit must be preserved under ## Human notes"
+        );
+
+        // V83 store cleared the active incident.
+        let fresh = SkyApp::new_with(service.database_path(), None, false);
+        let persisted = fresh
+            .load_project_human_edit_store(&project_id, &branch, &head)
+            .unwrap();
+        assert!(
+            persisted
+                .active_incident_constellations(&project_id)
+                .is_empty(),
+            "active incident must be cleared in V83 after reconciliation"
+        );
+
+        // Persistent notice queued with banner_message and [Open]; stale warning cleared.
+        let notices = app.human_edit_notices(&project_id);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].notification.persistent_red_banner);
+        assert!(!notices[0].notification.auto_opened_file);
+        assert_eq!(
+            notices[0].notification.plain_english_summary,
+            "Your edit was preserved in Human notes."
+        );
+        assert_eq!(
+            notices[0].notification.actions,
+            vec![HumanEditActionButton::Open]
+        );
+
+        // Index rebuilt: STAR_B is no longer quarantined.
+        let handle = open_sky_index(app.index_dir(), &project_id).unwrap();
+        let active = ikore_sky::index::active_generation_for_branch(&handle, &branch)
+            .unwrap()
+            .expect("active generation");
+        let quarantined = ikore_sky::index::read_quarantined_stars(&handle, &active).unwrap();
+        assert!(
+            !quarantined.iter().any(|row| row.id.0 == STAR_B),
+            "reconciled STAR_B must leave quarantine after reindex"
+        );
+
+        // Host hash recorded so the watcher ignores its own reconciliation write.
+        let echo = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert_eq!(
+            echo.classification,
+            LocalRevisionClassification::HostPublicationEcho
+        );
+    }
+
+    #[test]
+    fn prepare_sky_agent_session_without_active_incidents_leaves_files_and_notices_untouched() {
+        use crate::sky_host::agent_session::custom_step_key;
+        use crate::sky_host::app::sky_app;
+        use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkyRole};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, _branch, _head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+
+        let app = sky_app(service.database_path());
+        app.attach_persistence(service.clone());
+        let dec_path = workspace.path().join("observatory/billing/decisions.md");
+        let before_bytes = fs::read(&dec_path).unwrap();
+
+        let _session = service
+            .prepare_sky_agent_session(
+                &project_id,
+                workspace.path(),
+                &custom_step_key("reconcile-noop", 0),
+                &AgentSkyGrantV1::template(AgentSkyRole::Intake),
+                None,
+            )
+            .expect("prepare_sky_agent_session must succeed");
+
+        assert_eq!(fs::read(&dec_path).unwrap(), before_bytes);
+        assert!(app.human_edit_notices(&project_id).is_empty());
+    }
+
+    #[test]
+    fn prepare_sky_agent_session_keeps_secret_incident_quarantined_without_failing_step() {
+        use crate::sky_host::agent_session::custom_step_key;
+        use crate::sky_host::app::sky_app;
+        use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkyRole};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, branch, head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+
+        let app = sky_app(service.database_path());
+        app.attach_persistence(service.clone());
+        app.open_project_sky(&project_id, workspace.path()).unwrap();
+
+        // First create an active incident on STAR_B (1st invalid edit), then introduce a secret
+        // so `store.active_incident_constellations` includes the note and preservation into
+        // `## Human notes` is blocked (`HE-R10`, `4-Q107`).
+        let dec_path = workspace.path().join("observatory/billing/decisions.md");
+        let original = fs::read_to_string(&dec_path).unwrap();
+        let broken = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Unfinished draft surcharge rule without dot",
+        );
+        fs::write(&dec_path, &broken).unwrap();
+        let mut embedder = FakeEmbedder { calls: 0 };
+        let first_out = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert!(
+            first_out
+                .outcome
+                .as_ref()
+                .is_some_and(|o| o.quarantined_stars.contains(&StarId(STAR_B.to_owned())))
+        );
+
+        let secret = format!("{}_{}_{}", "sk", "live", "0".repeat(24));
+        let secret_note = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            &format!("Leaked token {secret}."),
+        );
+        fs::write(&dec_path, &secret_note).unwrap();
+        let secret_bytes = fs::read(&dec_path).unwrap();
+
+        let proc_out = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert_eq!(
+            proc_out.note_error.as_ref().map(|e| e.code),
+            Some(ikore_sky::human_edits::HumanEditErrorCode::StarSecret),
+            "secret edit must be refused with StarSecret"
+        );
+
+        // Session preparation must NOT fail, must NOT modify the file, and must NOT leak the secret.
+        let _session = service
+            .prepare_sky_agent_session(
+                &project_id,
+                workspace.path(),
+                &custom_step_key("reconcile-secret", 0),
+                &AgentSkyGrantV1::template(AgentSkyRole::Code),
+                None,
+            )
+            .expect("secret preservation refusal must never fail the agent step");
+
+        assert_eq!(
+            fs::read(&dec_path).unwrap(),
+            secret_bytes,
+            "note containing a secret must remain untouched on disk"
+        );
+        let fresh = SkyApp::new_with(service.database_path(), None, false);
+        let persisted = fresh
+            .load_project_human_edit_store(&project_id, &branch, &head)
+            .unwrap();
+        assert_eq!(
+            persisted.active_incident_constellations(&project_id),
+            vec!["billing/decisions.md".to_owned()]
+        );
+
+        // STAR_B stays quarantined and excluded from valid indexed rows.
+        let handle = open_sky_index(app.index_dir(), &project_id).unwrap();
+        let active = ikore_sky::index::active_generation_for_branch(&handle, &branch)
+            .unwrap()
+            .expect("active generation");
+        let quarantined = ikore_sky::index::read_quarantined_stars(&handle, &active).unwrap();
+        assert!(quarantined.iter().any(|row| row.id.0 == STAR_B));
+        let rows = ikore_sky::index::read_generation_rows(&handle, &active).unwrap();
+        assert!(!rows.stars.iter().any(|star| star.id.0 == STAR_B));
+
+        // Notice is plain English and never contains the secret literal.
+        let notices = app.human_edit_notices(&project_id);
+        assert!(!notices.is_empty());
+        assert!(
+            notices
+                .iter()
+                .all(|n| !n.notification.persistent_red_banner)
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.notification.plain_english_summary.contains("Human notes"))
+        );
+        assert!(
+            notices
+                .iter()
+                .all(|n| !n.notification.plain_english_summary.contains(&secret))
+        );
     }
 }
