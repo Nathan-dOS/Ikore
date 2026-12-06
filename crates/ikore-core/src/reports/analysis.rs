@@ -934,35 +934,6 @@ pub(super) fn canonical_report_json<T: serde::Serialize>(
     Ok(text)
 }
 
-fn analyze_retrieval(connection: &Connection, pulsation: &str) -> Result<Value, AnalysisError> {
-    let mut statement = connection.prepare(
-        "SELECT COUNT(*),SUM(fallback_used),SUM(duration_ms),SUM(considered_total),SUM(delivered_total),SUM(cited_total),COUNT(max_similarity) FROM context_retrieval_runs WHERE pulsation_id=?1",
-    )?;
-    let (runs, fallback, duration_ms, considered, delivered, cited, with_similarity) = statement
-        .query_row([pulsation], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(5)?.unwrap_or(0),
-                row.get::<_, i64>(6)?,
-            ))
-        })?;
-    Ok(json!({
-        "runs": runs,
-        "fallback_used": fallback,
-        "fallback_percent": ratio(fallback as f64, runs as f64),
-        "runs_with_semantic_similarity": with_similarity,
-        "total_duration_ms": duration_ms,
-        "considered": considered,
-        "delivered": delivered,
-        "cited": cited,
-        "delivered_never_cited": delivered - cited,
-    }))
-}
-
 fn analyze_learning(connection: &Connection, pulsation: &str) -> Result<Value, AnalysisError> {
     let mut statement = connection.prepare(
         "SELECT state,budget_calls,budget_grants,total_calls,transient_failures,diagnostic FROM learning_runs WHERE pulsation_id=?1 ORDER BY report_version DESC LIMIT 1",
@@ -1264,7 +1235,6 @@ pub fn analyze(database: &Path, selector: &Selector) -> Result<Value, AnalysisEr
             "tokens": background.tokens.to_json(),
         },
         "checkpoints": checkpoints,
-        "retrieval": analyze_retrieval(&connection, &pulsation)?,
         "governance": analyze_governance(&connection, &pulsation)?,
         "validation_errors": load_validation_errors(&connection, &pulsation)?,
         "plan_quota": analyze_plan_quota(database, &runs[..cli_runs]),
@@ -1579,30 +1549,6 @@ pub fn render_text(report: &Value) -> String {
         duration(checkpoints["unblock_failure_seconds"].as_f64()),
         percent(&checkpoints["unblock_share_percent"]),
     ));
-
-    let retrieval = &report["retrieval"];
-    out.push_str(&format!(
-        "\n== Retrieval ==\n  runs={} fallback={} ({}) semantic={} delivered={} cited={}\n",
-        retrieval["runs"],
-        retrieval["fallback_used"],
-        percent(&retrieval["fallback_percent"]),
-        retrieval["runs_with_semantic_similarity"],
-        retrieval["delivered"],
-        retrieval["cited"],
-    ));
-    // A fallback that never stops being used is a broken dependency reporting
-    // itself as normal operation, and nothing else says so out loud.
-    if retrieval["runs"].as_i64().unwrap_or(0) > 0
-        && retrieval["fallback_percent"].as_f64() == Some(100.0)
-    {
-        out.push_str("  WARNING: every retrieval fell back without semantic ranking.\n");
-    }
-    if retrieval["delivered_never_cited"].as_i64().unwrap_or(0) > 0 {
-        out.push_str(&format!(
-            "  NOTE: {} delivered documents were never cited - context paid for and unused.\n",
-            retrieval["delivered_never_cited"],
-        ));
-    }
 
     let learning = &report["learning"]["run"];
     out.push_str(&format!(

@@ -87,7 +87,7 @@ pub fn stage_response(request: &RecordedRequest) -> ScriptedResponse {
     } else {
         json!([{"name":stage,"kind":kind,"relativePath":null,"content":format!("# {stage}\nFixture: reject an expired token with status 401. No-op; do not run Git or tests.")}])
     };
-    let mut output = json!({"outputLanguage":"en","summary":format!("{stage} fixture"),"statusUpdate":if stage=="Intake" {"advance"}else{"checkpoint_ready"},"contextUsage":[],"notes":[],"artifacts":artifacts});
+    let mut output = json!({"outputLanguage":"en","summary":format!("{stage} fixture"),"statusUpdate":if stage=="Intake" {"advance"}else{"checkpoint_ready"},"notes":[],"artifacts":artifacts});
     if stage == "SPECIFICATION" {
         output["componentProposals"] = json!([]);
     }

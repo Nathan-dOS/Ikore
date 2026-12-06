@@ -4,8 +4,8 @@ use super::{
     PulsationStatus, Uuid, coordination, params,
 };
 use crate::orchestration::{
-    ConfirmDescriptionReviewRequest, ContractError, DescriptionReviewState, LearningRefinementMode,
-    PreSpecState, PreparationSettings, PreparationSnapshot, PulsationCoordinationSnapshot,
+    ConfirmDescriptionReviewRequest, ContractError, DescriptionReviewState, PreSpecState,
+    PreparationSettings, PreparationSnapshot, PulsationCoordinationSnapshot,
     RevisePulsationDescriptionRequest, catalog, task_refine,
 };
 use coordination::invalid;
@@ -31,12 +31,6 @@ impl PersistenceService {
         }
         if let Some(value) = Self::read_runtime_setting(db, "orchestration.learning_enabled")? {
             settings.learning_enabled = value == "true";
-        }
-        if let Some(value) =
-            Self::read_runtime_setting(db, "orchestration.learning_refinement_mode")?
-        {
-            settings.learning_refinement_mode = LearningRefinementMode::parse(&value)
-                .ok_or_else(|| invalid("Invalid Learning refinement mode."))?;
         }
         if let Some(value) = Self::read_runtime_setting(db, "orchestration.vagueness_threshold")? {
             settings.vagueness_threshold = value
@@ -93,10 +87,6 @@ impl PersistenceService {
                 settings.learning_enabled.to_string(),
             ),
             (
-                "orchestration.learning_refinement_mode",
-                settings.learning_refinement_mode.as_str().to_string(),
-            ),
-            (
                 "brownfield_llm_budget",
                 settings.brownfield_llm_budget.to_string(),
             ),
@@ -107,11 +97,7 @@ impl PersistenceService {
         ] {
             Self::upsert_runtime_setting(&tx, key, &value)?;
         }
-        let mut cancelled = Self::configure_learning(
-            &tx,
-            settings.learning_enabled,
-            settings.learning_refinement_mode,
-        )?;
+        let mut cancelled = Self::configure_learning(&tx, settings.learning_enabled)?;
         if settings.brownfield_llm_budget == 0 {
             let enrichment_jobs = tx
                 .prepare(

@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::agent_runtime::{
-    AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace, LlmProvider, ProviderKeyStatus,
-    StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
+    AgentRuntimeConfig, AgentRuntimeError, LlmProvider, ProviderKeyStatus, StageExecutionInput,
+    StageExecutionResult, execute_stage_with_sky,
 };
 use crate::embedding_service::{
     EmbeddingGateway, ModelPullEvent, ModelPullEventSink, OllamaEmbeddingGateway,
@@ -5617,104 +5617,6 @@ impl PersistenceService {
         Ok(())
     }
 
-    fn persist_context_retrieval_trace(
-        connection: &Connection,
-        agent_run_id: &str,
-        job: &Job,
-        trace: &ContextRetrievalTrace,
-    ) -> Result<(), PersistenceServiceError> {
-        let Some(pulsation_id) = job.pulsation_id.as_deref() else {
-            return Ok(());
-        };
-        let Some((project_id, stage_name)) = connection
-            .query_row(
-                "SELECT p.project_id,r.agent_name FROM pulsations p JOIN agent_runs r ON r.id=?2 WHERE p.id=?1",
-                params![pulsation_id, agent_run_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-        else {
-            return Ok(());
-        };
-        let now = Self::now_iso();
-        let retrieval_id = connection
-            .query_row(
-                "SELECT id FROM context_retrieval_runs WHERE agent_run_id=?1",
-                [agent_run_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        connection.execute(
-            "INSERT INTO context_retrieval_runs(
-               id,project_id,pulsation_id,job_id,agent_run_id,stage_name,
-               requested_strategy,strategy_used,adaptive_mode,expansion_depth,
-               fallback_used,max_similarity,duration_ms,considered_total,
-               delivered_total,cited_total,created_at,updated_at
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?17)
-             ON CONFLICT(agent_run_id) DO UPDATE SET
-               strategy_used=excluded.strategy_used,
-               expansion_depth=excluded.expansion_depth,
-               fallback_used=excluded.fallback_used,
-               max_similarity=excluded.max_similarity,
-               duration_ms=excluded.duration_ms,
-               considered_total=excluded.considered_total,
-               delivered_total=excluded.delivered_total,
-               cited_total=excluded.cited_total,
-               updated_at=excluded.updated_at",
-            params![
-                retrieval_id,
-                project_id,
-                pulsation_id,
-                job.id,
-                agent_run_id,
-                stage_name,
-                trace.requested_strategy,
-                trace.strategy_used,
-                trace.adaptive_mode,
-                trace
-                    .expansion_depth
-                    .and_then(|value| i64::try_from(value).ok()),
-                trace.fallback_used,
-                trace.max_similarity,
-                i64::try_from(trace.duration_ms).unwrap_or(i64::MAX),
-                i64::try_from(trace.considered_total()).unwrap_or(i64::MAX),
-                i64::try_from(trace.delivered_total()).unwrap_or(i64::MAX),
-                i64::try_from(trace.cited_total()).unwrap_or(i64::MAX),
-                now,
-            ],
-        )?;
-        connection.execute(
-            "DELETE FROM context_retrieval_items WHERE retrieval_run_id=?1",
-            [&retrieval_id],
-        )?;
-        for item in &trace.items {
-            connection.execute(
-                "INSERT INTO context_retrieval_items(
-                   id,retrieval_run_id,relative_path,item_kind,considered,delivered,cited,
-                   content_sha256,rank,graph_score,semantic_similarity,final_score,
-                   delivered_chars,citation_reason
-                 ) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![
-                    Uuid::new_v4().to_string(),
-                    retrieval_id,
-                    item.relative_path,
-                    item.item_kind,
-                    item.delivered,
-                    item.cited,
-                    item.content_sha256,
-                    i64::try_from(item.rank).unwrap_or(i64::MAX),
-                    item.graph_score.and_then(|value| i64::try_from(value).ok()),
-                    item.semantic_similarity,
-                    item.final_score.and_then(|value| i64::try_from(value).ok()),
-                    i64::try_from(item.delivered_chars).unwrap_or(i64::MAX),
-                    item.citation_reason,
-                ],
-            )?;
-        }
-        Ok(())
-    }
-
     fn transition_for_failed_job(
         &self,
         job: &Job,
@@ -6784,9 +6686,6 @@ impl PersistenceService {
 
         tokio::select! {
             _ = cancellation.cancelled() => {
-                let trace = ContextRetrievalTrace::empty("not_started");
-                let connection = self.connection()?;
-                Self::persist_context_retrieval_trace(&connection, agent_run_id, job, &trace)?;
                 return Err(PersistenceServiceError::Cancelled(
                     "Run cancelled before the agent call.".to_string()
                 ));
@@ -6827,10 +6726,6 @@ impl PersistenceService {
         {
             Ok(execution) => execution,
             Err(failure) => {
-                if let Some(trace) = failure.context_trace.as_ref() {
-                    let connection = self.connection()?;
-                    Self::persist_context_retrieval_trace(&connection, agent_run_id, job, trace)?;
-                }
                 let error = PersistenceServiceError::from(failure.error);
                 if let (PersistenceServiceError::ModelOutputInvalid(message), Some(output)) =
                     (&error, failure.failed_output.as_ref())
@@ -6849,13 +6744,6 @@ impl PersistenceService {
         };
 
         if cancellation.is_cancelled() {
-            let connection = self.connection()?;
-            Self::persist_context_retrieval_trace(
-                &connection,
-                agent_run_id,
-                job,
-                &execution.context_trace,
-            )?;
             return Err(PersistenceServiceError::Cancelled(
                 "Run cancelled after the agent answered.".into(),
             ));
@@ -6867,14 +6755,8 @@ impl PersistenceService {
             &execution,
             Path::new(&project.workspace_path),
         ) {
-            let connection = self.connection()?;
-            Self::persist_context_retrieval_trace(
-                &connection,
-                agent_run_id,
-                job,
-                &execution.context_trace,
-            )?;
             if let PersistenceServiceError::ModelOutputInvalid(message) = &error {
+                let connection = self.connection()?;
                 Self::persist_agent_run_output(
                     &connection,
                     agent_run_id,
@@ -7645,58 +7527,6 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(stale.kind, LlmErrorKind::RouteConflict);
-    }
-
-    #[test]
-    fn v18_to_v19_is_additive_preserves_v1_learning_and_does_not_backfill_telemetry() {
-        let root = tempfile::tempdir().expect("tempdir should be created");
-        let db_path = root.path().join(crate::app_names::DATABASE_FILE_NAME);
-        let mut connection = Connection::open(&db_path).expect("v18 db should open");
-        embedded::migrations::runner()
-            .set_target(refinery::Target::Version(18))
-            .run(&mut connection)
-            .expect("v1-v18 should apply");
-        let now = Utc::now().to_rfc3339();
-        connection
-            .execute(
-                "INSERT INTO projects(id,name,workspace_path,created_at,updated_at) VALUES('project','Project',?1,?2,?2)",
-                params![root.path().to_string_lossy(),now],
-            )
-            .unwrap();
-        connection.execute("INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,queue_sequence,pipeline_version) VALUES('pulse','project','Feature','Integrator','done',?1,?1,1,2)",[&now]).unwrap();
-        connection.execute("INSERT INTO jobs(id,pulsation_id,kind,status,created_at,updated_at,project_id,idempotency_key) VALUES('learning-v1','pulse','learning_report','done',?1,?1,'project','learning-v1')",[&now]).unwrap();
-        let v1 = r#"{"schema_version":1,"observations":[],"recommendations":[],"limitations":[]}"#;
-        connection.execute("INSERT INTO learning_runs(job_id,pulsation_id,integration_epoch,report_version,state,report_json,created_at,updated_at) VALUES('learning-v1','pulse',1,1,'published',?1,?2,?2)",params![v1,now]).unwrap();
-        drop(connection);
-
-        let service = PersistenceService::initialize(root.path()).expect("v19 should upgrade");
-        let db = service.connection().unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT report_json FROM learning_runs WHERE job_id='learning-v1'",
-                [],
-                |row| row.get::<_, String>(0)
-            )
-            .unwrap(),
-            v1
-        );
-        for table in [
-            "context_retrieval_runs",
-            "context_retrieval_items",
-            "learning_context_assessments",
-            "learning_graph_proposals",
-        ] {
-            let count: i64 = db
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(count, 0, "V19 não faz backfill de {table}");
-        }
-        assert_eq!(
-            db.query_row("SELECT value FROM runtime_settings WHERE key='orchestration.learning_refinement_mode'", [], |row| row.get::<_,String>(0)).unwrap(),
-            "observe"
-        );
     }
 
     /// V27 rebuilds `checkpoints` to widen both CHECK constraints, and SQLite cannot
@@ -9136,19 +8966,6 @@ mod tests {
                 .all(|run| run.pulsation_name.as_deref() == Some("Feat: Runtime Output"))
         );
         assert!(runs.iter().all(|run| run.job_kind.is_some()));
-        let trace_count: i64 = service
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM context_retrieval_runs WHERE pulsation_id=?1",
-                [&created.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            trace_count >= 2,
-            "cada resultado de agente preserva seu trace tipado"
-        );
     }
 
     #[test]

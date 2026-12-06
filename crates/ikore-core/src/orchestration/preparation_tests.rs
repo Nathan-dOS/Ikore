@@ -478,7 +478,7 @@ fn clarification_checkpoint_survives_restart_and_answers_cannot_approve_artifact
     let f = Fixture::new(PulsationStage::Specification);
     let mut output = f.output("needs_clarification", None, "unused");
     output.artifacts.clear();
-    output.structured_output = json!({"outputLanguage":"en","summary":"A human decision is required","statusUpdate":"needs_clarification","contextUsage":[],"notes":[],"artifacts":[],"questions":[{"id":"auth","question":"Which token format should be used?","rationale":"Defines the authentication contract"}]});
+    output.structured_output = json!({"outputLanguage":"en","summary":"A human decision is required","statusUpdate":"needs_clarification","notes":[],"artifacts":[],"questions":[{"id":"auth","question":"Which token format should be used?","rationale":"Defines the authentication contract"}]});
     f.accept(&output).unwrap();
     let pending = detail(&f, &f.pulse.id).questions.unwrap();
     assert!(

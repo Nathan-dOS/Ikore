@@ -51,7 +51,6 @@ pub struct PreparationSettings {
     pub vagueness_threshold: VaguenessScore,
     /// The final v2 default. M0 does not register a Learning worker or persist it.
     pub learning_enabled: bool,
-    pub learning_refinement_mode: super::LearningRefinementMode,
     pub brownfield_llm_budget: u8,
     pub brownfield_expansion_radius: u8,
 }
@@ -62,7 +61,6 @@ impl Default for PreparationSettings {
             preparation_enabled: false,
             vagueness_threshold: VaguenessScore(40),
             learning_enabled: true,
-            learning_refinement_mode: super::LearningRefinementMode::Observe,
             brownfield_llm_budget: 1,
             brownfield_expansion_radius: 1,
         }

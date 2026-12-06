@@ -1078,7 +1078,6 @@ impl PersistenceService {
             )?;
             Self::update_agent_run_metrics(tx, run_id, execution)?;
             Self::persist_agent_run_output(tx, run_id, job, execution, None)?;
-            Self::persist_context_retrieval_trace(tx, run_id, job, &execution.context_trace)?;
             Self::accept_stage_outcome_in_tx(
                 tx,
                 job,
@@ -1738,14 +1737,6 @@ impl PersistenceService {
         };
         if class == "background" {
             let valid = match kind.as_str() {
-                "learning_report" => {
-                    let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM learning_runs l JOIN pulsations p ON p.id=l.pulsation_id WHERE l.artifact_id=?1 AND l.state='publishing' AND p.status IN ('done','failed'))",[id],|r|r.get(0))?;
-                    valid && Self::preparation_settings(&tx)?.learning_enabled
-                }
-                "knowledge_graph_patch" => {
-                    let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM learning_graph_proposals proposal WHERE proposal.artifact_id=?1 AND proposal.decision='approved' AND proposal.publication_state='applying')",[id],|row|row.get(0))?;
-                    valid
-                }
                 "component" => tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM brownfield_component_notes note JOIN runtime_settings consent ON consent.key='brownfield.onboarding_consent.'||note.project_id AND consent.value='true' WHERE note.publication_artifact_id=?1 AND note.publication_state='publishing' AND note.mapping_status='proposed')",
                     [id],
@@ -1881,18 +1872,11 @@ impl PersistenceService {
                     [id],
                 )?;
                 if class == "background" {
-                    if kind == "learning_report" {
-                        tx.execute("UPDATE learning_runs SET state='published',diagnostic=NULL,updated_at=?2 WHERE artifact_id=?1",params![id,Self::now_iso()])?;
-                    } else if kind == "knowledge_graph_patch" {
-                        tx.execute("UPDATE learning_graph_proposals SET publication_state='applied',diagnostic=NULL,updated_at=?2 WHERE artifact_id=?1",params![id,Self::now_iso()])?;
-                    } else if kind == "component" {
+                    if kind == "component" {
                         tx.execute("UPDATE brownfield_component_notes SET publication_state='published',diagnostic=NULL,updated_at=?2 WHERE publication_artifact_id=?1",params![id,Self::now_iso()])?;
                     }
                     super::preimages::record(&tx, &replaced, &Self::now_iso())?;
                     tx.commit()?;
-                    if kind == "knowledge_graph_patch" {
-                        self.document_cache.invalidate(Path::new(&root));
-                    }
                     return Ok(());
                 }
                 Self::record_publication_outcome(&tx, &project_id, &pulse, id, "applied")?;
@@ -1941,11 +1925,7 @@ impl PersistenceService {
                     )?;
                 }
                 if class == "background" {
-                    if kind == "learning_report" {
-                        tx.execute("UPDATE learning_runs SET state='conflict',diagnostic=?2,updated_at=?3 WHERE artifact_id=?1",params![id,error.to_string(),Self::now_iso()])?;
-                    } else if kind == "knowledge_graph_patch" {
-                        tx.execute("UPDATE learning_graph_proposals SET publication_state='conflict',diagnostic=?2,updated_at=?3 WHERE artifact_id=?1",params![id,error.to_string(),Self::now_iso()])?;
-                    } else if kind == "component" {
+                    if kind == "component" {
                         tx.execute("UPDATE brownfield_component_notes SET publication_state='conflict',diagnostic=?2,updated_at=?3 WHERE publication_artifact_id=?1",params![id,error.to_string(),Self::now_iso()])?;
                     }
                     tx.commit()?;

@@ -389,8 +389,6 @@ pub struct AppModel {
     pub(crate) risk_high_checks_input: Entity<NativeTextInput>,
     pub(crate) context_limit_input: Entity<NativeTextInput>,
     preparation_scope: Option<(String, u64, Option<String>)>,
-    pub(crate) learning_graph_decisions:
-        HashMap<String, ikore_core::orchestration::LearningGraphDecision>,
     question_subscriptions: Vec<Subscription>,
     pub(crate) artifact_preview_page: usize,
     pub(crate) vault_search_input: Entity<NativeTextInput>,
@@ -999,7 +997,6 @@ impl AppModel {
             context_limit_input,
             specification_answer_inputs: Vec::new(),
             preparation_scope: None,
-            learning_graph_decisions: HashMap::new(),
             question_subscriptions: Vec::new(),
             artifact_preview_page: 0,
             vault_search_input,
@@ -11990,8 +11987,6 @@ mod tests {
             budget_grants: 1,
             artifact_id: None,
             diagnostic: Some("budget".into()),
-            context_audit: vec![],
-            graph_proposals: vec![],
         });
         backend.snapshot.lock().unwrap().details = vec![detail];
         let model = cx.new(|cx| {
@@ -12026,78 +12021,6 @@ mod tests {
             backend.actions.lock().unwrap()[1],
             crate::pulsations::PulsationAction::DismissLearning(_)
         ));
-    }
-
-    #[gpui::test]
-    fn learning_graph_ui_requires_and_submits_each_individual_decision(cx: &mut TestAppContext) {
-        use ikore_core::orchestration::{
-            LearningGraphDecision, LearningGraphProposalSnapshot, LearningRunSnapshot,
-            LearningState,
-        };
-        let backend = Arc::new(RecordingPulsationsBackend::new());
-        let proposal = |id: &str| LearningGraphProposalSnapshot {
-            id: id.into(),
-            candidate_id: format!("candidate-{id}"),
-            source_path: "knowledge/obsidian/features/root.md".into(),
-            target_path: format!("knowledge/obsidian/tests/{id}.md"),
-            relation: "tested-by".into(),
-            preview_diff: format!("+ {id}"),
-            rationale: "operational evidence".into(),
-            evidence_ids: vec![format!("evidence-{id}")],
-            decision: "pending".into(),
-            publication_state: "not_requested".into(),
-            diagnostic: None,
-        };
-        let mut detail = preparation_detail(false);
-        detail.learning = LearningState::Published;
-        detail.learning_run = Some(LearningRunSnapshot {
-            job_id: "learning-graph".into(),
-            generation: 11,
-            budget_calls: 1,
-            total_calls: 1,
-            budget_grants: 1,
-            artifact_id: Some("report".into()),
-            diagnostic: None,
-            context_audit: vec![],
-            graph_proposals: vec![proposal("one"), proposal("two")],
-        });
-        backend.snapshot.lock().unwrap().details = vec![detail];
-        let model = cx.new(|cx| {
-            AppModel::new_for_test_with_domain_backends(
-                backend.clone(),
-                Arc::new(RecordingVaultBackend::new()),
-                cx,
-            )
-        });
-        model.update(cx, |model, cx| {
-            configure_domain_workspace(model, cx);
-            model.refresh_pulsations(cx);
-        });
-        cx.run_until_parked();
-
-        model.update(cx, |model, cx| model.submit_learning_graph_review(cx));
-        assert!(backend.actions.lock().unwrap().is_empty());
-        model.update(cx, |model, cx| {
-            model.choose_learning_graph_decision("one".into(), LearningGraphDecision::Approve, cx);
-            model.choose_learning_graph_decision("two".into(), LearningGraphDecision::Reject, cx);
-            model.submit_learning_graph_review(cx);
-            model.submit_learning_graph_review(cx);
-        });
-        cx.run_until_parked();
-
-        let actions = backend.actions.lock().unwrap();
-        assert_eq!(actions.len(), 1);
-        let crate::pulsations::PulsationAction::ReviewLearningGraph(request) = &actions[0] else {
-            panic!("graph review action")
-        };
-        assert_eq!(request.job_id, "learning-graph");
-        assert_eq!(request.expected_generation, 11);
-        assert_eq!(request.decisions.len(), 2);
-        assert_eq!(
-            request.decisions[0].decision,
-            LearningGraphDecision::Approve
-        );
-        assert_eq!(request.decisions[1].decision, LearningGraphDecision::Reject);
     }
 
     #[gpui::test]

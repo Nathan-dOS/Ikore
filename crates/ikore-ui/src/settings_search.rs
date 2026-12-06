@@ -461,14 +461,6 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         "learning report",
     ),
     entry(
-        "learning-refinement",
-        P::Preparation,
-        "Advisory learning",
-        "Graph refinement",
-        "Observe audits without proposals; Propose suggests changes, and every write still needs your approval.",
-        "observe propose",
-    ),
-    entry(
         "brownfield-budget",
         P::Preparation,
         "Brownfield enrichment",

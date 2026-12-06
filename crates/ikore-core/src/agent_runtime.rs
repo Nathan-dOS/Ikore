@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fmt;
 use std::io;
 
@@ -10,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::agent_output_language::{ENGLISH_ONLY_INSTRUCTION, validate_agent_artifact};
-use crate::exchange::render::{fence_for, provenance_line, render_for_model, single_line};
+use crate::exchange::render::{fence_for, provenance_line, single_line};
 
 use crate::llm::{
     AgentExecutionTarget, AgentRole, ExecutionId, GenerationId, LlmError, LlmGateway, LlmRequest,
@@ -204,7 +203,6 @@ pub struct FailedCallOutput {
 #[derive(Debug)]
 pub struct StageExecutionFailure {
     pub error: AgentRuntimeError,
-    pub context_trace: Option<ContextRetrievalTrace>,
     pub failed_output: Option<FailedCallOutput>,
 }
 
@@ -300,7 +298,6 @@ pub struct StageExecutionResult {
     pub structured_output: Value,
     pub schema_json: Value,
     pub tool_trace: Value,
-    pub context_trace: ContextRetrievalTrace,
     pub artifacts: Vec<GeneratedArtifact>,
 }
 
@@ -419,91 +416,6 @@ impl StageExecutionResult {
     }
 }
 
-#[derive(Debug, Clone)]
-struct ContextDocument {
-    relative_path: String,
-    score: usize,
-    content: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextUsageCitation {
-    pub relative_path: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextRetrievalItemTrace {
-    pub relative_path: String,
-    pub item_kind: String,
-    pub content_sha256: Option<String>,
-    pub rank: usize,
-    pub graph_score: Option<usize>,
-    pub semantic_similarity: Option<f64>,
-    pub final_score: Option<usize>,
-    pub delivered: bool,
-    pub delivered_chars: usize,
-    pub cited: bool,
-    pub citation_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextRetrievalTrace {
-    pub requested_strategy: String,
-    pub strategy_used: String,
-    pub adaptive_mode: String,
-    pub expansion_depth: Option<usize>,
-    pub fallback_used: bool,
-    pub max_similarity: Option<f64>,
-    pub duration_ms: u64,
-    pub items: Vec<ContextRetrievalItemTrace>,
-}
-
-impl ContextRetrievalTrace {
-    pub(crate) fn empty(strategy_used: &str) -> Self {
-        Self {
-            requested_strategy: "sky".to_string(),
-            strategy_used: strategy_used.to_string(),
-            adaptive_mode: "off".to_string(),
-            expansion_depth: None,
-            fallback_used: false,
-            max_similarity: None,
-            duration_ms: 0,
-            items: Vec::new(),
-        }
-    }
-
-    pub fn considered_total(&self) -> usize {
-        self.items.len()
-    }
-
-    pub fn delivered_total(&self) -> usize {
-        self.items.iter().filter(|item| item.delivered).count()
-    }
-
-    pub fn cited_total(&self) -> usize {
-        self.items.iter().filter(|item| item.cited).count()
-    }
-}
-
-impl Default for ContextRetrievalTrace {
-    fn default() -> Self {
-        Self {
-            requested_strategy: "sky".to_string(),
-            strategy_used: "fixture".to_string(),
-            adaptive_mode: "off".to_string(),
-            expansion_depth: None,
-            fallback_used: false,
-            max_similarity: None,
-            duration_ms: 0,
-            items: Vec::new(),
-        }
-    }
-}
-
 /// One completed model call, whichever transport carried it.
 #[derive(Debug, Clone)]
 pub(crate) struct LlmCallOutput {
@@ -613,11 +525,6 @@ pub(crate) async fn execute_stage_with_sky(
     cancellation: &CancellationToken,
     sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<StageExecutionResult, StageExecutionFailure> {
-    let mut context_trace = ContextRetrievalTrace::empty(if input.anticipatory {
-        "not_requested"
-    } else {
-        "sky"
-    });
     let mut failed_output = None;
     execute_stage_inner(
         gateway,
@@ -625,26 +532,22 @@ pub(crate) async fn execute_stage_with_sky(
         config,
         input,
         cancellation,
-        &mut context_trace,
         &mut failed_output,
         sky,
     )
     .await
     .map_err(|error| StageExecutionFailure {
         error,
-        context_trace: Some(context_trace),
         failed_output,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn execute_stage_inner(
     gateway: &dyn LlmGateway,
     terminals: Option<&std::sync::Arc<TerminalService>>,
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
     cancellation: &CancellationToken,
-    context_trace: &mut ContextRetrievalTrace,
     failed_output: &mut Option<FailedCallOutput>,
     sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<StageExecutionResult, AgentRuntimeError> {
@@ -669,7 +572,6 @@ async fn execute_stage_inner(
     // Slice 4i (12.1): project knowledge reaches the stage via the handoff,
     // the free Sky initial feature package (4-Q119), and Sky tools — legacy
     // graph retrieval is retired.
-    let context_documents: Vec<ContextDocument> = Vec::new();
     let tool_trace_json = json!([]);
     let mut schema_json = if input.stage_name == "SPECIFICATION" {
         specification_output_schema()
@@ -683,10 +585,10 @@ async fn execute_stage_inner(
     {
         crate::feature_forge::pipeline::extend_schema(&mut schema_json);
     }
-    let prompt = build_stage_prompt(input, &context_documents, &schema_json)?;
+    let prompt = build_stage_prompt(input, &schema_json)?;
     let system_prompt = build_system_prompt(input);
     let call_output = if synthetic_fallback_enabled() {
-        build_local_fallback(config, input, &context_documents)?
+        build_local_fallback(config, input)?
     } else {
         let execution_id = ExecutionId::new(Uuid::new_v4().to_string());
         let generation_id = GenerationId::new(Uuid::new_v4().to_string());
@@ -740,7 +642,6 @@ async fn execute_stage_inner(
     let structured_output = parse_structured_output(&call_output.raw_output)?;
     validate_structured_output(&schema_json, &structured_output)?;
     validate_stage_output_language(&structured_output)?;
-    validate_and_apply_context_usage(&structured_output, context_trace)?;
 
     let artifacts = parse_artifacts(&structured_output)?;
     let estimated_cost_usd = call_output.estimated_cost_usd;
@@ -760,7 +661,6 @@ async fn execute_stage_inner(
         structured_output,
         schema_json,
         tool_trace: tool_trace_json,
-        context_trace: context_trace.clone(),
         artifacts,
     })
 }
@@ -856,7 +756,6 @@ const PREVIOUS_ATTEMPT_MAX_CHARS: usize = 60_000;
 
 fn build_stage_prompt(
     input: &StageExecutionInput,
-    context_documents: &[ContextDocument],
     schema_json: &Value,
 ) -> Result<String, AgentRuntimeError> {
     let stage = crate::orchestration::catalog::canonical_stage(&input.stage_name);
@@ -899,43 +798,6 @@ fn build_stage_prompt(
         })?);
         prompt.push_str("\n\n");
     }
-
-    // Synthetic projections are not workspace documents. They stay out of the
-    // `###` namespace so that everything the prompt offers as citable is in
-    // fact accepted by `validate_and_apply_context_usage`.
-    let (derived, files): (Vec<&ContextDocument>, Vec<&ContextDocument>) = context_documents
-        .iter()
-        .partition(|document| document.relative_path.contains("://"));
-
-    for document in &derived {
-        prompt.push_str("## Exact code context (derived - not citable)\n");
-        // ADR-037: the host arranged it, but the snippets are workspace text.
-        prompt.push_str(&provenance_line(
-            &ExchangeItemV1::new(ExchangeKind::DerivedContext, Producer::Repository),
-            &document.content,
-        ));
-        prompt.push('\n');
-        prompt.push_str("This block is a host-generated projection over several real source files, not a workspace document. Never list it in `contextUsage`.\n");
-        prompt.push_str(&document.content);
-        prompt.push_str("\n\n");
-    }
-
-    prompt.push_str("## Retrieved context files\n");
-    if files.is_empty() {
-        prompt.push_str("- No contextual file was found in the workspace.\n");
-        prompt.push_str("No context file was retrieved. `contextUsage` must be `[]`.\n\n");
-    } else {
-        for document in &files {
-            // ADR-037: the provenance line goes after `score:` and the content
-            // into a fence it cannot close; the citable title is unchanged.
-            let item = ExchangeItemV1::new(ExchangeKind::RetrievedContext, Producer::Repository);
-            let title = format!("### {}\nscore: {}", document.relative_path, document.score);
-            prompt.push_str(&render_for_model(&item, &title, &document.content).text);
-            prompt.push('\n');
-        }
-        prompt.push_str("Use `contextUsage` to declare only the paths you actually used. Copy each path exactly as it appears after the `### ` marker - without the `### ` prefix and without the `score:` line. From a heading `### knowledge/obsidian/features/auth.md` the value is `knowledge/obsidian/features/auth.md`. An empty array is valid and preferable to an invented citation. Write every `reason` in English.\n\n");
-    }
-    prompt.push_str("`contextUsage` is the ONLY place to declare what you used. Never add a \"Source Documents\", \"References\" or similar provenance list inside an artifact's own content unless every entry also appears in `contextUsage` (or, for a task from the batch, in the approved handoff); a plausible-looking path is still an invented citation if you were not actually shown it. If nothing was retrieved, omit any such section from the artifact text as well.\n\n");
 
     prompt.push_str("Every property listed under `required` below MUST appear as its own top-level key in your JSON, in the order shown, even when its value is an empty array - never omit a required key because it has nothing meaningful to hold. Close each array with its own `]` immediately after its last element, before writing the next key; do not defer a closing bracket to later in the document.\n\n");
 
@@ -995,7 +857,7 @@ fn build_stage_prompt(
 fn stage_output_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["outputLanguage", "summary", "statusUpdate", "notes", "artifacts", "contextUsage"],
+        "required": ["outputLanguage", "summary", "statusUpdate", "notes", "artifacts"],
         "additionalProperties": false,
         "properties": {
             "outputLanguage": { "type": "string", "const": "en" },
@@ -1004,19 +866,6 @@ fn stage_output_schema() -> Value {
             "notes": {
                 "type": "array",
                 "items": { "type": "string" }
-            },
-            "contextUsage": {
-                "type": "array",
-                "maxItems": 20,
-                "items": {
-                    "type": "object",
-                    "required": ["relativePath", "reason"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "relativePath": { "type": "string", "minLength": 1 },
-                        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
-                    }
-                }
             },
             "artifacts": {
                 "type": "array",
@@ -1052,7 +901,6 @@ fn specification_output_schema() -> Value {
         "statusUpdate",
         "notes",
         "artifacts",
-        "contextUsage",
         "componentProposals"
     ]);
     schema["properties"]["componentProposals"] = json!({
@@ -1097,26 +945,11 @@ pub(crate) fn clip_text(content: &str, max_chars: usize) -> String {
 fn build_local_fallback(
     config: &AgentRuntimeConfig,
     input: &StageExecutionInput,
-    context_documents: &[ContextDocument],
 ) -> Result<LlmCallOutput, AgentRuntimeError> {
-    let summary = if context_documents.is_empty() {
-        format!(
-            "The {} stage ran locally without loaded context.",
-            input.stage_name
-        )
-    } else {
-        format!(
-            "The {} stage ran locally with {} contextual documents.",
-            input.stage_name,
-            context_documents.len()
-        )
-    };
-
-    let note_lines = context_documents
-        .iter()
-        .map(|document| format!("{} (score {})", document.relative_path, document.score))
-        .take(4)
-        .collect::<Vec<String>>();
+    let summary = format!(
+        "The {} stage ran locally without an external LLM call.",
+        input.stage_name
+    );
 
     let artifact_name = format!("{}-output.md", input.stage_name.to_ascii_lowercase());
 
@@ -1131,12 +964,7 @@ fn build_local_fallback(
         "outputLanguage": "en",
         "summary": summary,
         "statusUpdate": if input.stage_name == "Intake" { "advance" } else { "checkpoint_ready" },
-        "contextUsage": [],
-        "notes": if note_lines.is_empty() {
-            vec!["No matching document was found.".to_string()]
-        } else {
-            note_lines
-        },
+        "notes": ["Local fallback execution."],
         "artifacts": [
             {
                 "name": artifact_name,
@@ -1282,16 +1110,6 @@ pub(crate) fn validate_stage_output_language(
     {
         validate("stage note", note)?;
     }
-    for citation in structured_output["contextUsage"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        validate(
-            "context citation reason",
-            citation["reason"].as_str().unwrap_or_default(),
-        )?;
-    }
     for question in structured_output["questions"]
         .as_array()
         .into_iter()
@@ -1319,41 +1137,6 @@ pub(crate) fn validate_stage_output_language(
             "component proposal summary",
             proposal["summary"].as_str().unwrap_or_default(),
         )?;
-    }
-    Ok(())
-}
-
-fn validate_and_apply_context_usage(
-    structured_output: &Value,
-    trace: &mut ContextRetrievalTrace,
-) -> Result<(), AgentRuntimeError> {
-    let citations = serde_json::from_value::<Vec<ContextUsageCitation>>(
-        structured_output
-            .get("contextUsage")
-            .cloned()
-            .ok_or_else(|| {
-                AgentRuntimeError::ModelOutputInvalid("Missing `contextUsage` field.".into())
-            })?,
-    )
-    .map_err(|error| AgentRuntimeError::ModelOutputInvalid(error.to_string()))?;
-    let mut seen = HashSet::new();
-    for citation in citations {
-        if !seen.insert(citation.relative_path.clone()) {
-            return Err(AgentRuntimeError::ModelOutputInvalid(format!(
-                "contextUsage lists a path twice: {}.",
-                citation.relative_path
-            )));
-        }
-        let Some(item) = trace.items.iter_mut().find(|item| {
-            item.delivered && item.relative_path.as_str() == citation.relative_path.as_str()
-        }) else {
-            return Err(AgentRuntimeError::ModelOutputInvalid(format!(
-                "contextUsage cites a path that was not delivered: {}.",
-                citation.relative_path
-            )));
-        };
-        item.cited = true;
-        item.citation_reason = Some(citation.reason);
     }
     Ok(())
 }
@@ -1433,7 +1216,6 @@ mod tests {
             "outputLanguage": "en",
             "summary": "The contract was validated.",
             "statusUpdate": "advance",
-            "contextUsage": [],
             "notes": ["No discrepancy was found."],
             "artifacts": [
                 {
@@ -1482,83 +1264,6 @@ mod tests {
     }
 
     #[test]
-    fn context_usage_accepts_only_exact_delivered_paths_and_tracks_empty_usage() {
-        let mut trace = ContextRetrievalTrace {
-            items: vec![ContextRetrievalItemTrace {
-                relative_path: "knowledge/obsidian/features/auth.md".into(),
-                item_kind: "note".into(),
-                content_sha256: Some("a".repeat(64)),
-                rank: 1,
-                graph_score: Some(100),
-                semantic_similarity: Some(0.91),
-                final_score: Some(195),
-                delivered: true,
-                delivered_chars: 120,
-                cited: false,
-                citation_reason: None,
-            }],
-            ..ContextRetrievalTrace::default()
-        };
-        validate_and_apply_context_usage(&json!({"contextUsage": []}), &mut trace).unwrap();
-        assert_eq!(trace.cited_total(), 0);
-        validate_and_apply_context_usage(
-            &json!({"contextUsage":[{"relativePath":"knowledge/obsidian/features/auth.md","reason":"Contrato usado."}]}),
-            &mut trace,
-        )
-        .unwrap();
-        assert!(trace.items[0].cited);
-        assert_eq!(
-            trace.items[0].citation_reason.as_deref(),
-            Some("Contrato usado.")
-        );
-        assert!(
-            validate_and_apply_context_usage(
-                &json!({"contextUsage":[{"relativePath":"invented.md","reason":"inventada"}]}),
-                &mut trace,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn context_usage_rejects_undelivered_and_duplicate_paths() {
-        let mut trace = ContextRetrievalTrace {
-            items: vec![ContextRetrievalItemTrace {
-                relative_path: "pool-only.md".into(),
-                item_kind: "note".into(),
-                content_sha256: None,
-                rank: 1,
-                graph_score: Some(3),
-                semantic_similarity: None,
-                final_score: Some(3),
-                delivered: false,
-                delivered_chars: 0,
-                cited: false,
-                citation_reason: None,
-            }],
-            ..ContextRetrievalTrace::default()
-        };
-        assert!(
-            validate_and_apply_context_usage(
-                &json!({"contextUsage":[{"relativePath":"pool-only.md","reason":"não entregue"}]}),
-                &mut trace,
-            )
-            .is_err()
-        );
-        trace.items[0].delivered = true;
-        assert!(
-            validate_and_apply_context_usage(
-                &json!({"contextUsage":[
-                    {"relativePath":"pool-only.md","reason":"a"},
-                    {"relativePath":"pool-only.md","reason":"b"}
-                ]}),
-                &mut trace,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn rejects_output_missing_required_artifacts() {
         let invalid = json!({
             "summary": "Incompleto",
@@ -1577,7 +1282,7 @@ mod tests {
     /// it emit name/kind/content correctly, then bolt `"relativePath": null`
     /// on AFTER the object's closing brace instead of inside it, corrupting
     /// the surrounding array. Every other item schema in this module (
-    /// contextUsage, componentProposals, sourceFiles, questions, taskEvidence)
+    /// componentProposals, sourceFiles, questions, taskEvidence)
     /// already lists every property as required; artifacts was the outlier.
     #[test]
     fn stage_schema_requires_the_relative_path_key_on_every_artifact() {
@@ -1656,7 +1361,7 @@ mod tests {
     fn json_parse_failure_reports_position_and_a_snippet_of_the_break() {
         let raw = concat!(
             r#"{"outputLanguage": "en", "summary": "s", "statusUpdate": "checkpoint_ready", "#,
-            r#""notes": [], "contextUsage": [], "artifacts": [{"name": "a.md", "kind": "stage_note", "#,
+            r#""notes": [], "artifacts": [{"name": "a.md", "kind": "stage_note", "#,
             r#""content": "first"}], "relativePath": null}, {"name": "b.md", "kind": "stage_note", "#,
             r#""content": "second"}], "relativePath": null}], "taskEvidence": []}"#,
         );
@@ -1681,7 +1386,7 @@ mod tests {
     /// sibling `taskEvidence` key - deferring the missing `]` to the very end
     /// of the document instead. Bracket counts balance (which is why this
     /// class of corruption is easy to miss by eye); only the nesting order is
-    /// wrong. `contextUsage` was also entirely absent from the same response,
+    /// wrong. Required keys were also dropped from the same response,
     /// despite already being schema-required - direct evidence that adding a
     /// field to `required` reduces but does not eliminate this failure mode,
     /// since these free/compact models are not doing grammar-constrained
@@ -1835,30 +1540,12 @@ mod prompt_tests {
         }
     }
 
-    fn document(path: &str) -> ContextDocument {
-        ContextDocument {
-            relative_path: path.into(),
-            score: 10,
-            content: "# Note\n".into(),
-        }
-    }
-
-    fn prompt_for(stage: &str, documents: &[ContextDocument]) -> String {
+    fn prompt_for(stage: &str) -> String {
         build_stage_prompt(
             &input(stage, Some(handoff(PulsationStage::Code, Some(manifest())))),
-            documents,
             &stage_output_schema(),
         )
         .expect("prompt builds")
-    }
-
-    /// Paths the prompt offers as citable, parsed back out of the rendered text.
-    fn offered_citations(prompt: &str) -> Vec<String> {
-        prompt
-            .lines()
-            .filter_map(|line| line.strip_prefix("### "))
-            .map(str::to_string)
-            .collect()
     }
 
     #[test]
@@ -1885,7 +1572,7 @@ mod prompt_tests {
 
     #[test]
     fn batch_scope_names_the_dispatched_task_and_hides_backlog_drafts() {
-        let prompt = prompt_for("Code", &[]);
+        let prompt = prompt_for("Code");
         assert!(prompt.contains("## Task batch - authoritative scope"));
         assert!(prompt.contains("Execute EXACTLY the 1 task listed here"));
         assert!(prompt.contains("taskId: task-selected-0001"));
@@ -1909,7 +1596,7 @@ mod prompt_tests {
     /// explicitly instead of leaving it to be inferred.
     #[test]
     fn batch_scope_warns_that_artifact_positions_are_independent_of_criterion_count() {
-        let prompt = prompt_for("SPECIFICATION", &[]);
+        let prompt = prompt_for("SPECIFICATION");
         assert!(prompt.contains("nothing to do with the number of `criterionIds`"));
         assert!(prompt.contains("never pad `artifactPositions` to match the criterion count"));
     }
@@ -1917,68 +1604,12 @@ mod prompt_tests {
     #[test]
     fn only_test_and_integrator_are_told_to_cover_every_criterion() {
         let clause = "cover EVERY criterionId";
-        assert!(prompt_for("Test", &[]).contains(clause));
-        assert!(prompt_for("Integrator", &[]).contains(clause));
-        assert!(!prompt_for("Code", &[]).contains(clause));
-        assert!(!prompt_for("SPECIFICATION", &[]).contains(clause));
+        assert!(prompt_for("Test").contains(clause));
+        assert!(prompt_for("Integrator").contains(clause));
+        assert!(!prompt_for("Code").contains(clause));
+        assert!(!prompt_for("SPECIFICATION").contains(clause));
     }
 
-    #[test]
-    fn context_usage_instruction_teaches_stripping_the_heading_marker() {
-        let prompt = prompt_for("Code", &[document("knowledge/obsidian/features/auth.md")]);
-        assert!(!prompt.contains("selected from the"));
-        assert!(prompt.contains("without the `### ` prefix"));
-        assert!(prompt.contains("### knowledge/obsidian/features/auth.md"));
-    }
-
-    #[test]
-    fn empty_context_demands_an_empty_citation_array() {
-        let prompt = prompt_for("Code", &[]);
-        assert!(prompt.contains("`contextUsage` must be `[]`"));
-        assert!(offered_citations(&prompt).is_empty());
-    }
-
-    #[test]
-    fn derived_projections_stay_out_of_the_citable_namespace() {
-        let prompt = prompt_for(
-            "Code",
-            &[
-                document("knowledge/obsidian/features/auth.md"),
-                document("vault://exact-code-context"),
-            ],
-        );
-        assert!(prompt.contains("## Exact code context (derived - not citable)"));
-        assert!(prompt.contains("Never list it in `contextUsage`"));
-        assert!(
-            !prompt.contains("### vault://exact-code-context"),
-            "a synthetic projection was offered as a citable heading"
-        );
-    }
-
-    /// Field incident, 2026-09-08: an Intake ADR's own markdown body listed a
-    /// "Source Documents" section citing two `knowledge/obsidian/learning/*.md`
-    /// paths, while `contextUsage` was correctly left empty. The schema
-    /// cannot police prose inside `content`, so the prompt now forbids
-    /// fabricating provenance there regardless of whether context was
-    /// retrieved.
-    #[test]
-    fn artifact_content_is_told_not_to_fabricate_a_provenance_section() {
-        let with_context = prompt_for("Code", &[document("knowledge/obsidian/features/auth.md")]);
-        let without_context = prompt_for("Code", &[]);
-        for prompt in [&with_context, &without_context] {
-            assert!(prompt.contains("`contextUsage` is the ONLY place to declare what you used"));
-            assert!(prompt.contains("Source Documents"));
-            assert!(prompt.contains("invented citation if you were not actually shown it"));
-        }
-    }
-
-    /// Field incident, 2026-09-08: a single-artifact response closed that one
-    /// artifact object but never closed the `artifacts` array before starting
-    /// the sibling `taskEvidence` key - bracket counts balanced, only the
-    /// closing order was wrong - and `contextUsage` was dropped entirely
-    /// despite already being schema-required. Belt-and-suspenders: the schema
-    /// dump alone did not stop either omission, so the prompt now says so in
-    /// prose too, right before the schema is shown.
     /// The Code brief demands "the complete final file, never a diff or a
     /// fragment" for every file the stage touched, and the Integrator returns
     /// whole reports inline in one JSON string. At the configured default of
@@ -2005,9 +1636,16 @@ mod prompt_tests {
         assert_eq!(generous.output_budget_for(AgentRole::BackendAgent), 24_000);
     }
 
+    /// Field incident, 2026-09-08: a single-artifact response closed that one
+    /// artifact object but never closed the `artifacts` array before starting
+    /// the sibling `taskEvidence` key - bracket counts balanced, only the
+    /// closing order was wrong - and required keys were dropped despite being
+    /// schema-required. Belt-and-suspenders: the schema dump alone did not stop
+    /// either omission, so the prompt now says so in prose too, right before
+    /// the schema is shown.
     #[test]
     fn output_schema_section_warns_against_omitting_required_keys_or_deferring_brackets() {
-        let prompt = prompt_for("Code", &[]);
+        let prompt = prompt_for("Code");
         assert!(prompt.contains("MUST appear as its own top-level key"));
         assert!(prompt.contains("even when its value is an empty array"));
         assert!(prompt.contains("do not defer a closing bracket to later in the document"));
@@ -2032,16 +1670,15 @@ mod prompt_tests {
             }),
             ..base.clone()
         };
-        let corrected_prompt =
-            build_stage_prompt(&with_previous_attempt, &[], &stage_output_schema())
-                .expect("prompt builds");
+        let corrected_prompt = build_stage_prompt(&with_previous_attempt, &stage_output_schema())
+            .expect("prompt builds");
         assert!(corrected_prompt.contains("## Previous attempt correction"));
         assert!(corrected_prompt.contains("expected ',' or ']' at line 1 column 20"));
         assert!(corrected_prompt.contains("{\"broken\": true"));
         assert!(corrected_prompt.contains("Fix ONLY what the error above describes"));
 
         let first_attempt_prompt =
-            build_stage_prompt(&base, &[], &stage_output_schema()).expect("prompt builds");
+            build_stage_prompt(&base, &stage_output_schema()).expect("prompt builds");
         assert!(!first_attempt_prompt.contains("## Previous attempt correction"));
     }
 
@@ -2065,8 +1702,7 @@ mod prompt_tests {
             }),
             ..base.clone()
         };
-        let prompt =
-            build_stage_prompt(&truncated, &[], &stage_output_schema()).expect("prompt builds");
+        let prompt = build_stage_prompt(&truncated, &stage_output_schema()).expect("prompt builds");
 
         assert!(prompt.contains("## Previous attempt correction"));
         assert!(prompt.contains("EOF while parsing a list"));
@@ -2085,59 +1721,16 @@ mod prompt_tests {
             }),
             ..base
         };
-        let prompt =
-            build_stage_prompt(&wrong, &[], &stage_output_schema()).expect("prompt builds");
+        let prompt = build_stage_prompt(&wrong, &stage_output_schema()).expect("prompt builds");
         assert!(prompt.contains("Your complete previous raw output was"));
         assert!(prompt.contains("contentSha256"));
         assert!(!prompt.contains("it was cut off"));
-    }
-
-    /// Closes the loop that used to fail the stage: every path the prompt shows
-    /// as citable must actually be accepted by the host validator.
-    #[test]
-    fn every_offered_citation_is_accepted_by_the_host_validator() {
-        let documents = [
-            document("knowledge/obsidian/features/auth.md"),
-            document("vault://exact-code-context"),
-            document("knowledge/obsidian/contracts/api.md"),
-        ];
-        let prompt = prompt_for("Code", &documents);
-        let offered = offered_citations(&prompt);
-        assert_eq!(offered.len(), 2);
-
-        let mut trace = ContextRetrievalTrace {
-            items: offered
-                .iter()
-                .map(|path| ContextRetrievalItemTrace {
-                    relative_path: path.clone(),
-                    item_kind: "note".into(),
-                    content_sha256: None,
-                    rank: 1,
-                    graph_score: Some(10),
-                    semantic_similarity: None,
-                    final_score: Some(10),
-                    delivered: true,
-                    delivered_chars: 7,
-                    cited: false,
-                    citation_reason: None,
-                })
-                .collect(),
-            ..ContextRetrievalTrace::default()
-        };
-        let citations = offered
-            .iter()
-            .map(|path| json!({ "relativePath": path, "reason": "Used as context." }))
-            .collect::<Vec<Value>>();
-        validate_and_apply_context_usage(&json!({ "contextUsage": citations }), &mut trace)
-            .expect("every heading the prompt offers must be citable");
-        assert_eq!(trace.cited_total(), 2);
     }
 
     #[test]
     fn handoff_is_a_top_level_section_and_the_builder_never_panics() {
         let prompt = build_stage_prompt(
             &input("Contract", Some(handoff(PulsationStage::Contract, None))),
-            &[],
             &stage_output_schema(),
         )
         .expect("prompt builds without a batch manifest");
@@ -2148,7 +1741,7 @@ mod prompt_tests {
 
     #[test]
     fn specification_is_told_that_component_proposals_do_not_replace_artifacts() {
-        let prompt = prompt_for("SPECIFICATION", &[]);
+        let prompt = prompt_for("SPECIFICATION");
         assert!(prompt.contains("`artifacts` MUST contain at least one specification note"));
         assert!(prompt.contains("never substitutes for it"));
     }
@@ -2161,7 +1754,7 @@ mod prompt_tests {
     /// The model kept proposing components anyway instead of using `[]`.
     #[test]
     fn specification_is_told_component_proposals_need_an_already_existing_file() {
-        let prompt = prompt_for("SPECIFICATION", &[]);
+        let prompt = prompt_for("SPECIFICATION");
         assert!(prompt.contains("grounds a proposal in code that ALREADY EXISTS"));
         assert!(prompt.contains("greenfield feature with nothing implemented so far"));
         assert!(prompt.contains("an empty componentProposals is the correct, complete answer"));
@@ -2176,7 +1769,7 @@ mod prompt_tests {
     #[test]
     fn vault_notes_are_shown_a_frontmatter_example_with_source_and_test_files() {
         for stage in ["SPECIFICATION", "Test"] {
-            let prompt = prompt_for(stage, &[]);
+            let prompt = prompt_for(stage);
             assert!(prompt.contains("source-files:\n  - src/auth.rs"));
             assert!(prompt.contains("test-files:\n  - tests/auth_test.rs"));
             assert!(prompt.contains(
@@ -2211,15 +1804,11 @@ mod prompt_tests {
     #[test]
     #[ignore = "manual inspection aid"]
     fn print_the_prompt_a_compact_model_receives() {
-        let documents = [
-            document("knowledge/obsidian/product/features/feature-1/revision-6.md"),
-            document("vault://exact-code-context"),
-        ];
         for stage in ["Intake", "SPECIFICATION", "Code"] {
             println!("\n================ SYSTEM :: {stage} ================\n");
             println!("{}", build_system_prompt(&input(stage, None)));
             println!("\n================ USER :: {stage} ================\n");
-            println!("{}", prompt_for(stage, &documents));
+            println!("{}", prompt_for(stage));
         }
     }
 
@@ -2235,7 +1824,7 @@ mod prompt_tests {
             "Code",
             Some(handoff(PulsationStage::Code, Some(manifest()))),
         );
-        let gen1 = build_stage_prompt(&base, &[], &stage_output_schema()).unwrap();
+        let gen1 = build_stage_prompt(&base, &stage_output_schema()).unwrap();
         assert!(!gen1.contains("## Verification findings"));
 
         let finding = crate::stage_verifiers::StageVerificationFinding {
@@ -2255,7 +1844,7 @@ mod prompt_tests {
             verification_findings: vec![finding],
             ..base
         };
-        let gen2 = build_stage_prompt(&with_findings, &[], &stage_output_schema()).unwrap();
+        let gen2 = build_stage_prompt(&with_findings, &stage_output_schema()).unwrap();
         assert!(gen2.contains("## Verification findings"));
         assert!(gen2.contains("> provenance: agent_output · stage/verifier"));
         assert!(gen2.contains("Validate path traversal"));

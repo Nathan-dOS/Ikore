@@ -476,7 +476,6 @@ fn legacy_reply(prompt: &str, fixture: &Fixture, malformed: bool) -> Value {
         "outputLanguage": "en",
         "summary": format!("{stage} fixture"),
         "statusUpdate": if matches!(stage, "Intake" | "Code") { "advance" } else { "checkpoint_ready" },
-        "contextUsage": [],
         "notes": [],
         "artifacts": artifacts,
         "taskEvidence": evidence

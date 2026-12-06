@@ -86,7 +86,7 @@ impl Fixture {
         path: Option<&str>,
         content: &str,
     ) -> StageExecutionResult {
-        let structured = json!({"outputLanguage":"en","summary":"Traceable result","statusUpdate":status,"notes":[],"contextUsage":[],"artifacts":[{"name":"draft","kind":"stage_output","relativePath":path,"content":content}]});
+        let structured = json!({"outputLanguage":"en","summary":"Traceable result","statusUpdate":status,"notes":[],"artifacts":[{"name":"draft","kind":"stage_output","relativePath":path,"content":content}]});
         StageExecutionResult {
             provider_used: "fixture".into(),
             model_used: "fixture".into(),
@@ -102,7 +102,6 @@ impl Fixture {
             structured_output: structured,
             schema_json: json!({}),
             tool_trace: json!([]),
-            context_trace: crate::agent_runtime::ContextRetrievalTrace::default(),
             artifacts: vec![GeneratedArtifact {
                 name: "draft".into(),
                 kind: "stage_output".into(),
@@ -116,7 +115,7 @@ impl Fixture {
         status: &str,
         artifacts: Vec<GeneratedArtifact>,
     ) -> StageExecutionResult {
-        let structured = json!({"outputLanguage":"en","summary":"Traceable result","statusUpdate":status,"notes":[],"contextUsage":[],"artifacts":[]});
+        let structured = json!({"outputLanguage":"en","summary":"Traceable result","statusUpdate":status,"notes":[],"artifacts":[]});
         StageExecutionResult {
             provider_used: "fixture".into(),
             model_used: "fixture".into(),
@@ -132,7 +131,6 @@ impl Fixture {
             structured_output: structured,
             schema_json: json!({}),
             tool_trace: json!([]),
-            context_trace: crate::agent_runtime::ContextRetrievalTrace::default(),
             artifacts,
         }
     }
@@ -395,53 +393,6 @@ fn failure_inside_acceptance_rolls_back_output_and_checkpoint() {
     assert_eq!(f.count("stage_acceptances"), 1);
     assert!(f.accept(&output).is_err());
     assert_eq!(f.count("artifacts"), 1);
-}
-
-#[test]
-fn accepted_stage_persists_context_pool_delivery_and_citation_atomically() {
-    let f = Fixture::new(PulsationStage::Contract);
-    let mut output = f.output("checkpoint_ready", None, "contract");
-    output.context_trace = crate::agent_runtime::ContextRetrievalTrace {
-        requested_strategy: "yaml_graph_rag".into(),
-        strategy_used: "yaml_graph_rag".into(),
-        adaptive_mode: "on".into(),
-        expansion_depth: Some(2),
-        fallback_used: false,
-        max_similarity: Some(0.88),
-        duration_ms: 42,
-        items: vec![crate::agent_runtime::ContextRetrievalItemTrace {
-            relative_path: "knowledge/obsidian/features/root.md".into(),
-            item_kind: "note".into(),
-            content_sha256: Some("a".repeat(64)),
-            rank: 1,
-            graph_score: Some(100),
-            semantic_similarity: Some(0.88),
-            final_score: Some(194),
-            delivered: true,
-            delivered_chars: 512,
-            cited: true,
-            citation_reason: Some("Contrato normativo".into()),
-        }],
-    };
-    f.accept(&output).unwrap();
-    let db = f.service.connection().unwrap();
-    let totals: (i64, i64, i64) = db
-        .query_row(
-            "SELECT considered_total,delivered_total,cited_total FROM context_retrieval_runs WHERE agent_run_id=?1",
-            [&f.run],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(totals, (1, 1, 1));
-    assert_eq!(
-        db.query_row(
-            "SELECT citation_reason FROM context_retrieval_items",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .unwrap(),
-        "Contrato normativo"
-    );
 }
 
 #[test]

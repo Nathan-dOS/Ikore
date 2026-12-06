@@ -61,7 +61,7 @@ fn real_provider_results_are_accepted_failed_or_fenced_without_duplicate_effects
     ] {
         let env = IsolatedTestEnvironment::new();
         let db_path = env.data_dir().join("ikore.db");
-        let output=json!({"outputLanguage":"en","summary":"Evidence from fixture provider","statusUpdate":status,"contextUsage":[],"notes":[],"artifacts":[{"name":"result","kind":"stage_output","relativePath":"generated.md","content":"  exact provider bytes\r\n"}]}).to_string();
+        let output=json!({"outputLanguage":"en","summary":"Evidence from fixture provider","statusUpdate":status,"notes":[],"artifacts":[{"name":"result","kind":"stage_output","relativePath":"generated.md","content":"  exact provider bytes\r\n"}]}).to_string();
         let server = ScriptedHttpServer::respond_with(move |request| {
             let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
             let model = body["model"]
@@ -162,11 +162,6 @@ fn real_provider_results_are_accepted_failed_or_fenced_without_duplicate_effects
             .unwrap()
         };
         assert_eq!(count("agent_runs"), 1);
-        assert_eq!(
-            count("context_retrieval_runs"),
-            1,
-            "telemetry must survive accepted, failed, stale, and schema-invalid responses"
-        );
         if stale {
             assert_eq!(count("stage_acceptances"), 0);
             assert_eq!(count("artifacts"), 0);

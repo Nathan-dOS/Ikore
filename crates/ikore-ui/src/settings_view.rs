@@ -1148,29 +1148,17 @@ pub(crate) fn preparation_page(
             section(
                 "Advisory learning",
                 None,
-                vec![
-                    row(
+                vec![row(
+                    "learning-enabled",
+                    hl,
+                    switch(
                         "learning-enabled",
-                        hl,
-                        switch(
-                            "learning-enabled",
-                            preparation.learning_enabled,
-                            !busy,
-                            cx,
-                            |model, cx| model.toggle_learning(cx),
-                        ),
+                        preparation.learning_enabled,
+                        !busy,
+                        cx,
+                        |model, cx| model.toggle_learning(cx),
                     ),
-                    row(
-                        "learning-refinement",
-                        hl,
-                        select(
-                            "learning-refinement-mode",
-                            preparation.learning_refinement_mode.as_str(),
-                            !busy && preparation.learning_enabled,
-                            cx,
-                        ),
-                    ),
-                ],
+                )],
             ),
         )
         .section(

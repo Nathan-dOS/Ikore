@@ -19,10 +19,7 @@ pub(crate) fn segments(id: &str) -> Option<Vec<(&'static str, &'static str)>> {
     if id.starts_with("agent-mode:") || id.starts_with("free-form-mode:") {
         return Some(vec![("api", "API Key Mode"), ("cli", "CLI Mode")]);
     }
-    match id {
-        "learning-refinement-mode" => Some(vec![("observe", "Observe"), ("propose", "Propose")]),
-        _ => None,
-    }
+    None
 }
 
 const BACKENDS: [CliBackend; 6] = CliBackend::ALL;
@@ -557,10 +554,6 @@ impl AppModel {
                 .into_iter()
                 .map(|v| Choice::new(v.as_str(), v.as_str(), config.routing_v2_mode == v))
                 .collect(),
-            "learning-refinement-mode" => ["observe", "propose"]
-                .into_iter()
-                .map(|v| Choice::new(v, v, prep.learning_refinement_mode.as_str() == v))
-                .collect(),
             "composition-max-in-flight" => {
                 let current = snapshot
                     .composition
@@ -867,7 +860,6 @@ impl AppModel {
                 },
                 cx,
             ),
-            "learning-refinement-mode" => self.toggle_learning_refinement_mode(cx),
             "composition-max-in-flight" => {
                 self.set_composition_max_in_flight(value.parse().unwrap_or(1), cx)
             }

@@ -91,14 +91,6 @@ impl PersistenceService {
         {
             return Ok(true);
         }
-        let service = self.clone();
-        let stop = shutdown.clone();
-        if tokio::task::spawn_blocking(move || service.reconcile_learning_publication(&stop))
-            .await
-            .map_err(|e| coordination::invalid(e.to_string()))??
-        {
-            return Ok(true);
-        }
         // A developer is waiting at the checkpoint the note is about.
         if self.process_visualization(shutdown).await? {
             return Ok(true);

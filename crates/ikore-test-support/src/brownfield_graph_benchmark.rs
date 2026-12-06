@@ -338,7 +338,6 @@ fn relational_stage_response(case: RelationalCase, request: &RecordedRequest) ->
         "outputLanguage": "en",
         "summary": format!("{stage} RS2 fixture"),
         "statusUpdate": if stage == "Intake" { "advance" } else { "checkpoint_ready" },
-        "contextUsage": [],
         "notes": [],
         "artifacts": artifacts
     });

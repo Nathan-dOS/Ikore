@@ -33,7 +33,7 @@ fn input(fixture: &PulsationFixture) -> StageExecutionInput {
 
 fn valid_output() -> String {
     json!({
-        "outputLanguage":"en", "summary":"Specification fixture", "statusUpdate":"checkpoint_ready", "contextUsage":[], "notes":[], "componentProposals":[],
+        "outputLanguage":"en", "summary":"Specification fixture", "statusUpdate":"checkpoint_ready", "notes":[], "componentProposals":[],
         "artifacts":[{"name":"spec","kind":"specification","relativePath":null,"content":"# Specification fixture\n"}]
     })
     .to_string()
@@ -183,7 +183,7 @@ async fn production_runtime_uses_injected_gateway_and_validates_real_output() {
 async fn production_runtime_rejects_invalid_schema_from_the_provider() {
     let fixture = PulsationFixture::new(LegacyPulseLayout::TwoQueued);
     let gateway = ControlledLlmGateway::new(
-        r#"{"outputLanguage":"en","summary":"bad","statusUpdate":"unknown","contextUsage":[],"notes":[],"artifacts":[]}"#,
+        r#"{"outputLanguage":"en","summary":"bad","statusUpdate":"unknown","notes":[],"artifacts":[]}"#,
     );
     gateway.release_next();
     let result = execute_stage(
@@ -198,10 +198,6 @@ async fn production_runtime_rejects_invalid_schema_from_the_provider() {
         failure.error,
         AgentRuntimeError::ModelOutputInvalid(_)
     ));
-    assert!(
-        failure.context_trace.is_some(),
-        "the typed trace must survive validation failures after the LLM call"
-    );
     assert_eq!(gateway.call_count(), 1);
 }
 
@@ -222,7 +218,6 @@ async fn production_runtime_preserves_an_empty_trace_when_cancelled_before_the_p
     .expect_err("pre-provider cancellation must fail");
 
     assert!(matches!(failure.error, AgentRuntimeError::Cancelled));
-    assert_eq!(failure.context_trace.unwrap().considered_total(), 0);
     assert_eq!(gateway.call_count(), 0);
 }
 

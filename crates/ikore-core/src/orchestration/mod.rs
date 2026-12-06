@@ -20,11 +20,7 @@ mod pipeline_version;
 mod policy;
 mod prompt_context;
 mod tree_sitter_context;
-pub use learning_report::{
-    ContextAuditStageSnapshot, LearningActionRequest, LearningGraphDecision,
-    LearningGraphProposalSnapshot, LearningRefinementMode, LearningRunSnapshot,
-    ReviewLearningGraphDecision, ReviewLearningGraphRequest,
-};
+pub use learning_report::{LearningActionRequest, LearningRunSnapshot};
 pub(crate) mod publication;
 pub mod review_brief;
 pub mod stage_preflight;

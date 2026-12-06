@@ -969,7 +969,7 @@ fn complete_six_stage_batch_requires_approved_integration() {
         let fence = PersistenceService::execution_fence(&db, &job.id).unwrap();
         let handoff = f.service.load_stage_handoff(&fence, stage, 80_000).unwrap();
         let evidence=tasks.iter().map(|t|json!({"taskId":t.id,"criterionIds":["ac-1"],"artifactPositions":[0],"summary":"Reviewed acceptance criteria; no command execution claimed"})).collect::<Vec<_>>();
-        let structured = json!({"outputLanguage":"en","summary":"Traceable batch result","statusUpdate":if matches!(stage,PulsationStage::Intake|PulsationStage::Code){"advance"}else{"checkpoint_ready"},"notes":[],"contextUsage":[],"componentProposals":[],"artifacts":[{"name":"review","kind":"stage_output","relativePath":null,"content":"# Reviewed task batch\nEvidence is ready for human review."}],"taskEvidence":evidence});
+        let structured = json!({"outputLanguage":"en","summary":"Traceable batch result","statusUpdate":if matches!(stage,PulsationStage::Intake|PulsationStage::Code){"advance"}else{"checkpoint_ready"},"notes":[],"componentProposals":[],"artifacts":[{"name":"review","kind":"stage_output","relativePath":null,"content":"# Reviewed task batch\nEvidence is ready for human review."}],"taskEvidence":evidence});
         let result = StageExecutionResult {
             provider_used: "fixture".into(),
             model_used: "fixture".into(),
@@ -985,7 +985,6 @@ fn complete_six_stage_batch_requires_approved_integration() {
             structured_output: structured,
             schema_json: json!({}),
             tool_trace: json!([]),
-            context_trace: Default::default(),
             artifacts: vec![crate::agent_runtime::GeneratedArtifact {
                 name: "review".into(),
                 kind: "stage_output".into(),
@@ -1112,7 +1111,6 @@ fn evidence_referencing_an_artifact_position_the_model_never_produced_is_rejecte
         "summary": "Intake result",
         "statusUpdate": "advance",
         "notes": [],
-        "contextUsage": [],
         "artifacts": [{
             "name": "decision",
             "kind": "stage_note",
@@ -1136,7 +1134,6 @@ fn evidence_referencing_an_artifact_position_the_model_never_produced_is_rejecte
         structured_output: structured,
         schema_json: json!({}),
         tool_trace: json!([]),
-        context_trace: Default::default(),
         artifacts: vec![crate::agent_runtime::GeneratedArtifact {
             name: "decision".into(),
             kind: "stage_note".into(),
