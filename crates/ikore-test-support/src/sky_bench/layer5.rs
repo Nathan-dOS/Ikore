@@ -302,6 +302,9 @@ fn clone_source_with_lines(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
     }
+    if let Some(parent) = dst_paths[0].parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::copy(&src_paths[0], &dst_paths[0])?;
 
     {
@@ -404,10 +407,14 @@ fn collect_co_changed_constellation_edges(
     }
     let out = Command::new("git")
         .current_dir(git_root.path())
-        .args(["log", "--name-only", "--format=---COMMIT---"])
+        .args(["log", "--name-only", "--format=format:---COMMIT---"])
         .output()?;
     if !out.status.success() {
-        return Err("git log failed for co-changed derivation".into());
+        return Err(format!(
+            "git log failed for co-changed derivation: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .into());
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut commit_count = 0usize;
@@ -656,7 +663,15 @@ pub fn run_calibration_and_lines(
         .collect();
 
     let provisional = CalibrationConfig::default();
-    let prov_cal = eval_questions(&mut mode, corpus, &cal_indices, &q_vecs, &provisional, 3)?;
+    let prov_cal = eval_questions(&mut mode, corpus, &cal_indices, &q_vecs, &provisional, 1)?;
+    eprintln!(
+        "sky-calibrate baseline (cal): R@10={:.4} R@all={:.4} prec={:.4} tok/hit={:.1} p95={:.1}ms",
+        prov_cal.a_recall_10,
+        prov_cal.a_recall_all,
+        prov_cal.a_precision,
+        prov_cal.a_tokens_per_hit,
+        prov_cal.a_p95_ms
+    );
 
     let mut current = provisional.clone();
     let mut current_metrics = prov_cal.clone();
@@ -664,19 +679,20 @@ pub fn run_calibration_and_lines(
     let mut changes: Vec<Value> = Vec::new();
 
     for pass in 1..=2 {
+        eprintln!("sky-calibrate starting pass {pass}/2...");
         // Helper closure macro-style via explicit loops for exact 5-Q6 order:
         macro_rules! sweep_coord {
             ($name:expr, $vals:expr, $subset:expr, $setter:expr) => {{
                 let base_metrics = if $subset.len() == cal_indices.len() {
                     current_metrics.clone()
                 } else {
-                    eval_questions(&mut mode, corpus, $subset, &q_vecs, &current, 3)?
+                    eval_questions(&mut mode, corpus, $subset, &q_vecs, &current, 1)?
                 };
                 let mut best: Option<(CalibrationConfig, EvalMetrics, String)> = None;
                 for val in $vals {
                     let mut cand_cfg = current.clone();
                     $setter(&mut cand_cfg, val);
-                    let cand_m = eval_questions(&mut mode, corpus, $subset, &q_vecs, &cand_cfg, 3)?;
+                    let cand_m = eval_questions(&mut mode, corpus, $subset, &q_vecs, &cand_cfg, 1)?;
                     let accepted = accept_calibration_step(&base_metrics, &cand_m);
                     trials.push(json!({
                         "pass": pass,
@@ -701,6 +717,16 @@ pub fn run_calibration_and_lines(
                     }
                 }
                 if let Some((best_cfg, best_m, label)) = best {
+                    eprintln!(
+                        "sky-calibrate pass {pass} ACCEPTED {} = {label} (R@10 {:.4}->{:.4}, prec {:.4}->{:.4}, tok/hit {:.1}->{:.1})",
+                        $name,
+                        base_metrics.a_recall_10,
+                        best_m.a_recall_10,
+                        base_metrics.a_precision,
+                        best_m.a_precision,
+                        base_metrics.a_tokens_per_hit,
+                        best_m.a_tokens_per_hit
+                    );
                     changes.push(json!({
                         "pass": pass,
                         "parameter": $name,
@@ -712,7 +738,7 @@ pub fn run_calibration_and_lines(
                     current_metrics = if $subset.len() == cal_indices.len() {
                         best_m
                     } else {
-                        eval_questions(&mut mode, corpus, &cal_indices, &q_vecs, &current, 3)?
+                        eval_questions(&mut mode, corpus, &cal_indices, &q_vecs, &current, 1)?
                     };
                 }
             }};
@@ -855,9 +881,13 @@ pub fn run_calibration_and_lines(
     }
 
     // Control-half validation ONCE after calibration completes (5-Q6).
-    let prov_ctl = eval_questions(&mut mode, corpus, &ctl_indices, &q_vecs, &provisional, 3)?;
-    let cand_ctl = eval_questions(&mut mode, corpus, &ctl_indices, &q_vecs, &current, 3)?;
+    let prov_ctl = eval_questions(&mut mode, corpus, &ctl_indices, &q_vecs, &provisional, 1)?;
+    let cand_ctl = eval_questions(&mut mode, corpus, &ctl_indices, &q_vecs, &current, 1)?;
     let overfitting = control_half_shows_overfitting(&prov_ctl, &cand_ctl);
+    eprintln!(
+        "sky-calibrate control half: prov R@10={:.4} prec={:.4}, cand R@10={:.4} prec={:.4}, overfitting={overfitting}",
+        prov_ctl.a_recall_10, prov_ctl.a_precision, cand_ctl.a_recall_10, cand_ctl.a_precision
+    );
     let final_cfg = if overfitting {
         provisional.clone()
     } else {
@@ -914,8 +944,8 @@ pub fn run_calibration_and_lines(
         wcfg.weights.default.link = w;
         wcfg.weights.stage_test.link = w;
         wcfg.weights.stage_contract.link = w;
-        let m_cal = eval_questions(&mut base4_mode, corpus, &cal_indices, &q_vecs, &wcfg, 2)?;
-        let m_ctl = eval_questions(&mut base4_mode, corpus, &ctl_indices, &q_vecs, &wcfg, 2)?;
+        let m_cal = eval_questions(&mut base4_mode, corpus, &cal_indices, &q_vecs, &wcfg, 1)?;
+        let m_ctl = eval_questions(&mut base4_mode, corpus, &ctl_indices, &q_vecs, &wcfg, 1)?;
         base4_by_link_w.insert(format!("{w:.1}"), (m_cal, m_ctl));
     }
 
@@ -952,8 +982,8 @@ pub fn run_calibration_and_lines(
             wcfg.weights.default.link = w;
             wcfg.weights.stage_test.link = w;
             wcfg.weights.stage_contract.link = w;
-            let m_cal = eval_questions(&mut cand_mode, corpus, &cal_indices, &q_vecs, &wcfg, 2)?;
-            let m_ctl = eval_questions(&mut cand_mode, corpus, &ctl_indices, &q_vecs, &wcfg, 2)?;
+            let m_cal = eval_questions(&mut cand_mode, corpus, &cal_indices, &q_vecs, &wcfg, 1)?;
+            let m_ctl = eval_questions(&mut cand_mode, corpus, &ctl_indices, &q_vecs, &wcfg, 1)?;
             let (b_cal, b_ctl) = &base4_by_link_w[&format!("{w:.1}")];
             let cal_gain = (m_cal.a_recall_10 - b_cal.a_recall_10 >= 0.01 - 1e-12
                 || m_cal.a_precision - b_cal.a_precision >= 0.01 - 1e-12)
@@ -1013,9 +1043,9 @@ pub fn run_calibration_and_lines(
                     wcfg.weights.stage_test.link = w;
                     wcfg.weights.stage_contract.link = w;
                     let m_cal =
-                        eval_questions(&mut cand_mode, corpus, &cal_indices, &q_vecs, &wcfg, 2)?;
+                        eval_questions(&mut cand_mode, corpus, &cal_indices, &q_vecs, &wcfg, 1)?;
                     let m_ctl =
-                        eval_questions(&mut cand_mode, corpus, &ctl_indices, &q_vecs, &wcfg, 2)?;
+                        eval_questions(&mut cand_mode, corpus, &ctl_indices, &q_vecs, &wcfg, 1)?;
                     let (b_cal, b_ctl) = &base4_by_link_w[&format!("{w:.1}")];
                     let cal_gain = (m_cal.a_recall_10 - b_cal.a_recall_10 >= 0.01 - 1e-12
                         || m_cal.a_precision - b_cal.a_precision >= 0.01 - 1e-12)
@@ -1609,6 +1639,20 @@ mod tests {
             0,
             "mutations must have zero wrong relocations: {}",
             serde_json::to_string_pretty(&report["rows"]).unwrap()
+        );
+    }
+
+    #[test]
+    fn derived_co_changed_edges_run_cleanly_on_mock_repo() {
+        let corpus = Corpus::load().unwrap();
+        let (co_edges, commits) = collect_co_changed_constellation_edges(&corpus).unwrap();
+        assert!(
+            commits > 0,
+            "expected git commits in materialized mock repo"
+        );
+        assert!(
+            !co_edges.is_empty(),
+            "expected co-changed constellation edges across {commits} commits"
         );
     }
 }

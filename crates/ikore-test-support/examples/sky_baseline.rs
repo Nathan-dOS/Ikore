@@ -62,14 +62,10 @@ fn main() -> Result<()> {
         // Coordinate robustness mutations (5-Q9, C40).
         "sky-mutations" => bench::layer5::run_mutations(&corpus)?,
         // Real Ollama scale measurements N=100, 1000, 10000 + open rebuild timing (5-Q10, 5-Q12(5)).
-        "sky-scale" => {
-            let cfg_path = env::var("IKORE_SKY_CONFIG_PATH").ok();
-            let cfg: SearchConfig = match cfg_path {
-                Some(p) => serde_json::from_slice(&fs::read(p)?)?,
-                None => ikore_sky::search::default_search_config(),
-            };
-            bench::layer5::run_scale_real(cfg, &[100, 1_000, 10_000])?
-        }
+        "sky-scale" => bench::layer5::run_scale_real(load_search_config()?, &[100, 1_000, 10_000])?,
+        "sky-scale-100" => bench::layer5::run_scale_real(load_search_config()?, &[100])?,
+        "sky-scale-1000" => bench::layer5::run_scale_real(load_search_config()?, &[1_000])?,
+        "sky-scale-10000" => bench::layer5::run_scale_real(load_search_config()?, &[10_000])?,
         _ => return Err("unknown measurement".into()),
     };
     let output = serde_json::json!({"phase":phase,"manifest_sha256":manifest,"results":raw});
@@ -82,6 +78,9 @@ fn main() -> Result<()> {
             | "sky-calibrate"
             | "sky-mutations"
             | "sky-scale"
+            | "sky-scale-100"
+            | "sky-scale-1000"
+            | "sky-scale-10000"
     ) {
         serde_json::to_vec_pretty(&output)?
     } else {
@@ -89,6 +88,13 @@ fn main() -> Result<()> {
     };
     fs::write(path, bytes)?;
     Ok(())
+}
+
+fn load_search_config() -> Result<SearchConfig> {
+    match env::var("IKORE_SKY_CONFIG_PATH").ok() {
+        Some(p) => Ok(serde_json::from_slice(&fs::read(p)?)?),
+        None => Ok(ikore_sky::search::default_search_config()),
+    }
 }
 
 fn ready_sky(build: SkyBuild) -> Result<Box<SkySearch>> {
