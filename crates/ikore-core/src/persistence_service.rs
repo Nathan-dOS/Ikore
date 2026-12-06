@@ -710,7 +710,7 @@ pub enum PulsationStatus {
 }
 
 impl PulsationStatus {
-    fn as_db_value(self) -> &'static str {
+    pub(crate) fn as_db_value(self) -> &'static str {
         match self {
             Self::Idle => "idle",
             Self::Planning => "planning",
@@ -721,7 +721,7 @@ impl PulsationStatus {
         }
     }
 
-    fn from_db_value(raw: &str) -> Option<Self> {
+    pub(crate) fn from_db_value(raw: &str) -> Option<Self> {
         match raw {
             "idle" => Some(Self::Idle),
             "planning" => Some(Self::Planning),
@@ -816,7 +816,7 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
-    fn as_db_value(self) -> &'static str {
+    pub(crate) fn as_db_value(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Running => "running",
@@ -826,7 +826,7 @@ impl JobStatus {
         }
     }
 
-    fn from_db_value(raw: &str) -> Option<Self> {
+    pub(crate) fn from_db_value(raw: &str) -> Option<Self> {
         match raw {
             "pending" => Some(Self::Pending),
             "running" => Some(Self::Running),
@@ -1578,6 +1578,13 @@ pub struct ListAgentRunsResponse {
 struct RuntimeControl {
     cancellations: Mutex<HashMap<String, CancellationToken>>,
     manual_api_cancellations: Mutex<HashMap<String, CancellationToken>>,
+    /// In-memory `base_changed` pause reasons for running pulsation/learning jobs (`4-Q91`),
+    /// mapping `job_id -> diagnostic`. Kept in `RuntimeControl` alongside `cancellations` so
+    /// `sky_host` never mutates `jobs` or `pulsations` rows directly.
+    base_changed_jobs: Mutex<HashMap<String, String>>,
+    /// In-memory `base_changed` pause reasons for running custom pipeline runs (`4-Q91`),
+    /// mapping `run_id -> error`.
+    base_changed_pipeline_runs: Mutex<HashMap<String, String>>,
     wakeup: tokio::sync::Notify,
     pending_user_cancels: Mutex<HashMap<String, usize>>,
     sky_pipeline_finalization: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
@@ -1585,6 +1592,14 @@ struct RuntimeControl {
     publication_gate: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     #[cfg(test)]
     preparation_gate: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+}
+
+/// Summary of writing executions whose cancellation was requested due to an external HEAD change (`4-Q91`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BaseChangedPauseRequest {
+    pub pulsation_ids: Vec<String>,
+    pub job_ids: Vec<String>,
+    pub pipeline_run_ids: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -1695,8 +1710,8 @@ impl PersistenceService {
         ));
         let api_model_catalog =
             ApiModelCatalogService::new(llm_repository.clone(), credentials.clone(), llm_client);
-        Ok(Self {
-            db_path,
+        let service = Self {
+            db_path: db_path.clone(),
             runtime_control: Arc::new(RuntimeControl::default()),
             embedding_gateway,
             llm_repository,
@@ -1712,7 +1727,11 @@ impl PersistenceService {
             digest_failures: Default::default(),
             git_locks: Arc::new(crate::git_tool::GitProjectLocks::default()),
             git_events: Arc::new(Mutex::new(None)),
-        })
+        };
+        if let Some(sky) = crate::sky_host::app::existing_sky_app(&db_path) {
+            sky.attach_persistence(service.clone());
+        }
+        Ok(service)
     }
 
     pub fn git_locks(&self) -> &crate::git_tool::GitProjectLocks {
@@ -2228,6 +2247,203 @@ impl PersistenceService {
         }
 
         false
+    }
+
+    pub(crate) fn has_base_changed_job(&self, job_id: &str) -> bool {
+        self.runtime_control
+            .base_changed_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(job_id)
+    }
+
+    pub(crate) fn take_base_changed_job(&self, job_id: &str) -> Option<String> {
+        self.runtime_control
+            .base_changed_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(job_id)
+    }
+
+    pub(crate) fn has_base_changed_pipeline_run(&self, run_id: &str) -> bool {
+        self.runtime_control
+            .base_changed_pipeline_runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(run_id)
+    }
+
+    pub(crate) fn take_base_changed_pipeline_run(&self, run_id: &str) -> Option<String> {
+        self.runtime_control
+            .base_changed_pipeline_runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(run_id)
+    }
+
+    /// Returns `true` when `project_id` currently holds the Sky branch-switch / external HEAD
+    /// reconciliation signal (`4-Q93`).
+    pub(crate) fn is_project_branch_switch_active(&self, project_id: &str) -> bool {
+        crate::sky_host::app::existing_sky_app(self.database_path())
+            .is_some_and(|app| app.is_branch_switch_active(project_id))
+    }
+
+    pub(crate) fn scheduler_wakeup(&self) -> &tokio::sync::Notify {
+        &self.runtime_control.wakeup
+    }
+
+    /// Requests cancellation of all active writing executions (pulsation/learning jobs and writing
+    /// custom pipeline steps) on `project_id` due to an external HEAD change (`4-Q91`).
+    ///
+    /// Performs strictly read-only SQLite queries and triggers each owning engine's cancellation
+    /// token; the owning engine records `checkpoint` / `interrupted` and calls `pause_step` in its
+    /// own transaction once the cancelled execution stops. Read-only jobs and steps are untouched.
+    pub(crate) fn request_base_changed_pause_for_project(
+        &self,
+        project_id: &str,
+        job_diagnostic: &str,
+        pipeline_error: &str,
+    ) -> Result<BaseChangedPauseRequest, PersistenceServiceError> {
+        let db = self.connection()?;
+        let mut request = BaseChangedPauseRequest::default();
+
+        // 1. Running writing jobs (pulsation stages and writing background jobs).
+        let running_jobs: Vec<(String, Option<String>, String)> = {
+            let mut stmt = db.prepare(
+                "SELECT j.id, j.pulsation_id, j.kind
+                 FROM jobs j
+                 LEFT JOIN pulsations p ON p.id = j.pulsation_id
+                 WHERE COALESCE(j.project_id, p.project_id) = ?1
+                   AND j.status = 'running'",
+            )?;
+            stmt.query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        for (job_id, pulsation_id, kind) in running_jobs {
+            if !crate::sky_host::branch::job_kind_writes_checkout(&kind) {
+                continue;
+            }
+            self.runtime_control
+                .base_changed_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(job_id.clone(), job_diagnostic.to_owned());
+            self.request_job_cancellation(&job_id);
+            request.job_ids.push(job_id);
+            if let Some(pulse_id) = pulsation_id
+                && !request.pulsation_ids.contains(&pulse_id)
+            {
+                request.pulsation_ids.push(pulse_id);
+            }
+        }
+
+        // 2. Running writing custom pipeline steps (`agent` with write/CLI, `host_tool`, writing `canonical`).
+        let running_steps: Vec<(String, String, String, String)> = {
+            let mut stmt = db.prepare(
+                "SELECT s.run_id, s.kind, s.step_id, r.resolved_definition_json
+                 FROM custom_pipeline_step_runs s
+                 JOIN custom_pipeline_runs r ON r.id = s.run_id
+                 WHERE r.project_id = ?1 AND r.status = 'running' AND s.status = 'running'",
+            )?;
+            stmt.query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        for (run_id, kind, step_id, def_json) in running_steps {
+            if !crate::sky_host::branch::is_writing_pipeline_step(&kind, &step_id, &def_json) {
+                continue;
+            }
+            if !request.pipeline_run_ids.contains(&run_id) {
+                self.runtime_control
+                    .base_changed_pipeline_runs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(run_id.clone(), pipeline_error.to_owned());
+                let key = custom_pipeline_store::automation_cancellation_key(&run_id);
+                self.request_job_cancellation(&key);
+                request.pipeline_run_ids.push(run_id);
+            }
+        }
+
+        Ok(request)
+    }
+
+    /// Parks a pulsation stage job that stopped due to `base_changed` using the engine's existing
+    /// stage-failure checkpoint path (`PulsationStatus::Checkpoint`, `stage_failure_requests` with
+    /// `allow_retry = 1`, `error_code = "base_changed"`, and `close_sky_stage_in_tx(pause = true)`
+    /// in the same transaction, `4-Q91`).
+    fn park_base_changed_job(
+        &self,
+        job: &Job,
+        agent_run_id: &str,
+        message: &str,
+    ) -> Result<bool, PersistenceServiceError> {
+        let generation: Option<u64> = self
+            .connection()?
+            .query_row(
+                "SELECT generation FROM jobs WHERE id=?1",
+                [&job.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(generation) = generation {
+            let active_execution = {
+                let db = self.connection()?;
+                Self::find_execution_for_job(&db, &job.id, generation)?
+            };
+            if let Some(execution) = active_execution
+                && matches!(
+                    execution.status,
+                    crate::orchestration::composition::contracts::ExecutionStatus::Planned
+                        | crate::orchestration::composition::contracts::ExecutionStatus::Running
+                        | crate::orchestration::composition::contracts::ExecutionStatus::Validating
+                        | crate::orchestration::composition::contracts::ExecutionStatus::Ready
+                )
+            {
+                self.park_base_changed_execution(job, agent_run_id, &execution, message)?;
+                return Ok(true);
+            }
+        }
+
+        let Some(pulsation_id) = job.pulsation_id.as_deref() else {
+            return Ok(false);
+        };
+        let Some(stage) = Self::stage_from_job_kind(&job.kind) else {
+            return Ok(false);
+        };
+        self.flush_sky_stage();
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = Self::find_pulsation_by_id(&tx, pulsation_id)?.ok_or_else(|| {
+            PersistenceServiceError::NotFound("The job's pulsation was not found.".to_string())
+        })?;
+        let opened = Self::record_stage_failure_checkpoint(
+            &tx,
+            &current,
+            stage,
+            &job.id,
+            Some(agent_run_id),
+            crate::orchestration::FailureClass::StaleInput,
+            "base_changed",
+            message,
+        )?;
+        if opened {
+            self.close_sky_stage_in_tx(&tx, &job.id, true)?;
+        }
+        tx.commit()?;
+        Ok(opened)
     }
 
     fn job_cancellation_requested(&self, job_id: &str) -> Result<bool, PersistenceServiceError> {
@@ -2870,10 +3086,14 @@ impl PersistenceService {
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
         self.adopt_custom_pipelines(&project.id)?;
-        if let Err(error) =
-            crate::sky_host::app::sky_app(self.database_path()).recover_project_events(&project.id)
+        let sky = crate::sky_host::app::sky_app(self.database_path());
+        sky.attach_persistence(self.clone());
+        if let Err(error) = sky.open_project_sky(&project.id, Path::new(&project.workspace_path)) {
+            eprintln!("Sky project open recovery failed: {}", error.message);
+        }
+        if let Err(error) = sky.start_head_watcher(&project.id, Path::new(&project.workspace_path))
         {
-            eprintln!("Sky event recovery failed: {}", error.error.message);
+            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
         }
 
         Ok(OpenProjectResponse { project })
@@ -2904,6 +3124,9 @@ impl PersistenceService {
             .ok_or_else(|| {
                 PersistenceServiceError::NotFound("Archived project not found.".to_string())
             })?;
+        if let Some(sky) = crate::sky_host::app::existing_sky_app(self.database_path()) {
+            sky.stop_head_watcher(&project.id);
+        }
 
         Ok(ArchiveProjectResponse { project })
     }
@@ -6885,6 +7108,9 @@ impl PersistenceService {
                 return Err(error);
             }
         }
+        if self.has_base_changed_job(&job.id) {
+            cancellation.cancel();
+        }
 
         // A gated CLI (Gemini) that updated itself past its validated ceiling parks the job on
         // a fallback checkpoint before anything is launched, on both the legacy and the
@@ -6924,7 +7150,9 @@ impl PersistenceService {
         self.unregister_job_cancellation(&job.id);
 
         match execution_result {
-            Ok(()) => {}
+            Ok(()) => {
+                let _ = self.take_base_changed_job(&job.id);
+            }
             Err(error) => {
                 // An accepted result is durable even if publication/ACK failed afterward.
                 let accepted: bool = self.connection()?.query_row(
@@ -6933,6 +7161,7 @@ impl PersistenceService {
                     |r| r.get(0),
                 )?;
                 if accepted {
+                    let _ = self.take_base_changed_job(&job.id);
                     return Err(error);
                 }
                 let reason: Option<String> = self.connection()?.query_row(
@@ -6941,10 +7170,29 @@ impl PersistenceService {
                     |r| r.get(0),
                 )?;
                 if reason.as_deref() == Some("user_cancel") {
+                    let _ = self.take_base_changed_job(&job.id);
                     self.finish_agent_run(&agent_run_id, "interrupted")?;
                     return Err(PersistenceServiceError::Cancelled(
                         "Pulsation cancelled by the user.".into(),
                     ));
+                }
+                if let Some(base_changed_message) = self.take_base_changed_job(&job.id) {
+                    if self.park_base_changed_job(job, &agent_run_id, &base_changed_message)? {
+                        self.wake_scheduler();
+                        return Ok(());
+                    }
+                    self.finish_agent_run(&agent_run_id, "interrupted")?;
+                    self.flush_sky_stage();
+                    let mut connection = self.connection()?;
+                    let tx = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    tx.execute(
+                        "UPDATE jobs SET status='interrupted',last_error=?2,updated_at=?3 WHERE id=?1 AND status='running'",
+                        params![job.id, base_changed_message, Self::now_iso()],
+                    )?;
+                    self.close_sky_stage_in_tx(&tx, &job.id, true)?;
+                    tx.commit()?;
+                    return Ok(());
                 }
                 if cancellation.is_cancelled()
                     || matches!(

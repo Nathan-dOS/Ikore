@@ -3068,6 +3068,26 @@ impl PersistenceService {
         self.park_execution_with_scope(job, parent_run_id, execution, unit, failure, None, None)
     }
 
+    /// Parks an active composed execution that stopped due to an external HEAD change (`4-Q91`).
+    pub(super) fn park_base_changed_execution(
+        &self,
+        job: &Job,
+        parent_run_id: &str,
+        execution: &ExecutionRow,
+        diagnostic: &str,
+    ) -> Result<(), PersistenceServiceError> {
+        let failure = UnitFailure {
+            class: FailureClass::StaleInput,
+            code: "base_changed".to_owned(),
+            diagnostic: diagnostic.to_owned(),
+            repairable: false,
+            correction: None,
+            rejected_answer: false,
+            scope_ask: None,
+        };
+        self.park_execution(job, parent_run_id, execution, None, &failure)
+    }
+
     /// `park_execution`, keeping a grantable scope request with the
     /// checkpoint. A request the stage may not take says why in the
     /// diagnostic, and the failure parks as it would without one.
@@ -3181,6 +3201,20 @@ impl PersistenceService {
 
     fn cancel_execution(&self, execution_id: &str) -> Result<(), PersistenceServiceError> {
         let db = self.connection()?;
+        // 4-Q91: when cancellation was triggered by an external HEAD change (`base_changed`),
+        // keep the composed execution active so `process_claimed_job` can park it through
+        // `park_execution` (`ExecutionStatus::Parked` + `PulsationStatus::Checkpoint` + Retry).
+        if let Ok(Some(job_id)) = db
+            .query_row(
+                "SELECT job_id FROM stage_executions WHERE id=?1",
+                [execution_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            && self.has_base_changed_job(&job_id)
+        {
+            return Ok(());
+        }
         let _ = Self::transition_execution(
             &db,
             execution_id,

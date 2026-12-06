@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::coordinates::default_coordinates_config;
+use crate::events::{SkyEventCause, SkyEventCauseKind};
 use crate::observatory::{
     ConstellationId, StarMetadataRecord, checkout_guard, default_observatory_config,
     ensure_no_symlinks_under_observatory, load_star_metadata_records,
@@ -16,6 +17,7 @@ use super::database::{
     GenerationSource, connect, index_unavailable, observatory_error, project_id,
     publish_generation_record, require_generation,
 };
+use super::events::record_generation_cause;
 use super::metrics::{measure_checkout, write_public_symbols};
 use super::projection::{
     ProjectionContext, metadata_by_id, prepare_constellation, write_constellation, write_metrics,
@@ -112,6 +114,28 @@ pub fn publish_generation_delta_with_paths(
     new_head_oid: &str,
     changes: &[ConstellationDelta],
 ) -> Result<GenerationIdentity, IndexError> {
+    publish_generation_delta_with_paths_and_cause(
+        handle,
+        source_root,
+        previous,
+        new_head_oid,
+        changes,
+        &SkyEventCause {
+            kind: SkyEventCauseKind::Reindex,
+            paths: Vec::new(),
+        },
+    )
+}
+
+/// Publishes additions, moves, edits, and removals with an explicit event cause (`E10`, `4-Q82`).
+pub fn publish_generation_delta_with_paths_and_cause(
+    handle: &mut SkyIndexHandle,
+    source_root: &Path,
+    previous: &GenerationIdentity,
+    new_head_oid: &str,
+    changes: &[ConstellationDelta],
+    cause: &SkyEventCause,
+) -> Result<GenerationIdentity, IndexError> {
     let root = fs::canonicalize(source_root).map_err(|_| index_unavailable())?;
     if !root.is_dir() {
         return Err(index_unavailable());
@@ -207,6 +231,7 @@ pub fn publish_generation_delta_with_paths(
             pin: &pin,
         },
     )?;
+    record_generation_cause(&transaction, &generation, Some(previous.seq), cause)?;
     for id in &changed {
         close_projection_ranges(&transaction, &generation, Some(id))?;
     }

@@ -402,6 +402,44 @@ pub fn recover_observatory_with_preservation_root(
     recover_pending_publications(&observatory_dir, Some(local_preservation_dir))
 }
 
+/// Recovers any pending journaled publication under an explicit `observatory_root` directory
+/// (such as `<checkout>/observatory` for a code project or `<data>/nebulas/<id>/observatory`
+/// for a Nebula, `4-Q83`).
+///
+/// A missing or empty Observatory directory succeeds cleanly. When a manifest exists with an
+/// unsupported version, pending journals are not replayed so the caller's format check (`BS-R12`)
+/// reports `unsupported_observatory_format` without altering files.
+pub fn recover_observatory_root_with_preservation_root(
+    observatory_root: &Path,
+    local_preservation_dir: &Path,
+) -> Result<(), ObservatoryError> {
+    let guard_root = observatory_root.parent().unwrap_or(observatory_root);
+    let lock = checkout_guard(guard_root);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match fs::symlink_metadata(observatory_root) {
+        Ok(meta) if !is_symlink_or_reparse_point(&meta) && meta.is_dir() => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        _ => return Err(unsupported_observatory_format_error()),
+    }
+    let manifest_path = observatory_root.join("sky.toml");
+    let manifest_ok = match fs::symlink_metadata(&manifest_path) {
+        Ok(meta) if !is_symlink_or_reparse_point(&meta) && meta.is_file() => {
+            let bytes = fs::read(&manifest_path).map_err(|_| observatory_io_error())?;
+            let text =
+                std::str::from_utf8(&bytes).map_err(|_| unsupported_observatory_format_error())?;
+            parse_manifest_version_strict(text) == Some(SUPPORTED_OBSERVATORY_FORMAT_VERSION)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        _ => false,
+    };
+    if !manifest_ok {
+        return Ok(());
+    }
+    recover_pending_publications(observatory_root, Some(local_preservation_dir))
+}
+
 /// Loads all Constellations and `.sky/stars/` metadata from a checkout (`OF-R01`, `OF-R11`, `OF-R13`).
 pub fn load_observatory_snapshot(
     galaxy_root: &Path,
@@ -1872,7 +1910,7 @@ fn write_file_atomically_checked(
     write_res
 }
 
-fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
+pub(crate) fn parse_manifest_version_strict(content: &str) -> Option<u32> {
     let normalized = content.replace("\r\n", "\n");
     let mut format_version: Option<u32> = None;
     for raw_line in normalized.lines() {
@@ -1894,7 +1932,11 @@ fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
         let version = value_part.parse::<u32>().ok()?;
         format_version = Some(version);
     }
-    let version = format_version?;
+    format_version
+}
+
+fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
+    let version = parse_manifest_version_strict(content)?;
     if version != SUPPORTED_OBSERVATORY_FORMAT_VERSION {
         return None;
     }
@@ -1903,7 +1945,7 @@ fn parse_manifest_strict(content: &str) -> Option<ObservatoryManifest> {
     })
 }
 
-fn dir_contains_any_file_or_link(dir: &Path) -> Result<bool, ObservatoryError> {
+pub(crate) fn dir_contains_any_file_or_link(dir: &Path) -> Result<bool, ObservatoryError> {
     let entries = fs::read_dir(dir).map_err(|_| observatory_io_error())?;
     for entry in entries {
         let entry = entry.map_err(|_| observatory_io_error())?;

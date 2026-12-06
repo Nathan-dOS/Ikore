@@ -4532,3 +4532,134 @@ fn v79_to_v80_adds_project_scoped_search_traces_and_preserves_projects() {
         .expect("trace count after cascading deletion");
     assert_eq!(traces, 0);
 }
+
+#[test]
+fn v82_to_v83_adds_sky_git_state_preserving_populated_v82_rows() {
+    let root = tempfile::tempdir().expect("database root");
+    let db_path = root.path().join("ikore.db");
+    let mut db = Connection::open(&db_path).expect("open fixture");
+    cli_migrations::migrations::runner()
+        .set_target(refinery::Target::Version(82))
+        .run(&mut db)
+        .expect("migrate fixture to V82");
+    db.pragma_update(None, "foreign_keys", "ON")
+        .expect("enable foreign keys");
+    db.execute(
+        "INSERT INTO projects(id,name,workspace_path,created_at,updated_at)
+         VALUES('proj-v82','Project V82','C:/v82-fixture','2026-12-05T00:00:00Z','2026-12-05T00:00:00Z')",
+        [],
+    )
+    .expect("seed v82 project");
+    db.execute(
+        "INSERT INTO sky_events(project_id,branch_ref,generation_seq,event,head_oid,envelope_json)
+         VALUES('proj-v82','main',1,'stars.stale','aaaa1111','{\"event\":\"stars.stale\"}')",
+        [],
+    )
+    .expect("seed v82 sky_events row");
+    drop(db);
+
+    PersistenceService::initialize(root.path()).expect("upgrade V82 database to latest");
+    let conn = Connection::open(&db_path).expect("open upgraded database");
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .expect("enable foreign keys");
+    let version: i64 = conn
+        .query_row(
+            "SELECT max(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema version");
+    assert_eq!(version, latest_migration_version());
+    assert!(version >= 83);
+
+    // Populated V82 rows survive untouched.
+    let preserved_events: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sky_events WHERE project_id = 'proj-v82'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("preserved v82 sky_events");
+    assert_eq!(preserved_events, 1);
+
+    // New V83 tables enforce JSON validity, PKs, Nebula `-` head_oid marker, and FK cascade.
+    conn.execute(
+        "INSERT INTO sky_publication_receipts(publication_id,project_id,branch_ref,base_oid,path_blobs_json)
+         VALUES('pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A','proj-v82','main','aaaa1111','[[\"observatory/a.md\",\"blob1\"]]')",
+        [],
+    )
+    .expect("insert publication receipt");
+    assert!(
+        conn.execute(
+            "INSERT INTO sky_publication_receipts(publication_id,project_id,branch_ref,base_oid,path_blobs_json)
+             VALUES('pub_bad','proj-v82','main','aaaa1111','not-json')",
+            [],
+        )
+        .is_err(),
+        "path_blobs_json CHECK(json_valid) must reject invalid JSON"
+    );
+
+    conn.execute(
+        "INSERT INTO sky_human_edit_state(project_id,checkout_key,head_oid,state_json)
+         VALUES('proj-v82','main','aaaa1111','{\"constellations\":[]}')",
+        [],
+    )
+    .expect("insert branch human edit state");
+    conn.execute(
+        "INSERT INTO sky_human_edit_state(project_id,checkout_key,head_oid,state_json)
+         VALUES('proj-v82','nebula:docs','-','{\"constellations\":[]}')",
+        [],
+    )
+    .expect("insert Nebula '-' human edit state");
+    assert!(
+        conn.execute(
+            "INSERT INTO sky_human_edit_state(project_id,checkout_key,head_oid,state_json)
+             VALUES('proj-v82','feat/x','bbbb2222','{bad')",
+            [],
+        )
+        .is_err(),
+        "state_json CHECK(json_valid) must reject invalid JSON"
+    );
+
+    let index_exists: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_sky_publication_receipts_project_branch'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("check receipt index");
+    assert_eq!(index_exists, 1);
+
+    // Project deletion cascades cleanly to both V83 tables.
+    conn.execute("DELETE FROM projects WHERE id = 'proj-v82'", [])
+        .expect("delete project");
+    let remaining_receipts: i64 = conn
+        .query_row("SELECT count(*) FROM sky_publication_receipts", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let remaining_human: i64 = conn
+        .query_row("SELECT count(*) FROM sky_human_edit_state", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining_receipts, 0);
+    assert_eq!(remaining_human, 0);
+
+    // Upgraded vs fresh schema parity check.
+    let fresh_root = tempfile::tempdir().unwrap();
+    PersistenceService::initialize(fresh_root.path()).unwrap();
+    let fresh_db = Connection::open(fresh_root.path().join("ikore.db")).unwrap();
+    let schema_objects = |c: &Connection| -> Vec<(String, String, String, Option<String>)> {
+        c.prepare(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    assert_eq!(schema_objects(&conn), schema_objects(&fresh_db));
+}

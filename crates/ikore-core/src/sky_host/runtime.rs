@@ -132,6 +132,32 @@ impl ExecutionRegistry {
             .retain(|_, record| &record.execution_id != execution_id);
     }
 
+    /// Revokes every token bound to `branch_ref` whose step belongs to `project_id` (`E2`, `4-Q76`).
+    ///
+    /// Leaves tokens of other projects untouched and keeps read-only step state intact so the
+    /// next Sky call receives `invalid_execution` and the step continues without Sky.
+    pub fn revoke_branch_tokens_for_project(
+        &mut self,
+        project_id: &str,
+        branch_ref: &str,
+    ) -> Vec<ExecutionId> {
+        let project_steps: std::collections::HashSet<ExecutionId> = self
+            .states
+            .steps_of_project(project_id)
+            .into_iter()
+            .collect();
+        let mut revoked = Vec::new();
+        self.tokens.retain(|_, record| {
+            let should_drop =
+                record.branch_ref == branch_ref && project_steps.contains(&record.execution_id);
+            if should_drop && !revoked.contains(&record.execution_id) {
+                revoked.push(record.execution_id.clone());
+            }
+            !should_drop
+        });
+        revoked
+    }
+
     /// Applies a host lifecycle event according to `sky.mcp.revocation_policy` (`E2`, `ST-R10`).
     ///
     /// A host commit on the same branch keeps tokens of concurrent executions valid;

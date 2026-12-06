@@ -2,7 +2,7 @@
 //! `already_in_head` detection, G3 real-index reconciliation, and durable
 //! `git_operations` + `pulsation_commit_state` persistence (Feature 08 M2).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -506,6 +506,7 @@ async fn execute_commit_locked(
         }
 
         let mut group_lines = 0usize;
+        let mut group_changed_repo_paths: Vec<String> = Vec::with_capacity(group.paths.len());
         for rel_path in &group.paths {
             let blob = blob_by_rel.get(rel_path.as_str()).ok_or_else(|| {
                 PersistenceServiceError::Runtime(format!(
@@ -513,6 +514,7 @@ async fn execute_commit_locked(
                 ))
             })?;
             group_lines += blob.added_lines + blob.removed_lines;
+            group_changed_repo_paths.push(blob.repo_path.clone());
 
             let mode = if let Some(current_tip) = tip_sha.as_deref() {
                 read_tree_mode_and_oid(&git_bin, repo_root, current_tip, &blob.repo_path, &redactor)
@@ -592,7 +594,19 @@ async fn execute_commit_locked(
         }
         let tree_sha = write_tree.stdout.trim().to_owned();
 
-        let message = format_commit_message(group, &rules.message, author_identity);
+        let base_message = format_commit_message(group, &rules.message, author_identity);
+        let (message, qualified_publication_ids) = resolve_sky_publication_trailers_for_group(
+            persistence,
+            project_id,
+            &plan.branch,
+            repo_root,
+            &git_bin,
+            tip_sha.as_deref(),
+            &tree_sha,
+            &group_changed_repo_paths,
+            &base_message,
+        )
+        .await?;
         std::fs::write(&tmp_msg, message.as_bytes())?;
 
         let mut commit_args = vec![OsString::from("commit-tree"), OsString::from(&tree_sha)];
@@ -623,6 +637,12 @@ async fn execute_commit_locked(
         let expected_old = tip_sha
             .as_deref()
             .unwrap_or("0000000000000000000000000000000000000000");
+        // Mark the upcoming commit BEFORE `update-ref` so the live HEAD watcher never races
+        // with `.git/refs/heads/<branch>` notification and treats an app commit as external (`4-Q94`).
+        let sky_app = crate::sky_host::app::sky_app(persistence.database_path());
+        sky_app.attach_persistence(persistence.clone());
+        sky_app.mark_app_commit_head(project_id, &plan.branch, &new_commit_sha);
+
         let update_ref = run_git_rw(
             &git_bin,
             repo_root,
@@ -632,10 +652,21 @@ async fn execute_commit_locked(
         )
         .await?;
         if !update_ref.success {
+            sky_app.unmark_app_commit_head(project_id, &plan.branch, &new_commit_sha);
             return Err(PersistenceServiceError::Runtime(format!(
                 "Concurrent ref change blocked update-ref on {ref_name}: {}",
                 update_ref.stderr.trim()
             )));
+        }
+
+        // Bind qualifying Sky publication receipts strictly AFTER `update-ref` succeeds (`4-Q81`).
+        if !qualified_publication_ids.is_empty() {
+            let db = persistence.connection()?;
+            crate::sky_host::git_state::bind_publication_receipts_to_commit(
+                &db,
+                &qualified_publication_ids,
+                &new_commit_sha,
+            )?;
         }
 
         tip_sha = Some(new_commit_sha.clone());
@@ -804,6 +835,133 @@ async fn read_tree_mode_and_oid(
     let _kind = parts.next();
     let oid = parts.next().map(str::to_owned);
     Ok(mode.zip(oid))
+}
+
+/// Evaluates unbound local Sky publication receipts against `tree_sha` and appends qualifying
+/// `Ikore-Publication: <id>` trailers to `base_message` (`BS-R14`, `4-Q81`).
+#[allow(clippy::too_many_arguments)]
+async fn resolve_sky_publication_trailers_for_group(
+    persistence: &PersistenceService,
+    project_id: &str,
+    branch: &str,
+    repo_root: &Path,
+    git_bin: &ResolvedHostBinary,
+    tip_sha: Option<&str>,
+    tree_sha: &str,
+    group_changed_repo_paths: &[String],
+    base_message: &str,
+) -> Result<(String, Vec<String>), PersistenceServiceError> {
+    let unbound = {
+        let db = persistence.connection()?;
+        crate::sky_host::git_state::load_unbound_publication_receipts(&db, project_id, branch)?
+    };
+    if unbound.is_empty() {
+        return Ok((base_message.to_owned(), Vec::new()));
+    }
+
+    let git_path = git_bin.path.clone();
+    let repo_owned = repo_root.to_path_buf();
+    let tip_owned = tip_sha.map(str::to_owned);
+    let tree_owned = tree_sha.to_owned();
+    let changed_owned = group_changed_repo_paths.to_vec();
+    let msg_owned = base_message.to_owned();
+
+    tokio::task::spawn_blocking(
+        move || -> Result<(String, Vec<String>), PersistenceServiceError> {
+            let runner = crate::sky_host::git_runner::CoreGitRunner::with_executable(&git_path)
+                .map_err(|error| PersistenceServiceError::Runtime(error.message))?;
+
+            let mut eligible = Vec::new();
+            for receipt in unbound {
+                let ancestor_ok = if receipt.base_oid.is_empty() {
+                    true
+                } else if let Some(tip) = tip_owned.as_deref() {
+                    ikore_sky::git_branch::is_commit_ancestor(
+                        &runner,
+                        &repo_owned,
+                        &receipt.base_oid,
+                        tip,
+                    )
+                    .map_err(|error| PersistenceServiceError::Runtime(error.message))?
+                } else {
+                    false
+                };
+                if ancestor_ok {
+                    eligible.push(receipt);
+                }
+            }
+            if eligible.is_empty() {
+                return Ok((msg_owned, Vec::new()));
+            }
+
+            let mut receipt_paths = BTreeSet::new();
+            for receipt in &eligible {
+                for (path, _) in &receipt.path_blobs {
+                    receipt_paths.insert(path.clone());
+                }
+            }
+            let paths_vec: Vec<String> = receipt_paths.into_iter().collect();
+            let group_tree_blobs = ikore_sky::git_branch::list_tree_blobs(
+                &runner,
+                &repo_owned,
+                &tree_owned,
+                &paths_vec,
+            )
+            .map_err(|error| PersistenceServiceError::Runtime(error.message))?;
+
+            let mut already_in_history = Vec::new();
+            if let Some(tip) = tip_owned.as_deref() {
+                let has_empty_base = eligible.iter().any(|r| r.base_oid.is_empty());
+                if has_empty_base {
+                    already_in_history =
+                        ikore_sky::git_branch::list_publication_trailers_in_history(
+                            &runner,
+                            &repo_owned,
+                            None,
+                            tip,
+                        )
+                        .map_err(|error| PersistenceServiceError::Runtime(error.message))?;
+                } else {
+                    let mut distinct_bases = BTreeSet::new();
+                    for receipt in &eligible {
+                        distinct_bases.insert(receipt.base_oid.as_str());
+                    }
+                    let mut seen = BTreeSet::new();
+                    for base in distinct_bases {
+                        let ids = ikore_sky::git_branch::list_publication_trailers_in_history(
+                            &runner,
+                            &repo_owned,
+                            Some(base),
+                            tip,
+                        )
+                        .map_err(|error| PersistenceServiceError::Runtime(error.message))?;
+                        for id in ids {
+                            if seen.insert(id.clone()) {
+                                already_in_history.push(id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let qualified = ikore_sky::git_branch::qualifying_publication_ids(
+                &group_tree_blobs,
+                &changed_owned,
+                &eligible,
+                &already_in_history,
+            );
+            let updated = ikore_sky::git_branch::append_publication_trailers(
+                &msg_owned,
+                &group_tree_blobs,
+                &changed_owned,
+                &eligible,
+                &already_in_history,
+            );
+            Ok((updated, qualified))
+        },
+    )
+    .await
+    .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?
 }
 
 impl PersistenceService {

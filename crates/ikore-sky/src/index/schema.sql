@@ -143,3 +143,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS live_constellation_path ON constellations(bran
     WHERE to_generation IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS live_star_id ON stars(branch_ref, id)
     WHERE to_generation IS NULL;
+
+CREATE TABLE IF NOT EXISTS sky_git_import_reports (
+    report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    generation_seq INTEGER NOT NULL REFERENCES sky_generations(generation_seq) ON DELETE CASCADE,
+    commit_oid TEXT,
+    git_author TEXT NOT NULL,
+    declared_publication_ids_json TEXT NOT NULL CHECK(json_valid(declared_publication_ids_json)),
+    accepted_stars_json TEXT NOT NULL CHECK(json_valid(accepted_stars_json)),
+    quarantined_stars_json TEXT NOT NULL CHECK(json_valid(quarantined_stars_json)),
+    actions_json TEXT NOT NULL CHECK(json_valid(actions_json)),
+    notice_message TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS sky_git_import_reports_by_generation
+    ON sky_git_import_reports(generation_seq);

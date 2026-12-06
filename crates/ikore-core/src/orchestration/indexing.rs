@@ -84,6 +84,12 @@ impl PersistenceService {
             tx.query_row("SELECT project_id FROM jobs WHERE id=?1", [id], |r| {
                 r.get(0)
             })?;
+        if project.as_deref().is_some_and(|project_id| {
+            crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
+                && self.is_project_branch_switch_active(project_id)
+        }) {
+            return Ok(None);
+        }
         if !Self::reserve_slot(
             &tx,
             JobClass::Background,

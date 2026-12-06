@@ -43,9 +43,9 @@ fn now() -> String {
 
 /// A step the lane admitted: where it is, its place's token and what it runs.
 #[derive(Debug, Clone)]
-pub(super) struct AutomationClaim {
+pub(crate) struct AutomationClaim {
     token: String,
-    pub(super) run_id: String,
+    pub(crate) run_id: String,
     pub(super) step_index: u32,
     pub(super) attempt: u32,
     pub(super) project_id: String,
@@ -60,7 +60,7 @@ impl AutomationClaim {
         format!("{}:{}:{}", self.run_id, self.step_index, self.attempt)
     }
 
-    pub(super) fn sky_key(&self) -> ikore_sky::tools::ExecutionId {
+    pub(crate) fn sky_key(&self) -> ikore_sky::tools::ExecutionId {
         crate::sky_host::agent_session::custom_step_key(&self.run_id, self.step_index)
     }
 }
@@ -311,7 +311,7 @@ impl PersistenceService {
 
     /// The oldest queued agent step whose project has no step running, when
     /// the app-wide ceiling leaves a place (feature 25, "Faixa de automação").
-    pub(super) fn claim_next_automation_step(
+    pub(crate) fn claim_next_automation_step(
         &self,
     ) -> Result<Option<AutomationClaim>, PersistenceServiceError> {
         let mut db = self.connection()?;
@@ -322,10 +322,24 @@ impl PersistenceService {
         if running >= max_concurrent(&tx)? {
             return Ok(None);
         }
-        let candidate: Option<(String, u32, u32, String, String, String, String)> = tx
-            .query_row(
+        struct QueuedStepCandidate {
+            run_id: String,
+            step_index: u32,
+            attempt: u32,
+            project_id: String,
+            pipeline_id: String,
+            pipeline_name: String,
+            json: String,
+            kind: String,
+            step_id: String,
+        }
+        // 4-Q93: inspect queued candidates in FIFO order and skip writing steps whose project is
+        // actively switching branches (leaving them queued without starving read-only steps or
+        // other projects).
+        let candidates: Vec<QueuedStepCandidate> = {
+            let mut stmt = tx.prepare(
                 "SELECT s.run_id,s.step_index,s.attempt,r.project_id,r.pipeline_id,p.name,
-                        r.resolved_definition_json
+                        r.resolved_definition_json,s.kind,s.step_id
                    FROM custom_pipeline_step_runs s
                    JOIN custom_pipeline_runs r ON r.id=s.run_id
                    JOIN custom_pipelines p ON p.id=r.pipeline_id
@@ -333,24 +347,39 @@ impl PersistenceService {
                     AND r.status IN ('queued','running') AND s.step_index=r.current_step
                     AND NOT EXISTS(SELECT 1 FROM automation_slots a
                                     WHERE a.project_id=r.project_id AND a.class='custom_step')
-                  ORDER BY r.created_at,r.id,s.attempt
-                  LIMIT 1",
-                [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((run_id, step_index, attempt, project_id, pipeline_id, pipeline_name, json)) =
-            candidate
+                  ORDER BY r.created_at,r.id,s.attempt",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(QueuedStepCandidate {
+                    run_id: row.get(0)?,
+                    step_index: row.get(1)?,
+                    attempt: row.get(2)?,
+                    project_id: row.get(3)?,
+                    pipeline_id: row.get(4)?,
+                    pipeline_name: row.get(5)?,
+                    json: row.get(6)?,
+                    kind: row.get(7)?,
+                    step_id: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let Some(QueuedStepCandidate {
+            run_id,
+            step_index,
+            attempt,
+            project_id,
+            pipeline_id,
+            pipeline_name,
+            json,
+            ..
+        }) = candidates.into_iter().find(|candidate| {
+            !(crate::sky_host::branch::is_writing_pipeline_step(
+                &candidate.kind,
+                &candidate.step_id,
+                &candidate.json,
+            ) && self.is_project_branch_switch_active(&candidate.project_id))
+        })
         else {
             return Ok(None);
         };
@@ -432,7 +461,7 @@ impl PersistenceService {
         }))
     }
 
-    pub(super) async fn run_automation_step(
+    pub(crate) async fn run_automation_step(
         &self,
         claim: AutomationClaim,
         shutdown: CancellationToken,
@@ -440,12 +469,14 @@ impl PersistenceService {
         let key = automation_cancellation_key(&claim.run_id);
         let token = CancellationToken::new();
         self.register_job_cancellation(&key, token.clone());
-        // A `Cancel` that landed between the claim and the registration.
+        // A `Cancel` or `base_changed` pause that landed between the claim and the registration.
         let service = self.clone();
         let run_id = claim.run_id.clone();
-        if let Ok(Ok(Some(status))) =
-            tokio::task::spawn_blocking(move || service.automation_run_status(&run_id)).await
-            && status != "running"
+        if self.has_base_changed_pipeline_run(&claim.run_id)
+            || matches!(
+                tokio::task::spawn_blocking(move || service.automation_run_status(&run_id)).await,
+                Ok(Ok(Some(status))) if status != "running"
+            )
         {
             token.cancel();
         }
@@ -462,9 +493,10 @@ impl PersistenceService {
         };
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();
+        let base_changed_error = self.take_base_changed_pipeline_run(&claim.run_id);
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
-            service.finish_automation_step(&claim, result, stopping)
+            service.finish_automation_step(&claim, result, stopping, base_changed_error.as_deref())
         })
         .await
         {
@@ -530,6 +562,9 @@ impl PersistenceService {
             llm_execution_id: None,
             git_operation_id: None,
         };
+        if token.is_cancelled() {
+            return result;
+        }
         let first = match self
             .call_step_agent(claim, agent, &context.system, &context.user, 1, token)
             .await
@@ -1080,6 +1115,7 @@ impl PersistenceService {
         claim: &AutomationClaim,
         result: StepResult,
         stopping: bool,
+        base_changed_error: Option<&str>,
     ) -> Result<(), PersistenceServiceError> {
         let guard = self.sky_completion_guard(&claim.run_id);
         let _hold = guard
@@ -1116,7 +1152,8 @@ impl PersistenceService {
             "DELETE FROM automation_slots WHERE token=?1",
             [&claim.token],
         )?;
-        let interrupted = stopping
+        let interrupted_reason = base_changed_error.or_else(|| stopping.then_some(INTERRUPTED));
+        let interrupted = interrupted_reason.is_some()
             && run_status.as_deref() == Some("running")
             && matches!(&result.outcome, Err(StepFailure::Cancelled));
         if let Some(app) = &sky {
@@ -1171,9 +1208,9 @@ impl PersistenceService {
             set_step("cancelled", None, None, None)?;
         } else {
             match result.outcome {
-                Err(StepFailure::Cancelled) if stopping => {
-                    set_step("interrupted", None, None, Some(INTERRUPTED))?;
-                    end_run("interrupted", Some(INTERRUPTED))?;
+                Err(StepFailure::Cancelled) if interrupted_reason.is_some() => {
+                    set_step("interrupted", None, None, interrupted_reason)?;
+                    end_run("interrupted", interrupted_reason)?;
                 }
                 Err(StepFailure::Cancelled) => {
                     set_step("cancelled", None, None, None)?;

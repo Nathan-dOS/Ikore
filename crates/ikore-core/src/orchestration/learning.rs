@@ -1034,6 +1034,27 @@ impl PersistenceService {
         let _slot = self.slot_guard(Self::job_slot_token(&claim.job));
         let result = self.execute_learning(&claim, &config, shutdown).await;
         self.unregister_job_cancellation(&claim.job.id);
+        if let Some(base_changed_message) = self.take_base_changed_job(&claim.job.id)
+            && result.is_err()
+        {
+            self.flush_sky_stage();
+            let mut db = self.connection()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = Self::now_iso();
+            if tx.execute(
+                "UPDATE jobs SET status='interrupted',last_error=?3,updated_at=?4 WHERE id=?1 AND generation=?2 AND status='running'",
+                params![claim.job.id, claim.generation, base_changed_message, now],
+            )? == 1
+            {
+                tx.execute(
+                    "UPDATE learning_runs SET state='preempted',diagnostic=?2,updated_at=?3 WHERE job_id=?1",
+                    params![claim.job.id, base_changed_message, now],
+                )?;
+            }
+            self.close_sky_stage_in_tx(&tx, &claim.job.id, true)?;
+            tx.commit()?;
+            return Ok(true);
+        }
         if let Err(error) = result {
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

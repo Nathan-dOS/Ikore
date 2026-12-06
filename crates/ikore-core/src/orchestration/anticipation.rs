@@ -38,21 +38,26 @@ impl PersistenceService {
                 tx.execute("UPDATE pulsation_preparation SET job_id=?2,prespec_state='pending',predecessor_id=(SELECT s.active_pulsation_id FROM project_pipeline_state s JOIN pulsations p ON p.project_id=s.project_id WHERE p.id=?1) WHERE pulsation_id=?1",params![pulse,job])?;
             }
         }
-        let job=tx.query_row("SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id JOIN pulsation_preparation r ON r.pulsation_id=p.id WHERE p.id IN (SELECT id FROM anticipatable_pulsations) AND j.status='pending' AND j.cancellation_reason IS NULL AND j.input_revision=p.input_revision AND j.state_version=p.state_version AND r.review_state!='pending' AND (j.kind='run_stage::Intake' AND p.stage='Intake' OR j.kind='prepare_context' AND p.stage='SPECIFICATION' AND r.prespec_state='pending') AND (j.available_at IS NULL OR j.available_at<=?1) AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='background' OR job_id=j.id) ORDER BY CASE j.kind WHEN 'run_stage::Intake' THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id LIMIT 1",[Self::now_iso()],Self::map_job).optional()?;
-        let Some(mut job) = job else {
+        let candidates: Vec<(Job, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at,p.project_id FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id JOIN pulsation_preparation r ON r.pulsation_id=p.id WHERE p.id IN (SELECT id FROM anticipatable_pulsations) AND j.status='pending' AND j.cancellation_reason IS NULL AND j.input_revision=p.input_revision AND j.state_version=p.state_version AND r.review_state!='pending' AND (j.kind='run_stage::Intake' AND p.stage='Intake' OR j.kind='prepare_context' AND p.stage='SPECIFICATION' AND r.prespec_state='pending') AND (j.available_at IS NULL OR j.available_at<=?1) AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='background' OR job_id=j.id) ORDER BY CASE j.kind WHEN 'run_stage::Intake' THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
+            )?;
+            stmt.query_map([Self::now_iso()], |row| {
+                let job = Self::map_job(row)?;
+                Ok((job, row.get::<_, String>(12)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let Some((mut job, project)) = candidates.into_iter().find(|(job, project)| {
+            let pulse = job.pulsation_id.as_deref().expect("pulse job");
+            !self.user_cancellation_pending(pulse)
+                && !(crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
+                    && self.is_project_branch_switch_active(project))
+        }) else {
             tx.commit()?;
             return Ok(None);
         };
         let pulse = job.pulsation_id.as_deref().expect("pulse job");
-        if self.user_cancellation_pending(pulse) {
-            tx.commit()?;
-            return Ok(None);
-        }
-        let project: String = tx.query_row(
-            "SELECT project_id FROM pulsations WHERE id=?1",
-            [pulse],
-            |r| r.get(0),
-        )?;
         job.attempts += 1;
         if !Self::reserve_slot(
             &tx,

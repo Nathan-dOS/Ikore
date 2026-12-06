@@ -16,7 +16,15 @@ mod generations;
 pub use generations::{
     ConstellationDelta, prune_retired_generations, publish_generation_delta,
     publish_generation_delta_from_root, publish_generation_delta_with_paths,
-    relabel_generation_same_tree,
+    publish_generation_delta_with_paths_and_cause, relabel_generation_same_tree,
+};
+mod git_state;
+pub use git_state::{
+    GitArrivalAction, IsolatedRebuildOutcome, PersistedGitImportReport,
+    active_generation_for_branch, affected_stars_in_generation, anchored_code_paths_in_generation,
+    clone_generation_to_branch_same_tree, contains_git_conflict_markers, insert_git_import_report,
+    list_git_import_reports, live_constellation_paths, oldest_retained_generation_created_at,
+    read_star_state_in_branch, rebuild_index_isolating_invalid_stars,
 };
 mod lexical;
 mod metrics;

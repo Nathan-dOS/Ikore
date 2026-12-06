@@ -49,6 +49,15 @@ pub struct SkyApp {
     transport: Arc<SkyTransportHost>,
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
+    branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    branch_switch_active: Mutex<HashMap<String, usize>>,
+    paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
+    app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
+    app_acknowledged_heads: Mutex<HashMap<(String, String), String>>,
+    human_edits: Mutex<HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>>,
+    persistence: Mutex<Option<PersistenceService>>,
+    git_runner: OnceLock<Result<super::git_runner::CoreGitRunner, String>>,
+    head_watcher_runtime: Arc<super::head_watcher::HeadWatcherRuntime>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -58,6 +67,45 @@ pub(crate) struct PipelineSkyBinding {
     pub transport: super::listener::StepBinding,
     pub source: ikore_sky::search::SearchSource,
     pub binding: Arc<ikore_sky::tools::ProjectBinding>,
+}
+
+/// RAII guard marking a project's branch switch / HEAD reconciliation active while held, and
+/// waking queued execution engines when dropped (`4-Q93`).
+pub(crate) struct BranchSwitchSignalGuard<'a> {
+    app: &'a SkyApp,
+    project_id: String,
+}
+
+impl Drop for BranchSwitchSignalGuard<'_> {
+    fn drop(&mut self) {
+        let released = {
+            let mut active = self
+                .app
+                .branch_switch_active
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match active.get_mut(&self.project_id) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    active.remove(&self.project_id);
+                    true
+                }
+                None => false,
+            }
+        };
+        if released && let Some(service) = self.app.attached_persistence() {
+            service.wake_scheduler();
+        }
+    }
+}
+
+impl Drop for SkyApp {
+    fn drop(&mut self) {
+        self.head_watcher_runtime.shutdown();
+    }
 }
 
 impl std::fmt::Debug for SkyApp {
@@ -157,8 +205,9 @@ impl PersistenceService {
             .filter_map(Result::ok)
             .find(|(_, path)| Path::new(path).canonicalize().ok().as_ref() == Some(&root));
         if let Some((project, _)) = project {
-            sky_app(self.database_path())
-                .reindex_after_human_edit(&project, &root, path)
+            let app = sky_app(self.database_path());
+            app.attach_persistence(self.clone());
+            app.reindex_after_human_edit(&project, &root, path)
                 .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
         }
         Ok(())
@@ -228,10 +277,240 @@ impl SkyApp {
             transport: SkyTransportHost::new(Arc::new(tools)),
             writer,
             attached: Mutex::new(BTreeSet::new()),
+            branch_locks: Mutex::new(HashMap::new()),
+            branch_switch_active: Mutex::new(HashMap::new()),
+            paused_watcher_paths: Mutex::new(HashMap::new()),
+            app_commit_markers: Mutex::new(HashMap::new()),
+            app_acknowledged_heads: Mutex::new(HashMap::new()),
+            human_edits: Mutex::new(HashMap::new()),
+            persistence: Mutex::new(None),
+            git_runner: OnceLock::new(),
+            head_watcher_runtime: Arc::new(super::head_watcher::HeadWatcherRuntime::new()),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    pub(crate) fn index_dir(&self) -> &Path {
+        &self.index_dir
+    }
+
+    /// Attaches the owning [`PersistenceService`] so branch reconciliation, pause requests
+    /// (`4-Q91`), scheduler wakeups (`4-Q93`), and live HEAD watching (`4-Q94`) invoke the
+    /// execution engines directly without mutating execution rows from `sky_host`.
+    pub fn attach_persistence(&self, service: PersistenceService) {
+        *self
+            .persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(service);
+    }
+
+    pub(crate) fn attached_persistence(&self) -> Option<PersistenceService> {
+        self.persistence
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Exclusive per-project guard serializing branch switches and HEAD reconciliation (`BS-R04`).
+    pub(crate) fn project_branch_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .branch_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            locks
+                .entry(project_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// Marks `project_id` as undergoing a branch switch or external HEAD reconciliation so
+    /// execution engines do not claim new writing jobs or steps until the guard drops (`4-Q93`).
+    pub(crate) fn enter_branch_switch_guard(
+        &self,
+        project_id: &str,
+    ) -> BranchSwitchSignalGuard<'_> {
+        let mut active = self
+            .branch_switch_active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *active.entry(project_id.to_owned()).or_insert(0) += 1;
+        drop(active);
+        BranchSwitchSignalGuard {
+            app: self,
+            project_id: project_id.to_owned(),
+        }
+    }
+
+    /// Returns `true` while a branch switch or external HEAD reconciliation holds
+    /// `project_branch_lock` for `project_id` (`4-Q93`).
+    pub(crate) fn is_branch_switch_active(&self, project_id: &str) -> bool {
+        self.branch_switch_active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// Resolves `git` and initializes `SecretRedactor` once per `SkyApp` and reuses the same
+    /// [`CoreGitRunner`] across branch switches, step consistency checks, conflicts, and project
+    /// opening (`4-Q95`).
+    pub(crate) fn shared_git_runner(
+        &self,
+    ) -> Result<&super::git_runner::CoreGitRunner, ikore_sky::git_branch::BranchSwitchError> {
+        let cached = self.git_runner.get_or_init(|| {
+            super::git_runner::CoreGitRunner::from_system_path().map_err(|error| error.message)
+        });
+        cached
+            .as_ref()
+            .map_err(|message| ikore_sky::git_branch::BranchSwitchError {
+                code: ikore_sky::git_branch::BranchSwitchErrorCode::SwitchFailed,
+                message: message.clone(),
+            })
+    }
+
+    /// Records a relative path observed while watchers were paused during a switch (`BS-R04`, `4-Q82`).
+    pub fn record_paused_watcher_path(&self, project_id: &str, relative_path: &str) {
+        let mut map = self
+            .paused_watcher_paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.entry(project_id.to_owned())
+            .or_default()
+            .push(relative_path.to_owned());
+    }
+
+    pub(crate) fn drain_paused_watcher_paths(&self, project_id: &str) -> Vec<String> {
+        let mut map = self
+            .paused_watcher_paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.remove(project_id).unwrap_or_default()
+    }
+
+    pub(crate) fn record_app_commit_marker(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) {
+        let mut map = self
+            .app_commit_markers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.entry((project_id.to_owned(), branch_ref.to_owned()))
+            .or_default()
+            .insert(head_oid.to_owned());
+    }
+
+    pub(crate) fn consume_app_commit_marker(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) -> bool {
+        let mut map = self
+            .app_commit_markers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let key = (project_id.to_owned(), branch_ref.to_owned());
+        let Some(oids) = map.get_mut(&key) else {
+            return false;
+        };
+        let found = oids.remove(head_oid);
+        if oids.is_empty() {
+            map.remove(&key);
+        }
+        found
+    }
+
+    pub(crate) fn acknowledge_app_commit_head(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) {
+        self.app_acknowledged_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (project_id.to_owned(), branch_ref.to_owned()),
+                head_oid.to_owned(),
+            );
+    }
+
+    pub(crate) fn is_acknowledged_app_commit(
+        &self,
+        project_id: &str,
+        branch_ref: &str,
+        head_oid: &str,
+    ) -> bool {
+        let marked = self
+            .app_commit_markers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(project_id.to_owned(), branch_ref.to_owned()))
+            .is_some_and(|oids| oids.contains(head_oid));
+        if marked {
+            return true;
+        }
+        self.app_acknowledged_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(project_id.to_owned(), branch_ref.to_owned()))
+            .is_some_and(|oid| oid == head_oid)
+    }
+
+    pub(crate) fn head_watcher_runtime(&self) -> &Arc<super::head_watcher::HeadWatcherRuntime> {
+        &self.head_watcher_runtime
+    }
+
+    pub(crate) fn human_edits_map(
+        &self,
+    ) -> std::sync::MutexGuard<
+        '_,
+        HashMap<(String, String, String), ikore_sky::human_edits::HumanEditStore>,
+    > {
+        self.human_edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn attach_synced_generation(
+        &self,
+        project_id: &str,
+        workspace_root: PathBuf,
+        handle: SkyIndexHandle,
+        generation: &GenerationIdentity,
+    ) -> Result<(), ToolErrorEnvelope> {
+        self.transport.tools().attach_generation(
+            project_id,
+            workspace_root,
+            handle,
+            generation,
+            recent_pulsations(&self.db_path, project_id),
+        )?;
+        self.attached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(project_id.to_owned());
+        Ok(())
+    }
+
+    pub(crate) fn emit_generation_events(
+        &self,
+        handle: &SkyIndexHandle,
+        generation: &GenerationIdentity,
+    ) -> Result<(), ToolErrorEnvelope> {
+        self.write_generation_events(handle, generation)
     }
 
     pub fn transport(&self) -> &Arc<SkyTransportHost> {
@@ -292,6 +571,7 @@ impl SkyApp {
             None
         };
         self.ensure_project(project_id, root)?;
+        self.ensure_head_consistent_for_step(project_id, root)?;
         let binding = self.transport.tools().binding(project_id)?;
         let source = binding.source();
         let generation = source.snapshot().generation();
@@ -376,10 +656,14 @@ impl SkyApp {
             policy.proposal_limit,
         );
         registration.pulse_id = pulse.map(str::to_owned);
+        let generation_seq = step.source.snapshot().generation().seq;
         if states.project_of(&execution).is_ok() {
-            return self
+            let token = self
                 .transport
-                .open_step(registration, step.transport.clone());
+                .open_step(registration, step.transport.clone())?;
+            self.transport
+                .pin_step_generation(&execution, &context.project_id, generation_seq);
+            return Ok(token);
         }
         let db = Connection::open(&self.db_path)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
@@ -391,7 +675,10 @@ impl SkyApp {
             }
             saved.query_limit = policy.query_limit;
             saved.proposal_limit = policy.proposal_limit;
-            return Ok(self.transport.resume_step(saved, step.transport.clone()));
+            let token = self.transport.resume_step(saved, step.transport.clone());
+            self.transport
+                .pin_step_generation(&execution, &context.project_id, generation_seq);
+            return Ok(token);
         }
         let durable = super::step_state::step_debits(&db, &execution, &context.project_id)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
@@ -399,13 +686,18 @@ impl SkyApp {
             .transport
             .open_step(registration, step.transport.clone())?;
         if durable == 0 {
+            self.transport
+                .pin_step_generation(&execution, &context.project_id, generation_seq);
             return Ok(token);
         }
         let mut saved = states
             .snapshot(&execution)
             .ok_or_else(|| ToolErrorEnvelope::of(ToolErrorCode::InvalidExecution))?;
         saved.queries_used = durable;
-        Ok(self.transport.resume_step(saved, step.transport.clone()))
+        let resumed = self.transport.resume_step(saved, step.transport.clone());
+        self.transport
+            .pin_step_generation(&execution, &context.project_id, generation_seq);
+        Ok(resumed)
     }
 
     pub(crate) fn end_pipeline_step(
@@ -667,6 +959,23 @@ impl SkyApp {
         let tools = self.transport.tools();
         let report = publish_prepared_stage(tools, execution, &mut NoProbe)?;
         let source = crate::orchestration::mandate::guard::WriteSource::SkyPublication;
+        if !report.published_paths.is_empty()
+            && workspace_root
+                .ancestors()
+                .any(|dir| dir.join(".git").exists())
+            && let Ok(git) = self.shared_git_runner()
+            && let Err(error) = self.record_publication_receipt_for_paths_with_runner(
+                project_id,
+                workspace_root,
+                &report.published_paths,
+                git,
+            )
+        {
+            eprintln!(
+                "Sky publication receipt recording failed: {}",
+                error.message
+            );
+        }
         self.reindex_sky_publication(project_id, workspace_root, source, &report.notes)?;
         self.writer.flush();
         Ok((source, report))
