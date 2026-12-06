@@ -629,6 +629,10 @@ impl AppModel {
         model.chat_backend = Some(chat_backend);
         model.canvas_authoring.backend = Some(canvas_authoring_backend);
         model.sky.backend = Some(sky_backend);
+        model.sky.observatory_first_edit_seen = model
+            .core
+            .as_ref()
+            .is_some_and(|core| core.has_seen_sky_english_notice());
         model.start_lifecycle(cx);
         model.start_quota_poller(cx);
         cx.on_app_quit(|model, cx| model.flush_pending_session(cx))
@@ -4255,7 +4259,7 @@ impl AppModel {
         self.suppress_editor_sync = true;
         // A restore resets the editor's generation to 0 and loads exactly the tab's content.
         self.synced_edit_generation = 0;
-        let _ = self.sky.note_observatory_file_opened(&relative_path);
+        self.record_sky_observatory_file_opened(&relative_path, cx);
         let norm_path = relative_path.replace('\\', "/");
         let error_lines = self
             .sky

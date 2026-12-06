@@ -54,6 +54,11 @@ pub(crate) trait SkyBackend: Send + Sync {
     fn keep_git_import_quarantined(&self, project_id: String, generation_seq: u64)
     -> SkyFuture<()>;
 
+    fn open_observatory_editor_session(
+        &self,
+        constellation_path: String,
+    ) -> SkyFuture<Vec<SkyEditorLifecycleEvent>>;
+
     fn prepare_companion_fix(
         &self,
         project_id: String,
@@ -210,6 +215,22 @@ impl SkyBackend for CoreSkyBackend {
                 })
                 .await
                 .map_err(|e| Self::worker_error("keep quarantined", e))?
+        })
+    }
+
+    fn open_observatory_editor_session(
+        &self,
+        constellation_path: String,
+    ) -> SkyFuture<Vec<SkyEditorLifecycleEvent>> {
+        let core = Arc::clone(&self.core);
+        let runtime = core.runtime_handle().clone();
+        Box::pin(async move {
+            runtime
+                .spawn_blocking(move || {
+                    core.open_sky_observatory_editor_session(&constellation_path)
+                })
+                .await
+                .map_err(|e| Self::worker_error("open observatory editor session", e))?
         })
     }
 
@@ -427,11 +448,9 @@ pub(crate) struct SkyUi {
     pub(crate) seen_head_notices: HashSet<(String, String, String, u64)>,
     pub(crate) seen_human_notice_ids: HashSet<u64>,
     pub(crate) seen_git_import_seqs: HashSet<u64>,
-    /// Tracks whether `open_observatory_editor_session` already showed the first-edit English notice.
+    /// Tracks whether `open_observatory_editor_session` already showed the first-edit English notice
+    /// (initialized from `V84` `sky_ui_flags` on startup, `4-Q111`).
     pub(crate) observatory_first_edit_seen: bool,
-    /// Last editor lifecycle events returned by `open_observatory_editor_session` (`HE-R12`).
-    #[cfg(test)]
-    pub(crate) last_editor_events: Vec<SkyEditorLifecycleEvent>,
     /// Notice text shown in the native editor when an Observatory note is open (`HE-R12`, `4-Q100`).
     pub(crate) editor_english_notice: Option<String>,
     /// 1-based linter highlight lines per workspace-relative path (`4-Q100`).
@@ -625,14 +644,10 @@ impl SkyUi {
         let norm = workspace_relative_path.replace('\\', "/");
         let Some(constellation_rel) = norm.strip_prefix("observatory/") else {
             self.editor_english_notice = None;
-            #[cfg(test)]
-            self.last_editor_events.clear();
             return Vec::new();
         };
         if constellation_rel.starts_with(".sky/") || !constellation_rel.ends_with(".md") {
             self.editor_english_notice = None;
-            #[cfg(test)]
-            self.last_editor_events.clear();
             return Vec::new();
         }
         let first = !self.observatory_first_edit_seen;
@@ -649,10 +664,6 @@ impl SkyUi {
         if self.editor_english_notice.is_none() {
             self.editor_english_notice =
                 Some(ikore_core::sky_ui::SKY_INITIAL_ENGLISH_NOTICE.to_owned());
-        }
-        #[cfg(test)]
-        {
-            self.last_editor_events = events.clone();
         }
         events
     }
@@ -983,6 +994,28 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Records opening an Observatory file locally for immediate header notice display AND
+    /// persists the user-scoped first-edit English notice flag in `V84` (`4-Q111`, `HE-R12`).
+    pub(crate) fn record_sky_observatory_file_opened(
+        &mut self,
+        workspace_relative_path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let events = self
+            .sky
+            .note_observatory_file_opened(workspace_relative_path);
+        if events.is_empty() {
+            return;
+        }
+        if let Some(backend) = self.sky.backend.clone() {
+            let path = workspace_relative_path.to_owned();
+            cx.spawn(async move |_, _| {
+                let _ = backend.open_observatory_editor_session(path).await;
+            })
+            .detach();
+        }
+    }
+
     /// Opens an Observatory file in Ikore's native editor at the first error line (1-based -> 0-based)
     /// and registers `error_lines` for linter-style underlining (`4-Q99`, `4-Q100`).
     pub(crate) fn open_sky_constellation_file(
@@ -1010,9 +1043,7 @@ impl AppModel {
             .is_some();
         let will_restore = tab_open || self.workspace_backend.is_some();
         if !will_restore {
-            let _ = self
-                .sky
-                .note_observatory_file_opened(&workspace_relative_path);
+            self.record_sky_observatory_file_opened(&workspace_relative_path, cx);
         }
         self.open_workspace_file_at(workspace_relative_path.clone(), cursor, cx);
         if tab_open {
@@ -1694,6 +1725,7 @@ pub(crate) mod tests {
         pub(crate) constellation_conflicts: Vec<SkyResolveConstellationConflictRequest>,
         pub(crate) metadata_conflicts: Vec<SkyResolveStarMetadataConflictRequest>,
         pub(crate) approved_duplicates: Vec<SkyApproveDuplicateStarIdRequest>,
+        pub(crate) opened_editor_sessions: Vec<String>,
     }
 
     pub(crate) struct FakeSkyBackend {
@@ -1812,6 +1844,22 @@ pub(crate) mod tests {
                 .kept_quarantined
                 .push(generation_seq);
             Box::pin(async move { Ok(()) })
+        }
+
+        fn open_observatory_editor_session(
+            &self,
+            constellation_path: String,
+        ) -> SkyFuture<Vec<SkyEditorLifecycleEvent>> {
+            let mut calls = self.calls.lock().unwrap();
+            let first = calls.opened_editor_sessions.is_empty();
+            calls
+                .opened_editor_sessions
+                .push(constellation_path.clone());
+            let rel = constellation_path
+                .replace('\\', "/")
+                .trim_start_matches("observatory/")
+                .to_owned();
+            Box::pin(async move { Ok(sky_open_observatory_editor_session(&rel, first)) })
         }
 
         fn prepare_companion_fix(
@@ -2500,13 +2548,7 @@ pub(crate) mod tests {
                 m.sky.editor_english_notice.as_deref(),
                 Some(SKY_INITIAL_ENGLISH_NOTICE)
             );
-            assert_eq!(
-                m.sky.last_editor_events,
-                vec![
-                    SkyEditorLifecycleEvent::NoticeShown(SKY_INITIAL_ENGLISH_NOTICE.to_owned()),
-                    SkyEditorLifecycleEvent::EditStarted("billing.md".to_owned()),
-                ]
-            );
+            assert!(m.sky.observatory_first_edit_seen);
         });
         assert!(
             visual

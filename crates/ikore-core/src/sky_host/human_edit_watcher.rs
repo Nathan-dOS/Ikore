@@ -15,7 +15,7 @@
 //! - Rebuilds the project's index isolating broken Stars as `quarantined` while keeping valid
 //!   siblings searchable, and queues plain-English notifications per project.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -46,7 +46,9 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::Connection;
 
 use super::app::{SkyApp, existing_sky_app};
-use super::git_state::load_unbound_publication_receipts;
+use super::git_state::{
+    SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD, claim_sky_ui_flag_once, load_unbound_publication_receipts,
+};
 use super::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
 
 /// Maximum human-edit notifications retained in memory per project.
@@ -224,7 +226,6 @@ struct HumanEditWatcherState {
     raw_changed_paths: HashMap<String, Vec<PathBuf>>,
     host_note_hashes: HashMap<(String, String), String>,
     notices: HashMap<String, Vec<HumanEditNoticeItem>>,
-    first_incident_shown_projects: HashSet<String>,
 }
 
 /// Shared single-thread background runtime driving all active `observatory/` watchers (`4-Q97`).
@@ -1654,16 +1655,13 @@ impl SkyApp {
         }
         let code_refs: Vec<&str> = error_code_strings.iter().map(String::as_str).collect();
 
-        let first_incident = {
-            let mut state = self
-                .human_edit_watcher_runtime()
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            state
-                .first_incident_shown_projects
-                .insert(project_id.to_owned())
-        };
+        let first_incident = Connection::open(self.db_path())
+            .ok()
+            .and_then(|db| {
+                claim_sky_ui_flag_once(&db, Some(project_id), SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD)
+                    .ok()
+            })
+            .unwrap_or(false);
 
         let mut notif = build_human_edit_notification(
             constellation_rel,

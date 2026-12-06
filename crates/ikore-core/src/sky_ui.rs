@@ -4,7 +4,7 @@
 //! types (`4-Q103`): every surface renders DTOs from here and invokes [`AppCore`] actions without
 //! embedding Sky business logic in the UI.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -37,7 +37,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::app_core::AppCore;
 use crate::sky_host::app::sky_app;
-use crate::sky_host::git_state::load_unbound_publication_receipts;
+use crate::sky_host::git_state::{
+    SKY_FLAG_OBSERVATORY_ENGLISH_NOTICE_SEEN, claim_sky_ui_flag_once, dismiss_sky_git_import,
+    has_sky_ui_flag, load_dismissed_sky_git_imports, load_unbound_publication_receipts,
+};
+use crate::sky_host::human_edit_watcher::current_checkout_identity;
 use crate::terminals::CliBackend;
 
 /// Discrete fixed guidance text shown once in the Sky section of Vault (`4-Q98`).
@@ -526,11 +530,6 @@ pub struct SkyApproveDuplicateStarIdOutcome {
     pub constellation_path: String,
 }
 
-fn dismissed_git_imports() -> &'static Mutex<HashMap<String, HashSet<u64>>> {
-    static DISMISSED: OnceLock<Mutex<HashMap<String, HashSet<u64>>>> = OnceLock::new();
-    DISMISSED.get_or_init(Mutex::default)
-}
-
 type DuplicateProposalKey = (String, String, String, usize);
 type DuplicateProposalCache = Mutex<HashMap<DuplicateProposalKey, String>>;
 
@@ -892,11 +891,11 @@ impl AppCore {
                     constellations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
                 }
 
-                let dismissed_seqs = dismissed_git_imports()
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(project_id)
-                    .cloned()
+                let dismissed_seqs = Connection::open(self.persistence().database_path())
+                    .ok()
+                    .and_then(|db| {
+                        load_dismissed_sky_git_imports(&db, project_id, &generation.branch_ref).ok()
+                    })
                     .unwrap_or_default();
                 if let Ok(reports) = list_git_import_reports(&handle, generation.seq) {
                     for report in reports {
@@ -1350,14 +1349,63 @@ impl AppCore {
         sky.dismiss_human_edit_notice(project_id, notice_id)
     }
 
-    /// Marks a Git import report as `[Keep quarantined]` for the current session (`4-Q99`).
+    /// Returns whether the user-scoped first-edit English notice flag has already been recorded in
+    /// `V84` `sky_ui_flags` (`project_id IS NULL`, `4-Q111`, `HE-R12`).
+    pub fn has_seen_sky_english_notice(&self) -> bool {
+        Connection::open(self.persistence().database_path())
+            .ok()
+            .and_then(|db| {
+                has_sky_ui_flag(&db, None, SKY_FLAG_OBSERVATORY_ENGLISH_NOTICE_SEEN).ok()
+            })
+            .unwrap_or(false)
+    }
+
+    /// Claims the user-scoped `observatory_english_notice_seen` flag in `V84` (`project_id IS NULL`)
+    /// and invokes the frozen `open_observatory_editor_session` lifecycle function (`4-Q111`, `HE-R12`).
+    pub fn open_sky_observatory_editor_session(
+        &self,
+        constellation_path: &str,
+    ) -> Result<Vec<SkyEditorLifecycleEvent>, SkyUiError> {
+        let norm_rel = constellation_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches("observatory/")
+            .to_owned();
+        let db = Connection::open(self.persistence().database_path())
+            .map_err(|error| SkyUiError::new("index_unavailable", error.to_string()))?;
+        let first_edit_for_user =
+            claim_sky_ui_flag_once(&db, None, SKY_FLAG_OBSERVATORY_ENGLISH_NOTICE_SEEN)
+                .map_err(|error| SkyUiError::new("index_unavailable", error.to_string()))?;
+        Ok(sky_open_observatory_editor_session(
+            &norm_rel,
+            first_edit_for_user,
+        ))
+    }
+
+    /// Persists `[Keep quarantined]` dismissal for a Git import report in `V84`
+    /// `sky_dismissed_git_imports` so it stays dismissed across restarts (`4-Q99`, `4-Q111`).
     pub fn keep_sky_git_import_quarantined(&self, project_id: &str, generation_seq: u64) {
-        dismissed_git_imports()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(project_id.to_owned())
-            .or_default()
-            .insert(generation_seq);
+        let index_branch = open_sky_index(&self.paths().data_dir().join("sky"), project_id)
+            .ok()
+            .and_then(|handle| {
+                active_branch_generations(&handle)
+                    .ok()
+                    .and_then(|gens| {
+                        gens.into_iter()
+                            .find(|g| g.seq == generation_seq)
+                            .map(|g| g.branch_ref)
+                    })
+                    .or_else(|| handle.active_generation.map(|g| g.branch_ref))
+            });
+        let branch_ref = index_branch.unwrap_or_else(|| {
+            let sky = sky_app(self.persistence().database_path());
+            self.resolve_sky_project_root(project_id)
+                .map(|root| current_checkout_identity(&sky, &root).0)
+                .unwrap_or_else(|_| "HEAD".to_owned())
+        });
+        if let Ok(db) = Connection::open(self.persistence().database_path()) {
+            let _ = dismiss_sky_git_import(&db, project_id, &branch_ref, generation_seq);
+        }
     }
 
     /// Prepares the sanitized `"Fix with Companion"` context (`HE-R06`, `HE-R10`, `4-Q100`, `4-Q108`, `4-Q109`).
@@ -1833,6 +1881,203 @@ mod tests {
         assert_eq!(
             SKY_PATH_C_WARNING,
             "Host-mediated search: each search costs an extra turn."
+        );
+    }
+
+    #[test]
+    fn v84_ui_flags_and_dismissed_git_imports_persist_across_restart() {
+        use crate::sky_host::app::SkyApp;
+        use ikore_sky::index::{PersistedGitImportReport, insert_git_import_report};
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let ws_a = tempfile::tempdir().unwrap();
+        let ws_b = tempfile::tempdir().unwrap();
+
+        let seed_obs = |root: &Path, con_id: &str, star_id: &str, text: &str| {
+            let obs = root.join("observatory");
+            fs::create_dir_all(obs.join("billing")).unwrap();
+            fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+            fs::write(obs.join("sky.toml"), "format_version = 1\n").unwrap();
+            let callout = format!("> [!star] {star_id} · decision\n> {text}");
+            let note = format!(
+                "---\ntype: decision\nid: {con_id}\ntitle: Billing rules\n---\n## Context\n\nRules.\n\n## Decision\n\n{callout}\n\n## Consequences\n\nConsistent billing.\n"
+            );
+            fs::write(obs.join("billing/rules.md"), &note).unwrap();
+            let base = compute_star_base(&callout, &ConstellationId(con_id.to_owned()), "Decision");
+            fs::write(
+                obs.join(format!(".sky/stars/{star_id}.md")),
+                render_star_metadata_file(&StarMetadataRecord::Live {
+                    star_id: StarId(star_id.to_owned()),
+                    constellation_id: ConstellationId(con_id.to_owned()),
+                    base,
+                    author: StarAuthor::Agent,
+                    origin_pulse: Some("pulse_1".to_owned()),
+                    last_pulse: Some("pulse_1".to_owned()),
+                }),
+            )
+            .unwrap();
+        };
+
+        const CON_A: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+        const STAR_A: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
+        const CON_B: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0C";
+        const STAR_B: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0D";
+
+        seed_obs(ws_a.path(), CON_A, STAR_A, "Totals round down.");
+        seed_obs(ws_b.path(), CON_B, STAR_B, "Discounts apply before tax.");
+
+        let core1 =
+            AppCore::initialize(AppPaths::from_data_dir(data.path()), rt.handle().clone()).unwrap();
+        let proj_a = core1
+            .persistence()
+            .create_project(CreateProjectRequest {
+                workspace_path: ws_a.path().to_string_lossy().into_owned(),
+                name: Some("Project A".to_owned()),
+            })
+            .unwrap()
+            .project
+            .id;
+        let proj_b = core1
+            .persistence()
+            .create_project(CreateProjectRequest {
+                workspace_path: ws_b.path().to_string_lossy().into_owned(),
+                name: Some("Project B".to_owned()),
+            })
+            .unwrap()
+            .project
+            .id;
+
+        // 1. User-scoped first-edit English notice fires once, then persists in V84 across restart.
+        assert!(!core1.has_seen_sky_english_notice());
+        let first_events = core1
+            .open_sky_observatory_editor_session("observatory/billing/rules.md")
+            .unwrap();
+        assert_eq!(
+            first_events,
+            vec![
+                SkyEditorLifecycleEvent::NoticeShown(SKY_INITIAL_ENGLISH_NOTICE.to_owned()),
+                SkyEditorLifecycleEvent::EditStarted("billing/rules.md".to_owned()),
+            ]
+        );
+        assert!(core1.has_seen_sky_english_notice());
+
+        // 2. Per-project orientation card fires on Project A's first invalid edit.
+        let app1 = SkyApp::new_with(core1.persistence().database_path(), None, false);
+        let note_a = ws_a.path().join("observatory/billing/rules.md");
+        let broken_a1 = fs::read_to_string(&note_a)
+            .unwrap()
+            .replace("Totals round down.", "Totals broken first edit");
+        fs::write(&note_a, broken_a1).unwrap();
+        let res_a1 = app1
+            .process_observed_human_edit(&proj_a, ws_a.path(), "billing/rules.md")
+            .unwrap();
+        assert!(
+            res_a1
+                .notice
+                .expect("first failure notice")
+                .notification
+                .include_first_time_orientation_card,
+            "first incident in Project A must show the orientation card"
+        );
+
+        // 3. Seed a Git import report on Project B's valid active generation and click [Keep quarantined].
+        let _ = core1.get_sky_overview(&proj_b).unwrap();
+        let handle = open_sky_index(&data.path().join("sky"), &proj_b).unwrap();
+        let active_seq = handle.active_generation.as_ref().expect("gen").seq;
+        insert_git_import_report(
+            &handle,
+            &PersistedGitImportReport {
+                generation_seq: active_seq,
+                commit_oid: Some("abc1234".to_owned()),
+                git_author: "Alice".to_owned(),
+                declared_publication_ids: Vec::new(),
+                accepted_stars: Vec::new(),
+                quarantined_stars: vec![StarId(STAR_B.to_owned())],
+                actions: Vec::new(),
+                notice_message: Some("This change came from git.".to_owned()),
+            },
+        )
+        .unwrap();
+        drop(handle);
+        assert_eq!(
+            core1
+                .get_sky_overview(&proj_b)
+                .unwrap()
+                .git_import_reports
+                .len(),
+            1
+        );
+        core1.keep_sky_git_import_quarantined(&proj_b, active_seq);
+        assert!(
+            core1
+                .get_sky_overview(&proj_b)
+                .unwrap()
+                .git_import_reports
+                .is_empty()
+        );
+
+        // Simulate full app restart: brand-new AppCore + brand-new SkyApp over the same ikore.db!
+        drop(app1);
+        drop(core1);
+        let core2 =
+            AppCore::initialize(AppPaths::from_data_dir(data.path()), rt.handle().clone()).unwrap();
+        let app2 = SkyApp::new_with(core2.persistence().database_path(), None, false);
+
+        // Dismissed Git import report stays hidden after restart (still on the same generation)!
+        assert!(
+            core2
+                .get_sky_overview(&proj_b)
+                .unwrap()
+                .git_import_reports
+                .is_empty(),
+            "[Keep quarantined] dismissal must persist across restarts (4-Q111)"
+        );
+
+        // User-scoped English notice stays suppressed after restart (`[EditStarted]` only).
+        assert!(core2.has_seen_sky_english_notice());
+        let after_restart_events = core2
+            .open_sky_observatory_editor_session("billing/rules.md")
+            .unwrap();
+        assert_eq!(
+            after_restart_events,
+            vec![SkyEditorLifecycleEvent::EditStarted(
+                "billing/rules.md".to_owned()
+            )]
+        );
+
+        // Project A's orientation card does NOT reappear after restart, while Project B DOES see it.
+        let broken_a2 = fs::read_to_string(&note_a)
+            .unwrap()
+            .replace("Totals broken first edit", "Totals broken second edit");
+        fs::write(&note_a, broken_a2).unwrap();
+        let res_a2 = app2
+            .process_observed_human_edit(&proj_a, ws_a.path(), "billing/rules.md")
+            .unwrap();
+        assert!(
+            !res_a2
+                .notice
+                .expect("project A notice after restart")
+                .notification
+                .include_first_time_orientation_card,
+            "Project A orientation card must NOT reappear after restart (4-Q111)"
+        );
+
+        let note_b = ws_b.path().join("observatory/billing/rules.md");
+        let broken_b1 = fs::read_to_string(&note_b)
+            .unwrap()
+            .replace("Discounts apply before tax.", "Discounts broken first edit");
+        fs::write(&note_b, broken_b1).unwrap();
+        let res_b1 = app2
+            .process_observed_human_edit(&proj_b, ws_b.path(), "billing/rules.md")
+            .unwrap();
+        assert!(
+            res_b1
+                .notice
+                .expect("project B first notice")
+                .notification
+                .include_first_time_orientation_card,
+            "Project B must still receive the orientation card on its own first incident (4-Q111)"
         );
     }
 }
