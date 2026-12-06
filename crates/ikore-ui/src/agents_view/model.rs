@@ -270,7 +270,6 @@ mod tests {
                 created_at: "now".into(),
                 updated_at: "now".into(),
             }],
-            key_statuses: vec![],
             resilience: LlmResilienceSnapshot {
                 generated_at: "now".into(),
                 states: vec![],

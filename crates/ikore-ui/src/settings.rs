@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::SharedString;
 use ikore_core::AppCore;
-use ikore_core::agent_runtime::{AgentRuntimeConfig, ProviderKeyStatus};
+use ikore_core::agent_runtime::AgentRuntimeConfig;
 use ikore_core::llm::{
     ApiModelCatalogSnapshot, DeleteProviderConnectionRequest, DeleteProviderRouteRequest,
     LlmResilienceSnapshot, ProviderConnection, ProviderProfile, ProviderRoute,
@@ -14,7 +14,6 @@ use ikore_core::llm::{
 };
 use ikore_core::persistence_service::{
     EmbeddingReadinessReport, ListProjectsRequest, PersistenceCommandError, Project,
-    ReindexWorkspaceEmbeddingsRequest, ReindexWorkspaceEmbeddingsResponse,
     UpdateAgentRuntimeConfigRequest,
 };
 use ikore_core::project_deletion::{ProjectDeletionOutcome, ProjectDeletionPreview};
@@ -63,7 +62,6 @@ pub(crate) struct SettingsSnapshot {
     pub(crate) api_model_catalogs: Vec<ApiModelCatalogSnapshot>,
     pub(crate) routes: Vec<ProviderRoute>,
     pub(crate) bindings: Vec<ProviderRouteBinding>,
-    pub(crate) key_statuses: Vec<ProviderKeyStatus>,
     pub(crate) resilience: LlmResilienceSnapshot,
     /// The attestation key and sealing switch (ADR-036 M3); global.
     pub(crate) attestation: Option<ikore_core::attestation::AttestationKeyStatus>,
@@ -261,13 +259,8 @@ pub(crate) trait SettingsBackend: Send + Sync {
         request: UpsertProviderRouteBindingRequest,
     ) -> SettingsFuture<ProviderRouteBinding>;
     fn reset_resilience(&self, request: ResetLlmResilienceStateRequest) -> SettingsFuture<usize>;
-    fn reindex(
-        &self,
-        workspace_path: String,
-        model: Option<String>,
-    ) -> SettingsFuture<ReindexWorkspaceEmbeddingsResponse>;
     fn check_embedding_readiness(&self) -> SettingsFuture<EmbeddingReadinessReport>;
-    fn pull_embedding_model(&self, model: Option<String>) -> SettingsFuture<()>;
+    fn pull_embedding_model(&self) -> SettingsFuture<()>;
 }
 
 pub(crate) struct CoreSettingsBackend {
@@ -721,7 +714,6 @@ impl SettingsBackend for CoreSettingsBackend {
                         api_model_catalogs: persistence.list_api_model_catalogs()?,
                         routes: persistence.list_provider_routes()?.routes,
                         bindings: persistence.list_provider_route_bindings()?.bindings,
-                        key_statuses: persistence.get_provider_key_statuses()?.providers,
                         resilience: persistence.get_llm_resilience_snapshot()?.snapshot,
                         attestation: Some(persistence.attestation_key_status()?),
                     })
@@ -898,29 +890,6 @@ impl SettingsBackend for CoreSettingsBackend {
         })
     }
 
-    fn reindex(
-        &self,
-        workspace_path: String,
-        model: Option<String>,
-    ) -> SettingsFuture<ReindexWorkspaceEmbeddingsResponse> {
-        let core = Arc::clone(&self.core);
-        let runtime = core.runtime_handle().clone();
-        Box::pin(async move {
-            runtime
-                .spawn(async move {
-                    core.persistence()
-                        .reindex_workspace_embeddings_for_workspace(
-                            &workspace_path,
-                            ReindexWorkspaceEmbeddingsRequest { model },
-                        )
-                        .await
-                })
-                .await
-                .map_err(|error| UiCommandError::worker(format!("reindex task aborted: {error}")))?
-                .map_err(command_error)
-        })
-    }
-
     fn check_embedding_readiness(&self) -> SettingsFuture<EmbeddingReadinessReport> {
         let core = Arc::clone(&self.core);
         let runtime = core.runtime_handle().clone();
@@ -935,12 +904,12 @@ impl SettingsBackend for CoreSettingsBackend {
         })
     }
 
-    fn pull_embedding_model(&self, model: Option<String>) -> SettingsFuture<()> {
+    fn pull_embedding_model(&self) -> SettingsFuture<()> {
         let core = Arc::clone(&self.core);
         let runtime = core.runtime_handle().clone();
         Box::pin(async move {
             runtime
-                .spawn(async move { core.persistence().pull_embedding_model(model).await })
+                .spawn(async move { core.persistence().pull_embedding_model().await })
                 .await
                 .map_err(|error| {
                     UiCommandError::worker(format!("model pull task aborted: {error}"))
@@ -963,7 +932,6 @@ pub(crate) enum SettingsPage {
     Routes,
     Embeddings,
     Voice,
-    SecondBrain,
     Mcp,
     Preparation,
     Composition,
@@ -995,7 +963,7 @@ impl SettingsGroup {
 }
 
 impl SettingsPage {
-    pub(crate) const ALL: [Self; 18] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::General,
         Self::Usage,
         Self::Projects,
@@ -1005,7 +973,6 @@ impl SettingsPage {
         Self::Routes,
         Self::Embeddings,
         Self::Voice,
-        Self::SecondBrain,
         Self::Mcp,
         Self::Preparation,
         Self::Composition,
@@ -1027,7 +994,6 @@ impl SettingsPage {
             Self::Routes => "routes",
             Self::Embeddings => "embeddings",
             Self::Voice => "voice",
-            Self::SecondBrain => "second-brain",
             Self::Mcp => "mcp",
             Self::Preparation => "preparation",
             Self::Composition => "composition",
@@ -1048,9 +1014,8 @@ impl SettingsPage {
             Self::Connections => "Connections",
             Self::Models => "Models & routes",
             Self::Routes => "Routes",
-            Self::Embeddings => "Embeddings & RAG",
+            Self::Embeddings => "Sky embeddings model",
             Self::Voice => "Voice dictation",
-            Self::SecondBrain => "Second Brain",
             Self::Mcp => "MCP servers",
             Self::Preparation => "Preparation & context",
             Self::Composition => "Stage composition",
@@ -1075,9 +1040,10 @@ impl SettingsPage {
                 "Each model once, by vendor, with every route that serves it: a CLI subscription, an API key or a gateway."
             }
             Self::Routes => "Ordered fallbacks across connections and the agents bound to them.",
-            Self::Embeddings => "Vector search over your notes, served by a local Ollama.",
+            Self::Embeddings => {
+                "Local Ollama readiness and download for the pinned Sky embeddings model."
+            }
             Self::Voice => "Speak a note with a held shortcut; a local model transcribes it.",
-            Self::SecondBrain => "How far agents navigate the note graph and resolve code from it.",
             Self::Mcp => {
                 "Local MCP servers the host runs, and the read-only tools the Companion may call."
             }
@@ -1109,7 +1075,6 @@ impl SettingsPage {
             Self::Routes => Icon::Route,
             Self::Embeddings => Icon::Database,
             Self::Voice => Icon::Mic,
-            Self::SecondBrain => Icon::Brain,
             Self::Mcp => Icon::Plug,
             Self::Preparation => Icon::ListTodo,
             Self::Composition => Icon::Workflow,
@@ -1131,7 +1096,6 @@ impl SettingsPage {
             | Self::Routes
             | Self::Embeddings
             | Self::Voice
-            | Self::SecondBrain
             | Self::Mcp => SettingsGroup::AiModels,
             Self::Preparation | Self::Composition | Self::Git | Self::Timeouts => {
                 SettingsGroup::Pipeline
@@ -1154,11 +1118,10 @@ impl SettingsPage {
                 "model vendor openai anthropic google gpt claude gemini catalog subscription gateway identity"
             }
             Self::Routes => "routing fallback failover binding resilience cooldown",
-            Self::Embeddings => "rag vectors ollama semantic search index",
+            Self::Embeddings => "sky embeddings vectors ollama model download pull readiness",
             Self::Voice => {
                 "speech microphone push to talk hotkey dictation transcription nemotron whisper large v3 turbo q5 portuguese cpu"
             }
-            Self::SecondBrain => "adaptive navigation vault notes graph wikilinks",
             Self::Mcp => {
                 "mcp model context protocol tools servers capabilities permissions grants companion connectors"
             }
@@ -1670,7 +1633,6 @@ mod tests {
                     created_at: "now".into(),
                     updated_at: "now".into(),
                 }],
-                key_statuses: Vec::new(),
                 resilience: LlmResilienceSnapshot {
                     generated_at: "now".into(),
                     states: Vec::new(),
@@ -2015,7 +1977,7 @@ mod tests {
 
         let error = core
             .runtime_handle()
-            .block_on(backend.pull_embedding_model(Some("nomic-embed-text".into())))
+            .block_on(backend.pull_embedding_model())
             .unwrap_err();
         assert!(error.presentable().contains("model not found"));
     }

@@ -444,13 +444,8 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
         None => (Icon::Zap, theme::text_muted(), "LLM  not checked".into()),
     });
 
-    let embeddings_enabled = settings
-        .snapshot
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.config.embedding_enabled);
-    lines.push(match (&settings.embedding_readiness, embeddings_enabled) {
-        (_, false) => (Icon::Database, theme::text_muted(), "EMB  disabled".into()),
-        (Some(report), true) => {
+    lines.push(match &settings.embedding_readiness {
+        Some(report) => {
             let ok = report.ollama_reachable && report.model_installed && report.embedding_call_ok;
             (
                 Icon::Database,
@@ -466,7 +461,7 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
                 },
             )
         }
-        (None, true) => (
+        None => (
             Icon::Database,
             theme::text_muted(),
             "EMB  not checked".into(),

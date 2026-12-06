@@ -104,7 +104,6 @@ pub(crate) fn fixture(cx: &mut Context<AppModel>) -> AppModel {
             api_model_catalogs: vec![],
             routes: vec![],
             bindings: vec![],
-            key_statuses: vec![],
             resilience: LlmResilienceSnapshot {
                 generated_at: "now".into(),
                 states: vec![],
@@ -3026,8 +3025,8 @@ fn settings_explanations_sit_in_info_tips_that_open_on_hover(cx: &mut TestAppCon
     assert!(tooltip.size.width <= px(321.0), "{tooltip:?}");
     assert!(tooltip.right() <= px(1440.0));
     // Section headings with a description get one too.
-    open_settings(&model, visual, Some(SettingsPage::SecondBrain));
-    assert!(visual.debug_bounds("info:section:Note expansion").is_some());
+    open_settings(&model, visual, Some(SettingsPage::Connections));
+    assert!(visual.debug_bounds("info:section:Providers").is_some());
 }
 
 #[gpui::test]
@@ -6932,20 +6931,16 @@ fn a_parked_failure_explains_each_permitted_decision_above_its_facts(cx: &mut Te
 fn settings_rows_keep_to_their_section_and_align_their_controls(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1280.0), px(800.0)));
-    open_settings(&model, visual, Some(SettingsPage::SecondBrain));
+    open_settings(&model, visual, Some(SettingsPage::General));
     let section = visual
-        .debug_bounds("settings-section:Note expansion")
+        .debug_bounds("settings-section:Agent console")
         .unwrap();
     let mut control_right = None;
     for (row, control) in [
+        ("settings-row:agent-console", "settings-agent-console"),
         (
-            "settings-row:adaptive-initial-k",
-            "settings-adaptive-initial-k",
-        ),
-        ("settings-row:adaptive-max-k", "settings-adaptive-max-k"),
-        (
-            "settings-row:adaptive-similarity",
-            "settings-adaptive-similarity",
+            "settings-row:agent-console-follow",
+            "settings-agent-console-follow",
         ),
     ] {
         let row_bounds = visual.debug_bounds(row).unwrap();
@@ -6958,6 +6953,41 @@ fn settings_rows_keep_to_their_section_and_align_their_controls(cx: &mut TestApp
         assert!(control_bounds.right() <= row_bounds.right());
         let right = control_right.get_or_insert(control_bounds.right());
         assert_eq!(*right, control_bounds.right(), "{control} is out of line");
+    }
+}
+
+#[gpui::test]
+fn sky_embeddings_settings_hides_legacy_retrieval_and_shows_read_only_pinned_model(
+    cx: &mut TestAppContext,
+) {
+    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    open_settings(&model, visual, Some(SettingsPage::Embeddings));
+    assert_eq!(SettingsPage::Embeddings.label(), "Sky embeddings model");
+    assert!(
+        visual
+            .debug_bounds("settings-row:embedding-model")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-row:embedding-checklist")
+            .is_some()
+    );
+    for removed in [
+        "settings-row:embeddings-enabled",
+        "settings-row:context-strategy",
+        "settings-row:embedding-top-k",
+        "settings-row:reindex",
+        "settings-embeddings",
+        "settings-context-strategy",
+        "settings-embedding-top-k",
+        "settings-reindex",
+    ] {
+        assert!(
+            visual.debug_bounds(removed).is_none(),
+            "legacy control {removed} must be absent from Sky embeddings settings"
+        );
     }
 }
 
@@ -9003,7 +9033,7 @@ fn the_shortcut_menus_offer_every_modifier_set_and_f1_to_f10(cx: &mut TestAppCon
                 .collect::<Vec<_>>(),
             ["f9"]
         );
-        assert!(m.voice_choices("settings-context-strategy").is_none());
+        assert!(m.voice_choices("settings-routing-mode").is_none());
     });
 }
 

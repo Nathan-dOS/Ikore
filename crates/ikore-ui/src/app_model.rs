@@ -14,7 +14,6 @@ use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, PathPromptOptions, SharedString, Subscription,
     Task, Window,
 };
-use ikore_core::agent_runtime::{AdaptiveContextMode, ContextStrategy, DynamicContextPolicy};
 use ikore_core::chat_service::{ChatEventEnvelope, ChatExecutionTargetRequest, ChatTransportKind};
 use ikore_core::llm::{
     DeleteProviderConnectionRequest, DeleteProviderRouteRequest, ResetLlmResilienceStateRequest,
@@ -405,7 +404,6 @@ pub struct AppModel {
     pub(crate) settings_connection_secret_input: Entity<NativeTextInput>,
     pub(crate) settings_route_name_input: Entity<NativeTextInput>,
     pub(crate) settings_project_delete_input: Entity<NativeTextInput>,
-    pub(crate) settings_embedding_model_input: Entity<NativeTextInput>,
     pub(crate) chat_draft_input: Entity<NativeTextInput>,
     chat_initial_input: Entity<NativeTextInput>,
     pub(crate) chat_composer_inputs: HashMap<String, Entity<NativeTextInput>>,
@@ -775,8 +773,6 @@ impl AppModel {
         let settings_route_name_input = cx.new(|cx| NativeTextInput::new("Route name", cx));
         let settings_project_delete_input =
             cx.new(|cx| NativeTextInput::new("Type the exact project name", cx));
-        let settings_embedding_model_input =
-            cx.new(|cx| NativeTextInput::new("Embedding model", cx));
         let chat_draft_input =
             cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
         let resolution_draft_input =
@@ -900,7 +896,6 @@ impl AppModel {
             cx.observe(&risk_globs_input, |_, _, cx| cx.notify()),
             cx.observe(&risk_medium_checks_input, |_, _, cx| cx.notify()),
             cx.observe(&risk_high_checks_input, |_, _, cx| cx.notify()),
-            cx.observe(&settings_embedding_model_input, |_, _, cx| cx.notify()),
             cx.observe(&chat_draft_input, |model, input, cx| {
                 model.chat_composer_changed(input, cx);
             }),
@@ -1018,7 +1013,6 @@ impl AppModel {
             settings_connection_secret_input,
             settings_route_name_input,
             settings_project_delete_input,
-            settings_embedding_model_input,
             chat_initial_input: chat_draft_input.clone(),
             chat_draft_input,
             chat_composer_inputs: HashMap::new(),
@@ -7748,7 +7742,6 @@ impl AppModel {
                 }
                 match result {
                     Ok(snapshot) => {
-                        let embedding_model = snapshot.config.embedding_model.clone();
                         let previous_connection =
                             model.settings.read(cx).selected_connection_id.clone();
                         let previous_route = model.settings.read(cx).selected_route_id.clone();
@@ -7770,19 +7763,6 @@ impl AppModel {
                             {
                                 model.select_settings_route(id.to_string(), cx);
                             }
-                        }
-                        if applied
-                            && model
-                                .settings_embedding_model_input
-                                .read(cx)
-                                .value()
-                                .is_empty()
-                        {
-                            model
-                                .settings_embedding_model_input
-                                .update(cx, |input, cx| {
-                                    input.set_value(embedding_model, cx);
-                                });
                         }
                         if applied && model.settings.read(cx).embedding_readiness.is_none() {
                             model.refresh_embedding_readiness(cx);
@@ -8075,85 +8055,9 @@ impl AppModel {
         self.close_dropdown(cx);
     }
 
-    pub(crate) fn toggle_context_strategy(&mut self, cx: &mut Context<Self>) {
-        let current = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.config.context_strategy)
-            .unwrap_or(ContextStrategy::YamlGraph);
-        let next = match current {
-            ContextStrategy::YamlGraph => ContextStrategy::YamlGraphRag,
-            ContextStrategy::YamlGraphRag => ContextStrategy::YamlGraph,
-        };
-        self.update_runtime_config(
-            runtime_config_update().with_context_strategy(next),
-            "Context strategy updated.",
-            cx,
-        );
-    }
-
-    pub(crate) fn toggle_embeddings(&mut self, cx: &mut Context<Self>) {
-        let enabled = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.config.embedding_enabled);
-        self.update_runtime_config(
-            runtime_config_update().with_embedding_enabled(!enabled),
-            "Embeddings configuration updated.",
-            cx,
-        );
-    }
-
-    pub(crate) fn reindex_embeddings(&mut self, cx: &mut Context<Self>) {
-        let Some(backend) = self.settings_backend.clone() else {
-            return;
-        };
-        let Some(workspace_path) = self
-            .workspace
-            .read(cx)
-            .root_path
-            .as_ref()
-            .map(ToString::to_string)
-        else {
-            self.push_header_notice(
-                HeaderNoticeKind::Warning,
-                "Open a workspace before reindexing embeddings.",
-                cx,
-            );
-            cx.notify();
-            return;
-        };
-        let model = self
-            .settings_embedding_model_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        self.run_settings_operation(
-            Box::pin(async move {
-                if !model.is_empty() {
-                    backend
-                        .update_config(runtime_config_update().with_embedding_model(model.clone()))
-                        .await?;
-                }
-                let response = backend
-                    .reindex(workspace_path, (!model.is_empty()).then_some(model))
-                    .await?;
-                Ok(format!("Embedding reconciliation requested for {}. Supervisor will run deltas in the background.", response.workspace_path))
-            }),
-            cx,
-        );
-    }
-
-    /// Runs the 3-step Ollama readiness check independently of `run_settings_operation`
-    /// (which is for a single mutation → one notice): this is a silent diagnostic that can run
-    /// alongside other settings actions and is re-triggered automatically whenever indexing
-    /// reports a failure (see `apply_indexing_event`), so the checklist stays current without
-    /// the developer having to ask for it.
+    /// Runs the 3-step Ollama readiness check for the pinned Sky embeddings model independently of
+    /// `run_settings_operation` (which is for a single mutation → one notice): this is a silent
+    /// diagnostic that can run alongside other settings actions.
     pub(crate) fn refresh_embedding_readiness(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = self.settings_backend.clone() else {
             return;
@@ -8176,21 +8080,14 @@ impl AppModel {
         }));
     }
 
-    /// Downloads the model named in the current readiness report (the one the checklist just
-    /// flagged as missing) via Ollama's own pull API — no terminal required. Progress streams
-    /// in through `model_pull_status`; completion re-checks readiness automatically.
+    /// Downloads the pinned Sky embeddings model via Ollama's own pull API — no terminal required.
+    /// Progress streams in through `model_pull_status`; completion re-checks readiness automatically.
     pub(crate) fn pull_embedding_model(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = self.settings_backend.clone() else {
             return;
         };
-        let model = self
-            .settings
-            .read(cx)
-            .embedding_readiness
-            .as_ref()
-            .map(|report| report.model.clone());
         self.model_pull_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend.pull_embedding_model(model).await;
+            let result = backend.pull_embedding_model().await;
             let _ = this.update(cx, |model, cx| {
                 if let Err(error) = result {
                     model.push_header_notice(HeaderNoticeKind::Error, error.presentable(), cx);
@@ -8198,26 +8095,6 @@ impl AppModel {
                 model.refresh_embedding_readiness(cx);
             });
         }));
-    }
-
-    pub(crate) fn update_dynamic_context_policy(
-        &mut self,
-        update: impl FnOnce(&mut DynamicContextPolicy),
-        cx: &mut Context<Self>,
-    ) {
-        let mut policy = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.config.dynamic_context_policy.clone())
-            .unwrap_or_default();
-        update(&mut policy);
-        self.update_runtime_config(
-            runtime_config_update().with_dynamic_context_policy(policy.sanitized()),
-            "Adaptive policy updated.",
-            cx,
-        );
     }
 
     pub(crate) fn select_settings_provider(&mut self, provider_id: String, cx: &mut Context<Self>) {
@@ -9908,47 +9785,11 @@ pub(crate) fn runtime_config_update() -> UpdateAgentRuntimeConfigRequest {
 
 pub(crate) trait RuntimeConfigUpdateExt {
     fn with_routing_mode(self, mode: RoutingMode) -> Self;
-    fn with_context_strategy(self, strategy: ContextStrategy) -> Self;
-    fn with_embedding_enabled(self, enabled: bool) -> Self;
-    fn with_embedding_model(self, model: String) -> Self;
-    fn with_embedding_top_k(self, top_k: usize) -> Self;
-    fn with_adaptive_context_mode(self, mode: AdaptiveContextMode) -> Self;
-    fn with_dynamic_context_policy(self, policy: DynamicContextPolicy) -> Self;
 }
 
 impl RuntimeConfigUpdateExt for UpdateAgentRuntimeConfigRequest {
     fn with_routing_mode(mut self, mode: RoutingMode) -> Self {
         self.routing_v2_mode = Some(mode);
-        self
-    }
-
-    fn with_context_strategy(mut self, strategy: ContextStrategy) -> Self {
-        self.context_strategy = Some(strategy);
-        self
-    }
-
-    fn with_embedding_enabled(mut self, enabled: bool) -> Self {
-        self.embedding_enabled = Some(enabled);
-        self
-    }
-
-    fn with_embedding_model(mut self, model: String) -> Self {
-        self.embedding_model = Some(model);
-        self
-    }
-
-    fn with_embedding_top_k(mut self, top_k: usize) -> Self {
-        self.embedding_top_k = Some(top_k);
-        self
-    }
-
-    fn with_adaptive_context_mode(mut self, mode: AdaptiveContextMode) -> Self {
-        self.adaptive_context_mode = Some(mode);
-        self
-    }
-
-    fn with_dynamic_context_policy(mut self, policy: DynamicContextPolicy) -> Self {
-        self.dynamic_context_policy = Some(policy);
         self
     }
 }

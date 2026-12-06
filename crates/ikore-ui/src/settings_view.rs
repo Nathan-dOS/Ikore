@@ -1,5 +1,5 @@
 //! Pages of the Settings modal that edit the provider configuration snapshot: Connections and
-//! Routes (lists with a drill-in detail), Embeddings & RAG, Second Brain, Preparation & context,
+//! Routes (lists with a drill-in detail), Sky embeddings model, Preparation & context,
 //! plus the read-only Agent timeouts table. The modal chrome lives in `settings_modal.rs` and the
 //! row/section building blocks in `settings_ui.rs`.
 
@@ -869,7 +869,7 @@ fn route_detail(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Embeddings & RAG
+// Sky embeddings model
 
 pub(crate) fn embeddings_page(
     model: &AppModel,
@@ -877,17 +877,14 @@ pub(crate) fn embeddings_page(
     cx: &mut Context<AppModel>,
 ) -> PageContent {
     let settings = model.settings.read(cx);
-    let Some(snapshot) = settings.snapshot.clone() else {
+    if settings.snapshot.is_none() {
         return PageContent::new(SettingsPage::Embeddings.label());
-    };
+    }
     let busy = settings.busy;
     let readiness = settings.embedding_readiness.clone();
     let readiness_loading = settings.embedding_readiness_loading;
-    let strategy = match snapshot.config.context_strategy {
-        ikore_core::agent_runtime::ContextStrategy::YamlGraph => "graph",
-        ikore_core::agent_runtime::ContextStrategy::YamlGraphRag => "rag",
-    };
     let pull_status = model.model_pull_status().cloned();
+    let pinned_tag = ikore_core::sky_host::pinned_embedding_model_tag();
     let model_entry = entry_by_id("embedding-model");
     let indexing = model.indexing_status().map(|event| match event {
         IndexingEvent::Progress { remaining, .. } => (
@@ -907,73 +904,18 @@ pub(crate) fn embeddings_page(
     PageContent::new(SettingsPage::Embeddings.label())
         .description(SettingsPage::Embeddings.description())
         .section(
-            "Retrieval",
+            "Sky embeddings model",
             section(
-                "Retrieval",
+                "Sky embeddings model",
                 None,
-                vec![
-                    row(
-                        "embeddings-enabled",
-                        hl,
-                        switch(
-                            "settings-embeddings",
-                            snapshot.config.embedding_enabled,
-                            !busy,
-                            cx,
-                            |model, cx| model.toggle_embeddings(cx),
-                        ),
-                    ),
-                    row(
-                        "context-strategy",
-                        hl,
-                        select("settings-context-strategy", strategy, !busy, cx),
-                    ),
-                    row(
-                        "embedding-top-k",
-                        hl,
-                        select(
-                            "settings-embedding-top-k",
-                            snapshot.config.embedding_top_k.to_string(),
-                            !busy,
-                            cx,
-                        ),
-                    ),
-                ],
-            ),
-        )
-        .section(
-            "Model",
-            section(
-                "Model",
-                None,
-                vec![
-                    row_with(
-                        model_entry.id,
-                        model_entry.title.into(),
-                        Some(model_entry.description.into()),
-                        Some(
-                            format!(
-                                "Provider: {} · {} key(s) in the keyring",
-                                snapshot.config.embedding_provider.as_str(),
-                                snapshot
-                                    .key_statuses
-                                    .iter()
-                                    .filter(|status| status.has_api_key)
-                                    .count()
-                            )
-                            .into(),
-                        ),
-                        hl == Some(model_entry.id),
-                        sized_input(model.settings_embedding_model_input.clone(), INPUT_MEDIUM),
-                    ),
-                    row(
-                        "reindex",
-                        hl,
-                        action("settings-reindex", "Reindex", !busy, cx, |model, cx| {
-                            model.reindex_embeddings(cx)
-                        }),
-                    ),
-                ],
+                vec![row_with(
+                    model_entry.id,
+                    model_entry.title.into(),
+                    Some(model_entry.description.into()),
+                    Some("Provider: local Ollama (127.0.0.1:11434)".into()),
+                    hl == Some(model_entry.id),
+                    readout(pinned_tag),
+                )],
             ),
         )
         .section(
@@ -1130,101 +1072,6 @@ fn embedding_readiness_checklist(
         ));
     }
     container
-}
-
-// ---------------------------------------------------------------------------------------------
-// Second Brain
-
-pub(crate) fn second_brain_page(
-    model: &AppModel,
-    hl: Option<&str>,
-    cx: &mut Context<AppModel>,
-) -> PageContent {
-    let settings = model.settings.read(cx);
-    let Some(snapshot) = settings.snapshot.clone() else {
-        return PageContent::new(SettingsPage::SecondBrain.label());
-    };
-    let busy = settings.busy;
-    let policy = snapshot.config.dynamic_context_policy.clone();
-    let mut picker = |entry: &'static str, id: &'static str, value: String| {
-        row(entry, hl, select(id, value, !busy, cx))
-    };
-    let activation = vec![picker(
-        "adaptive-mode",
-        "settings-adaptive-mode",
-        snapshot.config.adaptive_context_mode.as_str().to_owned(),
-    )];
-    let expansion = vec![
-        picker(
-            "adaptive-initial-k",
-            "settings-adaptive-initial-k",
-            policy.initial_k.to_string(),
-        ),
-        picker(
-            "adaptive-max-k",
-            "settings-adaptive-max-k",
-            policy.max_k.to_string(),
-        ),
-        picker(
-            "adaptive-similarity",
-            "settings-adaptive-similarity",
-            format!("{:.2}", policy.min_similarity),
-        ),
-        picker(
-            "adaptive-min-candidates",
-            "settings-adaptive-min-candidates",
-            policy.min_candidates_count.to_string(),
-        ),
-        picker(
-            "adaptive-max-notes",
-            "settings-adaptive-max-notes",
-            policy.max_notes_budget.to_string(),
-        ),
-        picker(
-            "adaptive-beam",
-            "settings-adaptive-beam",
-            policy.beam_width.to_string(),
-        ),
-    ];
-    let code = vec![
-        picker(
-            "adaptive-files",
-            "settings-adaptive-files",
-            policy.max_source_files.to_string(),
-        ),
-        picker(
-            "adaptive-code",
-            "settings-adaptive-code",
-            format!("{} chars", policy.max_code_chars),
-        ),
-        picker(
-            "adaptive-timeout",
-            "settings-adaptive-timeout",
-            format!("{} ms", policy.timeout_ms),
-        ),
-    ];
-    PageContent::new(SettingsPage::SecondBrain.label())
-        .description(SettingsPage::SecondBrain.description())
-        .section(
-            "Adaptive navigation",
-            section("Adaptive navigation", None, activation),
-        )
-        .section(
-            "Note expansion",
-            section(
-                "Note expansion",
-                Some("How the navigator widens its search through linked notes."),
-                expansion,
-            ),
-        )
-        .section(
-            "Code resolution",
-            section(
-                "Code resolution",
-                Some("How much source code notes may pull in."),
-                code,
-            ),
-        )
 }
 
 // ---------------------------------------------------------------------------------------------

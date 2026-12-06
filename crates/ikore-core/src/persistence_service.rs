@@ -4874,13 +4874,12 @@ impl PersistenceService {
     const READINESS_PROBE_PROMPT: &str = "# Fixture note\n\nThis is a readiness probe standing in for a real knowledge note: a short paragraph of ordinary prose, roughly the length of a note's opening summary, so the check exercises the same code path a real reindex would use rather than a trivial one-word prompt.";
 
     /// Three independent checks, each gating the next, so the UI can point at exactly the step
-    /// blocking embeddings instead of a raw HTTP error. Never returns `Err` for an unready
-    /// state — "not ready yet" is a normal result, not a command failure.
+    /// blocking the pinned Sky embeddings model instead of a raw HTTP error. Never returns `Err`
+    /// for an unready state — "not ready yet" is a normal result, not a command failure.
     pub async fn check_embedding_readiness(
         &self,
     ) -> Result<EmbeddingReadinessReport, PersistenceServiceError> {
-        let config = self.load_runtime_config()?;
-        let model = config.embedding_model.clone();
+        let model = crate::sky_host::pinned_embedding_model_tag();
         let models = match self.embedding_gateway.list_models().await {
             Ok(models) => models,
             Err(error) => {
@@ -4895,7 +4894,7 @@ impl PersistenceService {
         };
         let model_installed = models
             .iter()
-            .any(|installed| crate::embedding_service::model_names_match(installed, &model));
+            .any(|installed| installed.trim() == model.trim());
         if !model_installed {
             return Ok(EmbeddingReadinessReport {
                 model,
@@ -4927,16 +4926,10 @@ impl PersistenceService {
         }
     }
 
-    /// Downloads `model` (or the configured embedding model when `None`), publishing
-    /// `ModelPullEvent`s as it goes so Settings can show live progress without polling.
-    pub async fn pull_embedding_model(
-        &self,
-        model: Option<String>,
-    ) -> Result<(), PersistenceServiceError> {
-        let model = match model {
-            Some(model) => model,
-            None => self.load_runtime_config()?.embedding_model,
-        };
+    /// Downloads the pinned Sky embeddings model via Ollama, publishing `ModelPullEvent`s as it
+    /// goes so Settings can show live progress without polling.
+    pub async fn pull_embedding_model(&self) -> Result<(), PersistenceServiceError> {
+        let model = crate::sky_host::pinned_embedding_model_tag();
         self.embedding_gateway
             .pull_model(&model, &|event| self.emit_model_pull_event(event))
             .await
@@ -7468,14 +7461,12 @@ mod tests {
         let sink = Arc::new(RecordingModelPullSink::default());
         service.attach_model_pull_event_sink(sink.clone());
 
-        service
-            .pull_embedding_model(Some("nomic-embed-text".into()))
-            .await
-            .unwrap();
+        service.pull_embedding_model().await.unwrap();
 
+        let expected = crate::sky_host::pinned_embedding_model_tag();
         let events = sink.0.lock().unwrap();
-        assert!(matches!(events[0], ModelPullEvent::Started { .. }));
-        assert!(matches!(events[1], ModelPullEvent::Completed { .. }));
+        assert!(matches!(&events[0], ModelPullEvent::Started { model } if model == &expected));
+        assert!(matches!(&events[1], ModelPullEvent::Completed { model } if model == &expected));
     }
 
     #[tokio::test]
@@ -7485,6 +7476,7 @@ mod tests {
         *gateway.list_error.lock().unwrap() = Some("connection refused".into());
         service.embedding_gateway = gateway;
         let report = service.check_embedding_readiness().await.unwrap();
+        assert_eq!(report.model, crate::sky_host::pinned_embedding_model_tag());
         assert!(!report.ollama_reachable);
         assert!(!report.model_installed);
         assert!(!report.embedding_call_ok);
@@ -7495,10 +7487,12 @@ mod tests {
     async fn readiness_report_flags_missing_model_without_calling_embed() {
         let (_root, mut service) = prepare_service();
         let gateway = Arc::new(FakeReadinessGateway::default());
-        *gateway.models.lock().unwrap() = vec!["llama3:8b".into()];
+        *gateway.models.lock().unwrap() =
+            vec!["llama3:8b".into(), "nomic-embed-text:latest".into()];
         *gateway.embed_error.lock().unwrap() = Some("must not be reached".into());
         service.embedding_gateway = gateway;
         let report = service.check_embedding_readiness().await.unwrap();
+        assert_eq!(report.model, crate::sky_host::pinned_embedding_model_tag());
         assert!(report.ollama_reachable);
         assert!(!report.model_installed);
         assert!(!report.embedding_call_ok);
@@ -7509,7 +7503,7 @@ mod tests {
     async fn readiness_report_surfaces_embed_failure_once_model_is_installed() {
         let (_root, mut service) = prepare_service();
         let gateway = Arc::new(FakeReadinessGateway::default());
-        *gateway.models.lock().unwrap() = vec!["nomic-embed-text:latest".into()];
+        *gateway.models.lock().unwrap() = vec![crate::sky_host::pinned_embedding_model_tag()];
         *gateway.embed_error.lock().unwrap() =
             Some("Ollama embedding falhou com status HTTP 500.".into());
         service.embedding_gateway = gateway;
@@ -7527,9 +7521,10 @@ mod tests {
     async fn readiness_report_is_all_clear_once_installed_model_embeds() {
         let (_root, mut service) = prepare_service();
         let gateway = Arc::new(FakeReadinessGateway::default());
-        *gateway.models.lock().unwrap() = vec!["nomic-embed-text:latest".into()];
+        *gateway.models.lock().unwrap() = vec![crate::sky_host::pinned_embedding_model_tag()];
         service.embedding_gateway = gateway;
         let report = service.check_embedding_readiness().await.unwrap();
+        assert_eq!(report.model, crate::sky_host::pinned_embedding_model_tag());
         assert!(report.ollama_reachable);
         assert!(report.model_installed);
         assert!(report.embedding_call_ok);
