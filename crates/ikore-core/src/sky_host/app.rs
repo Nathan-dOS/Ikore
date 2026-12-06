@@ -52,6 +52,8 @@ pub struct SkyApp {
     branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Per-project mutex serializing every load -> seed -> mutate -> save of `HumanEditStore` (`4-Q109`).
     human_edit_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-project monotonic revision counter polled via lightweight `sky_notices` (`4-Q112`).
+    revisions: Mutex<HashMap<String, u64>>,
     branch_switch_active: Mutex<HashMap<String, usize>>,
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
     app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
@@ -293,6 +295,7 @@ impl SkyApp {
             attached: Mutex::new(BTreeSet::new()),
             branch_locks: Mutex::new(HashMap::new()),
             human_edit_locks: Mutex::new(HashMap::new()),
+            revisions: Mutex::new(HashMap::new()),
             branch_switch_active: Mutex::new(HashMap::new()),
             paused_watcher_paths: Mutex::new(HashMap::new()),
             app_commit_markers: Mutex::new(HashMap::new()),
@@ -333,6 +336,27 @@ impl SkyApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Returns the current per-project monotonic revision counter (`4-Q112`).
+    pub(crate) fn project_revision(&self, project_id: &str) -> u64 {
+        self.revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Increments and returns the per-project monotonic revision counter (`4-Q112`).
+    pub(crate) fn bump_project_revision(&self, project_id: &str) -> u64 {
+        let mut map = self
+            .revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = map.entry(project_id.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
     }
 
     /// Exclusive per-project guard serializing branch switches and HEAD reconciliation (`BS-R04`).
@@ -541,6 +565,7 @@ impl SkyApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(project_id.to_owned());
+        self.bump_project_revision(project_id);
         Ok(())
     }
 

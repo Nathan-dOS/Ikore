@@ -15,7 +15,8 @@ use ikore_sky::coordinates::{
 use ikore_sky::git_branch::{
     BranchSwitchError, BranchSwitchErrorCode, BranchSwitchPreview, ConflictSide,
     DirtyWorktreeAction, EXECUTION_HOLDS_FILES_MESSAGE, GitRunner, MetadataConflictSide,
-    WatcherControl, read_current_branch_name, read_head_oid, read_unmerged_paths,
+    WatcherControl, propose_unused_star_id, read_current_branch_name, read_head_oid,
+    read_unmerged_paths,
 };
 use ikore_sky::human_edits::{
     EditorLifecycleEvent, EditorLifecycleObserver, FIRST_TIME_STAR_ORIENTATION_CARD,
@@ -24,11 +25,13 @@ use ikore_sky::human_edits::{
 use ikore_sky::index::{
     active_branch_generations, active_generation_for_branch, contains_git_conflict_markers,
     list_git_import_reports, open_sky_index, read_generation_rows, read_quarantined_stars,
+    sky_index_artifact_paths,
 };
 use ikore_sky::observatory::{
     ConstellationType, JournalReviewAction, ObservatoryError, ObservatoryErrorCode,
     RecoveryTargetDiskState, StarAuthor, StarId, StarKind, StarMetadataRecord, StarRevisionBase,
-    list_blocked_recovery_journals, resolve_blocked_recovery_journal,
+    list_blocked_recovery_journals, list_constellation_star_callout_ids,
+    resolve_blocked_recovery_journal,
 };
 use ikore_sky::search::coverage_report_for_generation;
 use ikore_sky::tools::PATH_C_WARNING;
@@ -535,9 +538,26 @@ pub struct SkyDuplicateStarIdView {
     pub proposed_new_star_id: String,
 }
 
+/// Lightweight polling payload returned by [`AppCore::sky_notices`] (`4-Q112`).
+///
+/// Spawns zero `git` subprocesses, reads zero Observatory Markdown notes, performs zero Nebula
+/// scans, and writes nothing to disk or SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SkyNoticesSnapshot {
+    pub project_id: String,
+    pub revision: u64,
+    pub is_git_repo: bool,
+    pub current_branch: Option<String>,
+    pub human_edit_notices: Vec<SkyHumanEditNoticeView>,
+    pub head_watcher_notices: Vec<SkyHeadWatcherNoticeView>,
+    pub git_import_reports: Vec<SkyGitImportReportView>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkyProjectOverview {
     pub project_id: String,
+    #[serde(default)]
+    pub revision: u64,
     pub is_git_repo: bool,
     pub current_branch: Option<String>,
     pub coverage: SkyCoverageView,
@@ -793,45 +813,144 @@ fn collect_markdown_rel_paths(root: &Path, prefix: &str, out: &mut Vec<String>) 
     }
 }
 
-fn scan_duplicate_star_ids(
+fn sky_index_exists(sky_dir: &Path, project_id: &str) -> bool {
+    sky_index_artifact_paths(sky_dir, project_id).is_ok_and(|paths| paths[0].is_file())
+}
+
+fn read_git_head_branch_fast(workspace_root: &Path) -> Option<String> {
+    let repo_root = workspace_root
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())?;
+    let dot_git = repo_root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let pointer = fs::read_to_string(&dot_git).ok()?;
+        let raw = pointer.trim().strip_prefix("gitdir:")?.trim();
+        let path = PathBuf::from(raw);
+        if path.is_absolute() {
+            path
+        } else {
+            repo_root.join(path)
+        }
+    };
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let trimmed = head.trim();
+    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+        Some(branch.to_owned())
+    } else if !trimmed.is_empty() {
+        Some("HEAD".to_owned())
+    } else {
+        None
+    }
+}
+
+fn map_human_edit_notices(
+    sky: &crate::sky_host::app::SkyApp,
     project_id: &str,
-    workspace_root: &Path,
-) -> Vec<(StarId, Vec<(String, usize)>)> {
-    let obs = workspace_root.join("observatory");
-    if !obs.is_dir() {
+) -> Vec<SkyHumanEditNoticeView> {
+    sky.human_edit_notices(project_id)
+        .into_iter()
+        .map(|item| {
+            let orientation_card_text = item
+                .notification
+                .include_first_time_orientation_card
+                .then(|| SKY_FIRST_TIME_ORIENTATION_CARD.to_owned());
+            SkyHumanEditNoticeView {
+                notice_id: item.notice_id,
+                workspace_relative_path: format!(
+                    "observatory/{}",
+                    item.notification.constellation_path
+                ),
+                constellation_path: item.notification.constellation_path,
+                affected_stars: item
+                    .notification
+                    .affected_stars
+                    .into_iter()
+                    .map(|s| s.0)
+                    .collect(),
+                plain_english_summary: item.notification.plain_english_summary,
+                include_first_time_orientation_card: item
+                    .notification
+                    .include_first_time_orientation_card,
+                orientation_card_text,
+                actions: item
+                    .notification
+                    .actions
+                    .into_iter()
+                    .map(|a| match a {
+                        HumanEditActionButton::OpenFile => SkyHumanEditAction::OpenFile,
+                        HumanEditActionButton::FixWithCompanion => {
+                            SkyHumanEditAction::FixWithCompanion
+                        }
+                        HumanEditActionButton::Revert => SkyHumanEditAction::Revert,
+                        HumanEditActionButton::Open => SkyHumanEditAction::Open,
+                    })
+                    .collect(),
+                editor_error_lines: item.notification.editor_error_lines,
+                persistent_red_banner: item.notification.persistent_red_banner,
+                auto_opened_file: item.notification.auto_opened_file,
+                incident_revision_hash: item.incident_revision_hash,
+                primary_star_id: item.primary_star_id.map(|s| s.0),
+                primary_error_code: item.primary_error_code.map(|c| c.as_str().to_owned()),
+            }
+        })
+        .collect()
+}
+
+fn map_head_watcher_notices(
+    sky: &crate::sky_host::app::SkyApp,
+    project_id: &str,
+) -> Vec<SkyHeadWatcherNoticeView> {
+    sky.head_watcher_notices(project_id)
+        .into_iter()
+        .map(|n| SkyHeadWatcherNoticeView {
+            branch_ref: n.branch_ref,
+            head_oid: n.head_oid,
+            message: n.message,
+            recorded_at_ms: n.recorded_at_ms,
+        })
+        .collect()
+}
+
+fn read_observatory_notes_once(obs_dir: &Path) -> Vec<(String, String)> {
+    if !obs_dir.is_dir() {
         return Vec::new();
     }
     let mut notes = Vec::new();
-    collect_markdown_rel_paths(&obs, "", &mut notes);
+    collect_markdown_rel_paths(obs_dir, "", &mut notes);
     notes.sort();
+    notes
+        .into_iter()
+        .filter_map(|rel| {
+            fs::read_to_string(obs_dir.join(&rel))
+                .ok()
+                .map(|t| (rel, t))
+        })
+        .collect()
+}
 
+fn scan_duplicate_star_ids_from_notes(
+    disk_notes: &[(String, String)],
+) -> Vec<(StarId, Vec<(String, usize)>)> {
     let mut occurrences: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
-    for rel in notes {
-        let Ok(text) = fs::read_to_string(obs.join(&rel)) else {
-            continue;
-        };
-        if contains_git_conflict_markers(&text) {
+    for (rel, text) in disk_notes {
+        if contains_git_conflict_markers(text) {
             continue;
         }
         let mut idx_in_file: HashMap<String, usize> = HashMap::new();
-        for line in text.lines() {
-            if let Some(rest) = line.trim_start().strip_prefix("> [!star]") {
-                let Some(token) = rest.split_whitespace().next() else {
-                    continue;
-                };
-                if token.starts_with("star_") {
-                    let count = idx_in_file.entry(token.to_owned()).or_insert(0);
-                    let occurrence_idx = *count;
-                    *count += 1;
-                    occurrences
-                        .entry(token.to_owned())
-                        .or_default()
-                        .push((rel.clone(), occurrence_idx));
-                }
-            }
+        // 4-Q112: reuse `ikore-sky`'s real Observatory callout parser (ignores frontmatter,
+        // fenced code blocks, and `## Human notes`).
+        for star_id in list_constellation_star_callout_ids(text) {
+            let count = idx_in_file.entry(star_id.0.clone()).or_insert(0);
+            let occurrence_idx = *count;
+            *count += 1;
+            occurrences
+                .entry(star_id.0)
+                .or_default()
+                .push((rel.clone(), occurrence_idx));
         }
     }
-    let _ = project_id;
     occurrences
         .into_iter()
         .filter(|(_, locs)| locs.len() > 1)
@@ -859,11 +978,132 @@ impl AppCore {
         Ok(PathBuf::from(workspace_path))
     }
 
-    /// Loads the complete Sky UI snapshot for `project_id` (`4-Q98`, `4-Q99`, `4-Q101`, `4-Q103`).
+    /// Returns the lightweight polling snapshot for `project_id` (`4-Q112`).
+    ///
+    /// Reads only in-memory notice queues, the monotonic per-project revision counter, the cached
+    /// or `.git/HEAD` branch label (without spawning `git`), and non-dismissed Git import reports
+    /// when a Sky index already exists. Never scans Markdown notes, never scans Nebulas, and never
+    /// writes to disk or SQLite.
+    pub fn sky_notices(&self, project_id: &str) -> Result<SkyNoticesSnapshot, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        let revision = sky.project_revision(project_id);
+        let is_git_repo = workspace_root
+            .ancestors()
+            .any(|dir| dir.join(".git").exists());
+        let current_branch = if is_git_repo {
+            sky.cached_watcher_branch(project_id)
+                .or_else(|| read_git_head_branch_fast(&workspace_root))
+                .or_else(|| Some("HEAD".to_owned()))
+        } else {
+            None
+        };
+        let branch_ref = current_branch.as_deref().unwrap_or("HEAD");
+
+        let mut git_import_reports = Vec::new();
+        let sky_dir = self.paths().data_dir().join("sky");
+        if sky_index_exists(&sky_dir, project_id)
+            && let Ok(handle) = open_sky_index(&sky_dir, project_id)
+        {
+            let generation = active_generation_for_branch(&handle, branch_ref)
+                .ok()
+                .flatten()
+                .or_else(|| handle.active_generation.clone())
+                .or_else(|| {
+                    active_branch_generations(&handle)
+                        .ok()
+                        .and_then(|gens| gens.into_iter().last())
+                });
+            if let Some(generation) = generation
+                && let Ok(reports) = list_git_import_reports(&handle, generation.seq)
+            {
+                let dismissed_seqs = Connection::open(self.persistence().database_path())
+                    .ok()
+                    .and_then(|db| {
+                        load_dismissed_sky_git_imports(&db, project_id, &generation.branch_ref).ok()
+                    })
+                    .unwrap_or_default();
+                let pending: Vec<_> = reports
+                    .into_iter()
+                    .filter(|r| {
+                        !r.quarantined_stars.is_empty()
+                            && !dismissed_seqs.contains(&r.generation_seq)
+                    })
+                    .collect();
+                if !pending.is_empty() {
+                    let mut star_path_lookup: HashMap<String, String> = HashMap::new();
+                    if let Ok(rows) = read_generation_rows(&handle, &generation) {
+                        let path_by_con: HashMap<String, String> = rows
+                            .constellations
+                            .into_iter()
+                            .map(|c| (c.id.0, c.path))
+                            .collect();
+                        for s in rows.stars {
+                            if let Some(p) = path_by_con.get(&s.constellation_id.0) {
+                                star_path_lookup.insert(s.id.0, format!("observatory/{p}"));
+                            }
+                        }
+                        for q in read_quarantined_stars(&handle, &generation).unwrap_or_default() {
+                            if let Some(p) = path_by_con.get(&q.constellation_id.0) {
+                                star_path_lookup.insert(q.id.0, format!("observatory/{p}"));
+                            }
+                        }
+                    }
+                    for report in pending {
+                        let quarantined_star_paths = report
+                            .quarantined_stars
+                            .iter()
+                            .filter_map(|id| {
+                                star_path_lookup
+                                    .get(&id.0)
+                                    .map(|p| (id.0.clone(), p.clone()))
+                            })
+                            .collect();
+                        git_import_reports.push(SkyGitImportReportView {
+                            generation_seq: report.generation_seq,
+                            commit_oid: report.commit_oid,
+                            git_author: report.git_author,
+                            declared_publication_ids: report.declared_publication_ids,
+                            accepted_stars: report
+                                .accepted_stars
+                                .into_iter()
+                                .map(|id| id.0)
+                                .collect(),
+                            quarantined_stars: report
+                                .quarantined_stars
+                                .into_iter()
+                                .map(|id| id.0)
+                                .collect(),
+                            quarantined_star_paths,
+                            notice_message: report
+                                .notice_message
+                                .unwrap_or_else(|| "This change came from git.".to_owned()),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(SkyNoticesSnapshot {
+            project_id: project_id.to_owned(),
+            revision,
+            is_git_repo,
+            current_branch,
+            human_edit_notices: map_human_edit_notices(&sky, project_id),
+            head_watcher_notices: map_head_watcher_notices(&sky, project_id),
+            git_import_reports,
+        })
+    }
+
+    /// Loads the complete strictly read-only Sky UI snapshot for `project_id` (`4-Q98`–`4-Q103`, `4-Q112`).
+    ///
+    /// Never calls `ensure_project`, never rebuilds the index, and never publishes a generation
+    /// (project-open attachment runs in `PersistenceService::activate_project_sky` off the UI thread).
     pub fn get_sky_overview(&self, project_id: &str) -> Result<SkyProjectOverview, SkyUiError> {
         let workspace_root = self.resolve_sky_project_root(project_id)?;
         let sky = sky_app(self.persistence().database_path());
         sky.attach_persistence(self.persistence().clone());
+        let revision = sky.project_revision(project_id);
 
         let is_git_repo = workspace_root
             .ancestors()
@@ -887,22 +1127,8 @@ impl AppCore {
             ("HEAD".to_owned(), "unknown".to_owned(), None)
         };
 
-        // Best-effort attach so newly opened projects with an Observatory are indexed.
-        // If strict load fails (e.g. a quarantined Star is on disk), isolate invalid Stars
-        // rather than leaving the UI blank.
-        if workspace_root.join("observatory").is_dir()
-            && sky.ensure_project(project_id, &workspace_root).is_err()
-        {
-            sky.rebuild_index_after_human_edit(
-                project_id,
-                &workspace_root,
-                &branch_ref,
-                &head_oid,
-                "",
-            );
-        }
-
-        // Load Constellations, Stars (including quarantined), and Coverage from the active index generation.
+        // Load Constellations, Stars (including quarantined), and Coverage from the existing active
+        // index generation without creating, rebuilding, or publishing anything (`4-Q112`).
         let mut coverage = SkyCoverageView {
             overall_fraction: None,
             ui_label: String::new(),
@@ -913,7 +1139,10 @@ impl AppCore {
         let mut git_import_reports: Vec<SkyGitImportReportView> = Vec::new();
         let mut star_path_lookup: HashMap<String, String> = HashMap::new();
 
-        if let Ok(handle) = open_sky_index(&self.paths().data_dir().join("sky"), project_id) {
+        let sky_dir = self.paths().data_dir().join("sky");
+        if sky_index_exists(&sky_dir, project_id)
+            && let Ok(handle) = open_sky_index(&sky_dir, project_id)
+        {
             let generation = active_generation_for_branch(&handle, &branch_ref)
                 .ok()
                 .flatten()
@@ -1189,67 +1418,12 @@ impl AppCore {
             })
             .collect();
 
-        // Queued human-edit notifications (`4-Q96`, `4-Q97`, `4-Q99`).
-        let human_edit_notices = sky
-            .human_edit_notices(project_id)
-            .into_iter()
-            .map(|item| {
-                let orientation_card_text = item
-                    .notification
-                    .include_first_time_orientation_card
-                    .then(|| SKY_FIRST_TIME_ORIENTATION_CARD.to_owned());
-                SkyHumanEditNoticeView {
-                    notice_id: item.notice_id,
-                    workspace_relative_path: format!(
-                        "observatory/{}",
-                        item.notification.constellation_path
-                    ),
-                    constellation_path: item.notification.constellation_path,
-                    affected_stars: item
-                        .notification
-                        .affected_stars
-                        .into_iter()
-                        .map(|s| s.0)
-                        .collect(),
-                    plain_english_summary: item.notification.plain_english_summary,
-                    include_first_time_orientation_card: item
-                        .notification
-                        .include_first_time_orientation_card,
-                    orientation_card_text,
-                    actions: item
-                        .notification
-                        .actions
-                        .into_iter()
-                        .map(|a| match a {
-                            HumanEditActionButton::OpenFile => SkyHumanEditAction::OpenFile,
-                            HumanEditActionButton::FixWithCompanion => {
-                                SkyHumanEditAction::FixWithCompanion
-                            }
-                            HumanEditActionButton::Revert => SkyHumanEditAction::Revert,
-                            HumanEditActionButton::Open => SkyHumanEditAction::Open,
-                        })
-                        .collect(),
-                    editor_error_lines: item.notification.editor_error_lines,
-                    persistent_red_banner: item.notification.persistent_red_banner,
-                    auto_opened_file: item.notification.auto_opened_file,
-                    incident_revision_hash: item.incident_revision_hash,
-                    primary_star_id: item.primary_star_id.map(|s| s.0),
-                    primary_error_code: item.primary_error_code.map(|c| c.as_str().to_owned()),
-                }
-            })
-            .collect();
+        // Queued human-edit & HEAD watcher notifications (`4-Q96`, `4-Q97`, `4-Q99`).
+        let human_edit_notices = map_human_edit_notices(&sky, project_id);
+        let head_watcher_notices = map_head_watcher_notices(&sky, project_id);
 
-        // Head watcher notices (`4-Q99`).
-        let head_watcher_notices = sky
-            .head_watcher_notices(project_id)
-            .into_iter()
-            .map(|n| SkyHeadWatcherNoticeView {
-                branch_ref: n.branch_ref,
-                head_oid: n.head_oid,
-                message: n.message,
-                recorded_at_ms: n.recorded_at_ms,
-            })
-            .collect();
+        // Read every Observatory Markdown note at most once (`4-Q112`).
+        let disk_notes = read_observatory_notes_once(&project_obs);
 
         // Active Constellation & Star metadata merge conflicts (`4-Q101`, `BS-R10`, `BS-R15`).
         let mut constellation_conflicts = Vec::new();
@@ -1274,16 +1448,11 @@ impl AppCore {
                 }
             }
             // Also detect conflict markers written directly in Observatory notes on disk.
-            if project_obs.is_dir() {
-                let mut disk_notes = Vec::new();
-                collect_markdown_rel_paths(&project_obs, "", &mut disk_notes);
-                for rel in disk_notes {
-                    if !conflicted_constellation_rels.contains(&rel)
-                        && let Ok(text) = fs::read_to_string(project_obs.join(&rel))
-                        && contains_git_conflict_markers(&text)
-                    {
-                        conflicted_constellation_rels.push(rel);
-                    }
+            for (rel, text) in &disk_notes {
+                if !conflicted_constellation_rels.contains(rel)
+                    && contains_git_conflict_markers(text)
+                {
+                    conflicted_constellation_rels.push(rel.clone());
                 }
             }
             conflicted_constellation_rels.sort();
@@ -1319,9 +1488,9 @@ impl AppCore {
             }
         }
 
-        // Duplicate Star IDs (`4-Q101`, `BS-R11`).
+        // Duplicate Star IDs parsed strictly via `ikore-sky` without writing or rebuilding (`4-Q101`, `4-Q112`).
         let mut duplicate_star_ids = Vec::new();
-        for (star_id, locs) in scan_duplicate_star_ids(project_id, &workspace_root) {
+        for (star_id, locs) in scan_duplicate_star_ids_from_notes(&disk_notes) {
             // Skip the first occurrence; every subsequent occurrence gets a stable proposed new ID.
             for (dup_path, occ_idx) in locs.iter().skip(1) {
                 let cache_key = (
@@ -1339,20 +1508,7 @@ impl AppCore {
                 let proposed_new_star_id = match proposed_id {
                     Some(id) => id,
                     None => {
-                        let id = if is_git_repo {
-                            sky.resolve_duplicate_star_id(
-                                project_id,
-                                &workspace_root,
-                                &star_id,
-                                &locs,
-                                locs.first().map(|(p, _)| p.as_str()),
-                            )
-                            .ok()
-                            .and_then(|out| out.proposed_new_id.map(|id| id.0))
-                            .unwrap_or_else(|| ikore_sky::observatory::issue_star_id().0)
-                        } else {
-                            ikore_sky::observatory::issue_star_id().0
-                        };
+                        let id = propose_unused_star_id(&workspace_root, &star_id).0;
                         cached_duplicate_proposals()
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
@@ -1373,6 +1529,7 @@ impl AppCore {
         let _ = head_oid;
         Ok(SkyProjectOverview {
             project_id: project_id.to_owned(),
+            revision,
             is_git_repo,
             current_branch,
             coverage,
@@ -1423,6 +1580,7 @@ impl AppCore {
             &workspace_root,
             &format!("observatory/{}", request.constellation_path),
         );
+        sky.bump_project_revision(project_id);
 
         Ok(SkyApplySymbolUpdateOutcome {
             star_id: request.star_id,
@@ -1484,6 +1642,8 @@ impl AppCore {
                 let _ = sky.ensure_project(project_id, &workspace_root);
             }
         }
+
+        sky.bump_project_revision(project_id);
 
         Ok(SkyResolveJournalOutcome {
             tx_id: outcome.tx_id,
@@ -1564,6 +1724,7 @@ impl AppCore {
         if let Ok(db) = Connection::open(self.persistence().database_path()) {
             let _ = dismiss_sky_git_import(&db, project_id, &branch_ref, generation_seq);
         }
+        sky_app(self.persistence().database_path()).bump_project_revision(project_id);
     }
 
     /// Prepares the sanitized `"Fix with Companion"` context (`HE-R06`, `HE-R10`, `4-Q100`, `4-Q108`, `4-Q109`).
@@ -1695,8 +1856,11 @@ impl AppCore {
         let workspace_root = self.resolve_sky_project_root(project_id)?;
         let sky = sky_app(self.persistence().database_path());
         sky.attach_persistence(self.persistence().clone());
-        sky.create_branch(project_id, &workspace_root, name)
-            .map_err(map_branch_error)
+        let created = sky
+            .create_branch(project_id, &workspace_root, name)
+            .map_err(map_branch_error)?;
+        sky.bump_project_revision(project_id);
+        Ok(created)
     }
 
     /// Prepares a branch switch preview (`4-Q101`, `BS-R02`, `BS-R03`).
@@ -1761,6 +1925,7 @@ impl AppCore {
                 &mut watchers,
             )
             .map_err(map_branch_error)?;
+        sky.bump_project_revision(project_id);
         Ok(SkyBranchSwitchOutcomeView {
             target_branch: outcome.target_branch,
             head_oid: outcome.head_oid,
@@ -1873,6 +2038,7 @@ impl AppCore {
                 request.occurrence_index,
             ));
 
+        sky.bump_project_revision(project_id);
         Ok(SkyApproveDuplicateStarIdOutcome {
             old_star_id: request.duplicate_star_id,
             new_star_id: request.approved_new_star_id,
@@ -1976,6 +2142,9 @@ mod tests {
             })
             .unwrap()
             .project;
+        sky_app(core.persistence().database_path())
+            .ensure_project(&project.id, root)
+            .unwrap();
 
         let overview = core.get_sky_overview(&project.id).unwrap();
         assert_eq!(overview.coverage.ui_label, "Sky: 100% charted");
@@ -2139,7 +2308,10 @@ mod tests {
             "first incident in Project A must show the orientation card"
         );
 
-        // 3. Seed a Git import report on Project B's valid active generation and click [Keep quarantined].
+        // 3. Attach Project B's index via ensure_project, seed a Git import report, and click [Keep quarantined].
+        sky_app(core1.persistence().database_path())
+            .ensure_project(&proj_b, ws_b.path())
+            .unwrap();
         let _ = core1.get_sky_overview(&proj_b).unwrap();
         let handle = open_sky_index(&data.path().join("sky"), &proj_b).unwrap();
         let active_seq = handle.active_generation.as_ref().expect("gen").seq;
@@ -2351,5 +2523,145 @@ mod tests {
             extract_companion_star_proposal(&tilde_reply, star_id).as_deref(),
             Some(format!("> [!star] {star_id} · decision\n> Tilde ok.").as_str())
         );
+    }
+
+    #[test]
+    fn get_sky_overview_is_strictly_read_only_and_uses_parser_for_duplicate_star_ids() {
+        use crate::persistence_service::OpenProjectRequest;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+
+        let obs = root.join("observatory");
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::write(obs.join("sky.toml"), "format_version = 1\n").unwrap();
+
+        const CON_A: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+        const STAR_OK: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
+        const STAR_BAD: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0C";
+        const STAR_DUP: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0D";
+
+        let callout_ok =
+            format!("> [!star] {STAR_OK} · decision\n> Amounts stay in integer cents.");
+        let callout_bad =
+            format!("> [!star] {STAR_BAD} · decision\n> Missing punctuation so quarantined");
+        let callout_dup = format!("> [!star] {STAR_DUP} · decision\n> Duplicate identifier rule.");
+
+        // Includes:
+        // - a fenced example repeating STAR_OK (MUST be ignored by parser)
+        // - a preserved copy of STAR_OK inside `## Human notes` (MUST be ignored by parser)
+        // - a real duplicate callout for STAR_DUP (MUST be detected without rebuilding index)
+        // - a broken STAR_BAD (quarantined during `open_project` / `activate_project_sky`)
+        let note = format!(
+            "---\ntype: decision\nid: {CON_A}\ntitle: Billing decisions\n---\n\
+             ## Context\n\n\
+             ```markdown\n> [!star] {STAR_OK} · decision\n> Example inside fenced block.\n```\n\n\
+             ## Decision\n\n{callout_ok}\n\n{callout_bad}\n\n{callout_dup}\n\n{callout_dup}\n\n\
+             ## Consequences\n\nDeterministic rounding.\n\n\
+             ## Human notes\n\n> [!star] {STAR_OK} · decision\n> Archived draft.\n"
+        );
+        fs::write(obs.join("billing/decisions.md"), &note).unwrap();
+        for (sid, callout) in [
+            (STAR_OK, &callout_ok),
+            (STAR_BAD, &callout_bad),
+            (STAR_DUP, &callout_dup),
+        ] {
+            let base = compute_star_base(callout, &ConstellationId(CON_A.to_owned()), "Decision");
+            fs::write(
+                obs.join(format!(".sky/stars/{sid}.md")),
+                render_star_metadata_file(&StarMetadataRecord::Live {
+                    star_id: StarId(sid.to_owned()),
+                    constellation_id: ConstellationId(CON_A.to_owned()),
+                    base,
+                    author: StarAuthor::Agent,
+                    origin_pulse: Some("pulse_1".to_owned()),
+                    last_pulse: Some("pulse_1".to_owned()),
+                }),
+            )
+            .unwrap();
+        }
+
+        let core =
+            AppCore::initialize(AppPaths::from_data_dir(data.path()), rt.handle().clone()).unwrap();
+        let project = core
+            .persistence()
+            .create_project(CreateProjectRequest {
+                workspace_path: root.to_string_lossy().into_owned(),
+                name: Some("Read-only overview test".to_owned()),
+            })
+            .unwrap()
+            .project;
+        // Calling `get_sky_overview` BEFORE `open_project` must NOT even create the index DB!
+        let pre = core.get_sky_overview(&project.id).unwrap();
+        assert!(pre.constellations.is_empty());
+        assert!(!sky_index_exists(&data.path().join("sky"), &project.id));
+
+        // Opening the project runs `activate_project_sky` and builds the quarantined generation once.
+        core.persistence()
+            .open_project(OpenProjectRequest {
+                project_id: project.id.clone(),
+            })
+            .unwrap();
+        let sky = sky_app(core.persistence().database_path());
+        sky.stop_human_edit_watcher(&project.id);
+
+        let index_path =
+            sky_index_artifact_paths(&data.path().join("sky"), &project.id).unwrap()[0].clone();
+        let count_generations = || -> (u64, i64) {
+            let handle = open_sky_index(&data.path().join("sky"), &project.id).unwrap();
+            let active_seq = handle
+                .active_generation
+                .as_ref()
+                .map(|g| g.seq)
+                .unwrap_or(0);
+            let idx_db = Connection::open(&index_path).unwrap();
+            let total: i64 = idx_db
+                .query_row("SELECT count(*) FROM sky_generations", [], |r| r.get(0))
+                .unwrap();
+            (active_seq, total)
+        };
+        let count_sky_events = || -> i64 {
+            let db = Connection::open(core.persistence().database_path()).unwrap();
+            db.query_row(
+                "SELECT count(*) FROM sky_events WHERE project_id = ?1",
+                [&project.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        let (seq_before, total_gens_before) = count_generations();
+        let events_before = count_sky_events();
+        assert!(seq_before >= 1);
+
+        // Call `get_sky_overview` twice on a project with a quarantined Star AND duplicate Star ID.
+        let ov1 = core.get_sky_overview(&project.id).unwrap();
+        let ov2 = core.get_sky_overview(&project.id).unwrap();
+        assert_eq!(count_generations(), (seq_before, total_gens_before));
+        assert_eq!(count_sky_events(), events_before);
+
+        // Quarantined Star is visible without triggering any rebuild.
+        assert!(
+            ov1.constellations
+                .iter()
+                .flat_map(|c| c.stars.iter())
+                .any(|s| s.id == STAR_BAD && s.state == SkyStarState::Quarantined)
+        );
+        // Only the REAL duplicate `STAR_DUP` is reported; fenced block & Human notes `STAR_OK` ignored.
+        assert_eq!(ov1.duplicate_star_ids.len(), 1);
+        assert_eq!(ov1.duplicate_star_ids[0].duplicate_star_id, STAR_DUP);
+        assert_eq!(
+            ov1.duplicate_star_ids[0].proposed_new_star_id,
+            ov2.duplicate_star_ids[0].proposed_new_star_id
+        );
+
+        // `sky_notices` reports the monotonic revision counter without writing anything.
+        let n1 = core.sky_notices(&project.id).unwrap();
+        assert_eq!(n1.revision, ov1.revision);
+        assert_eq!(count_generations(), (seq_before, total_gens_before));
+        assert_eq!(count_sky_events(), events_before);
     }
 }

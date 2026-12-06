@@ -17,11 +17,11 @@ use ikore_core::sky_ui::{
     SkyApproveDuplicateStarIdRequest, SkyBranchInventoryView, SkyBranchSwitchOutcomeView,
     SkyBranchSwitchPreviewView, SkyCompanionFixView, SkyConflictResolutionOutcome, SkyConflictSide,
     SkyDirtyWorktreeAction, SkyEditorLifecycleEvent, SkyExecuteBranchSwitchRequest,
-    SkyHumanEditNoticeView, SkyProjectOverview, SkyResolveConstellationConflictRequest,
-    SkyResolveJournalOutcome, SkyResolveJournalRequest, SkyResolveStarMetadataConflictRequest,
-    SkyRevertHumanEditOutcome, SkyRevertHumanEditRequest, SkyStarView, SkyUiError,
-    build_companion_fix_message, extract_companion_star_proposal,
-    sky_open_observatory_editor_session,
+    SkyGitImportReportView, SkyHeadWatcherNoticeView, SkyHumanEditNoticeView, SkyNoticesSnapshot,
+    SkyProjectOverview, SkyResolveConstellationConflictRequest, SkyResolveJournalOutcome,
+    SkyResolveJournalRequest, SkyResolveStarMetadataConflictRequest, SkyRevertHumanEditOutcome,
+    SkyRevertHumanEditRequest, SkyStarView, SkyUiError, build_companion_fix_message,
+    extract_companion_star_proposal, sky_open_observatory_editor_session,
 };
 use ikore_editor::TextPosition;
 
@@ -34,6 +34,8 @@ pub(crate) type SkyFuture<T> =
 
 /// Backend seam decoupling the Sky UI from [`AppCore`] (`4-Q103`).
 pub(crate) trait SkyBackend: Send + Sync {
+    fn notices(&self, project_id: String) -> SkyFuture<SkyNoticesSnapshot>;
+
     fn overview(&self, project_id: String) -> SkyFuture<SkyProjectOverview>;
 
     fn apply_symbol_update(
@@ -136,6 +138,17 @@ impl CoreSkyBackend {
 }
 
 impl SkyBackend for CoreSkyBackend {
+    fn notices(&self, project_id: String) -> SkyFuture<SkyNoticesSnapshot> {
+        let core = Arc::clone(&self.core);
+        let runtime = core.runtime_handle().clone();
+        Box::pin(async move {
+            runtime
+                .spawn_blocking(move || core.sky_notices(&project_id))
+                .await
+                .map_err(|e| Self::worker_error("notices", e))?
+        })
+    }
+
     fn overview(&self, project_id: String) -> SkyFuture<SkyProjectOverview> {
         let core = Arc::clone(&self.core);
         let runtime = core.runtime_handle().clone();
@@ -466,7 +479,12 @@ pub(crate) struct SkyUi {
     pub(crate) vault_section: VaultSection,
     pub(crate) project_id: Option<String>,
     pub(crate) overview: Option<SkyProjectOverview>,
+    /// Latest lightweight polling snapshot from `sky_notices` (`4-Q112`).
+    pub(crate) latest_notices: Option<SkyNoticesSnapshot>,
+    /// Revision counter of the last applied `SkyProjectOverview` (`4-Q112`).
+    pub(crate) last_overview_revision: Option<u64>,
     pub(crate) loading: bool,
+    pub(crate) notices_loading: bool,
     pub(crate) busy: bool,
     pub(crate) selected_constellation_id: Option<String>,
     pub(crate) selected_star_id: Option<String>,
@@ -493,9 +511,11 @@ pub(crate) struct SkyUi {
     /// Last refusal returned by an incoherent conflict resolution (`4-Q101`).
     pub(crate) conflict_error: Option<String>,
     pub(crate) overview_task: Option<Task<()>>,
+    pub(crate) notices_task: Option<Task<()>>,
     pub(crate) action_task: Option<Task<()>>,
     pub(crate) branch_task: Option<Task<()>>,
     generation: u64,
+    notices_generation: u64,
 }
 
 impl SkyUi {
@@ -505,7 +525,10 @@ impl SkyUi {
         }
         self.project_id = project_id;
         self.overview = None;
+        self.latest_notices = None;
+        self.last_overview_revision = None;
         self.loading = false;
+        self.notices_loading = false;
         self.busy = false;
         self.selected_constellation_id = None;
         self.selected_star_id = None;
@@ -528,9 +551,46 @@ impl SkyUi {
         self.conflict_choices.clear();
         self.conflict_error = None;
         self.overview_task = None;
+        self.notices_task = None;
         self.action_task = None;
         self.branch_task = None;
         self.generation = self.generation.wrapping_add(1);
+        self.notices_generation = self.notices_generation.wrapping_add(1);
+    }
+
+    fn sync_error_lines_from_notices(&mut self, notices: &[SkyHumanEditNoticeView]) {
+        let mut active_lines: HashMap<String, Vec<u32>> = HashMap::new();
+        for notice in notices {
+            if !notice.editor_error_lines.is_empty() {
+                let entry = active_lines
+                    .entry(notice.workspace_relative_path.clone())
+                    .or_default();
+                for &line in &notice.editor_error_lines {
+                    if !entry.contains(&line) {
+                        entry.push(line);
+                    }
+                }
+                entry.sort_unstable();
+            }
+        }
+        for (path, lines) in active_lines {
+            self.editor_error_lines.insert(path, lines);
+        }
+    }
+
+    pub(crate) fn apply_notices(&mut self, snapshot: SkyNoticesSnapshot) {
+        self.notices_loading = false;
+        self.sync_error_lines_from_notices(&snapshot.human_edit_notices);
+        if let Some(ov) = self.overview.as_mut()
+            && ov.project_id == snapshot.project_id
+        {
+            ov.is_git_repo = snapshot.is_git_repo;
+            ov.current_branch = snapshot.current_branch.clone();
+            ov.human_edit_notices = snapshot.human_edit_notices.clone();
+            ov.head_watcher_notices = snapshot.head_watcher_notices.clone();
+            ov.git_import_reports = snapshot.git_import_reports.clone();
+        }
+        self.latest_notices = Some(snapshot);
     }
 
     pub(crate) fn apply_overview(&mut self, overview: SkyProjectOverview) {
@@ -567,24 +627,67 @@ impl SkyUi {
                 .map(|s| s.id.clone());
         }
         // Keep per-file linter error highlights in sync with active human-edit notifications.
-        let mut active_lines: HashMap<String, Vec<u32>> = HashMap::new();
-        for notice in &overview.human_edit_notices {
-            if !notice.editor_error_lines.is_empty() {
-                let entry = active_lines
-                    .entry(notice.workspace_relative_path.clone())
-                    .or_default();
-                for &line in &notice.editor_error_lines {
-                    if !entry.contains(&line) {
-                        entry.push(line);
-                    }
-                }
-                entry.sort_unstable();
-            }
-        }
-        for (path, lines) in active_lines {
-            self.editor_error_lines.insert(path, lines);
-        }
+        self.sync_error_lines_from_notices(&overview.human_edit_notices);
+        self.last_overview_revision = Some(overview.revision);
+        self.latest_notices = Some(SkyNoticesSnapshot {
+            project_id: overview.project_id.clone(),
+            revision: overview.revision,
+            is_git_repo: overview.is_git_repo,
+            current_branch: overview.current_branch.clone(),
+            human_edit_notices: overview.human_edit_notices.clone(),
+            head_watcher_notices: overview.head_watcher_notices.clone(),
+            git_import_reports: overview.git_import_reports.clone(),
+        });
         self.overview = Some(overview);
+    }
+
+    pub(crate) fn is_git_repo(&self) -> bool {
+        self.latest_notices
+            .as_ref()
+            .map(|n| n.is_git_repo)
+            .or_else(|| self.overview.as_ref().map(|o| o.is_git_repo))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn current_branch(&self) -> Option<&str> {
+        self.latest_notices
+            .as_ref()
+            .and_then(|n| n.current_branch.as_deref())
+            .or_else(|| {
+                self.overview
+                    .as_ref()
+                    .and_then(|o| o.current_branch.as_deref())
+            })
+    }
+
+    pub(crate) fn human_edit_notices(&self) -> &[SkyHumanEditNoticeView] {
+        if let Some(ref notices) = self.latest_notices {
+            &notices.human_edit_notices
+        } else if let Some(ref overview) = self.overview {
+            &overview.human_edit_notices
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn head_watcher_notices(&self) -> &[SkyHeadWatcherNoticeView] {
+        if let Some(ref notices) = self.latest_notices {
+            &notices.head_watcher_notices
+        } else if let Some(ref overview) = self.overview {
+            &overview.head_watcher_notices
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn git_import_reports(&self) -> &[SkyGitImportReportView] {
+        if let Some(ref notices) = self.latest_notices {
+            &notices.git_import_reports
+        } else if let Some(ref overview) = self.overview {
+            &overview.git_import_reports
+        } else {
+            &[]
+        }
     }
 
     /// Returns `"Sky: N% charted"` only when a denominator exists; returns `None` otherwise so
@@ -627,40 +730,29 @@ impl SkyUi {
     }
 
     pub(crate) fn persistent_red_banners(&self) -> Vec<&SkyHumanEditNoticeView> {
-        self.overview
-            .as_ref()
-            .map(|o| {
-                o.human_edit_notices
-                    .iter()
-                    .filter(|n| n.persistent_red_banner)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.human_edit_notices()
+            .iter()
+            .filter(|n| n.persistent_red_banner)
+            .collect()
     }
 
     #[cfg(test)]
     pub(crate) fn actionable_human_edit_notices(&self) -> Vec<&SkyHumanEditNoticeView> {
-        self.overview
-            .as_ref()
-            .map(|o| {
-                o.human_edit_notices
-                    .iter()
-                    .filter(|n| !n.persistent_red_banner)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.human_edit_notices()
+            .iter()
+            .filter(|n| !n.persistent_red_banner)
+            .collect()
     }
 
     pub(crate) fn attention_count(&self) -> usize {
-        let Some(overview) = self.overview.as_ref() else {
-            return 0;
-        };
-        overview.blocked_journals.len()
-            + overview.human_edit_notices.len()
-            + overview.git_import_reports.len()
-            + overview.constellation_conflicts.len()
-            + overview.star_metadata_conflicts.len()
-            + overview.duplicate_star_ids.len()
+        let base = self.human_edit_notices().len() + self.git_import_reports().len();
+        let overview_extra = self.overview.as_ref().map_or(0, |overview| {
+            overview.blocked_journals.len()
+                + overview.constellation_conflicts.len()
+                + overview.star_metadata_conflicts.len()
+                + overview.duplicate_star_ids.len()
+        });
+        base + overview_extra
     }
 
     /// Records opening an Observatory note via the frozen `open_observatory_editor_session`
@@ -744,6 +836,54 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Polls lightweight `sky_notices` on the lifecycle timer (`4-Q112`).
+    ///
+    /// Never fetches the full `SkyProjectOverview` unless `Vault -> Sky` is currently visible AND
+    /// the monotonic project revision changed since the last overview load.
+    pub(crate) fn refresh_sky_notices(&mut self, cx: &mut Context<Self>) {
+        let project_id = self
+            .workspace
+            .read(cx)
+            .project_id
+            .as_ref()
+            .map(ToString::to_string);
+        self.sky.reset_for_project(project_id.clone());
+        let Some(project_id) = project_id else {
+            return;
+        };
+        let Some(backend) = self.sky.backend.clone() else {
+            return;
+        };
+        if self.sky.notices_loading {
+            return;
+        }
+        self.sky.notices_loading = true;
+        self.sky.notices_generation = self.sky.notices_generation.wrapping_add(1);
+        let gen_id = self.sky.notices_generation;
+        self.sky.notices_task = Some(cx.spawn(async move |this, cx| {
+            let result = backend.notices(project_id.clone()).await;
+            let _ = this.update(cx, |model, cx| {
+                if model.sky.project_id.as_deref() != Some(project_id.as_str())
+                    || model.sky.notices_generation != gen_id
+                {
+                    return;
+                }
+                model.sky.notices_loading = false;
+                if let Ok(snapshot) = result {
+                    let revision = snapshot.revision;
+                    model.sky.apply_notices(snapshot);
+                    model.sync_sky_notifications_into_queue();
+                    let sky_visible = model.active_view() == AppView::Vault
+                        && model.sky.vault_section == VaultSection::Sky;
+                    if sky_visible && model.sky.last_overview_revision != Some(revision) {
+                        model.refresh_sky_overview(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     pub(crate) fn refresh_sky_overview(&mut self, cx: &mut Context<Self>) {
         let project_id = self
             .workspace
@@ -790,10 +930,10 @@ impl AppModel {
     /// Forwards newly arrived Sky notifications (`HeadWatcherNotice`, `HumanEditNotification`,
     /// `GitImportReport`) into the existing [`crate::session::HeaderNoticeQueue`] (`4-Q99`).
     pub(crate) fn sync_sky_notifications_into_queue(&mut self) {
-        let Some(overview) = self.sky.overview.clone() else {
-            return;
-        };
-        for notice in overview.head_watcher_notices {
+        let head_notices = self.sky.head_watcher_notices().to_vec();
+        let human_notices = self.sky.human_edit_notices().to_vec();
+        let git_reports = self.sky.git_import_reports().to_vec();
+        for notice in head_notices {
             let key = (
                 notice.branch_ref.clone(),
                 notice.head_oid.clone(),
@@ -809,7 +949,7 @@ impl AppModel {
                 );
             }
         }
-        for notice in overview.human_edit_notices {
+        for notice in human_notices {
             if self.sky.seen_human_notice_ids.insert(notice.notice_id) {
                 let kind = if notice.persistent_red_banner {
                     HeaderNoticeKind::Error
@@ -827,7 +967,7 @@ impl AppModel {
                 );
             }
         }
-        for report in overview.git_import_reports {
+        for report in git_reports {
             if self.sky.seen_git_import_seqs.insert(report.generation_seq) {
                 let msg = format!(
                     "{} Author: {}. {} Star(s) quarantined.",
@@ -980,6 +1120,11 @@ impl AppModel {
                 .human_edit_notices
                 .retain(|n| n.notice_id != notice_id);
         }
+        if let Some(notices) = self.sky.latest_notices.as_mut() {
+            notices
+                .human_edit_notices
+                .retain(|n| n.notice_id != notice_id);
+        }
         if let Some(backend) = self.sky.backend.clone() {
             self.sky.action_task = Some(cx.spawn(async move |this, cx| {
                 let _ = backend
@@ -1007,6 +1152,11 @@ impl AppModel {
         };
         if let Some(overview) = self.sky.overview.as_mut() {
             overview
+                .git_import_reports
+                .retain(|r| r.generation_seq != generation_seq);
+        }
+        if let Some(notices) = self.sky.latest_notices.as_mut() {
+            notices
                 .git_import_reports
                 .retain(|r| r.generation_seq != generation_seq);
         }
@@ -2029,6 +2179,8 @@ pub(crate) mod tests {
         pub(crate) metadata_conflicts: Vec<SkyResolveStarMetadataConflictRequest>,
         pub(crate) approved_duplicates: Vec<SkyApproveDuplicateStarIdRequest>,
         pub(crate) opened_editor_sessions: Vec<String>,
+        pub(crate) overview_calls: usize,
+        pub(crate) notices_calls: usize,
     }
 
     pub(crate) struct FakeSkyBackend {
@@ -2067,7 +2219,23 @@ pub(crate) mod tests {
     }
 
     impl SkyBackend for FakeSkyBackend {
+        fn notices(&self, _project_id: String) -> SkyFuture<SkyNoticesSnapshot> {
+            self.calls.lock().unwrap().notices_calls += 1;
+            let ov = self.overview.lock().unwrap().clone();
+            let snap = SkyNoticesSnapshot {
+                project_id: ov.project_id,
+                revision: ov.revision,
+                is_git_repo: ov.is_git_repo,
+                current_branch: ov.current_branch,
+                human_edit_notices: ov.human_edit_notices,
+                head_watcher_notices: ov.head_watcher_notices,
+                git_import_reports: ov.git_import_reports,
+            };
+            Box::pin(async move { Ok(snap) })
+        }
+
         fn overview(&self, _project_id: String) -> SkyFuture<SkyProjectOverview> {
+            self.calls.lock().unwrap().overview_calls += 1;
             let snap = self.overview.lock().unwrap().clone();
             Box::pin(async move { Ok(snap) })
         }
@@ -2380,6 +2548,7 @@ pub(crate) mod tests {
     pub(crate) fn empty_overview(is_git_repo: bool) -> SkyProjectOverview {
         SkyProjectOverview {
             project_id: "proj-1".to_owned(),
+            revision: 0,
             is_git_repo,
             current_branch: is_git_repo.then(|| "main".to_owned()),
             coverage: SkyCoverageView {
@@ -2403,6 +2572,7 @@ pub(crate) mod tests {
     pub(crate) fn populated_overview() -> SkyProjectOverview {
         SkyProjectOverview {
             project_id: "proj-1".to_owned(),
+            revision: 1,
             is_git_repo: true,
             current_branch: Some("main".to_owned()),
             coverage: SkyCoverageView {
@@ -3720,5 +3890,75 @@ pub(crate) mod tests {
             calls.approved_duplicates[0].approved_new_star_id,
             "star_01JDXK3M9Q7Z4V8B2N6C5T9NEW"
         );
+    }
+
+    #[gpui::test]
+    fn lifecycle_polls_sky_notices_and_fetches_overview_only_when_sky_visible_or_revision_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut ov = populated_overview();
+        ov.revision = 1;
+        let backend = Arc::new(FakeSkyBackend::new(ov));
+        let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        model.update(visual, |m, cx| {
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-1".into());
+                w.root_path = Some("/tmp/proj".into());
+            });
+            m.set_sky_backend_for_test(backend.clone());
+            m.select_view(AppView::Workspace, cx);
+        });
+        visual.run_until_parked();
+
+        // Repeated polling while Vault is closed calls ONLY `notices`, never `overview` (`4-Q112`).
+        for rev in 1..=3 {
+            backend.overview.lock().unwrap().revision = rev;
+            model.update(visual, |m, cx| m.refresh_sky_notices(cx));
+            visual.run_until_parked();
+        }
+        {
+            let calls = backend.calls.lock().unwrap();
+            assert_eq!(calls.notices_calls, 3);
+            assert_eq!(calls.overview_calls, 0);
+        }
+        // Header branch selector pill and persistent red banner still render from `sky_notices`!
+        assert!(visual.debug_bounds("sky-branch-selector").is_some());
+        assert!(visual.debug_bounds("sky-red-banner-strip").is_some());
+
+        // Switching to Vault on `Files & Graph` still does NOT call `overview`.
+        model.update(visual, |m, cx| {
+            m.select_view(AppView::Vault, cx);
+            m.refresh_sky_notices(cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(backend.calls.lock().unwrap().overview_calls, 0);
+
+        // Opening `Vault -> Sky` fetches `overview` once.
+        model.update(visual, |m, cx| {
+            m.select_vault_section(VaultSection::Sky, cx)
+        });
+        visual.run_until_parked();
+        assert_eq!(backend.calls.lock().unwrap().overview_calls, 1);
+
+        // Polling with unchanged revision (3) does NOT re-fetch `overview`.
+        for _ in 0..2 {
+            model.update(visual, |m, cx| m.refresh_sky_notices(cx));
+            visual.run_until_parked();
+        }
+        {
+            let calls = backend.calls.lock().unwrap();
+            assert_eq!(calls.notices_calls, 6);
+            assert_eq!(calls.overview_calls, 1);
+        }
+
+        // Bumping revision to 4 while `Vault -> Sky` is open triggers a single `overview` refresh.
+        backend.overview.lock().unwrap().revision = 4;
+        model.update(visual, |m, cx| m.refresh_sky_notices(cx));
+        visual.run_until_parked();
+        {
+            let calls = backend.calls.lock().unwrap();
+            assert_eq!(calls.notices_calls, 7);
+            assert_eq!(calls.overview_calls, 2);
+        }
     }
 }

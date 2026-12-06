@@ -3493,7 +3493,12 @@ impl AppModel {
         }
         // The indicator follows the Vault: same moments, its own query.
         self.refresh_doc_drift(cx);
-        self.refresh_sky_overview(cx);
+        self.refresh_sky_notices(cx);
+        if self.active_view() == AppView::Vault
+            && self.sky.vault_section == crate::sky::VaultSection::Sky
+        {
+            self.refresh_sky_overview(cx);
+        }
         let Some(backend) = self.vault_backend.clone() else {
             return;
         };
@@ -9011,7 +9016,7 @@ impl AppModel {
                     if model.workspace.read(cx).project_id.is_some() {
                         model.refresh_resolution_chips(cx);
                         model.poll_resolution_turn_if_pending(cx);
-                        model.refresh_sky_overview(cx);
+                        model.refresh_sky_notices(cx);
                     }
                     model.refresh_projects_sidebar(cx);
                     // A queued message whose conversation came free without an event (an error

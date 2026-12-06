@@ -395,6 +395,7 @@ fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
                             let excess = notices.len() - HEAD_WATCHER_MAX_NOTICES_PER_PROJECT;
                             notices.drain(..excess);
                         }
+                        app.bump_project_revision(&item.project_id);
                     }
                 }
                 Err(error) => {

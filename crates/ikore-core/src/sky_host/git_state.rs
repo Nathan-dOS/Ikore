@@ -401,6 +401,7 @@ impl SkyApp {
             ),
             store,
         );
+        self.bump_project_revision(project_id);
         Ok(())
     }
 

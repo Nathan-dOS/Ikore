@@ -3098,10 +3098,21 @@ impl PersistenceService {
         if let Err(error) = sky.open_project_sky(project_id, workspace) {
             eprintln!("Sky project open recovery failed: {}", error.message);
         }
+        // Attach the Observatory index on project open (off the UI thread) so `get_sky_overview`
+        // remains strictly read-only (`4-Q112`). If strict load fails (e.g. a quarantined Star is
+        // on disk), isolate invalid Stars rather than leaving Vault -> Sky empty.
+        if workspace.join("observatory").is_dir()
+            && sky.ensure_project(project_id, workspace).is_err()
+        {
+            let (branch_ref, head_oid, _) =
+                crate::sky_host::human_edit_watcher::current_checkout_identity(&sky, workspace);
+            sky.rebuild_index_after_human_edit(project_id, workspace, &branch_ref, &head_oid, "");
+        }
         if let Err(error) = sky.start_head_watcher(project_id, workspace) {
             eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
         }
         sky.start_human_edit_watcher(project_id, workspace);
+        sky.bump_project_revision(project_id);
     }
 
     pub fn archive_project(

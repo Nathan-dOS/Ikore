@@ -760,6 +760,19 @@ impl SkyApp {
         }
         state.raw_changed_paths.remove(project_id);
         runtime.wakeup.notify_all();
+        drop(state);
+        self.bump_project_revision(project_id);
+    }
+
+    /// Returns the last known branch tracked by the human-edit watcher without spawning `git` (`4-Q112`).
+    pub(crate) fn cached_watcher_branch(&self, project_id: &str) -> Option<String> {
+        self.human_edit_watcher_runtime()
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watchers
+            .get(project_id)
+            .map(|entry| entry.last_branch.clone())
     }
 
     /// Discards pending raw watcher events and grace/ready queues for `project_id` after a branch
@@ -944,7 +957,12 @@ impl SkyApp {
         };
         let before = list.len();
         list.retain(|item| item.notice_id != notice_id);
-        list.len() < before
+        let removed = list.len() < before;
+        drop(state);
+        if removed {
+            self.bump_project_revision(project_id);
+        }
+        removed
     }
 
     /// Processes an observed Constellation change with the production embedding provider (`4-Q97`).
@@ -1739,6 +1757,8 @@ impl SkyApp {
             let excess = queue.len() - HUMAN_EDIT_MAX_NOTICES_PER_PROJECT;
             queue.drain(..excess);
         }
+        drop(state);
+        self.bump_project_revision(project_id);
         item
     }
 
@@ -1752,11 +1772,18 @@ impl SkyApp {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let mut changed = false;
         if let Some(queue) = state.notices.get_mut(project_id) {
+            let before = queue.len();
             queue.retain(|item| {
                 item.notification.persistent_red_banner
                     || item.notification.constellation_path != constellation_rel
             });
+            changed = queue.len() != before;
+        }
+        drop(state);
+        if changed {
+            self.bump_project_revision(project_id);
         }
     }
 

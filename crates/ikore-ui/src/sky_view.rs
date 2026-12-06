@@ -142,14 +142,11 @@ pub(crate) fn actionable_notice_cards(
     cx: &mut Context<AppModel>,
 ) -> Vec<AnyElement> {
     let mut cards = Vec::new();
-    let Some(overview) = model.sky.overview.as_ref() else {
-        return cards;
-    };
     let busy = model.sky.busy;
-    for notice in &overview.human_edit_notices {
+    for notice in model.sky.human_edit_notices() {
         cards.push(human_edit_notice_card(notice, id_prefix, busy, cx));
     }
-    for report in &overview.git_import_reports {
+    for report in model.sky.git_import_reports() {
         cards.push(git_import_report_card(report, id_prefix, busy, cx));
     }
     cards
@@ -1480,14 +1477,10 @@ pub(crate) fn branch_selector_pill(
     model: &AppModel,
     cx: &mut Context<AppModel>,
 ) -> Option<AnyElement> {
-    let overview = model.sky.overview.as_ref()?;
-    if !overview.is_git_repo {
+    if !model.sky.is_git_repo() {
         return None;
     }
-    let current = overview
-        .current_branch
-        .clone()
-        .unwrap_or_else(|| "HEAD".to_owned());
+    let current = model.sky.current_branch().unwrap_or("HEAD").to_owned();
     Some(
         div()
             .id("sky-branch-selector")
