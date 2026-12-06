@@ -25,8 +25,6 @@ pub enum WriteSource {
     BackgroundComponent,
     /// Feature Forge publication (`feature_forge/publication.rs`).
     ForgePublication,
-    /// Documentation reconciliation proposal (ADR-034 M5).
-    DocReconciliation,
     /// The developer's own edit in the editor or the Vault.
     DeveloperEdit,
     /// Workspace bootstrap and stage-folder repair.
@@ -37,12 +35,11 @@ pub enum WriteSource {
 }
 
 impl WriteSource {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::PipelineStage,
         Self::BackgroundLearning,
         Self::BackgroundComponent,
         Self::ForgePublication,
-        Self::DocReconciliation,
         Self::DeveloperEdit,
         Self::HostBootstrap,
         Self::SkyPublication,
@@ -54,7 +51,6 @@ impl WriteSource {
             Self::BackgroundLearning
             | Self::BackgroundComponent
             | Self::ForgePublication
-            | Self::DocReconciliation
             | Self::DeveloperEdit
             | Self::HostBootstrap
             | Self::SkyPublication => false,

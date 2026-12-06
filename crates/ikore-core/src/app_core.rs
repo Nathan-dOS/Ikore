@@ -282,7 +282,6 @@ pub struct AppCore {
     chat: Arc<ChatService>,
     feature_agent: Arc<crate::feature_forge::FeatureAgentRuntime>,
     notes_scribe: Arc<crate::companion_notes::NoteScribeRuntime>,
-    doc_reconciler: Arc<crate::doc_reconciliation::DocReconcilerRuntime>,
     voice: Arc<crate::voice::VoiceService>,
     terminals: Arc<TerminalService>,
     /// The store MCP server variables live in (ADR-043).
@@ -391,11 +390,6 @@ impl AppCore {
             events.clone(),
             runtime.clone(),
         )?);
-        let doc_reconciler = Arc::new(crate::doc_reconciliation::DocReconcilerRuntime::new(
-            persistence.clone(),
-            events.clone(),
-            runtime.clone(),
-        ));
         let voice = crate::voice::VoiceService::new(
             ikore_voice::VoiceRuntime::new(paths.voice_dir()),
             persistence.clone(),
@@ -416,7 +410,6 @@ impl AppCore {
             chat,
             feature_agent,
             notes_scribe,
-            doc_reconciler,
             voice,
             terminals,
             credentials,
@@ -538,9 +531,6 @@ impl AppCore {
         self.notes_scribe.clone()
     }
 
-    pub fn doc_reconciler(&self) -> Arc<crate::doc_reconciliation::DocReconcilerRuntime> {
-        self.doc_reconciler.clone()
-    }
     pub fn voice(&self) -> Arc<crate::voice::VoiceService> {
         self.voice.clone()
     }
@@ -766,22 +756,12 @@ impl AppCore {
         request: RenameWorkspaceNoteRequest,
     ) -> Result<RenameWorkspaceNoteResponse, WorkspaceCommandError> {
         let root = self.workspace_root()?;
-        let from = request.from_relative_path.clone();
-        let renamed = self
-            .persistence
+        self.persistence
             .document_cache
             .with(&root, |cache| {
                 workspace_service::rename_workspace_note(&root, cache, request)
             })
-            .map_err(WorkspaceCommandError::from)?;
-        // ADR-034 M5: the note keeps its reconciliation baselines and signals.
-        if let Err(error) =
-            self.persistence
-                .rename_doc_drift_note(&root, &from, &renamed.renamed_to)
-        {
-            eprintln!("documentation reconciliation rows kept their old note path: {error}");
-        }
-        Ok(renamed)
+            .map_err(WorkspaceCommandError::from)
     }
 
     pub fn workspace_root(&self) -> Result<PathBuf, WorkspaceCommandError> {
@@ -944,7 +924,6 @@ impl AppCore {
         self.chat.cancel_all_canvas_jobs();
         self.feature_agent.cancel_all();
         self.notes_scribe.cancel_all();
-        self.doc_reconciler.cancel_all();
         self.voice.shutdown();
         self.terminals.cancel_all();
         if let Ok(mut workspace) = self.workspace.lock() {
@@ -970,7 +949,6 @@ impl AppCore {
         self.chat.wait_for_canvas_idle().await;
         self.feature_agent.wait_for_idle().await;
         self.notes_scribe.wait_for_idle().await;
-        self.doc_reconciler.wait_for_idle().await;
         if !self.terminals.wait_for_idle(Duration::from_secs(3)).await {
             self.terminals.cancel_all();
             let _ = self.terminals.wait_for_idle(Duration::from_secs(30)).await;

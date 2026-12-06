@@ -322,8 +322,6 @@ pub struct AppModel {
     pub(crate) canvas_close_requested: bool,
     pub(crate) canvas_project_switching: bool,
     canvas_close_window: Option<gpui::AnyWindowHandle>,
-    /// ADR-034 M5: notes whose linked code changed.
-    pub(crate) doc_drift: crate::doc_drift::DocDriftUi,
     /// Sky Layer 4h minimal Observatory UI state and backend facade (`4-Q98`–`4-Q103`).
     pub(crate) sky: crate::sky::SkyUi,
     session_persistence: Option<Arc<dyn SessionPersistence>>,
@@ -957,7 +955,6 @@ impl AppModel {
             canvas_close_requested: false,
             canvas_project_switching: false,
             canvas_close_window: None,
-            doc_drift: crate::doc_drift::DocDriftUi::new(cx),
             sky: crate::sky::SkyUi::default(),
             session_persistence,
             workspace_backend,
@@ -3491,8 +3488,6 @@ impl AppModel {
         if self.vault.read(cx).workspace_root.is_none() {
             return;
         }
-        // The indicator follows the Vault: same moments, its own query.
-        self.refresh_doc_drift(cx);
         self.refresh_sky_notices(cx);
         if self.active_view() == AppView::Vault
             && self.sky.vault_section == crate::sky::VaultSection::Sky
@@ -9651,17 +9646,6 @@ impl AppModel {
                 self.handle_canvas_authoring_changed(event.project_id, event.conversation_id, cx)
             }
             AppEvent::Voice(_) => self.refresh_voice_status(cx),
-            AppEvent::DocDrift(event) => {
-                if self
-                    .workspace
-                    .read(cx)
-                    .project_id
-                    .as_ref()
-                    .is_some_and(|p| p.as_ref() == event.project_id)
-                {
-                    self.refresh_doc_drift(cx);
-                }
-            }
             AppEvent::GitOperation(event) => {
                 if self.settings_modal.open
                     && self.settings.read(cx).page == crate::settings::SettingsPage::Git
@@ -9690,7 +9674,6 @@ impl AppModel {
                     logs.record_workspace(event.clone());
                 });
                 self.handle_workspace_change(event, cx);
-                self.schedule_doc_drift_refresh(cx);
             }
             AppEvent::Llm(envelope) => {
                 // The dock follows API routes as it follows runs (ADR-040, vector 10).

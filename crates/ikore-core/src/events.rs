@@ -22,8 +22,6 @@ pub enum AppEvent {
     Drawings(crate::companion_drawings::service::DrawingsEvent),
     /// Voice setup or dictation changed (ADR-029); the UI rereads the status.
     Voice(crate::voice::VoiceEvent),
-    /// A documentation reconciliation proposal finished (ADR-034 M5).
-    DocDrift(crate::doc_reconciliation::DocDriftEvent),
     WorkspaceChanged(WorkspaceChangedEvent),
     Llm(LlmEventEnvelope),
     Chat(ChatEventEnvelope),
@@ -64,7 +62,6 @@ impl AppEvent {
             Self::Notes(_) => "notes://changed",
             Self::Drawings(_) => "drawings://changed",
             Self::Voice(_) => "voice://changed",
-            Self::DocDrift(_) => "docs://drift",
             Self::WorkspaceChanged(_) => crate::workspace_service::WORKSPACE_CHANGED_EVENT,
             Self::Llm(envelope) => envelope.event.event_name(),
             Self::Chat(envelope) => envelope.event_name(),
@@ -96,7 +93,6 @@ impl AppEvent {
             Self::Forge(_) => EventClass::Durable(StreamKind::Forge),
             Self::Notes(_) => EventClass::Durable(StreamKind::Notes),
             Self::Drawings(_) => EventClass::Durable(StreamKind::Drawings),
-            Self::DocDrift(_) => EventClass::Durable(StreamKind::Docs),
             Self::CanvasAuthoring(_) => EventClass::Durable(StreamKind::ChatConversation),
             Self::Chat(envelope) => match envelope.kind {
                 ChatEventKind::TurnCompleted
@@ -262,9 +258,6 @@ mod tests {
             drawing_id: "d".into(),
             revision: 1,
         });
-        let docs = AppEvent::DocDrift(crate::doc_reconciliation::DocDriftEvent {
-            project_id: "p".into(),
-        });
         let workspace = AppEvent::WorkspaceChanged(WorkspaceChangedEvent {
             kind: "modify".into(),
             relative_path: "a.md".into(),
@@ -283,7 +276,6 @@ mod tests {
         assert_eq!(forge.class(), EventClass::Durable(StreamKind::Forge));
         assert_eq!(notes.class(), EventClass::Durable(StreamKind::Notes));
         assert_eq!(drawings.class(), EventClass::Durable(StreamKind::Drawings));
-        assert_eq!(docs.class(), EventClass::Durable(StreamKind::Docs));
         assert_eq!(workspace.class(), EventClass::Ephemeral);
         assert_eq!(doorbell.class(), EventClass::Doorbell);
         assert_eq!(doorbell.event_name(), "exchange://doorbell");

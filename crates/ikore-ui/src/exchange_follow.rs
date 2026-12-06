@@ -222,12 +222,10 @@ impl AppModel {
                 }
                 "forge" => self.refresh_forge(cx),
                 "notes" => self.refresh_notes(cx),
-                "drawings" => {
-                    if !self.canvas_has_pending() {
-                        self.refresh_canvas(cx);
-                    }
+                "drawings" if !self.canvas_has_pending() => {
+                    self.refresh_canvas(cx);
                 }
-                _ => self.refresh_doc_drift(cx),
+                _ => {}
             }
         }
         cx.notify();

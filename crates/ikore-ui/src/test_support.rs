@@ -60,67 +60,6 @@ pub(crate) fn blocking_finding(
     }
 }
 
-/// One note whose linked file changed, with or without a proposal to review.
-pub(crate) fn drift_overview(
-    with_proposal: bool,
-) -> ikore_core::doc_reconciliation::DocDriftOverview {
-    use ikore_core::doc_reconciliation::*;
-    let note = "knowledge/obsidian/features/api.md";
-    DocDriftOverview {
-        notes: vec![DriftedNote {
-            note_path: note.into(),
-            signals: vec![DriftSignal {
-                id: "signal".into(),
-                note_path: note.into(),
-                code_path: "src/api.rs".into(),
-                base_sha256: Some("base".into()),
-                current_sha256: Some("current".into()),
-                origin: DriftOrigin::Watcher,
-                pulsation_id: None,
-                state: if with_proposal {
-                    SignalState::Proposed
-                } else {
-                    SignalState::Open
-                },
-                updated_at: "2026-10-25T12:00:00Z".into(),
-            }],
-            proposal: with_proposal.then(|| ReconciliationProposal {
-                id: "proposal".into(),
-                note_path: note.into(),
-                state: ProposalState::Pending,
-                expected_note_sha256: "note".into(),
-                expected_code: vec![ExpectedCode {
-                    path: "src/api.rs".into(),
-                    sha256: Some("current".into()),
-                }],
-                change_summary: vec!["The API now returns MessagePack.".into()],
-                edits: vec![],
-                unresolved: vec!["Whether clients still send JSON.".into()],
-                code_changes: vec![CodeChangeV1 {
-                    path: "src/api.rs".into(),
-                    change: ChangeKind::Modified,
-                    diff: Some("@@ -1 +1 @@\n-json\n+msgpack\n".into()),
-                    current: None,
-                    gap: None,
-                }],
-                proposed_content: "# API\nThe API returns MessagePack.\n".into(),
-                preview_diff: "@@ -1,2 +1,2 @@\n # API\n-The API returns JSON.\n+The API returns MessagePack.\n".into(),
-                reason: None,
-                updated_at: "2026-10-25T12:00:00Z".into(),
-            }),
-        }],
-        tracked_links: 3,
-        unlinked_notes: 2,
-        silenced: vec![SilencedLink {
-            note_path: note.into(),
-            code_path: "src/legacy.rs".into(),
-        }],
-        scan: None,
-        generating: vec![],
-        failures: vec![],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
