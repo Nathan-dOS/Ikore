@@ -883,6 +883,48 @@ impl HumanEditStore {
         paths.sort();
         paths
     }
+
+    /// Carries over active human-edit incidents (and their supporting Constellation snapshots)
+    /// from `previous` into `self` for Constellations in `project_id` whose Observatory-relative
+    /// path is NOT in `changed_constellation_paths` (`5-Q12` (4)).
+    ///
+    /// Constellations whose file changed across the `HEAD` transition are omitted so their failure
+    /// counter resets to `0`. Constellations without active incidents are not copied, preserving
+    /// isolation for clean notes across branches and commits. Returns `true` if any Constellation
+    /// state was carried over.
+    pub fn carry_over_unchanged_constellations(
+        &mut self,
+        previous: &HumanEditStore,
+        project_id: &str,
+        changed_constellation_paths: &HashSet<String>,
+    ) -> bool {
+        let changed_norm: HashSet<String> = changed_constellation_paths
+            .iter()
+            .map(|raw| {
+                let slash = raw.replace('\\', "/");
+                let trimmed = slash
+                    .trim_start_matches("./")
+                    .trim_start_matches("observatory/");
+                normalize_constellation_path(trimmed)
+            })
+            .collect();
+        let mut carried = false;
+        for ((pid, path), prev_state) in &previous.constellations {
+            if pid != project_id || prev_state.incidents.is_empty() || changed_norm.contains(path) {
+                continue;
+            }
+            let key = (pid.clone(), path.clone());
+            let should_insert = self
+                .constellations
+                .get(&key)
+                .is_none_or(|existing| existing.incidents.is_empty());
+            if should_insert {
+                self.constellations.insert(key, prev_state.clone());
+                carried = true;
+            }
+        }
+        carried
+    }
 }
 
 /// Returns provisional default human edit parameters (`C37`).
@@ -4935,6 +4977,117 @@ mod tests {
             vec![super::EditorLifecycleEvent::EditStarted(
                 "billing/order.md".to_owned()
             )]
+        );
+    }
+
+    #[test]
+    fn carry_over_unchanged_constellations_migrates_only_active_incidents_on_unchanged_files() {
+        use std::collections::{BTreeMap, HashSet};
+
+        let star_unchanged = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R01".to_owned());
+        let star_changed = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R02".to_owned());
+        let star_clean = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R03".to_owned());
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R00".to_owned());
+        let base = super::StarRevisionBase("a".repeat(64));
+
+        let mut unchanged_valid = BTreeMap::new();
+        unchanged_valid.insert(
+            star_unchanged.clone(),
+            super::ValidStarSnapshot {
+                raw_callout: "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R01 · rule\n> Valid."
+                    .to_owned(),
+                base: base.clone(),
+                star_state: StarState::Verified,
+            },
+        );
+        let mut changed_valid = BTreeMap::new();
+        changed_valid.insert(
+            star_changed.clone(),
+            super::ValidStarSnapshot {
+                raw_callout: "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R02 · rule\n> Valid."
+                    .to_owned(),
+                base: base.clone(),
+                star_state: StarState::Verified,
+            },
+        );
+        let mut clean_valid = BTreeMap::new();
+        clean_valid.insert(
+            star_clean.clone(),
+            super::ValidStarSnapshot {
+                raw_callout: "> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R03 · rule\n> Valid."
+                    .to_owned(),
+                base,
+                star_state: StarState::Verified,
+            },
+        );
+
+        let previous = HumanEditStore::from_snapshot(super::HumanEditStateSnapshot {
+            constellations: vec![
+                super::ConstellationEditSnapshot {
+                    project_id: "proj-1".to_owned(),
+                    constellation_path: "billing/unchanged.md".to_owned(),
+                    constellation_id: con_id.clone(),
+                    last_valid_stars: unchanged_valid,
+                    last_valid_section_bases: BTreeMap::new(),
+                    active_incidents: vec![super::StarIncidentRecord {
+                        project_id: "proj-1".to_owned(),
+                        constellation_path: "billing/unchanged.md".to_owned(),
+                        star_id: star_unchanged.clone(),
+                        incident_id: "inc-1".to_owned(),
+                        observed_invalid_hashes: vec!["h1".to_owned()],
+                    }],
+                    reverted_incidents: Vec::new(),
+                },
+                super::ConstellationEditSnapshot {
+                    project_id: "proj-1".to_owned(),
+                    constellation_path: "billing/changed.md".to_owned(),
+                    constellation_id: con_id.clone(),
+                    last_valid_stars: changed_valid,
+                    last_valid_section_bases: BTreeMap::new(),
+                    active_incidents: vec![super::StarIncidentRecord {
+                        project_id: "proj-1".to_owned(),
+                        constellation_path: "billing/changed.md".to_owned(),
+                        star_id: star_changed.clone(),
+                        incident_id: "inc-2".to_owned(),
+                        observed_invalid_hashes: vec!["h2".to_owned()],
+                    }],
+                    reverted_incidents: Vec::new(),
+                },
+                super::ConstellationEditSnapshot {
+                    project_id: "proj-1".to_owned(),
+                    constellation_path: "billing/clean.md".to_owned(),
+                    constellation_id: con_id,
+                    last_valid_stars: clean_valid,
+                    last_valid_section_bases: BTreeMap::new(),
+                    active_incidents: Vec::new(),
+                    reverted_incidents: Vec::new(),
+                },
+            ],
+        });
+
+        let mut changed_paths = HashSet::new();
+        changed_paths.insert("observatory/billing/changed.md".to_owned());
+
+        let mut next = HumanEditStore::new();
+        assert!(next.carry_over_unchanged_constellations(&previous, "proj-1", &changed_paths));
+        assert_eq!(
+            next.active_incident("proj-1", "billing/unchanged.md", &star_unchanged)
+                .map(|i| i.observed_invalid_hashes.len()),
+            Some(1)
+        );
+        assert!(
+            next.last_valid_star("proj-1", "billing/unchanged.md", &star_unchanged)
+                .is_some()
+        );
+        assert!(
+            next.active_incident("proj-1", "billing/changed.md", &star_changed)
+                .is_none(),
+            "changed Constellation must reset its failure counter"
+        );
+        assert!(
+            next.last_valid_star("proj-1", "billing/clean.md", &star_clean)
+                .is_none(),
+            "clean Constellations without active incidents must not leak across HEADs"
         );
     }
 }

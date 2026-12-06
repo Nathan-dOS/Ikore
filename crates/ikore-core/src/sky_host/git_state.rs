@@ -246,6 +246,20 @@ pub fn load_human_edit_state(
     checkout_key: &str,
     head_oid: &str,
 ) -> Result<HumanEditStore, PersistenceServiceError> {
+    Ok(
+        load_human_edit_state_if_present(db, project_id, checkout_key, head_oid)?
+            .unwrap_or_else(HumanEditStore::new),
+    )
+}
+
+/// Loads `HumanEditStore` for `(project_id, checkout_key, head_oid)` when a row exists, returning
+/// `None` if no state has been saved for that checkout yet (`5-Q12` (4)).
+pub fn load_human_edit_state_if_present(
+    db: &Connection,
+    project_id: &str,
+    checkout_key: &str,
+    head_oid: &str,
+) -> Result<Option<HumanEditStore>, PersistenceServiceError> {
     let json: Option<String> = db
         .query_row(
             "SELECT state_json
@@ -256,11 +270,50 @@ pub fn load_human_edit_state(
         )
         .optional()?;
     let Some(raw) = json else {
-        return Ok(HumanEditStore::new());
+        return Ok(None);
     };
     let snapshot: HumanEditStateSnapshot = serde_json::from_str(&raw)
         .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?;
-    Ok(HumanEditStore::from_snapshot(snapshot))
+    Ok(Some(HumanEditStore::from_snapshot(snapshot)))
+}
+
+/// Loads the most recently updated `HumanEditStore` for `(project_id, checkout_key)` from a
+/// previous `HEAD` (excluding `exclude_head_oid` and the Nebula marker) so active human-edit
+/// incidents on unchanged Constellations can migrate across `HEAD` changes (`5-Q12` (4)).
+pub fn load_latest_human_edit_state_for_branch(
+    db: &Connection,
+    project_id: &str,
+    checkout_key: &str,
+    exclude_head_oid: &str,
+) -> Result<Option<(String, HumanEditStore)>, PersistenceServiceError> {
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT head_oid, state_json
+             FROM sky_human_edit_state
+             WHERE project_id = ?1
+               AND checkout_key = ?2
+               AND head_oid != ?3
+               AND head_oid != ?4
+             ORDER BY updated_at DESC, rowid DESC
+             LIMIT 1",
+            params![
+                project_id,
+                checkout_key,
+                exclude_head_oid,
+                NEBULA_HEAD_OID_MARKER
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((prev_head_oid, raw)) = row else {
+        return Ok(None);
+    };
+    let snapshot: HumanEditStateSnapshot = serde_json::from_str(&raw)
+        .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?;
+    Ok(Some((
+        prev_head_oid,
+        HumanEditStore::from_snapshot(snapshot),
+    )))
 }
 
 /// Deletes stale human-edit states for non-current HEADs older than `oldest_retained_generation_created_at` (`4-Q80`).

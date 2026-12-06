@@ -611,7 +611,17 @@ impl SkyApp {
             && self.consume_app_commit_marker(project_id, &new_branch, &new_oid)
         {
             self.acknowledge_app_commit_head(project_id, &new_branch, &new_oid);
+            let _ = self.migrate_human_edit_incidents_across_head(
+                project_id,
+                workspace_root,
+                old_branch,
+                old_oid,
+                &new_branch,
+                &new_oid,
+                git,
+            );
             self.update_watched_head(project_id, &new_branch, &new_oid);
+            self.update_human_edit_watcher_head(project_id, workspace_root, &new_branch, &new_oid);
             self.discard_pending_human_edit_events(project_id);
             return Ok(HostExternalHeadOutcome {
                 app_authored_commit: true,
@@ -721,6 +731,15 @@ impl SkyApp {
             project_id,
             &result.outcome.new_branch,
             &result.outcome.new_oid,
+        );
+        let _ = self.migrate_human_edit_incidents_across_head(
+            project_id,
+            workspace_root,
+            old_branch,
+            old_oid,
+            &result.outcome.new_branch,
+            &result.outcome.new_oid,
+            git,
         );
         self.update_human_edit_watcher_head(
             project_id,

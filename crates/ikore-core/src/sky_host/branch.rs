@@ -525,6 +525,19 @@ impl SkyApp {
             &result.outcome.target_branch,
             &result.outcome.head_oid,
         );
+        // 5-Q12 (4): carry over active human-edit incidents for unchanged Constellations when
+        // dirty working-tree files were NOT discarded or stashed by the branch switch.
+        if dirty_action.is_none() {
+            let _ = self.migrate_human_edit_incidents_across_head(
+                project_id,
+                workspace_root,
+                &preview.source_branch,
+                &preview.source_oid,
+                &result.outcome.target_branch,
+                &result.outcome.head_oid,
+                git,
+            );
+        }
         self.update_human_edit_watcher_head(
             project_id,
             workspace_root,
