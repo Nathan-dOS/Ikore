@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('retrieval','retrieval-ablation','legacy-graph-cost','scale-100','scale-1000','scale-10000','scale-100-off','scale-1000-off','mutations','pulsations','live','e7','sqlite')][string]$Phase,
+    [Parameter(Mandatory=$true)][ValidateSet('sky-search','e7','sqlite')][string]$Phase,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [ValidateSet('debug','release')][string]$Profile = 'release'
 )

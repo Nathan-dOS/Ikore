@@ -144,14 +144,12 @@ try {
     }
 
     # --- Full set (remaining Gates 3..10; Gates 1 and 2 already ran in quick) ---
+    # Slice 4i (4-Q124): the legacy core benchmark feature and old Gate 7 were retired together
+    # with legacy retrieval; Gate 3 checks `ikore-test-support --features sky-baseline`.
     if ($Set -eq 'full') {
         $fullGates = @(
             @{
-                label = 'Gate 3: cargo clippy -p ikore-core --features bench-hooks --all-targets --locked -- -D warnings'
-                args  = @('clippy', '-p', 'ikore-core', '--features', 'bench-hooks', '--all-targets', '--locked', '--', '-D', 'warnings')
-            },
-            @{
-                label = 'Gate 4: cargo clippy -p ikore-test-support --features sky-baseline --all-targets --locked -- -D warnings'
+                label = 'Gate 3: cargo clippy -p ikore-test-support --features sky-baseline --all-targets --locked -- -D warnings'
                 args  = @('clippy', '-p', 'ikore-test-support', '--features', 'sky-baseline', '--all-targets', '--locked', '--', '-D', 'warnings')
             },
             @{
@@ -161,10 +159,6 @@ try {
             @{
                 label = 'Gate 6: cargo test --locked -p ikore-test-support --features sky-baseline --lib sky_bench -- --test-threads=2'
                 args  = @('test', '--locked', '-p', 'ikore-test-support', '--features', 'sky-baseline', '--lib', 'sky_bench', '--', '--test-threads=2')
-            },
-            @{
-                label = 'Gate 7: cargo test --locked -p ikore-core --features bench-hooks --lib benchmark_query_is_scoped_to_the_wrapped_stage'
-                args  = @('test', '--locked', '-p', 'ikore-core', '--features', 'bench-hooks', '--lib', 'benchmark_query_is_scoped_to_the_wrapped_stage')
             },
             @{
                 label = "Gate 8: cargo nextest run --locked --workspace -E 'package(ikore-test-support) | package(ikore-ui)'"

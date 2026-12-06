@@ -8,7 +8,7 @@ publish = false
 description = "Deterministic test harnesses for Ikore"
 
 [features]
-sky-baseline = ["ikore-core/bench-hooks"]
+sky-baseline = []
 
 [[example]]
 name = "sky_baseline"

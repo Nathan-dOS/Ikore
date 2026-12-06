@@ -1,13 +1,9 @@
 //! Run through scripts/sky-baseline.ps1 to include the child process working set.
-use ikore_test_support::sky_bench::{self as bench, Corpus, Result, experiments, legacy};
+//! Legacy baseline phases remain pinned on the pre-4i baseline tag (D-L2-1, 4-Q116).
+use ikore_test_support::sky_bench::{self as bench, Corpus, Result, experiments};
 use std::{env, fs, path::Path};
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    if let [command, input, output] = args.as_slice()
-        && command == "replay-files"
-    {
-        return legacy::replay::file_hits(&Corpus::load()?, Path::new(input), Path::new(output));
-    }
     if let [command, config, directory] = args.as_slice()
         && command == "generate-scale"
     {
@@ -29,32 +25,9 @@ fn main() -> Result<()> {
     let raw = match phase.as_str() {
         "sqlite" => experiments::database::run()?,
         "e7" => tokio::runtime::Runtime::new()?.block_on(experiments::e7(&corpus))?,
-        "retrieval" => legacy::run(&corpus, None)?,
-        "legacy-graph-cost" => bench::diagnosis::run_legacy_graph_cost(&corpus)?,
-        "retrieval-ablation" => legacy::run_ablation(&corpus)?,
         // The Sky search with the deterministic provider, with and without each ablation.
-        // Layer 5 injects the real model and pairs these rows with the legacy phases.
+        // Layer 5 injects the real model and pairs these rows with the tagged legacy baseline.
         "sky-search" => bench::search::run_deterministic(&corpus, 1)?,
-        "mutations" => legacy::mutations(&corpus)?,
-        "pulsations" | "live" => legacy::pulsations(&corpus, phase == "live")?,
-        scale_off if scale_off.starts_with("scale-") && scale_off.ends_with("-off") => {
-            let n: usize = scale_off["scale-".len()..scale_off.len() - "-off".len()].parse()?;
-            let configs: Vec<bench::scale::Scale> = bench::data("scale.yaml")?;
-            let config = configs
-                .iter()
-                .find(|c| c.notes == n)
-                .ok_or("unknown scale")?;
-            legacy::run_scale_off(&config.generate()?, n)?
-        }
-        scale if scale.starts_with("scale-") => {
-            let n: usize = scale[6..].parse()?;
-            let configs: Vec<bench::scale::Scale> = bench::data("scale.yaml")?;
-            let config = configs
-                .iter()
-                .find(|c| c.notes == n)
-                .ok_or("unknown scale")?;
-            legacy::run(&config.generate()?, Some(n))?
-        }
         _ => return Err("unknown measurement".into()),
     };
     let output = serde_json::json!({"phase":phase,"manifest_sha256":manifest,"results":raw});
