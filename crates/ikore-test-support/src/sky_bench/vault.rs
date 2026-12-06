@@ -211,9 +211,6 @@ pub(super) fn sentence_count(text: &str) -> usize {
 }
 impl Corpus {
     pub fn render(&self, root: &Path) -> Result<()> {
-        self.render_formats(root, true, true)
-    }
-    pub fn render_formats(&self, root: &Path, legacy: bool, sky: bool) -> Result<()> {
         let mut notes: BTreeMap<&str, Vec<&Fact>> = BTreeMap::new();
         let lookup: BTreeMap<_, _> = self
             .facts
@@ -226,39 +223,15 @@ impl Corpus {
                 .or_default()
                 .push(fact);
         }
-        if sky {
-            write(root, "observatory/sky.toml", "format_version = 1\n")?;
-        }
+        write(root, "observatory/sky.toml", "format_version = 1\n")?;
         for (path, facts) in notes {
             let title = note_title(path);
             let kind = &facts[0].constellation.r#type;
             let cid = id("con", path);
             let mut obs = format!("---\ntype: {kind}\nid: {cid}\ntitle: {title}\n---\n");
-            let mut sources = BTreeSet::new();
-            let mut tests = BTreeSet::new();
-            for f in &facts {
-                if let Some(c) = &f.code {
-                    if f.kind == "test" {
-                        tests.insert(&c.path);
-                    } else {
-                        sources.insert(&c.path);
-                    }
-                }
-            }
-            let legacy_kind = match kind.as_str() {
-                "component" => "architecture",
-                "test-suite" => "test",
-                other => other,
-            };
-            let mut old = format!(
-                "---\ntype: {legacy_kind}\ntitle: {title}\nstatus: active\nsource-files: {}\ntest-files: {}\n---\n# {title}\n",
-                serde_json::to_string(&sources)?,
-                serde_json::to_string(&tests)?
-            );
             for heading in headings(kind) {
                 obs.push_str(&format!("\n## {heading}\n"));
                 for f in facts.iter().filter(|f| f.constellation.heading == *heading) {
-                    old.push_str(&format!("\n{}\n", f.text));
                     let sid = id("star", &f.id);
                     let mut callout = format!("> [!star] {sid} · {}\n> {}", f.kind, f.text);
                     if let Some(c) = &f.code {
@@ -286,28 +259,20 @@ impl Corpus {
                         if lines.insert((ty, target)) {
                             callout.push_str(&format!("\n> {ty}:: [[{target}]]"));
                         }
-                        old.push_str(&format!("\n[[knowledge/obsidian/{target}]]\n"));
                     }
-                    if sky {
-                        let base = hash(format!("{callout}\0{cid}\0{heading}").as_bytes());
-                        write(
-                            root,
-                            &format!("observatory/.sky/stars/{sid}.md"),
-                            &format!(
-                                "live {sid} {cid} {base} agent parcel-{} parcel-{}\n",
-                                f.feature, f.feature
-                            ),
-                        )?;
-                        obs.push_str(&format!("\n{callout}\n"));
-                    }
+                    let base = hash(format!("{callout}\0{cid}\0{heading}").as_bytes());
+                    write(
+                        root,
+                        &format!("observatory/.sky/stars/{sid}.md"),
+                        &format!(
+                            "live {sid} {cid} {base} agent parcel-{} parcel-{}\n",
+                            f.feature, f.feature
+                        ),
+                    )?;
+                    obs.push_str(&format!("\n{callout}\n"));
                 }
             }
-            if sky {
-                write(root, &format!("observatory/{path}"), &obs)?;
-            }
-            if legacy {
-                write(root, &format!("knowledge/obsidian/{path}"), &old)?;
-            }
+            write(root, &format!("observatory/{path}"), &obs)?;
         }
         Ok(())
     }
@@ -318,7 +283,6 @@ impl Corpus {
         if fs::read_to_string(obs.join("sky.toml"))? != "format_version = 1\n" {
             return Err("invalid Observatory format version".into());
         }
-        let mut old_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut new_counts: BTreeMap<String, usize> = BTreeMap::new();
         for f in &self.facts {
             if !markers.insert(&f.text) {
@@ -326,8 +290,7 @@ impl Corpus {
             }
             let path = &f.constellation.path;
             let note = fs::read_to_string(obs.join(path))?;
-            let legacy = fs::read_to_string(root.join("knowledge/obsidian").join(path))?;
-            if note.matches(&f.text).count() != 1 || legacy.matches(&f.text).count() != 1 {
+            if note.matches(&f.text).count() != 1 {
                 return Err(f.id.clone().into());
             }
             let sections = headings(&f.constellation.r#type);
@@ -338,9 +301,6 @@ impl Corpus {
                 return Err("invalid fact heading".into());
             }
             if seen_notes.insert(path) {
-                for line in legacy.lines() {
-                    *old_counts.entry(line.to_owned()).or_default() += 1;
-                }
                 for line in note.lines().filter_map(|line| line.strip_prefix("> ")) {
                     *new_counts.entry(line.to_owned()).or_default() += 1;
                 }
@@ -422,7 +382,7 @@ impl Corpus {
             }
         }
         for f in &self.facts {
-            if old_counts.get(&f.text) != Some(&1) || new_counts.get(&f.text) != Some(&1) {
+            if new_counts.get(&f.text) != Some(&1) {
                 return Err(format!("fact occurs outside its assigned note: {}", f.id).into());
             }
         }

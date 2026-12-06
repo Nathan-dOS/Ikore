@@ -13,12 +13,10 @@ fn frozen_corpus_survives_both_encodings_and_the_real_vault_parser() {
     corpus.render(a.path()).unwrap();
     corpus.render(b.path()).unwrap();
     corpus.validate(a.path()).unwrap();
-    for root in ["observatory", "knowledge"] {
-        assert_eq!(
-            tree_hashes(&a.path().join(root)).unwrap(),
-            tree_hashes(&b.path().join(root)).unwrap()
-        );
-    }
+    assert_eq!(
+        tree_hashes(&a.path().join("observatory")).unwrap(),
+        tree_hashes(&b.path().join("observatory")).unwrap()
+    );
     let mut categories = BTreeMap::new();
     for q in &corpus.questions {
         *categories.entry(&q.category).or_insert(0) += 1;
