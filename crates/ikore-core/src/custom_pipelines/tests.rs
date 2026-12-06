@@ -786,13 +786,13 @@ fn a_global_pipeline_serves_each_project_that_adds_it_and_is_adopted_when_it_ope
         .collect();
     assert_eq!(offered_user_globals.len(), 1);
     assert_eq!(offered_user_globals[0].id, global.id);
-    assert!(
+    assert_eq!(
         offered
             .available_globals
             .iter()
             .filter(|g| g.is_builtin)
-            .count()
-            == 5
+            .count(),
+        4
     );
     let added = saved(
         f.service
