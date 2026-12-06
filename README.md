@@ -43,13 +43,14 @@ specification becomes an execution mandate: later stages may write only what
 it allows, and the checks it requires must run. A plan is not just text an
 agent wrote; the host enforces it and records the proof.
 
-**Less context, fewer tokens.** Project knowledge lives in Markdown notes that
-link to the code they describe. Ikore reads those links and note properties
-first, at no model cost, and only then runs local embedding search over the
-small set of candidate files. Agents receive the files that matter instead of
-searching the whole repository. The same links keep the documentation
-current: when linked code changes, the note is flagged without calling a
-model.
+**Less context, fewer tokens.** Project knowledge lives in the **Sky
+Observatory**: Markdown Constellations of short Stars with stable IDs and code
+coordinates. Every stage and granted agent step receives the active feature's
+initial Star package at no budget cost, regardless of transport. Supported
+executors can query the rest through budgeted host search (lexical, local
+vector and relation-based) instead of scanning the whole repository. When code
+changes, affected Stars become `stale` without calling a model, and Sky emits
+a `docs_stale` event that a user pipeline can listen to.
 
 ## The name
 
@@ -81,7 +82,7 @@ flowchart TB
     Forge --> P
     P <--> H{{"Human checkpoints<br/>approve, revise, reject"}}
     P --> R["Agent runtime<br/>LLM APIs and coding CLIs"]
-    P --> Ctx["Project context<br/>notes linked to code<br/>local embeddings"]
+    P --> Ctx["Project context<br/>Sky Observatory<br/>Stars and search"]
     P --> DB[("Local SQLite<br/>events, usage, evidence")]
     DB --> Rep["Pulsation report<br/>and signed attestation"]
 ```
@@ -107,19 +108,21 @@ flowchart TB
   an official CLI (Codex, Claude Code, Gemini CLI, OpenCode, Antigravity or a
   custom adapter). CLI processes run with argument arrays, reduced
   environments, deadlines, bounded output, cancellation and secret redaction.
-- **Project context with link-first retrieval.** Notes in the project's
-  Markdown vault list the source and test files they describe, along with
-  properties such as risk and contracts. Ikore narrows the context through those
-  links and the wikilink graph before running local embeddings (Ollama) over
-  the remaining candidates, and adds Tree-sitter and bounded repository reads.
-  Context traces record what each agent actually received.
-- **Self-maintaining documentation.** An existing repository can be mapped
-  into component notes in the background, without overwriting existing notes.
-  The host keeps a baseline for every link between a note and a code file.
-  When linked code changes, the note is flagged by comparing hashes, with no
-  model involved. On request, a documentation agent proposes edits to that
-  note, and they are published only if neither the note nor the code changed
-  in the meantime.
+- **Project context through the Sky Observatory.** Curated knowledge is stored
+  as Markdown Constellations containing atomic Stars with stable IDs and code
+  coordinates under `observatory/`. The host serves budgeted Sky search tools
+  (lexical, relation-based and local embeddings through Ollama pinned to
+  `nomic-embed-text:137m-v1.5-fp16`, used exclusively by Sky) and degrades to
+  lexical search if Ollama is unavailable. Every pulsation stage and granted
+  `agent` step receives the free initial feature package on any transport,
+  alongside Tree-sitter analysis and bounded repository reads.
+- **Star staleness and decision checks.** The host validates Star coordinates
+  locally against the current code, with no model involved. When a tracked
+  symbol or block changes, only the affected Stars transition to `stale` and
+  Sky emits a `docs_stale` domain event that a custom pipeline can subscribe
+  to. In Feature Forge triage, the host checks proposed features against
+  `PROJECT_AGENT.md` and the active Sky decisions. Existing repositories keep
+  their Markdown files untouched on disk.
 - **Companion.** A chat dock that knows the project's pulsations and pending
   decisions, notes captured by text or by local voice dictation (Whisper or
   Nemotron on the CPU), and a native architecture canvas.
@@ -148,8 +151,8 @@ each name links to the full-size image.
    Reject.
 5. [**Logs.**](docs/images/observability-logs.png) Every agent run with its
    model, duration, tokens and structured output.
-6. [**Vault.**](docs/images/vault-graph.png) The project's Markdown knowledge
-   as a wikilink graph, with link and frontmatter checks.
+6. [**Vault.**](docs/images/vault-graph.png) The workspace Markdown tree with
+   wikilinks, rename support, Companion notes and the Sky Observatory section.
 7. [**Canvas.**](docs/images/architecture-canvas.png) Native architecture
    drawings, saved with the project as JSON and SVG.
 
