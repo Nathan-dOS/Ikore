@@ -3095,6 +3095,7 @@ impl PersistenceService {
         {
             eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
         }
+        sky.start_human_edit_watcher(&project.id, Path::new(&project.workspace_path));
 
         Ok(OpenProjectResponse { project })
     }
@@ -3126,6 +3127,7 @@ impl PersistenceService {
             })?;
         if let Some(sky) = crate::sky_host::app::existing_sky_app(self.database_path()) {
             sky.stop_head_watcher(&project.id);
+            sky.stop_human_edit_watcher(&project.id);
         }
 
         Ok(ArchiveProjectResponse { project })

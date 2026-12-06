@@ -717,6 +717,12 @@ impl SkyApp {
             &result.outcome.new_branch,
             &result.outcome.new_oid,
         );
+        self.update_human_edit_watcher_head(
+            project_id,
+            workspace_root,
+            &result.outcome.new_branch,
+            &result.outcome.new_oid,
+        );
 
         Ok(HostExternalHeadOutcome {
             app_authored_commit: false,

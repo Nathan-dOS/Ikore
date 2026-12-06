@@ -294,6 +294,58 @@ impl SkyApp {
         validate_new_branch_name_with(git, workspace_root, name, existing_branches)
     }
 
+    /// Creates a new local branch at the current HEAD after validating the name and checking that
+    /// no writing execution is running (`BS-R01`, `4-Q101`).
+    pub fn create_branch(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        name: &str,
+    ) -> Result<String, BranchSwitchError> {
+        let git = self.shared_git_runner()?;
+        let guard_arc = self.project_branch_lock(project_id);
+        let _project_guard = guard_arc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _switch_guard = self.enter_branch_switch_guard(project_id);
+
+        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+            code: BranchSwitchErrorCode::IndexUnavailable,
+            message: "The Sky index is not ready.".to_owned(),
+        })?;
+        let activity =
+            project_execution_activity(&db, project_id, self.transport()).map_err(|_| {
+                BranchSwitchError {
+                    code: BranchSwitchErrorCode::IndexUnavailable,
+                    message: "The Sky index is not ready.".to_owned(),
+                }
+            })?;
+        if activity.blocks_switch() {
+            return Err(BranchSwitchError {
+                code: BranchSwitchErrorCode::PulsationRunning,
+                message: ikore_sky::git_branch::PULSATION_RUNNING_MESSAGE.to_owned(),
+            });
+        }
+        let inventory = list_branches_grouped_with(git, workspace_root)?;
+        let mut existing = inventory.local_branches;
+        existing.extend(inventory.remote_branches);
+        let trimmed = name.trim();
+        validate_new_branch_name_with(git, workspace_root, trimmed, &existing)?;
+        let out = git.run(workspace_root, &["branch", "--", trimmed], None, true)?;
+        if !out.success {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(BranchSwitchError {
+                code: BranchSwitchErrorCode::SwitchFailed,
+                message: if stderr.is_empty() {
+                    format!("Failed to create branch {trimmed}.")
+                } else {
+                    stderr
+                },
+            });
+        }
+        Ok(trimmed.to_owned())
+    }
+
     /// Prepares a branch switch preview for `project_id`, computing [`CheckoutExecutionActivity`]
     /// from `ikore.db` and `SkyTransportHost` (`BS-R02`, `4-Q76`, `4-Q85`, `4-Q95`).
     pub fn prepare_branch_switch(
@@ -471,6 +523,12 @@ impl SkyApp {
             })?;
         self.update_watched_head(
             project_id,
+            &result.outcome.target_branch,
+            &result.outcome.head_oid,
+        );
+        self.update_human_edit_watcher_head(
+            project_id,
+            workspace_root,
             &result.outcome.target_branch,
             &result.outcome.head_oid,
         );

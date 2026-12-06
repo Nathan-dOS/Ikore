@@ -293,6 +293,374 @@ pub fn first_time_orientation_card_text() -> &'static str {
     FIRST_TIME_STAR_ORIENTATION_CARD
 }
 
+/// Computes the canonical lowercase SHA-256 hex digest for a Constellation note's raw bytes.
+pub fn note_content_sha256(bytes: &[u8]) -> String {
+    sha256_hex(bytes)
+}
+
+/// Diagnostic details for one invalid Star discovered while evaluating a local human edit (`4-Q97`, `4-Q100`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanEditStarDiagnostic {
+    pub star_id: StarId,
+    pub start_line: u32,
+    pub raw_callout: String,
+    pub error_codes: Vec<String>,
+    pub primary_error_code: HumanEditErrorCode,
+    pub last_valid_markdown: Option<String>,
+}
+
+/// Structured host diagnostic summary for an edited Constellation (`4-Q97`, `4-Q100`).
+///
+/// Captures error codes (for [`build_human_edit_notification`]), 1-based linter highlight lines
+/// (`editor_error_lines`), current note SHA-256 revision hash, and per-Star context for
+/// `"Fix with Companion"` and `"Revert"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanEditDiagnosticSummary {
+    pub constellation_path: String,
+    pub note_sha256: String,
+    pub affected_stars: Vec<StarId>,
+    pub error_codes: Vec<String>,
+    pub editor_error_lines: Vec<u32>,
+    pub star_diagnostics: Vec<HumanEditStarDiagnostic>,
+}
+
+fn observatory_error_code_str(code: ObservatoryErrorCode) -> &'static str {
+    match code {
+        ObservatoryErrorCode::InvalidConstellation => "invalid_constellation",
+        ObservatoryErrorCode::MissingSection => "missing_section",
+        ObservatoryErrorCode::KindNotAllowed => "kind_not_allowed",
+        ObservatoryErrorCode::InvalidStar => "invalid_star",
+        ObservatoryErrorCode::InvalidStarText => "invalid_star_text",
+        ObservatoryErrorCode::EnglishRequired => "english_required",
+        ObservatoryErrorCode::InvalidCoordinates => "invalid_coordinates",
+        ObservatoryErrorCode::InvalidLineTarget => "invalid_line_target",
+        ObservatoryErrorCode::InvalidLineType => "invalid_line_type",
+        ObservatoryErrorCode::StarSecret => "star_secret",
+        ObservatoryErrorCode::SanitizationFailed => "sanitization_failed",
+        ObservatoryErrorCode::UnknownStar => "unknown_star",
+        ObservatoryErrorCode::RetiredStar => "retired_star",
+        ObservatoryErrorCode::StarConflict => "star_conflict",
+        ObservatoryErrorCode::UnsupportedObservatoryFormat => "unsupported_observatory_format",
+        ObservatoryErrorCode::ConstellationConflict => "constellation_conflict",
+        ObservatoryErrorCode::InvalidSectionText => "invalid_section_text",
+        ObservatoryErrorCode::SectionConflict => "section_conflict",
+        ObservatoryErrorCode::ObservatoryIoError => "observatory_io_error",
+    }
+}
+
+fn human_notes_heading_line(raw_doc: &str) -> u32 {
+    for (idx, line) in raw_doc.lines().enumerate() {
+        if let Some(rest) = line.strip_prefix("## ")
+            && rest.trim_end_matches('#').trim() == "Human notes"
+        {
+            return (idx + 1) as u32;
+        }
+    }
+    1
+}
+
+/// Computes non-mutating diagnostic details (error codes, 1-based editor error lines, and per-Star
+/// callout context) for a Constellation after a human edit fails validation (`4-Q97`, `4-Q100`).
+pub fn diagnose_constellation_human_edit(
+    store: &HumanEditStore,
+    project_id: &str,
+    checkout_root: &Path,
+    constellation_path: &str,
+) -> Result<HumanEditDiagnosticSummary, HumanEditError> {
+    let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
+    let note_path = observatory_dir.join(constellation_path);
+    let bytes = read_note_bytes(&note_path)?;
+    let note_sha256 = sha256_hex(&bytes);
+    let raw_text = std::str::from_utf8(&bytes).map_err(|_| {
+        human_edit_error(
+            HumanEditErrorCode::ValidBaseUnavailable,
+            "The last valid revision is unavailable.",
+        )
+    })?;
+
+    let norm_path = normalize_constellation_path(constellation_path);
+    let state_key = (project_id.to_owned(), norm_path.clone());
+    let existing_state = store.constellations.get(&state_key);
+
+    let mut affected_stars: Vec<StarId> = Vec::new();
+    let mut error_codes: Vec<String> = Vec::new();
+    let mut editor_error_lines: BTreeSet<u32> = BTreeSet::new();
+    let mut star_diagnostics: Vec<HumanEditStarDiagnostic> = Vec::new();
+
+    let push_code = |codes: &mut Vec<String>, code: &str| {
+        if !codes.iter().any(|existing| existing == code) {
+            codes.push(code.to_owned());
+        }
+    };
+
+    if let Err(secret_err) = check_human_edit_text_safety(raw_text) {
+        push_code(&mut error_codes, secret_err.code.as_str());
+        // Locate secret lines without exposing any secret text.
+        if let Ok(spans) = detect_secret_spans(raw_text) {
+            for span in spans {
+                let line = raw_text[..span.start_byte.min(raw_text.len())]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count() as u32
+                    + 1;
+                editor_error_lines.insert(line);
+            }
+        }
+        if editor_error_lines.is_empty() {
+            editor_error_lines.insert(1);
+        }
+        if let Ok((fm, _)) = parse_constellation_frontmatter(raw_text)
+            && let Ok(spans) = scan_star_callout_spans(raw_text, &fm.id)
+        {
+            for span in spans {
+                let raw_callout = raw_text[span.start_byte..span.end_byte].to_owned();
+                if text_contains_or_fails_secret_check(&raw_callout) {
+                    if !affected_stars.contains(&span.star_id) {
+                        affected_stars.push(span.star_id.clone());
+                    }
+                    let start_line = raw_text[..span.start_byte]
+                        .bytes()
+                        .filter(|&b| b == b'\n')
+                        .count() as u32
+                        + 1;
+                    editor_error_lines.insert(start_line);
+                    star_diagnostics.push(HumanEditStarDiagnostic {
+                        star_id: span.star_id.clone(),
+                        start_line,
+                        raw_callout,
+                        error_codes: vec![secret_err.code.as_str().to_owned()],
+                        primary_error_code: secret_err.code,
+                        last_valid_markdown: existing_state
+                            .and_then(|s| s.last_valid_stars.get(&span.star_id))
+                            .map(|snap| snap.raw_callout.clone()),
+                    });
+                }
+            }
+        }
+        return Ok(HumanEditDiagnosticSummary {
+            constellation_path: norm_path,
+            note_sha256,
+            affected_stars,
+            error_codes,
+            editor_error_lines: editor_error_lines.into_iter().collect(),
+            star_diagnostics,
+        });
+    }
+
+    let existing_metadata =
+        load_star_metadata_records(&observatory_dir).map_err(map_observatory_error_for_he)?;
+    let mut retired_ids: HashSet<StarId> = HashSet::new();
+    let mut live_meta_by_id: HashMap<StarId, StarMetadataRecord> = HashMap::new();
+    for record in existing_metadata {
+        match &record {
+            StarMetadataRecord::Tombstone { star_id, .. } => {
+                retired_ids.insert(star_id.clone());
+            }
+            StarMetadataRecord::Live { star_id, .. } => {
+                live_meta_by_id.insert(star_id.clone(), record);
+            }
+        }
+    }
+
+    let mut known_constellations = Vec::new();
+    collect_constellation_markdown_paths(&observatory_dir, "", &mut known_constellations)
+        .map_err(map_observatory_error_for_he)?;
+    known_constellations.sort();
+
+    let obs_config = default_observatory_config();
+    let scan = match scan_constellation_for_human_edit(
+        checkout_root,
+        raw_text,
+        &known_constellations,
+        &obs_config,
+    ) {
+        Ok(scan) => scan,
+        Err(obs_err) => {
+            push_code(&mut error_codes, observatory_error_code_str(obs_err.code));
+            editor_error_lines.insert(1);
+            return Ok(HumanEditDiagnosticSummary {
+                constellation_path: norm_path,
+                note_sha256,
+                affected_stars,
+                error_codes,
+                editor_error_lines: editor_error_lines.into_iter().collect(),
+                star_diagnostics,
+            });
+        }
+    };
+
+    if let Some(ref hn_err) = scan.human_notes_error {
+        push_code(&mut error_codes, observatory_error_code_str(hn_err.code));
+        editor_error_lines.insert(human_notes_heading_line(raw_text));
+    }
+    for err in &scan.section_errors {
+        push_code(&mut error_codes, observatory_error_code_str(err.code));
+        editor_error_lines.insert(1);
+    }
+    for err in &scan.structural_errors {
+        push_code(&mut error_codes, observatory_error_code_str(err.code));
+        editor_error_lines.insert(1);
+    }
+
+    let mut code = HumanCoordinateSources::new(checkout_root);
+
+    for star_val in &scan.stars {
+        let mut star_codes: Vec<String> = Vec::new();
+        let mut primary_code: Option<HumanEditErrorCode> = None;
+
+        match &star_val.star_id {
+            None => {
+                star_codes.push(HumanEditErrorCode::UnknownStar.as_str().to_owned());
+                primary_code = Some(HumanEditErrorCode::UnknownStar);
+            }
+            Some(id) => {
+                let known_published = existing_state
+                    .is_some_and(|s| s.last_valid_stars.contains_key(id))
+                    || live_meta_by_id.contains_key(id);
+                if retired_ids.contains(id) || !known_published {
+                    star_codes.push(HumanEditErrorCode::UnknownStar.as_str().to_owned());
+                    primary_code = Some(HumanEditErrorCode::UnknownStar);
+                }
+            }
+        }
+
+        for err in &star_val.errors {
+            let code_str = observatory_error_code_str(err.code);
+            if !star_codes.iter().any(|c| c == code_str) {
+                star_codes.push(code_str.to_owned());
+            }
+            if primary_code.is_none() {
+                primary_code = Some(map_observatory_error_for_he(err.clone()).code);
+            }
+        }
+
+        if star_val.errors.is_empty()
+            && let Some(star) = &star_val.parsed_star
+        {
+            let prior = existing_state.and_then(|s| s.last_valid_stars.get(&star.id));
+            let base = published_base(live_meta_by_id.get(&star.id), &scan.frontmatter.id);
+            if let Err(coord_err) = code.star_state(star, prior, base) {
+                let code_str = coord_err.code.as_str();
+                if !star_codes.iter().any(|c| c == code_str) {
+                    star_codes.push(code_str.to_owned());
+                }
+                primary_code.get_or_insert(coord_err.code);
+            }
+        }
+
+        if !star_codes.is_empty() {
+            for c in &star_codes {
+                push_code(&mut error_codes, c);
+            }
+            editor_error_lines.insert(star_val.start_line.max(1));
+            if let Some(ref star_id) = star_val.star_id {
+                if !affected_stars.contains(star_id) {
+                    affected_stars.push(star_id.clone());
+                }
+                star_diagnostics.push(HumanEditStarDiagnostic {
+                    star_id: star_id.clone(),
+                    start_line: star_val.start_line.max(1),
+                    raw_callout: star_val.raw_callout.clone(),
+                    error_codes: star_codes,
+                    primary_error_code: primary_code
+                        .unwrap_or(HumanEditErrorCode::InvalidCoordinates),
+                    last_valid_markdown: existing_state
+                        .and_then(|s| s.last_valid_stars.get(star_id))
+                        .map(|snap| snap.raw_callout.clone()),
+                });
+            }
+        }
+    }
+
+    Ok(HumanEditDiagnosticSummary {
+        constellation_path: norm_path,
+        note_sha256,
+        affected_stars,
+        error_codes,
+        editor_error_lines: editor_error_lines.into_iter().collect(),
+        star_diagnostics,
+    })
+}
+
+/// Seeds `store` with the currently valid Stars and section bases of a host-published Constellation
+/// without writing anything to disk or changing Star authorship (`4-Q97`).
+pub fn sync_published_constellation_into_store(
+    store: &mut HumanEditStore,
+    project_id: &str,
+    checkout_root: &Path,
+    constellation_path: &str,
+) -> Result<(), HumanEditError> {
+    let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
+    let note_path = observatory_dir.join(constellation_path);
+    let bytes = read_note_bytes(&note_path)?;
+    let raw_text = std::str::from_utf8(&bytes).map_err(|_| {
+        human_edit_error(
+            HumanEditErrorCode::ValidBaseUnavailable,
+            "The last valid revision is unavailable.",
+        )
+    })?;
+    check_human_edit_text_safety(raw_text)?;
+    let existing_metadata =
+        load_star_metadata_records(&observatory_dir).map_err(map_observatory_error_for_he)?;
+    let mut live_meta_by_id: HashMap<StarId, StarMetadataRecord> = HashMap::new();
+    for record in existing_metadata {
+        if let StarMetadataRecord::Live { ref star_id, .. } = record {
+            live_meta_by_id.insert(star_id.clone(), record);
+        }
+    }
+    let mut known_constellations = Vec::new();
+    collect_constellation_markdown_paths(&observatory_dir, "", &mut known_constellations)
+        .map_err(map_observatory_error_for_he)?;
+    known_constellations.sort();
+
+    let scan = scan_constellation_for_human_edit(
+        checkout_root,
+        raw_text,
+        &known_constellations,
+        &default_observatory_config(),
+    )
+    .map_err(map_observatory_error_for_he)?;
+    if !scan.structural_errors.is_empty() {
+        return Ok(());
+    }
+
+    let mut code = HumanCoordinateSources::new(checkout_root);
+    let norm_path = normalize_constellation_path(constellation_path);
+    let state_key = (project_id.to_owned(), norm_path);
+    let state = store
+        .constellations
+        .entry(state_key)
+        .or_insert_with(|| ConstellationEditState::new(scan.frontmatter.id.clone()));
+    state.constellation_id = scan.frontmatter.id.clone();
+
+    for star_val in &scan.stars {
+        if star_val.errors.is_empty()
+            && let Some(star) = &star_val.parsed_star
+            && live_meta_by_id.contains_key(&star.id)
+        {
+            let prior = state.last_valid_stars.get(&star.id);
+            let base = published_base(live_meta_by_id.get(&star.id), &scan.frontmatter.id);
+            if let Ok(star_state) = code.star_state(star, prior, base)
+                && star_state != StarState::Quarantined
+            {
+                state.clear_active_incident(&star.id);
+                state.last_valid_stars.insert(
+                    star.id.clone(),
+                    ValidStarSnapshot {
+                        raw_callout: star_val.raw_callout.clone(),
+                        base: star.base.clone(),
+                        star_state,
+                    },
+                );
+            }
+        }
+    }
+    if scan.section_errors.is_empty() {
+        state.last_valid_section_bases = scan.section_bases;
+    }
+    Ok(())
+}
+
 /// Structured human edit error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HumanEditError {

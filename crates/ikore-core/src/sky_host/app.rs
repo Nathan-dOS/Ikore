@@ -58,6 +58,7 @@ pub struct SkyApp {
     persistence: Mutex<Option<PersistenceService>>,
     git_runner: OnceLock<Result<super::git_runner::CoreGitRunner, String>>,
     head_watcher_runtime: Arc<super::head_watcher::HeadWatcherRuntime>,
+    human_edit_watcher_runtime: Arc<super::human_edit_watcher::HumanEditWatcherRuntime>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -105,6 +106,7 @@ impl Drop for BranchSwitchSignalGuard<'_> {
 impl Drop for SkyApp {
     fn drop(&mut self) {
         self.head_watcher_runtime.shutdown();
+        self.human_edit_watcher_runtime.shutdown();
     }
 }
 
@@ -207,8 +209,24 @@ impl PersistenceService {
         if let Some((project, _)) = project {
             let app = sky_app(self.database_path());
             app.attach_persistence(self.clone());
-            app.reindex_after_human_edit(&project, &root, path)
-                .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
+            let normalized = path.replace('\\', "/");
+            if let Some(rel) = normalized.strip_prefix("observatory/")
+                && !rel.starts_with(".sky/")
+                && rel.ends_with(".md")
+            {
+                let ready = app.record_observatory_file_change(&project, &root, rel);
+                for due_rel in ready {
+                    if let Err(error) = app.process_observed_human_edit(&project, &root, &due_rel) {
+                        eprintln!(
+                            "Sky human-edit validation failed for {due_rel}: {}",
+                            error.message
+                        );
+                    }
+                }
+            } else {
+                app.reindex_after_human_edit(&project, &root, path)
+                    .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
+            }
         }
         Ok(())
     }
@@ -286,6 +304,9 @@ impl SkyApp {
             persistence: Mutex::new(None),
             git_runner: OnceLock::new(),
             head_watcher_runtime: Arc::new(super::head_watcher::HeadWatcherRuntime::new()),
+            human_edit_watcher_runtime: Arc::new(
+                super::human_edit_watcher::HumanEditWatcherRuntime::new(),
+            ),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
@@ -471,6 +492,12 @@ impl SkyApp {
 
     pub(crate) fn head_watcher_runtime(&self) -> &Arc<super::head_watcher::HeadWatcherRuntime> {
         &self.head_watcher_runtime
+    }
+
+    pub(crate) fn human_edit_watcher_runtime(
+        &self,
+    ) -> &Arc<super::human_edit_watcher::HumanEditWatcherRuntime> {
+        &self.human_edit_watcher_runtime
     }
 
     pub(crate) fn human_edits_map(
@@ -975,6 +1002,9 @@ impl SkyApp {
                 "Sky publication receipt recording failed: {}",
                 error.message
             );
+        }
+        for note in &report.notes {
+            self.record_host_note_hash(project_id, workspace_root, note);
         }
         self.reindex_sky_publication(project_id, workspace_root, source, &report.notes)?;
         self.writer.flush();

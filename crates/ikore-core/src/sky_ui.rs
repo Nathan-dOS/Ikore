@@ -1,0 +1,1947 @@
+//! UI-facing Sky facade exposed through [`AppCore`] (`4-Q98`–`4-Q103`).
+//!
+//! This module keeps `ikore-ui` strictly decoupled from `rusqlite` and internal `sky_host`
+//! types (`4-Q103`): every surface renders DTOs from here and invokes [`AppCore`] actions without
+//! embedding Sky business logic in the UI.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use ikore_sky::coordinates::{
+    CoordinateSlot, StarState, SymbolUpdateSelection, apply_selected_symbol_update,
+};
+use ikore_sky::git_branch::{
+    BranchSwitchError, BranchSwitchErrorCode, BranchSwitchPreview, ConflictSide,
+    DirtyWorktreeAction, EXECUTION_HOLDS_FILES_MESSAGE, GitRunner, MetadataConflictSide,
+    WatcherControl, read_current_branch_name, read_head_oid, read_unmerged_paths,
+};
+use ikore_sky::human_edits::{
+    EditorLifecycleEvent, EditorLifecycleObserver, FIRST_TIME_STAR_ORIENTATION_CARD,
+    HumanEditActionButton, HumanEditError, HumanEditErrorCode, INITIAL_ENGLISH_NOTICE,
+    apply_companion_fix_with_store, diagnose_constellation_human_edit, note_content_sha256,
+    open_observatory_editor_session, prepare_companion_fix_context, revert_human_edit_with_store,
+};
+use ikore_sky::index::{
+    active_branch_generations, active_generation_for_branch, contains_git_conflict_markers,
+    list_git_import_reports, open_sky_index, read_generation_rows, read_quarantined_stars,
+};
+use ikore_sky::observatory::{
+    ConstellationType, JournalReviewAction, ObservatoryError, ObservatoryErrorCode,
+    RecoveryTargetDiskState, StarAuthor, StarId, StarKind, StarMetadataRecord, StarRevisionBase,
+    list_blocked_recovery_journals, resolve_blocked_recovery_journal,
+};
+use ikore_sky::search::coverage_report_for_generation;
+use ikore_sky::tools::PATH_C_WARNING;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::app_core::AppCore;
+use crate::sky_host::app::sky_app;
+use crate::sky_host::git_state::load_unbound_publication_receipts;
+use crate::terminals::CliBackend;
+
+/// Discrete fixed guidance text shown once in the Sky section of Vault (`4-Q98`).
+pub const SKY_COVERAGE_GUIDANCE: &str = "The more charted, the better Ikore works.";
+
+/// Exact fixed upfront English instruction (`HE-R12`, `4-Q96`, `4-Q100`).
+pub const SKY_INITIAL_ENGLISH_NOTICE: &str = INITIAL_ENGLISH_NOTICE;
+
+/// First-time orientation card explaining how a Star works (`HE-R05`, `4-Q96`).
+pub const SKY_FIRST_TIME_ORIENTATION_CARD: &str = FIRST_TIME_STAR_ORIENTATION_CARD;
+
+/// Fixed Path C warning shown in pipeline editor and execution console (`4-Q102`).
+pub const SKY_PATH_C_WARNING: &str = PATH_C_WARNING;
+
+/// Fixed message shown when `[Stash and switch]` is disabled (`4-Q101`, `BS-R03`).
+pub const SKY_EXECUTION_HOLDS_FILES_MESSAGE: &str = EXECUTION_HOLDS_FILES_MESSAGE;
+
+/// Returns whether a CLI backend at `version` supports Sky MCP (`4-Q102`, `4-Q105`).
+pub fn sky_cli_supports_mcp(backend: CliBackend, version: Option<&str>) -> bool {
+    ikore_terminal::terminals::sky_mcp::sky_mcp_support(backend, version)
+}
+
+/// UI-facing editor lifecycle events produced by [`sky_open_observatory_editor_session`] (`HE-R12`, `4-Q100`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkyEditorLifecycleEvent {
+    NoticeShown(String),
+    EditStarted(String),
+}
+
+/// Invokes the frozen `open_observatory_editor_session` lifecycle function (`HE-R12`, `4-Q100`)
+/// and returns the emitted events in exact order.
+pub fn sky_open_observatory_editor_session(
+    constellation_path: &str,
+    first_edit_for_user: bool,
+) -> Vec<SkyEditorLifecycleEvent> {
+    struct Collector(Vec<SkyEditorLifecycleEvent>);
+    impl EditorLifecycleObserver for Collector {
+        fn on_event(&mut self, event: EditorLifecycleEvent) {
+            match event {
+                EditorLifecycleEvent::NoticeShown(text) => {
+                    self.0.push(SkyEditorLifecycleEvent::NoticeShown(text));
+                }
+                EditorLifecycleEvent::EditStarted(path) => {
+                    self.0.push(SkyEditorLifecycleEvent::EditStarted(path));
+                }
+            }
+        }
+    }
+    let mut collector = Collector(Vec::new());
+    open_observatory_editor_session(constellation_path, first_edit_for_user, &mut collector);
+    collector.0
+}
+
+/// Typed UI command error returned by [`AppCore`] Sky operations (`4-Q103`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkyUiError {
+    pub code: String,
+    pub message: String,
+}
+
+impl SkyUiError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn is_code(&self, expected: &str) -> bool {
+        self.code == expected
+    }
+}
+
+impl std::fmt::Display for SkyUiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SkyUiError {}
+
+fn map_branch_error(err: BranchSwitchError) -> SkyUiError {
+    let code = match err.code {
+        BranchSwitchErrorCode::InvalidBranch => "invalid_branch",
+        BranchSwitchErrorCode::PulsationRunning => "pulsation_running",
+        BranchSwitchErrorCode::ExecutionHoldsFiles => "execution_holds_files",
+        BranchSwitchErrorCode::SwitchContextChanged => "switch_context_changed",
+        BranchSwitchErrorCode::MergeConflict => "merge_conflict",
+        BranchSwitchErrorCode::StarMetadataConflict => "star_metadata_conflict",
+        BranchSwitchErrorCode::DuplicateStarId => "duplicate_star_id",
+        BranchSwitchErrorCode::UnsupportedObservatoryFormat => "unsupported_observatory_format",
+        BranchSwitchErrorCode::SwitchFailed => "switch_failed",
+        BranchSwitchErrorCode::IndexUnavailable => "index_unavailable",
+    };
+    SkyUiError::new(code, err.message)
+}
+
+fn map_human_edit_error(err: HumanEditError) -> SkyUiError {
+    SkyUiError::new(err.code.as_str(), err.message)
+}
+
+fn map_observatory_error(err: ObservatoryError) -> SkyUiError {
+    let code = match err.code {
+        ObservatoryErrorCode::InvalidConstellation => "invalid_constellation",
+        ObservatoryErrorCode::MissingSection => "missing_section",
+        ObservatoryErrorCode::KindNotAllowed => "kind_not_allowed",
+        ObservatoryErrorCode::InvalidStar => "invalid_star",
+        ObservatoryErrorCode::InvalidStarText => "invalid_star_text",
+        ObservatoryErrorCode::EnglishRequired => "english_required",
+        ObservatoryErrorCode::InvalidCoordinates => "invalid_coordinates",
+        ObservatoryErrorCode::InvalidLineTarget => "invalid_line_target",
+        ObservatoryErrorCode::InvalidLineType => "invalid_line_type",
+        ObservatoryErrorCode::StarSecret => "star_secret",
+        ObservatoryErrorCode::SanitizationFailed => "sanitization_failed",
+        ObservatoryErrorCode::UnknownStar => "unknown_star",
+        ObservatoryErrorCode::RetiredStar => "retired_star",
+        ObservatoryErrorCode::StarConflict => "star_conflict",
+        ObservatoryErrorCode::UnsupportedObservatoryFormat => "unsupported_observatory_format",
+        ObservatoryErrorCode::ConstellationConflict => "constellation_conflict",
+        ObservatoryErrorCode::InvalidSectionText => "invalid_section_text",
+        ObservatoryErrorCode::SectionConflict => "section_conflict",
+        ObservatoryErrorCode::ObservatoryIoError => "observatory_io_error",
+    };
+    SkyUiError::new(code, err.message)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyStarState {
+    Verified,
+    Pending,
+    Unverified,
+    Stale,
+    Quarantined,
+}
+
+impl SkyStarState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Pending => "pending",
+            Self::Unverified => "unverified",
+            Self::Stale => "stale",
+            Self::Quarantined => "quarantined",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkyCoverageView {
+    /// `None` when there is no denominator: UI must omit the coverage line completely (`4-Q98`, `4d`).
+    pub overall_fraction: Option<f64>,
+    /// `"Sky: N% charted"` when a denominator exists; empty string otherwise (`4d`, `4-Q98`).
+    pub ui_label: String,
+    /// Sorted `(region, whole_percent)` entries; empty when no denominator exists.
+    pub by_region: Vec<(String, u8)>,
+    /// Fixed discrete guidance text (`4-Q98`).
+    pub guidance_message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyCoordinateView {
+    pub is_primary: bool,
+    pub also_index: Option<usize>,
+    pub path: Option<String>,
+    pub declared_symbol: Option<String>,
+    pub resolved_symbol: Option<String>,
+    pub state: String,
+    pub line: Option<u32>,
+    pub has_symbol_update: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyStarView {
+    pub id: String,
+    pub constellation_id: String,
+    pub constellation_path: String,
+    pub workspace_relative_path: String,
+    pub heading: String,
+    pub kind: String,
+    pub text: String,
+    pub state: SkyStarState,
+    pub base: Option<String>,
+    pub coordinates: Vec<SkyCoordinateView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyConstellationView {
+    pub id: String,
+    pub relative_path: String,
+    pub workspace_relative_path: String,
+    pub constellation_type: String,
+    pub title: String,
+    pub region: Option<String>,
+    pub stars: Vec<SkyStarView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyBlockedJournalTargetView {
+    pub display_path: String,
+    pub disk_state_label: String,
+    pub is_third_revision: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyBlockedJournalView {
+    /// `"Project"` or `"Nebula: <id>"` (`4-Q22`).
+    pub scope_label: String,
+    pub is_nebula: bool,
+    pub observatory_root: PathBuf,
+    pub tx_id: String,
+    pub operation_kind: Option<String>,
+    pub phase: Option<String>,
+    pub blocked_reason: String,
+    pub can_restore_previous: bool,
+    pub targets: Vec<SkyBlockedJournalTargetView>,
+}
+
+/// Only two allowed actions for blocked recovery journal review (`4-Q22`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyJournalAction {
+    KeepCurrentFiles,
+    RestorePreviousVersion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyResolveJournalRequest {
+    pub observatory_root: PathBuf,
+    pub tx_id: String,
+    pub action: SkyJournalAction,
+    pub is_nebula: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyResolveJournalOutcome {
+    pub tx_id: String,
+    pub action: SkyJournalAction,
+    pub validated_constellations: Vec<String>,
+    pub preserved_files: Vec<PathBuf>,
+    pub restored_targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyPublicationReceiptView {
+    pub publication_id: String,
+    pub branch_ref: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyHumanEditAction {
+    OpenFile,
+    FixWithCompanion,
+    Revert,
+    Open,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyHumanEditNoticeView {
+    pub notice_id: u64,
+    pub constellation_path: String,
+    pub workspace_relative_path: String,
+    pub affected_stars: Vec<String>,
+    pub plain_english_summary: String,
+    pub include_first_time_orientation_card: bool,
+    pub orientation_card_text: Option<String>,
+    pub actions: Vec<SkyHumanEditAction>,
+    pub editor_error_lines: Vec<u32>,
+    pub persistent_red_banner: bool,
+    pub auto_opened_file: bool,
+    pub incident_revision_hash: String,
+    pub primary_star_id: Option<String>,
+    pub primary_error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyHeadWatcherNoticeView {
+    pub branch_ref: String,
+    pub head_oid: String,
+    pub message: String,
+    pub recorded_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyGitImportReportView {
+    pub generation_seq: u64,
+    pub commit_oid: Option<String>,
+    pub git_author: String,
+    pub declared_publication_ids: Vec<String>,
+    pub accepted_stars: Vec<String>,
+    pub quarantined_stars: Vec<String>,
+    pub quarantined_star_paths: Vec<(String, String)>,
+    pub notice_message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyConflictSide {
+    Ours,
+    Theirs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyStarConflictSideView {
+    pub star_id: String,
+    pub ours_callout: Option<String>,
+    pub theirs_callout: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyConstellationConflictView {
+    pub constellation_path: String,
+    pub workspace_relative_path: String,
+    pub stars: Vec<SkyStarConflictSideView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyStarMetadataConflictView {
+    pub star_id: String,
+    pub ours_summary: String,
+    pub theirs_summary: String,
+    pub disk_callout: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyDuplicateStarIdView {
+    pub duplicate_star_id: String,
+    pub constellation_path: String,
+    pub workspace_relative_path: String,
+    pub occurrence_index: usize,
+    pub proposed_new_star_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkyProjectOverview {
+    pub project_id: String,
+    pub is_git_repo: bool,
+    pub current_branch: Option<String>,
+    pub coverage: SkyCoverageView,
+    pub constellations: Vec<SkyConstellationView>,
+    pub blocked_journals: Vec<SkyBlockedJournalView>,
+    pub unbound_receipts: Vec<SkyPublicationReceiptView>,
+    pub human_edit_notices: Vec<SkyHumanEditNoticeView>,
+    pub head_watcher_notices: Vec<SkyHeadWatcherNoticeView>,
+    pub git_import_reports: Vec<SkyGitImportReportView>,
+    pub constellation_conflicts: Vec<SkyConstellationConflictView>,
+    pub star_metadata_conflicts: Vec<SkyStarMetadataConflictView>,
+    pub duplicate_star_ids: Vec<SkyDuplicateStarIdView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyApplySymbolUpdateRequest {
+    pub constellation_path: String,
+    pub star_id: String,
+    pub expected_base: String,
+    pub is_primary: bool,
+    pub also_index: Option<usize>,
+    pub expected_resolved_symbol: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyApplySymbolUpdateOutcome {
+    pub star_id: String,
+    pub new_base: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyCompanionFixView {
+    pub constellation_path: String,
+    pub workspace_relative_path: String,
+    pub star_id: String,
+    pub expected_edit_hash: String,
+    pub last_valid_markdown: String,
+    pub sanitized_edit: Option<String>,
+    pub diagnostic: String,
+    pub rule_reminder_only: bool,
+    pub send_blocked_for_secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyApplyCompanionFixRequest {
+    pub constellation_path: String,
+    pub star_id: String,
+    pub expected_edit_hash: String,
+    pub proposed_markdown: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyApplyCompanionFixOutcome {
+    pub star_id: String,
+    pub new_base: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyRevertHumanEditRequest {
+    pub constellation_path: String,
+    pub star_id: String,
+    pub incident_revision_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyRevertHumanEditOutcome {
+    pub star_id: String,
+    pub star_state: SkyStarState,
+    pub banner_message: Option<String>,
+    pub local_preservation_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyBranchInventoryView {
+    pub current_branch: String,
+    pub local_branches: Vec<String>,
+    pub remote_branches: Vec<String>,
+    pub offers_new_branch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyBranchSwitchPreviewView {
+    pub source_branch: String,
+    pub source_oid: String,
+    pub target_branch: String,
+    pub target_oid: String,
+    pub dirty_worktree: bool,
+    pub checkout_fingerprint: String,
+    pub stash_allowed: bool,
+    pub distinct_changed_files: usize,
+    pub distinct_affected_stars: usize,
+    pub summary_message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyDirtyWorktreeAction {
+    Commit,
+    StashAndSwitch,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyExecuteBranchSwitchRequest {
+    pub preview: SkyBranchSwitchPreviewView,
+    pub dirty_action: Option<SkyDirtyWorktreeAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyBranchSwitchOutcomeView {
+    pub target_branch: String,
+    pub head_oid: String,
+    pub reanchored_stars: usize,
+    pub need_repair_stars: usize,
+    pub notice_message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyResolveConstellationConflictRequest {
+    pub constellation_path: String,
+    pub choices: Vec<(String, SkyConflictSide)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyResolveStarMetadataConflictRequest {
+    pub star_id: String,
+    pub side: SkyConflictSide,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyConflictResolutionOutcome {
+    pub staged_paths: Vec<String>,
+    pub remaining_quarantined: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyApproveDuplicateStarIdRequest {
+    pub constellation_path: String,
+    pub duplicate_star_id: String,
+    pub occurrence_index: usize,
+    pub approved_new_star_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkyApproveDuplicateStarIdOutcome {
+    pub old_star_id: String,
+    pub new_star_id: String,
+    pub constellation_path: String,
+}
+
+fn dismissed_git_imports() -> &'static Mutex<HashMap<String, HashSet<u64>>> {
+    static DISMISSED: OnceLock<Mutex<HashMap<String, HashSet<u64>>>> = OnceLock::new();
+    DISMISSED.get_or_init(Mutex::default)
+}
+
+fn cached_duplicate_proposals() -> &'static Mutex<HashMap<(String, String, String, usize), String>>
+{
+    static CACHE: OnceLock<Mutex<HashMap<(String, String, String, usize), String>>> =
+        OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+fn constellation_type_label(kind: ConstellationType) -> &'static str {
+    match kind {
+        ConstellationType::Feature => "feature",
+        ConstellationType::Component => "component",
+        ConstellationType::Contract => "contract",
+        ConstellationType::TestSuite => "test-suite",
+        ConstellationType::Decision => "decision",
+        ConstellationType::Hub => "hub",
+        ConstellationType::Glossary => "glossary",
+    }
+}
+
+fn star_kind_label(kind: StarKind) -> &'static str {
+    match kind {
+        StarKind::Behavior => "behavior",
+        StarKind::Test => "test",
+        StarKind::Contract => "contract",
+        StarKind::Invariant => "invariant",
+        StarKind::Config => "config",
+        StarKind::DataModel => "data-model",
+        StarKind::Flow => "flow",
+        StarKind::Decision => "decision",
+        StarKind::Glossary => "glossary",
+        StarKind::Gotcha => "gotcha",
+    }
+}
+
+fn map_star_state(state: StarState) -> SkyStarState {
+    match state {
+        StarState::Verified => SkyStarState::Verified,
+        StarState::Pending => SkyStarState::Pending,
+        StarState::Unverified => SkyStarState::Unverified,
+        StarState::Stale => SkyStarState::Stale,
+        StarState::Quarantined | StarState::Tombstone => SkyStarState::Quarantined,
+    }
+}
+
+fn format_metadata_side(side: &MetadataConflictSide) -> String {
+    match side {
+        MetadataConflictSide::Absent => "Absent (deleted or not created)".to_owned(),
+        MetadataConflictSide::Malformed => "Malformed metadata file".to_owned(),
+        MetadataConflictSide::Record(StarMetadataRecord::Tombstone {
+            star_id,
+            constellation_id,
+        }) => format!("Tombstone ({} in {})", star_id.0, constellation_id.0),
+        MetadataConflictSide::Record(StarMetadataRecord::Live {
+            constellation_id,
+            author,
+            origin_pulse,
+            last_pulse,
+            ..
+        }) => {
+            let author_label = match author {
+                StarAuthor::Agent => "agent",
+                StarAuthor::Human => "human",
+            };
+            let origin = origin_pulse.as_deref().unwrap_or("-");
+            let last = last_pulse.as_deref().unwrap_or("-");
+            format!(
+                "Live in {} (author: {author_label}, origin: {origin}, last: {last})",
+                constellation_id.0
+            )
+        }
+    }
+}
+
+fn collect_markdown_rel_paths(root: &Path, prefix: &str, out: &mut Vec<String>) {
+    let dir = if prefix.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(prefix)
+    };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == ".sky" {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let path = entry.path();
+        if path.is_dir() {
+            collect_markdown_rel_paths(root, &rel, out);
+        } else if path.is_file() && name.ends_with(".md") {
+            out.push(rel);
+        }
+    }
+}
+
+fn scan_duplicate_star_ids(
+    project_id: &str,
+    workspace_root: &Path,
+) -> Vec<(StarId, Vec<(String, usize)>)> {
+    let obs = workspace_root.join("observatory");
+    if !obs.is_dir() {
+        return Vec::new();
+    }
+    let mut notes = Vec::new();
+    collect_markdown_rel_paths(&obs, "", &mut notes);
+    notes.sort();
+
+    let mut occurrences: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+    for rel in notes {
+        let Ok(text) = fs::read_to_string(obs.join(&rel)) else {
+            continue;
+        };
+        if contains_git_conflict_markers(&text) {
+            continue;
+        }
+        let mut idx_in_file: HashMap<String, usize> = HashMap::new();
+        for line in text.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("> [!star]") {
+                let Some(token) = rest.split_whitespace().next() else {
+                    continue;
+                };
+                if token.starts_with("star_") {
+                    let count = idx_in_file.entry(token.to_owned()).or_insert(0);
+                    let occurrence_idx = *count;
+                    *count += 1;
+                    occurrences
+                        .entry(token.to_owned())
+                        .or_default()
+                        .push((rel.clone(), occurrence_idx));
+                }
+            }
+        }
+    }
+    let _ = project_id;
+    occurrences
+        .into_iter()
+        .filter(|(_, locs)| locs.len() > 1)
+        .map(|(id, locs)| (StarId(id), locs))
+        .collect()
+}
+
+struct NoopWatcherControl;
+impl WatcherControl for NoopWatcherControl {
+    fn pause_watchers(&mut self) {}
+    fn resume_watchers(&mut self) {}
+}
+
+impl AppCore {
+    fn resolve_sky_project_root(&self, project_id: &str) -> Result<PathBuf, SkyUiError> {
+        let db = Connection::open(self.persistence().database_path())
+            .map_err(|error| SkyUiError::new("index_unavailable", error.to_string()))?;
+        let workspace_path: String = db
+            .query_row(
+                "SELECT workspace_path FROM projects WHERE id = ?1",
+                [project_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| SkyUiError::new("project_not_found", error.to_string()))?;
+        Ok(PathBuf::from(workspace_path))
+    }
+
+    /// Loads the complete Sky UI snapshot for `project_id` (`4-Q98`, `4-Q99`, `4-Q101`, `4-Q103`).
+    pub fn get_sky_overview(&self, project_id: &str) -> Result<SkyProjectOverview, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+
+        let is_git_repo = workspace_root
+            .ancestors()
+            .any(|dir| dir.join(".git").exists())
+            && sky
+                .shared_git_runner()
+                .ok()
+                .and_then(|git| {
+                    git.run(&workspace_root, &["rev-parse", "--git-dir"], None, true)
+                        .ok()
+                })
+                .is_some_and(|out| out.success);
+
+        let (branch_ref, head_oid, current_branch) = if is_git_repo {
+            let git = sky.shared_git_runner().map_err(map_branch_error)?;
+            let branch = read_current_branch_name(git, &workspace_root)
+                .unwrap_or_else(|_| "HEAD".to_owned());
+            let head = read_head_oid(git, &workspace_root).unwrap_or_else(|_| "-".to_owned());
+            (branch.clone(), head, Some(branch))
+        } else {
+            ("HEAD".to_owned(), "unknown".to_owned(), None)
+        };
+
+        // Best-effort attach so newly opened projects with an Observatory are indexed.
+        // If strict load fails (e.g. a quarantined Star is on disk), isolate invalid Stars
+        // rather than leaving the UI blank.
+        if workspace_root.join("observatory").is_dir()
+            && sky.ensure_project(project_id, &workspace_root).is_err()
+        {
+            sky.rebuild_index_after_human_edit(
+                project_id,
+                &workspace_root,
+                &branch_ref,
+                &head_oid,
+                "",
+            );
+        }
+
+        // Load Constellations, Stars (including quarantined), and Coverage from the active index generation.
+        let mut coverage = SkyCoverageView {
+            overall_fraction: None,
+            ui_label: String::new(),
+            by_region: Vec::new(),
+            guidance_message: SKY_COVERAGE_GUIDANCE.to_owned(),
+        };
+        let mut constellations: Vec<SkyConstellationView> = Vec::new();
+        let mut git_import_reports: Vec<SkyGitImportReportView> = Vec::new();
+        let mut star_path_lookup: HashMap<String, String> = HashMap::new();
+
+        if let Ok(handle) = open_sky_index(&self.paths().data_dir().join("sky"), project_id) {
+            let generation = active_generation_for_branch(&handle, &branch_ref)
+                .ok()
+                .flatten()
+                .or_else(|| handle.active_generation.clone())
+                .or_else(|| {
+                    active_branch_generations(&handle)
+                        .ok()
+                        .and_then(|gens| gens.into_iter().last())
+                });
+            if let Some(generation) = generation {
+                if let Ok(rows) = read_generation_rows(&handle, &generation) {
+                    let report = coverage_report_for_generation(&rows);
+                    coverage = SkyCoverageView {
+                        overall_fraction: report.overall,
+                        ui_label: report.ui_label,
+                        by_region: report
+                            .by_region
+                            .into_iter()
+                            .map(|(region, fraction)| {
+                                (region, (fraction * 100.0).floor().clamp(0.0, 100.0) as u8)
+                            })
+                            .collect(),
+                        guidance_message: SKY_COVERAGE_GUIDANCE.to_owned(),
+                    };
+
+                    let quarantined =
+                        read_quarantined_stars(&handle, &generation).unwrap_or_default();
+
+                    let mut path_by_con_id: HashMap<String, String> = HashMap::new();
+                    let mut stars_by_con: HashMap<String, Vec<SkyStarView>> = HashMap::new();
+
+                    for con in &rows.constellations {
+                        path_by_con_id.insert(con.id.0.clone(), con.path.clone());
+                    }
+
+                    for star in &rows.stars {
+                        let con_path = path_by_con_id
+                            .get(&star.constellation_id.0)
+                            .cloned()
+                            .unwrap_or_default();
+                        let ws_path = format!("observatory/{con_path}");
+                        star_path_lookup.insert(star.id.0.clone(), ws_path.clone());
+
+                        let mut also_idx = 0usize;
+                        let coordinates: Vec<SkyCoordinateView> = star
+                            .coordinates
+                            .iter()
+                            .map(|coord| {
+                                let idx = if coord.is_primary {
+                                    None
+                                } else {
+                                    let current = also_idx;
+                                    also_idx += 1;
+                                    Some(current)
+                                };
+                                let has_symbol_update = coord.resolved_symbol.is_some()
+                                    && coord.symbol.as_deref() != coord.resolved_symbol.as_deref();
+                                let state_str = serde_json::to_value(coord.state)
+                                    .ok()
+                                    .and_then(|v| v.as_str().map(str::to_owned))
+                                    .unwrap_or_else(|| "unverified".to_owned());
+                                SkyCoordinateView {
+                                    is_primary: coord.is_primary,
+                                    also_index: idx,
+                                    path: coord.path.clone(),
+                                    declared_symbol: coord.symbol.clone(),
+                                    resolved_symbol: coord.resolved_symbol.clone(),
+                                    state: state_str,
+                                    line: coord.line,
+                                    has_symbol_update,
+                                }
+                            })
+                            .collect();
+
+                        stars_by_con
+                            .entry(star.constellation_id.0.clone())
+                            .or_default()
+                            .push(SkyStarView {
+                                id: star.id.0.clone(),
+                                constellation_id: star.constellation_id.0.clone(),
+                                constellation_path: con_path,
+                                workspace_relative_path: ws_path,
+                                heading: star.heading.clone(),
+                                kind: star_kind_label(star.kind).to_owned(),
+                                text: star.text.clone(),
+                                state: map_star_state(star.state),
+                                base: star.base.as_ref().map(|b| b.0.clone()),
+                                coordinates,
+                            });
+                    }
+
+                    for q in quarantined {
+                        let con_path = path_by_con_id
+                            .get(&q.constellation_id.0)
+                            .cloned()
+                            .unwrap_or_default();
+                        let ws_path = format!("observatory/{con_path}");
+                        star_path_lookup.insert(q.id.0.clone(), ws_path.clone());
+                        stars_by_con
+                            .entry(q.constellation_id.0.clone())
+                            .or_default()
+                            .push(SkyStarView {
+                                id: q.id.0,
+                                constellation_id: q.constellation_id.0,
+                                constellation_path: con_path,
+                                workspace_relative_path: ws_path,
+                                heading: q.heading,
+                                kind: q
+                                    .kind
+                                    .map(|k| star_kind_label(k).to_owned())
+                                    .unwrap_or_else(|| "unknown".to_owned()),
+                                text: q.text,
+                                state: SkyStarState::Quarantined,
+                                base: None,
+                                coordinates: Vec::new(),
+                            });
+                    }
+
+                    for con in rows.constellations {
+                        let mut stars = stars_by_con.remove(&con.id.0).unwrap_or_default();
+                        stars.sort_by(|a, b| a.id.cmp(&b.id));
+                        constellations.push(SkyConstellationView {
+                            id: con.id.0,
+                            workspace_relative_path: format!("observatory/{}", con.path),
+                            relative_path: con.path,
+                            constellation_type: constellation_type_label(con.constellation_type)
+                                .to_owned(),
+                            title: con.title,
+                            region: con.region,
+                            stars,
+                        });
+                    }
+                    constellations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+                }
+
+                let dismissed_seqs = dismissed_git_imports()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(project_id)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Ok(reports) = list_git_import_reports(&handle, generation.seq) {
+                    for report in reports {
+                        if report.quarantined_stars.is_empty()
+                            || dismissed_seqs.contains(&report.generation_seq)
+                        {
+                            continue;
+                        }
+                        let quarantined_star_paths = report
+                            .quarantined_stars
+                            .iter()
+                            .filter_map(|id| {
+                                star_path_lookup
+                                    .get(&id.0)
+                                    .map(|p| (id.0.clone(), p.clone()))
+                            })
+                            .collect();
+                        git_import_reports.push(SkyGitImportReportView {
+                            generation_seq: report.generation_seq,
+                            commit_oid: report.commit_oid,
+                            git_author: report.git_author,
+                            declared_publication_ids: report.declared_publication_ids,
+                            accepted_stars: report
+                                .accepted_stars
+                                .into_iter()
+                                .map(|id| id.0)
+                                .collect(),
+                            quarantined_stars: report
+                                .quarantined_stars
+                                .into_iter()
+                                .map(|id| id.0)
+                                .collect(),
+                            quarantined_star_paths,
+                            notice_message: report
+                                .notice_message
+                                .unwrap_or_else(|| "This change came from git.".to_owned()),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Blocked recovery journals: project Observatory AND any local Nebulas (`4-Q22`).
+        let mut blocked_journals = Vec::new();
+        let preservation_dir = sky.preservation_dir(project_id);
+        let project_obs = workspace_root.join("observatory");
+        if let Ok(journals) = list_blocked_recovery_journals(&project_obs, Some(&preservation_dir))
+        {
+            for journal in journals {
+                blocked_journals.push(SkyBlockedJournalView {
+                    scope_label: "Project".to_owned(),
+                    is_nebula: false,
+                    observatory_root: project_obs.clone(),
+                    tx_id: journal.tx_id,
+                    operation_kind: journal.operation_kind,
+                    phase: journal.phase,
+                    blocked_reason: journal.blocked_reason,
+                    can_restore_previous: journal.can_restore_previous,
+                    targets: journal
+                        .targets
+                        .into_iter()
+                        .map(|t| SkyBlockedJournalTargetView {
+                            display_path: t.display_path,
+                            disk_state_label: t.disk_state.label().to_owned(),
+                            is_third_revision: t.disk_state
+                                == RecoveryTargetDiskState::ThirdRevision,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        let nebulas_dir = self.paths().data_dir().join("nebulas");
+        if let Ok(entries) = fs::read_dir(&nebulas_dir) {
+            let mut nebula_entries: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let id = entry.file_name().to_str()?.to_owned();
+                    let obs = entry.path().join("observatory");
+                    obs.is_dir().then_some((id, obs))
+                })
+                .collect();
+            nebula_entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (nebula_id, nebula_obs) in nebula_entries {
+                let nebula_preserve = self
+                    .paths()
+                    .data_dir()
+                    .join("sky")
+                    .join("preservation")
+                    .join(format!("nebula-{nebula_id}"));
+                if let Ok(journals) =
+                    list_blocked_recovery_journals(&nebula_obs, Some(&nebula_preserve))
+                {
+                    for journal in journals {
+                        blocked_journals.push(SkyBlockedJournalView {
+                            scope_label: format!("Nebula: {nebula_id}"),
+                            is_nebula: true,
+                            observatory_root: nebula_obs.clone(),
+                            tx_id: journal.tx_id,
+                            operation_kind: journal.operation_kind,
+                            phase: journal.phase,
+                            blocked_reason: journal.blocked_reason,
+                            can_restore_previous: journal.can_restore_previous,
+                            targets: journal
+                                .targets
+                                .into_iter()
+                                .map(|t| SkyBlockedJournalTargetView {
+                                    display_path: t.display_path,
+                                    disk_state_label: t.disk_state.label().to_owned(),
+                                    is_third_revision: t.disk_state
+                                        == RecoveryTargetDiskState::ThirdRevision,
+                                })
+                                .collect(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Unbound publication receipts (`4-Q98`).
+        let unbound_receipts = Connection::open(self.persistence().database_path())
+            .ok()
+            .and_then(|db| load_unbound_publication_receipts(&db, project_id, &branch_ref).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|receipt| SkyPublicationReceiptView {
+                publication_id: receipt.publication_id,
+                branch_ref: receipt.branch_ref,
+                paths: receipt
+                    .path_blobs
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect(),
+            })
+            .collect();
+
+        // Queued human-edit notifications (`4-Q96`, `4-Q97`, `4-Q99`).
+        let human_edit_notices = sky
+            .human_edit_notices(project_id)
+            .into_iter()
+            .map(|item| {
+                let orientation_card_text = item
+                    .notification
+                    .include_first_time_orientation_card
+                    .then(|| SKY_FIRST_TIME_ORIENTATION_CARD.to_owned());
+                SkyHumanEditNoticeView {
+                    notice_id: item.notice_id,
+                    workspace_relative_path: format!(
+                        "observatory/{}",
+                        item.notification.constellation_path
+                    ),
+                    constellation_path: item.notification.constellation_path,
+                    affected_stars: item
+                        .notification
+                        .affected_stars
+                        .into_iter()
+                        .map(|s| s.0)
+                        .collect(),
+                    plain_english_summary: item.notification.plain_english_summary,
+                    include_first_time_orientation_card: item
+                        .notification
+                        .include_first_time_orientation_card,
+                    orientation_card_text,
+                    actions: item
+                        .notification
+                        .actions
+                        .into_iter()
+                        .map(|a| match a {
+                            HumanEditActionButton::OpenFile => SkyHumanEditAction::OpenFile,
+                            HumanEditActionButton::FixWithCompanion => {
+                                SkyHumanEditAction::FixWithCompanion
+                            }
+                            HumanEditActionButton::Revert => SkyHumanEditAction::Revert,
+                            HumanEditActionButton::Open => SkyHumanEditAction::Open,
+                        })
+                        .collect(),
+                    editor_error_lines: item.notification.editor_error_lines,
+                    persistent_red_banner: item.notification.persistent_red_banner,
+                    auto_opened_file: item.notification.auto_opened_file,
+                    incident_revision_hash: item.incident_revision_hash,
+                    primary_star_id: item.primary_star_id.map(|s| s.0),
+                    primary_error_code: item.primary_error_code.map(|c| c.as_str().to_owned()),
+                }
+            })
+            .collect();
+
+        // Head watcher notices (`4-Q99`).
+        let head_watcher_notices = sky
+            .head_watcher_notices(project_id)
+            .into_iter()
+            .map(|n| SkyHeadWatcherNoticeView {
+                branch_ref: n.branch_ref,
+                head_oid: n.head_oid,
+                message: n.message,
+                recorded_at_ms: n.recorded_at_ms,
+            })
+            .collect();
+
+        // Active Constellation & Star metadata merge conflicts (`4-Q101`, `BS-R10`, `BS-R15`).
+        let mut constellation_conflicts = Vec::new();
+        let mut star_metadata_conflicts = Vec::new();
+        if is_git_repo && let Ok(git) = sky.shared_git_runner() {
+            let mut conflicted_constellation_rels: Vec<String> = Vec::new();
+            let mut conflicted_meta_ids: Vec<String> = Vec::new();
+            let unmerged = read_unmerged_paths(git, &workspace_root).unwrap_or_default();
+            for path in unmerged {
+                if let Some(meta_file) = path.strip_prefix("observatory/.sky/stars/")
+                    && let Some(star_id) = meta_file.strip_suffix(".md")
+                {
+                    if !conflicted_meta_ids.contains(&star_id.to_owned()) {
+                        conflicted_meta_ids.push(star_id.to_owned());
+                    }
+                } else if let Some(rel) = path.strip_prefix("observatory/")
+                    && !rel.starts_with(".sky/")
+                    && rel.ends_with(".md")
+                    && !conflicted_constellation_rels.contains(&rel.to_owned())
+                {
+                    conflicted_constellation_rels.push(rel.to_owned());
+                }
+            }
+            // Also detect conflict markers written directly in Observatory notes on disk.
+            if project_obs.is_dir() {
+                let mut disk_notes = Vec::new();
+                collect_markdown_rel_paths(&project_obs, "", &mut disk_notes);
+                for rel in disk_notes {
+                    if !conflicted_constellation_rels.contains(&rel)
+                        && let Ok(text) = fs::read_to_string(project_obs.join(&rel))
+                        && contains_git_conflict_markers(&text)
+                    {
+                        conflicted_constellation_rels.push(rel);
+                    }
+                }
+            }
+            conflicted_constellation_rels.sort();
+            conflicted_meta_ids.sort();
+
+            for rel in conflicted_constellation_rels {
+                if let Ok(sides) = sky.read_constellation_conflict_sides(&workspace_root, &rel) {
+                    constellation_conflicts.push(SkyConstellationConflictView {
+                        workspace_relative_path: format!("observatory/{rel}"),
+                        constellation_path: rel,
+                        stars: sides
+                            .into_iter()
+                            .map(|s| SkyStarConflictSideView {
+                                star_id: s.star_id.0,
+                                ours_callout: s.ours_callout,
+                                theirs_callout: s.theirs_callout,
+                            })
+                            .collect(),
+                    });
+                }
+            }
+            for star_id in conflicted_meta_ids {
+                if let Ok(view) =
+                    sky.read_star_metadata_conflict_sides(&workspace_root, &StarId(star_id.clone()))
+                {
+                    star_metadata_conflicts.push(SkyStarMetadataConflictView {
+                        star_id,
+                        ours_summary: format_metadata_side(&view.ours),
+                        theirs_summary: format_metadata_side(&view.theirs),
+                        disk_callout: view.disk_callout,
+                    });
+                }
+            }
+        }
+
+        // Duplicate Star IDs (`4-Q101`, `BS-R11`).
+        let mut duplicate_star_ids = Vec::new();
+        for (star_id, locs) in scan_duplicate_star_ids(project_id, &workspace_root) {
+            // Skip the first occurrence; every subsequent occurrence gets a stable proposed new ID.
+            for (dup_path, occ_idx) in locs.iter().skip(1) {
+                let cache_key = (
+                    project_id.to_owned(),
+                    star_id.0.clone(),
+                    dup_path.clone(),
+                    *occ_idx,
+                );
+                let proposed_id = {
+                    let cache = cached_duplicate_proposals()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    cache.get(&cache_key).cloned()
+                };
+                let proposed_new_star_id = match proposed_id {
+                    Some(id) => id,
+                    None => {
+                        let id = if is_git_repo {
+                            sky.resolve_duplicate_star_id(
+                                project_id,
+                                &workspace_root,
+                                &star_id,
+                                &locs,
+                                locs.first().map(|(p, _)| p.as_str()),
+                            )
+                            .ok()
+                            .and_then(|out| out.proposed_new_id.map(|id| id.0))
+                            .unwrap_or_else(|| ikore_sky::observatory::issue_star_id().0)
+                        } else {
+                            ikore_sky::observatory::issue_star_id().0
+                        };
+                        cached_duplicate_proposals()
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(cache_key, id.clone());
+                        id
+                    }
+                };
+                duplicate_star_ids.push(SkyDuplicateStarIdView {
+                    duplicate_star_id: star_id.0.clone(),
+                    workspace_relative_path: format!("observatory/{dup_path}"),
+                    constellation_path: dup_path.clone(),
+                    occurrence_index: *occ_idx,
+                    proposed_new_star_id,
+                });
+            }
+        }
+
+        let _ = head_oid;
+        Ok(SkyProjectOverview {
+            project_id: project_id.to_owned(),
+            is_git_repo,
+            current_branch,
+            coverage,
+            constellations,
+            blocked_journals,
+            unbound_receipts,
+            human_edit_notices,
+            head_watcher_notices,
+            git_import_reports,
+            constellation_conflicts,
+            star_metadata_conflicts,
+            duplicate_star_ids,
+        })
+    }
+
+    /// Applies a confirmed symbol rename to a Star coordinate, ALWAYS calling
+    /// [`apply_selected_symbol_update`] (`4-Q31`, `4-Q98`).
+    pub fn apply_sky_symbol_update(
+        &self,
+        project_id: &str,
+        request: SkyApplySymbolUpdateRequest,
+    ) -> Result<SkyApplySymbolUpdateOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+
+        let slot = if request.is_primary {
+            CoordinateSlot::Primary
+        } else {
+            CoordinateSlot::Also(request.also_index.unwrap_or(0))
+        };
+        let selection = SymbolUpdateSelection {
+            slot,
+            expected_resolved_symbol: request.expected_resolved_symbol,
+        };
+        let new_base = apply_selected_symbol_update(
+            &workspace_root,
+            &request.constellation_path,
+            &StarId(request.star_id.clone()),
+            &StarRevisionBase(request.expected_base),
+            &selection,
+        )
+        .map_err(|err| SkyUiError::new(format!("{:?}", err.code), err.message))?;
+
+        sky.record_host_note_hash(project_id, &workspace_root, &request.constellation_path);
+        let _ = sky.reindex_after_human_edit(
+            project_id,
+            &workspace_root,
+            &format!("observatory/{}", request.constellation_path),
+        );
+
+        Ok(SkyApplySymbolUpdateOutcome {
+            star_id: request.star_id,
+            new_base: new_base.0,
+        })
+    }
+
+    /// Resolves a blocked recovery journal (`4-Q22`):
+    /// - `KeepCurrentFiles` discards the journal and sends current disk Constellations through the
+    ///   host human-edit validation pipeline (`4-Q97`).
+    /// - `RestorePreviousVersion` copies modified files to the out-of-Git local preservation folder
+    ///   before restoring originals.
+    pub fn resolve_sky_blocked_journal(
+        &self,
+        project_id: &str,
+        request: SkyResolveJournalRequest,
+    ) -> Result<SkyResolveJournalOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+
+        let preservation_dir = if request.is_nebula {
+            let nebula_name = request
+                .observatory_root
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("nebula");
+            self.paths()
+                .data_dir()
+                .join("sky")
+                .join("preservation")
+                .join(format!("nebula-{nebula_name}"))
+        } else {
+            sky.preservation_dir(project_id)
+        };
+
+        let action = match request.action {
+            SkyJournalAction::KeepCurrentFiles => JournalReviewAction::KeepCurrentFiles,
+            SkyJournalAction::RestorePreviousVersion => JournalReviewAction::RestorePreviousVersion,
+        };
+
+        let outcome = resolve_blocked_recovery_journal(
+            &request.observatory_root,
+            &preservation_dir,
+            &request.tx_id,
+            action,
+        )
+        .map_err(map_observatory_error)?;
+
+        let mut validated_constellations = Vec::new();
+        if !request.is_nebula {
+            if request.action == SkyJournalAction::KeepCurrentFiles {
+                for rel in &outcome.constellations_for_human_validation {
+                    let _ = sky.process_observed_human_edit(project_id, &workspace_root, rel);
+                    validated_constellations.push(rel.clone());
+                }
+            } else {
+                let _ = sky.ensure_project(project_id, &workspace_root);
+            }
+        }
+
+        Ok(SkyResolveJournalOutcome {
+            tx_id: outcome.tx_id,
+            action: request.action,
+            validated_constellations,
+            preserved_files: outcome.preserved_files,
+            restored_targets: outcome.restored_targets,
+        })
+    }
+
+    /// Returns the exact single line `Ikore-Publication: <id>` for external Git clients (`4-Q98`).
+    pub fn copy_sky_publication_trailer(&self, publication_id: &str) -> Result<String, SkyUiError> {
+        let sky = sky_app(self.persistence().database_path());
+        sky.copy_publication_trailer(publication_id)
+            .map_err(map_branch_error)
+    }
+
+    /// Dismisses a queued human-edit notification for `project_id`.
+    pub fn dismiss_sky_human_edit_notice(&self, project_id: &str, notice_id: u64) -> bool {
+        let sky = sky_app(self.persistence().database_path());
+        sky.dismiss_human_edit_notice(project_id, notice_id)
+    }
+
+    /// Marks a Git import report as `[Keep quarantined]` for the current session (`4-Q99`).
+    pub fn keep_sky_git_import_quarantined(&self, project_id: &str, generation_seq: u64) {
+        dismissed_git_imports()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(project_id.to_owned())
+            .or_default()
+            .insert(generation_seq);
+    }
+
+    /// Prepares the sanitized `"Fix with Companion"` context (`HE-R06`, `HE-R10`, `4-Q100`).
+    pub fn prepare_sky_companion_fix(
+        &self,
+        project_id: &str,
+        constellation_path: &str,
+        star_id: &str,
+        error_code: Option<&str>,
+    ) -> Result<SkyCompanionFixView, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        let (branch_ref, head_oid) = current_branch_and_head(&sky, &workspace_root);
+        let store = sky.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+
+        let norm_rel = constellation_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches("observatory/")
+            .to_owned();
+        let diag =
+            diagnose_constellation_human_edit(&store, project_id, &workspace_root, &norm_rel)
+                .map_err(map_human_edit_error)?;
+
+        let target_star = StarId(star_id.to_owned());
+        let star_diag = diag
+            .star_diagnostics
+            .iter()
+            .find(|s| s.star_id == target_star);
+
+        let last_valid = star_diag
+            .and_then(|s| s.last_valid_markdown.clone())
+            .or_else(|| {
+                store
+                    .last_valid_star(project_id, &norm_rel, &target_star)
+                    .map(|snap| snap.raw_callout.clone())
+            })
+            .unwrap_or_default();
+        let edited_markdown = star_diag.map(|s| s.raw_callout.clone()).unwrap_or_else(|| {
+            fs::read_to_string(workspace_root.join("observatory").join(&norm_rel))
+                .unwrap_or_default()
+        });
+        let resolved_code = error_code
+            .and_then(|code| {
+                HumanEditErrorCode::ALL
+                    .iter()
+                    .copied()
+                    .find(|v| v.as_str() == code)
+            })
+            .or_else(|| star_diag.map(|s| s.primary_error_code))
+            .unwrap_or(HumanEditErrorCode::InvalidCoordinates);
+
+        let ctx = prepare_companion_fix_context(
+            &target_star,
+            &last_valid,
+            &edited_markdown,
+            resolved_code,
+        )
+        .map_err(map_human_edit_error)?;
+
+        Ok(SkyCompanionFixView {
+            workspace_relative_path: format!("observatory/{norm_rel}"),
+            constellation_path: norm_rel,
+            star_id: ctx.star_id.0,
+            expected_edit_hash: diag.note_sha256,
+            last_valid_markdown: ctx.last_valid_markdown,
+            sanitized_edit: ctx.sanitized_edit,
+            diagnostic: ctx.diagnostic,
+            rule_reminder_only: ctx.rule_reminder_only,
+            send_blocked_for_secret: ctx.send_blocked_for_secret,
+        })
+    }
+
+    /// Applies a Companion-proposed Star fix only on explicit human `[Apply]` (`HE-R06`, `4-Q100`).
+    ///
+    /// Returns error code `human_edit_changed` if the note on disk changed since the context was prepared.
+    pub fn apply_sky_companion_fix(
+        &self,
+        project_id: &str,
+        request: SkyApplyCompanionFixRequest,
+    ) -> Result<SkyApplyCompanionFixOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        let (branch_ref, head_oid) = current_branch_and_head(&sky, &workspace_root);
+
+        let norm_rel = request
+            .constellation_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches("observatory/")
+            .to_owned();
+        let disk_bytes =
+            fs::read(workspace_root.join("observatory").join(&norm_rel)).map_err(|_| {
+                SkyUiError::new(
+                    "observatory_io_error",
+                    "The Observatory could not be read or written.",
+                )
+            })?;
+        let current_hash = note_content_sha256(&disk_bytes);
+
+        let mut store = sky.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+        let new_base = apply_companion_fix_with_store(
+            &mut store,
+            project_id,
+            &workspace_root,
+            &norm_rel,
+            &StarId(request.star_id.clone()),
+            &request.expected_edit_hash,
+            &current_hash,
+            &request.proposed_markdown,
+        )
+        .map_err(map_human_edit_error)?;
+
+        let _ = sky.save_project_human_edit_store(project_id, &branch_ref, &head_oid, store);
+        sky.record_host_note_hash(project_id, &workspace_root, &norm_rel);
+        sky.rebuild_index_after_human_edit(
+            project_id,
+            &workspace_root,
+            &branch_ref,
+            &head_oid,
+            &norm_rel,
+        );
+
+        Ok(SkyApplyCompanionFixOutcome {
+            star_id: request.star_id,
+            new_base: new_base.0,
+        })
+    }
+
+    /// Reverts an invalid Star edit, preserving safe English edits in `## Human notes` and writing
+    /// the out-of-Git local preservation copy (`HE-R07`, `4-Q100`).
+    pub fn revert_sky_human_edit(
+        &self,
+        project_id: &str,
+        request: SkyRevertHumanEditRequest,
+    ) -> Result<SkyRevertHumanEditOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        let (branch_ref, head_oid) = current_branch_and_head(&sky, &workspace_root);
+
+        let norm_rel = request
+            .constellation_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_start_matches("observatory/")
+            .to_owned();
+        let star_id = StarId(request.star_id.clone());
+        let mut store = sky.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+        let valid_base_available = store
+            .last_valid_star(project_id, &norm_rel, &star_id)
+            .is_some();
+
+        let preserve_dir = sky.preservation_dir(project_id);
+        fs::create_dir_all(&preserve_dir).map_err(|_| {
+            SkyUiError::new(
+                "observatory_io_error",
+                "The Observatory could not be read or written.",
+            )
+        })?;
+
+        let outcome = revert_human_edit_with_store(
+            &mut store,
+            project_id,
+            &workspace_root,
+            &preserve_dir,
+            &norm_rel,
+            &star_id,
+            &request.incident_revision_hash,
+            valid_base_available,
+        )
+        .map_err(map_human_edit_error)?;
+
+        let _ = sky.save_project_human_edit_store(project_id, &branch_ref, &head_oid, store);
+        sky.record_host_note_hash(project_id, &workspace_root, &norm_rel);
+        sky.rebuild_index_after_human_edit(
+            project_id,
+            &workspace_root,
+            &branch_ref,
+            &head_oid,
+            &norm_rel,
+        );
+
+        Ok(SkyRevertHumanEditOutcome {
+            star_id: request.star_id,
+            star_state: map_star_state(outcome.star_state),
+            banner_message: outcome.banner_message,
+            local_preservation_path: outcome.local_preservation_path,
+        })
+    }
+
+    /// Lists local and remote branches grouped for the project header selector (`4-Q101`, `BS-R01`).
+    pub fn list_sky_branches(
+        &self,
+        project_id: &str,
+    ) -> Result<SkyBranchInventoryView, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        let inv = sky
+            .list_branches(&workspace_root)
+            .map_err(map_branch_error)?;
+        Ok(SkyBranchInventoryView {
+            current_branch: inv.current_branch,
+            local_branches: inv.local_branches,
+            remote_branches: inv.remote_branches,
+            offers_new_branch: inv.offers_new_branch,
+        })
+    }
+
+    /// Validates a new branch name against Git ref rules and existing branches (`4-Q101`, `BS-R01`).
+    pub fn validate_sky_new_branch_name(
+        &self,
+        project_id: &str,
+        name: &str,
+    ) -> Result<(), SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        let inv = sky
+            .list_branches(&workspace_root)
+            .map_err(map_branch_error)?;
+        let mut existing = inv.local_branches;
+        existing.extend(inv.remote_branches);
+        sky.validate_new_branch_name(&workspace_root, name, &existing)
+            .map_err(map_branch_error)
+    }
+
+    /// Creates a new validated local branch at current HEAD (`4-Q101`).
+    pub fn create_sky_branch(&self, project_id: &str, name: &str) -> Result<String, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        sky.create_branch(project_id, &workspace_root, name)
+            .map_err(map_branch_error)
+    }
+
+    /// Prepares a branch switch preview (`4-Q101`, `BS-R02`, `BS-R03`).
+    pub fn prepare_sky_branch_switch(
+        &self,
+        project_id: &str,
+        target_branch: &str,
+    ) -> Result<SkyBranchSwitchPreviewView, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        let preview = sky
+            .prepare_branch_switch(project_id, &workspace_root, target_branch)
+            .map_err(map_branch_error)?;
+        Ok(SkyBranchSwitchPreviewView {
+            source_branch: preview.source_branch,
+            source_oid: preview.source_oid,
+            target_branch: preview.target_branch,
+            target_oid: preview.target_oid,
+            dirty_worktree: preview.dirty_worktree,
+            checkout_fingerprint: preview.checkout_fingerprint,
+            stash_allowed: preview.stash_allowed,
+            distinct_changed_files: preview.distinct_changed_files,
+            distinct_affected_stars: preview.distinct_affected_stars,
+            summary_message: preview.summary_message,
+        })
+    }
+
+    /// Executes a confirmed branch switch against the exact preview shown to the user (`4-Q101`).
+    pub fn execute_sky_branch_switch(
+        &self,
+        project_id: &str,
+        request: SkyExecuteBranchSwitchRequest,
+    ) -> Result<SkyBranchSwitchOutcomeView, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        let preview = BranchSwitchPreview {
+            source_branch: request.preview.source_branch,
+            source_oid: request.preview.source_oid,
+            target_branch: request.preview.target_branch,
+            target_oid: request.preview.target_oid,
+            dirty_worktree: request.preview.dirty_worktree,
+            checkout_fingerprint: request.preview.checkout_fingerprint,
+            stash_allowed: request.preview.stash_allowed,
+            distinct_changed_files: request.preview.distinct_changed_files,
+            distinct_affected_stars: request.preview.distinct_affected_stars,
+            summary_message: request.preview.summary_message,
+        };
+        let dirty_action = request.dirty_action.map(|a| match a {
+            SkyDirtyWorktreeAction::Commit => DirtyWorktreeAction::Commit,
+            SkyDirtyWorktreeAction::StashAndSwitch => DirtyWorktreeAction::StashAndSwitch,
+            SkyDirtyWorktreeAction::Cancel => DirtyWorktreeAction::Cancel,
+        });
+        let mut watchers = NoopWatcherControl;
+        let outcome = sky
+            .execute_branch_switch(
+                project_id,
+                &workspace_root,
+                &preview,
+                dirty_action,
+                &mut watchers,
+            )
+            .map_err(map_branch_error)?;
+        Ok(SkyBranchSwitchOutcomeView {
+            target_branch: outcome.target_branch,
+            head_oid: outcome.head_oid,
+            reanchored_stars: outcome.reanchored_stars,
+            need_repair_stars: outcome.needs_repair_stars,
+            notice_message: outcome.notice_message,
+        })
+    }
+
+    /// Resolves a Constellation merge conflict using per-Star `Ours`/`Theirs` choices (`4-Q101`, `BS-R10`).
+    pub fn resolve_sky_constellation_conflict(
+        &self,
+        project_id: &str,
+        request: SkyResolveConstellationConflictRequest,
+    ) -> Result<SkyConflictResolutionOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        let choices: Vec<(StarId, ConflictSide)> = request
+            .choices
+            .into_iter()
+            .map(|(id, side)| {
+                let mapped = match side {
+                    SkyConflictSide::Ours => ConflictSide::Ours,
+                    SkyConflictSide::Theirs => ConflictSide::Theirs,
+                };
+                (StarId(id), mapped)
+            })
+            .collect();
+        let res = sky
+            .resolve_constellation_merge_conflict(
+                project_id,
+                &workspace_root,
+                &request.constellation_path,
+                &choices,
+            )
+            .map_err(map_branch_error)?;
+        Ok(SkyConflictResolutionOutcome {
+            staged_paths: res.staged_paths,
+            remaining_quarantined: res
+                .outcome
+                .isolated_stars
+                .into_iter()
+                .map(|id| id.0)
+                .collect(),
+        })
+    }
+
+    /// Resolves a Star metadata merge conflict (`4-Q101`, `BS-R15`).
+    pub fn resolve_sky_star_metadata_conflict(
+        &self,
+        project_id: &str,
+        request: SkyResolveStarMetadataConflictRequest,
+    ) -> Result<SkyConflictResolutionOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+        let side = match request.side {
+            SkyConflictSide::Ours => ConflictSide::Ours,
+            SkyConflictSide::Theirs => ConflictSide::Theirs,
+        };
+        let res = sky
+            .resolve_star_metadata_conflict(
+                project_id,
+                &workspace_root,
+                &StarId(request.star_id),
+                side,
+            )
+            .map_err(map_branch_error)?;
+        Ok(SkyConflictResolutionOutcome {
+            staged_paths: res.staged_paths,
+            remaining_quarantined: res
+                .outcome
+                .isolated_stars
+                .into_iter()
+                .map(|id| id.0)
+                .collect(),
+        })
+    }
+
+    /// Applies an explicitly approved fresh ULID to a duplicate Star occurrence (`4-Q101`, `BS-R11`).
+    pub fn approve_sky_duplicate_star_id(
+        &self,
+        project_id: &str,
+        request: SkyApproveDuplicateStarIdRequest,
+    ) -> Result<SkyApproveDuplicateStarIdOutcome, SkyUiError> {
+        let workspace_root = self.resolve_sky_project_root(project_id)?;
+        let sky = sky_app(self.persistence().database_path());
+        sky.attach_persistence(self.persistence().clone());
+
+        let _gen = sky
+            .apply_approved_duplicate_star_id(
+                project_id,
+                &workspace_root,
+                &request.constellation_path,
+                &StarId(request.duplicate_star_id.clone()),
+                request.occurrence_index,
+                &StarId(request.approved_new_star_id.clone()),
+                StarAuthor::Human,
+            )
+            .map_err(map_branch_error)?;
+
+        cached_duplicate_proposals()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(
+                project_id.to_owned(),
+                request.duplicate_star_id.clone(),
+                request.constellation_path.clone(),
+                request.occurrence_index,
+            ));
+
+        Ok(SkyApproveDuplicateStarIdOutcome {
+            old_star_id: request.duplicate_star_id,
+            new_star_id: request.approved_new_star_id,
+            constellation_path: request.constellation_path,
+        })
+    }
+}
+
+fn current_branch_and_head(
+    sky: &crate::sky_host::app::SkyApp,
+    workspace_root: &Path,
+) -> (String, String) {
+    if workspace_root
+        .ancestors()
+        .any(|dir| dir.join(".git").exists())
+        && let Ok(git) = sky.shared_git_runner()
+        && let Ok(probe) = git.run(workspace_root, &["rev-parse", "--git-dir"], None, true)
+        && probe.success
+    {
+        let branch =
+            read_current_branch_name(git, workspace_root).unwrap_or_else(|_| "HEAD".to_owned());
+        let oid = read_head_oid(git, workspace_root).unwrap_or_else(|_| "-".to_owned());
+        return (branch, oid);
+    }
+    ("HEAD".to_owned(), "unknown".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_core::{AppCore, AppPaths};
+    use crate::persistence_service::CreateProjectRequest;
+    use ikore_sky::observatory::{ConstellationId, compute_star_base, render_star_metadata_file};
+
+    #[tokio::test]
+    async fn sky_overview_omits_coverage_without_denominator_and_handles_non_git_empty_project() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let core = AppCore::initialize(
+            AppPaths::from_data_dir(data.path()),
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        let project = core
+            .persistence()
+            .create_project(CreateProjectRequest {
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                name: Some("Empty Non-Git".to_owned()),
+            })
+            .unwrap()
+            .project;
+
+        let overview = core.get_sky_overview(&project.id).unwrap();
+        assert!(!overview.is_git_repo);
+        assert!(overview.current_branch.is_none());
+        assert_eq!(overview.coverage.overall_fraction, None);
+        assert_eq!(overview.coverage.ui_label, "");
+        assert!(overview.coverage.by_region.is_empty());
+        assert_eq!(overview.coverage.guidance_message, SKY_COVERAGE_GUIDANCE);
+        assert!(overview.constellations.is_empty());
+        assert!(overview.blocked_journals.is_empty());
+        assert!(overview.unbound_receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sky_ui_api_lists_stars_applies_symbol_update_and_copies_publication_trailer() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+
+        fs::create_dir_all(root.join("src/billing")).unwrap();
+        fs::write(
+            root.join("src/billing/order.rs"),
+            "pub fn compute_order_total(subtotal: i64, shipping: i64) -> i64 {\n    subtotal + shipping\n}\n",
+        )
+        .unwrap();
+
+        let obs = root.join("observatory");
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
+
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        // Declared symbol is old name `total_order`, while actual symbol is `compute_order_total`!
+        let callout = "\
+> [!star] star_01JDXK3M9Q7Z4V8B2N6C5T1R0B · behavior
+> Shipping is added to the subtotal when calculating an order total.
+> coordinates: `src/billing/order.rs` · symbol: `crate::billing::total_order` · fp: `subtotal + shipping`";
+        let note = format!(
+            "---\ntype: component\nid: {}\ntitle: Order billing\nregion: src/billing\n---\n## Purpose\n\nCalculates order totals.\n\n## Stars\n\n{}\n",
+            con_id.0, callout
+        );
+        fs::write(obs.join("billing/order.md"), &note).unwrap();
+
+        let base = compute_star_base(callout, &con_id, "Stars");
+        fs::write(
+            obs.join(format!(".sky/stars/{}.md", star_id.0)),
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_id.clone(),
+                constellation_id: con_id,
+                base: base.clone(),
+                author: StarAuthor::Agent,
+                origin_pulse: Some("pulse_01".to_owned()),
+                last_pulse: Some("pulse_01".to_owned()),
+            }),
+        )
+        .unwrap();
+
+        let core = AppCore::initialize(
+            AppPaths::from_data_dir(data.path()),
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        let project = core
+            .persistence()
+            .create_project(CreateProjectRequest {
+                workspace_path: root.to_string_lossy().into_owned(),
+                name: Some("Billing App".to_owned()),
+            })
+            .unwrap()
+            .project;
+
+        let overview = core.get_sky_overview(&project.id).unwrap();
+        assert_eq!(overview.coverage.ui_label, "Sky: 100% charted");
+        assert_eq!(overview.constellations.len(), 1);
+        assert_eq!(overview.constellations[0].stars.len(), 1);
+        let star = &overview.constellations[0].stars[0];
+        assert_eq!(star.state, SkyStarState::Verified);
+        assert_eq!(star.coordinates.len(), 1);
+        assert!(star.coordinates[0].has_symbol_update);
+        let resolved_sym = star.coordinates[0]
+            .resolved_symbol
+            .clone()
+            .expect("resolved Rust symbol locator");
+        assert!(
+            resolved_sym.ends_with("compute_order_total"),
+            "unexpected resolved symbol: {resolved_sym}"
+        );
+
+        let updated = core
+            .apply_sky_symbol_update(
+                &project.id,
+                SkyApplySymbolUpdateRequest {
+                    constellation_path: "billing/order.md".to_owned(),
+                    star_id: star_id.0.clone(),
+                    expected_base: base.0,
+                    is_primary: true,
+                    also_index: None,
+                    expected_resolved_symbol: Some(resolved_sym.clone()),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.star_id, star_id.0);
+        assert!(
+            fs::read_to_string(obs.join("billing/order.md"))
+                .unwrap()
+                .contains(&format!("`{resolved_sym}`"))
+        );
+
+        let trailer = core
+            .copy_sky_publication_trailer("pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A")
+            .unwrap();
+        assert_eq!(trailer, "Ikore-Publication: pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A");
+
+        assert!(!sky_cli_supports_mcp(CliBackend::Codex, Some("0.155.1")));
+        assert!(sky_cli_supports_mcp(CliBackend::Claude, Some("2.1.0")));
+        assert_eq!(
+            sky_open_observatory_editor_session("billing/order.md", true),
+            vec![
+                SkyEditorLifecycleEvent::NoticeShown(SKY_INITIAL_ENGLISH_NOTICE.to_owned()),
+                SkyEditorLifecycleEvent::EditStarted("billing/order.md".to_owned()),
+            ]
+        );
+    }
+}

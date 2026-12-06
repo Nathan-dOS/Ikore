@@ -275,6 +275,27 @@ fn symbol_definitions(rows: &GenerationRows) -> Option<Vec<SymbolDefinition>> {
     )
 }
 
+/// Computes the project's [`CoverageReport`] directly from an active generation's index rows
+/// (`SS-R15`, `4-Q46`, `4-Q98`).
+///
+/// When the denominator is absent (`public_symbols` is unavailable or empty), returns an empty
+/// [`CoverageReport`] with `overall == None` and `ui_label == ""`.
+pub fn coverage_report_for_generation(rows: &GenerationRows) -> super::CoverageReport {
+    let Some(definitions) = symbol_definitions(rows) else {
+        return super::coverage::compute_sky_coverage(&[]);
+    };
+    let spans: Vec<super::PublicSymbolSpan> = definitions
+        .into_iter()
+        .map(|def| super::PublicSymbolSpan {
+            region: def.region,
+            symbol_locator: def.locator,
+            physical_lines: def.lines,
+            has_verified_star: def.documented,
+        })
+        .collect();
+    super::coverage::compute_sky_coverage(&spans)
+}
+
 /// One project's index, pinned to a generation, with the state the host supplies per request (`4-Q40`).
 ///
 /// `checkout_root` is optional: a source without code (a future Nebula) is not revalidated

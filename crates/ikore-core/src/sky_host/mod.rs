@@ -16,6 +16,7 @@ pub mod events;
 pub mod git_runner;
 pub mod git_state;
 pub mod head_watcher;
+pub mod human_edit_watcher;
 pub mod listener;
 #[cfg(test)]
 mod listener_tests;
