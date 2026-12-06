@@ -969,7 +969,7 @@ fn complete_six_stage_batch_requires_approved_integration() {
         let fence = PersistenceService::execution_fence(&db, &job.id).unwrap();
         let handoff = f.service.load_stage_handoff(&fence, stage, 80_000).unwrap();
         let evidence=tasks.iter().map(|t|json!({"taskId":t.id,"criterionIds":["ac-1"],"artifactPositions":[0],"summary":"Reviewed acceptance criteria; no command execution claimed"})).collect::<Vec<_>>();
-        let structured = json!({"outputLanguage":"en","summary":"Traceable batch result","statusUpdate":if matches!(stage,PulsationStage::Intake|PulsationStage::Code){"advance"}else{"checkpoint_ready"},"notes":[],"componentProposals":[],"artifacts":[{"name":"review","kind":"stage_output","relativePath":null,"content":"# Reviewed task batch\nEvidence is ready for human review."}],"taskEvidence":evidence});
+        let structured = json!({"outputLanguage":"en","summary":"Traceable batch result","statusUpdate":if matches!(stage,PulsationStage::Intake|PulsationStage::Code){"advance"}else{"checkpoint_ready"},"notes":[],"artifacts":[{"name":"review","kind":"stage_output","relativePath":null,"content":"# Reviewed task batch\nEvidence is ready for human review."}],"taskEvidence":evidence});
         let result = StageExecutionResult {
             provider_used: "fixture".into(),
             model_used: "fixture".into(),

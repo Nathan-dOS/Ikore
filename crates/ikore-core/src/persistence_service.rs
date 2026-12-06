@@ -72,8 +72,6 @@ pub use crate::attestation::{
 pub use attestation_persistence::ATTESTATION_SEALING_SETTING;
 #[path = "orchestration/brownfield_context.rs"]
 mod brownfield_context;
-#[path = "orchestration/brownfield_enrichment.rs"]
-mod brownfield_enrichment;
 #[path = "orchestration/brownfield_maintenance.rs"]
 mod brownfield_maintenance;
 #[path = "orchestration/brownfield_mapping.rs"]
@@ -84,8 +82,6 @@ mod brownfield_resolution;
 mod clarification;
 #[path = "orchestration/cleanup.rs"]
 mod cleanup;
-#[path = "orchestration/component_notes.rs"]
-mod component_notes;
 #[path = "orchestration/composition/host_cargo_validation.rs"]
 mod composition_cargo_validation;
 #[path = "orchestration/composition/host_coordinator.rs"]

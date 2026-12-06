@@ -83,14 +83,6 @@ impl PersistenceService {
         if shutdown.is_cancelled() {
             return Ok(false);
         }
-        let service = self.clone();
-        let stop = shutdown.clone();
-        if tokio::task::spawn_blocking(move || service.reconcile_component_publication(&stop))
-            .await
-            .map_err(|e| coordination::invalid(e.to_string()))??
-        {
-            return Ok(true);
-        }
         // A developer is waiting at the checkpoint the note is about.
         if self.process_visualization(shutdown).await? {
             return Ok(true);
@@ -101,10 +93,7 @@ impl PersistenceService {
         if self.process_brownfield_mapping(shutdown).await? {
             return Ok(true);
         }
-        if self.process_brownfield_resolution(shutdown).await? {
-            return Ok(true);
-        }
-        self.process_brownfield_enrichment(shutdown).await
+        self.process_brownfield_resolution(shutdown).await
     }
 
     async fn process_next_pending_job_until(

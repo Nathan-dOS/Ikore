@@ -460,22 +460,6 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         "Runs after a pulsation is Done or Failed and audits what happened.",
         "learning report",
     ),
-    entry(
-        "brownfield-budget",
-        P::Preparation,
-        "Brownfield enrichment",
-        "LLM calls per pulsation",
-        "0 makes no calls. Each batch publishes at most two proposals.",
-        "brownfield budget calls",
-    ),
-    entry(
-        "brownfield-radius",
-        P::Preparation,
-        "Brownfield enrichment",
-        "Expansion radius",
-        "k=1 uses direct neighbours; k=2 allows a second hop.",
-        "brownfield radius hops",
-    ),
     // Stage composition
     entry(
         "secret-sanitization",

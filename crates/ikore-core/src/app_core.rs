@@ -1274,9 +1274,9 @@ mod tests {
         let inventory = enabled.inventory.expect("authorized inventory");
         assert_eq!(inventory.manifests, ["Cargo.toml"]);
         assert_eq!(inventory.source_files, 1);
-        let components = workspace.path().join("knowledge/obsidian/components");
-        assert!(components.is_dir());
-        assert_eq!(fs::read_dir(components).unwrap().count(), 0);
+        let obsidian = workspace.path().join("knowledge/obsidian");
+        assert!(obsidian.is_dir());
+        assert_eq!(fs::read_dir(&obsidian).unwrap().count(), 0);
         assert!(!workspace.path().join("docs/PROJECT_AGENT.md").exists());
         let mapping_jobs: i64 = rusqlite::Connection::open(core.persistence().database_path())
             .unwrap()

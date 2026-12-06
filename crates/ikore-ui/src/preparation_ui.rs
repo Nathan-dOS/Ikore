@@ -198,63 +198,6 @@ impl AppModel {
         }), cx);
     }
 
-    pub(crate) fn set_brownfield_budget(&mut self, budget: u8, cx: &mut Context<Self>) {
-        if self.settings.read(cx).busy {
-            return;
-        }
-        let Some(backend) = self.settings_backend.clone() else {
-            return;
-        };
-        let Some(mut settings) = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.preparation.clone())
-        else {
-            return;
-        };
-        settings.brownfield_llm_budget = budget;
-
-        self.run_settings_operation(
-            Box::pin(async move {
-                backend.update_preparation(settings).await?;
-                Ok("Brownfield LLM budget updated; zero disables opportunistic calls.".into())
-            }),
-            cx,
-        );
-    }
-
-    pub(crate) fn toggle_brownfield_expansion_radius(&mut self, cx: &mut Context<Self>) {
-        if self.settings.read(cx).busy {
-            return;
-        }
-        let Some(backend) = self.settings_backend.clone() else {
-            return;
-        };
-        let Some(mut settings) = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.preparation.clone())
-        else {
-            return;
-        };
-        settings.brownfield_expansion_radius = if settings.brownfield_expansion_radius == 1 {
-            2
-        } else {
-            1
-        };
-        self.run_settings_operation(
-            Box::pin(async move {
-                backend.update_preparation(settings).await?;
-                Ok("Brownfield expansion radius updated for subsequent batches.".into())
-            }),
-            cx,
-        );
-    }
-
     fn run_pulsation_action(&mut self, action: PulsationAction, cx: &mut Context<Self>) {
         if self.preparation_action_task.is_some() || self.lifecycle.is_disposed() {
             return;

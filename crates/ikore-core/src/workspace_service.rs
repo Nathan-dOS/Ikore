@@ -14,9 +14,6 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
-use crate::orchestration::RelativeSourcePath;
-use crate::repository_context::RepositoryContext;
-
 pub const WORKSPACE_CHANGED_EVENT: &str = "workspace://changed";
 
 #[derive(Debug, Clone, Serialize)]
@@ -405,19 +402,6 @@ pub struct VaultNoteSummary {
     pub backlink_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schema_warnings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_files: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub test_files: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VaultBrokenFileReference {
-    pub source_path: String,
-    pub field: String,
-    pub target: String,
-    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -426,8 +410,6 @@ pub struct GetWorkspaceVaultIndexResponse {
     pub notes: Vec<VaultNoteSummary>,
     pub edges: Vec<VaultEdge>,
     pub broken_links: Vec<VaultBrokenLink>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub broken_file_references: Vec<VaultBrokenFileReference>,
     pub indexed_at: String,
 }
 
@@ -467,8 +449,6 @@ struct VaultCachedNote {
     title: String,
     frontmatter: Option<Value>,
     links: Vec<VaultLinkMatch>,
-    source_files: Vec<String>,
-    test_files: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -720,7 +700,7 @@ pub fn prepare_brownfield_knowledge_root(
     let mut created_paths = Vec::new();
     let mut current = canonical_root.clone();
     let mut relative = PathBuf::new();
-    for segment in ["knowledge", "obsidian", "components"] {
+    for segment in ["knowledge", "obsidian"] {
         current.push(segment);
         relative.push(segment);
         match fs::symlink_metadata(&current) {
@@ -1130,9 +1110,6 @@ pub fn get_workspace_vault_index(
     let mut notes = Vec::new();
     let mut edges_set = BTreeSet::new();
     let mut broken_links = Vec::new();
-    let mut broken_file_references = Vec::new();
-    let repository = RepositoryContext::new(root)
-        .map_err(|error| WorkspaceServiceError::InvalidRoot(error.to_string()))?;
 
     for note_path in note_paths {
         let Some(note) = cache.notes.get(&note_path) else {
@@ -1163,32 +1140,7 @@ pub fn get_workspace_vault_index(
             });
         }
 
-        let mut schema_warnings = schema_warnings_for_note(note.frontmatter.as_ref());
-        for (field, paths) in [
-            ("source-files", &note.source_files),
-            ("test-files", &note.test_files),
-        ] {
-            for target in paths {
-                let validation = RelativeSourcePath::new(target.clone())
-                    .map_err(|error| error.to_string())
-                    .and_then(|path| {
-                        repository
-                            .validate_file_reference(&path)
-                            .map_err(|error| error.to_string())
-                    });
-                if let Err(reason) = validation {
-                    schema_warnings.push(format!(
-                        "File reference issue in `{field}`: `{target}`. {reason}"
-                    ));
-                    broken_file_references.push(VaultBrokenFileReference {
-                        source_path: note.relative_path.clone(),
-                        field: field.to_string(),
-                        target: target.clone(),
-                        reason,
-                    });
-                }
-            }
-        }
+        let schema_warnings = schema_warnings_for_note(note.frontmatter.as_ref());
 
         notes.push(VaultNoteSummary {
             relative_path: note.relative_path.clone(),
@@ -1200,8 +1152,6 @@ pub fn get_workspace_vault_index(
             outgoing_paths: outgoing_set.into_iter().collect(),
             backlink_paths: Vec::new(),
             schema_warnings,
-            source_files: note.source_files.clone(),
-            test_files: note.test_files.clone(),
         });
     }
 
@@ -1232,7 +1182,6 @@ pub fn get_workspace_vault_index(
         notes,
         edges,
         broken_links,
-        broken_file_references,
         indexed_at: Utc::now().to_rfc3339(),
     })
 }
@@ -1396,17 +1345,12 @@ fn parse_vault_note(
         .map(|value| value.to_string_lossy().to_string())
         .unwrap_or_else(|| relative_path.to_string());
 
-    let source_files = frontmatter_string_list(parsed.parsed.as_ref(), "source-files");
-    let test_files = frontmatter_string_list(parsed.parsed.as_ref(), "test-files");
-
     Ok(VaultCachedNote {
         relative_path: relative_path.to_string(),
         revision,
         title: extract_markdown_title(&parsed.body).unwrap_or(fallback_title),
         frontmatter: parsed.parsed,
         links,
-        source_files,
-        test_files,
     })
 }
 
@@ -1691,8 +1635,6 @@ fn normalize_frontmatter_properties(frontmatter: Option<&Value>) -> Option<Value
         "covers",
         "scope",
         "last-pulse",
-        "source-files",
-        "test-files",
     ] {
         if let Some(value) = object.get(key) {
             normalized.insert(key.replace('-', "_"), value.clone());
@@ -1739,50 +1681,13 @@ fn schema_warnings_for_note(frontmatter: Option<&Value>) -> Vec<String> {
         if !has_tested_by {
             warnings.push("feature has no linked `tested-by`.".to_string());
         }
-        if frontmatter_string_list(Some(frontmatter), "source-files").is_empty() {
-            warnings.push("feature has no `source-files`.".to_string());
-        }
-        if frontmatter_string_list(Some(frontmatter), "test-files").is_empty() {
-            warnings.push("feature has no `test-files`.".to_string());
-        }
     }
 
-    if note_type == "test" {
-        if object.get("covers").is_none() {
-            warnings.push("test has no linked `covers`.".to_string());
-        }
-        if frontmatter_string_list(Some(frontmatter), "source-files").is_empty() {
-            warnings.push("test has no `source-files`.".to_string());
-        }
-        if frontmatter_string_list(Some(frontmatter), "test-files").is_empty() {
-            warnings.push("test has no `test-files`.".to_string());
-        }
+    if note_type == "test" && object.get("covers").is_none() {
+        warnings.push("test has no linked `covers`.".to_string());
     }
 
     warnings
-}
-
-fn frontmatter_string_list(frontmatter: Option<&Value>, key: &str) -> Vec<String> {
-    let Some(value) = frontmatter
-        .and_then(Value::as_object)
-        .and_then(|object| object.get(key))
-    else {
-        return Vec::new();
-    };
-    let mut values = match value {
-        Value::Array(values) => values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>(),
-        Value::String(value) if !value.trim().is_empty() => vec![value.trim().to_string()],
-        _ => Vec::new(),
-    };
-    values.sort();
-    values.dedup();
-    values
 }
 
 pub(crate) fn validate_generated_vault_note(
@@ -1800,8 +1705,7 @@ pub(crate) fn validate_generated_vault_note(
     }
     let parsed = parse_frontmatter_and_body(content)?;
     let frontmatter = parsed.parsed.as_ref().and_then(Value::as_object);
-    // A contract note has its own shape (no source/test files); it fixes
-    // literal values other stages must be checked against instead.
+    // A contract note fixes literal values other stages must be checked against.
     if is_contract_note {
         for field in [
             "producers",
@@ -1828,32 +1732,13 @@ pub(crate) fn validate_generated_vault_note(
         }
         return Ok(());
     }
-    // The versioned stage-composition contract (ADR-022) distinguishes physical
-    // files from approved planned destinations, so its physical arrays may be
-    // empty; it must instead carry all four arrays and a coverage state. Legacy
-    // notes keep the original non-empty rule unchanged.
+    // Physical/planned frontmatter arrays were retired in Sky slice 4i (12.4,
+    // replaced by Sky Coordinates). Versioned stage-composition notes still
+    // carry a validated `coverage-state`.
     let reference_contract = frontmatter
         .and_then(|object| object.get("reference-contract"))
         .and_then(Value::as_str);
     if reference_contract == Some(crate::orchestration::composition::render::REFERENCE_CONTRACT) {
-        for field in [
-            "source-files",
-            "test-files",
-            "planned-source-files",
-            "planned-test-files",
-        ] {
-            let present = frontmatter.is_some_and(|object| {
-                matches!(
-                    object.get(field),
-                    Some(Value::Array(_)) | Some(Value::String(_))
-                )
-            });
-            if !present {
-                return Err(WorkspaceServiceError::InvalidQuery(format!(
-                    "Generated note `{relative_path}` (stage-composition-v1) must declare `{field}` (a list, possibly empty)."
-                )));
-            }
-        }
         let coverage = frontmatter
             .and_then(|object| object.get("coverage-state"))
             .and_then(Value::as_str)
@@ -1863,39 +1748,8 @@ pub(crate) fn validate_generated_vault_note(
                 "Generated note `{relative_path}` (stage-composition-v1) must declare `coverage-state` as complete, partial or unavailable."
             )));
         }
-        return Ok(());
-    }
-    for field in ["source-files", "test-files"] {
-        let paths = frontmatter_string_list(parsed.parsed.as_ref(), field);
-        if paths.is_empty() {
-            return Err(WorkspaceServiceError::InvalidQuery(format!(
-                "Generated note `{relative_path}` must fill `{field}`."
-            )));
-        }
     }
     Ok(())
-}
-
-fn lookup_frontmatter_property(frontmatter: Option<&Value>, property: &str) -> Option<Value> {
-    let object = frontmatter?.as_object()?;
-    let normalized = property.trim().to_ascii_lowercase().replace('_', "-");
-
-    if let Some(value) = object.get(&normalized) {
-        return Some(value.clone());
-    }
-
-    let alt = normalized.replace('-', "_");
-    if let Some(value) = object.get(&alt) {
-        return Some(value.clone());
-    }
-
-    for (key, value) in object {
-        if key.to_ascii_lowercase() == normalized {
-            return Some(value.clone());
-        }
-    }
-
-    None
 }
 
 /// Read the same bounded bytes for both the hash and the content supplied to a model.
@@ -1908,39 +1762,6 @@ pub(crate) fn read_context_document(
     crate::repository_context::RepositoryContext::new(root)
         .and_then(|repository| repository.read_document(relative))
         .map_err(|e| WorkspaceServiceError::PathForbidden(e.to_string()))
-}
-
-fn is_component_document(relative: &str, content: &str) -> bool {
-    if !relative
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .starts_with("knowledge/obsidian/components/")
-    {
-        return false;
-    }
-    let Ok(parsed) = parse_frontmatter_and_body(content) else {
-        return false;
-    };
-    lookup_frontmatter_property(parsed.parsed.as_ref(), "type")
-        .as_ref()
-        .and_then(Value::as_str)
-        .is_some_and(|value| value.eq_ignore_ascii_case("component"))
-}
-
-pub(crate) fn component_mapping_status(relative: &str, content: &str) -> Option<&'static str> {
-    if !is_component_document(relative, content) {
-        return None;
-    }
-    let parsed = parse_frontmatter_and_body(content).ok()?;
-    match lookup_frontmatter_property(parsed.parsed.as_ref(), "mapping-status")
-        .as_ref()
-        .and_then(Value::as_str)
-    {
-        Some(value) if value.eq_ignore_ascii_case("proposed") => Some("proposed"),
-        Some(value) if value.eq_ignore_ascii_case("validated") => Some("validated"),
-        Some(value) if value.eq_ignore_ascii_case("stale") => Some("stale"),
-        _ => None,
-    }
 }
 
 fn split_wikilink_alias(target: &str) -> (&str, Option<&str>) {
@@ -2983,17 +2804,10 @@ mod tests {
 
         let created = prepare_brownfield_knowledge_root(root.path())
             .expect("authorized minimal structure should be created");
-        assert_eq!(
-            created,
-            [
-                "knowledge",
-                "knowledge/obsidian",
-                "knowledge/obsidian/components"
-            ]
-        );
-        let components = root.path().join("knowledge/obsidian/components");
-        assert!(components.is_dir());
-        assert_eq!(fs::read_dir(&components).unwrap().count(), 0);
+        assert_eq!(created, ["knowledge", "knowledge/obsidian"]);
+        let obsidian = root.path().join("knowledge/obsidian");
+        assert!(obsidian.is_dir());
+        assert_eq!(fs::read_dir(&obsidian).unwrap().count(), 0);
         assert!(!root.path().join("docs/PROJECT_AGENT.md").exists());
         assert!(!root.path().join("knowledge/obsidian/_templates").exists());
         assert_eq!(fs::read(&source).unwrap(), original);
@@ -3076,163 +2890,6 @@ mod tests {
                 .iter()
                 .any(|path| path == "notes/feature-b.md")
         );
-    }
-
-    #[test]
-    fn vault_index_reports_broken_physical_references_without_rejecting_existing_notes() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("src")).unwrap();
-        fs::create_dir_all(root.path().join("tests")).unwrap();
-        fs::create_dir_all(root.path().join("knowledge/obsidian/features")).unwrap();
-        fs::write(root.path().join("src/lib.rs"), "pub fn live() {}\n").unwrap();
-        fs::write(root.path().join("tests/live.rs"), "#[test] fn live() {}\n").unwrap();
-        fs::write(
-            root.path().join("knowledge/obsidian/features/live.md"),
-            "---\ntype: feature\nrisk: medium\nstatus: done\ntested-by: ['[[tests/live]]']\nsource-files:\n  - src/lib.rs\n  - src/missing.rs\ntest-files:\n  - tests/live.rs\n---\n# Live\n",
-        )
-        .unwrap();
-
-        let mut cache = VaultIndexCache::default();
-        let response = get_workspace_vault_index(
-            root.path(),
-            &mut cache,
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: true,
-            },
-        )
-        .unwrap();
-
-        let note = &response.notes[0];
-        assert_eq!(note.source_files, vec!["src/lib.rs", "src/missing.rs"]);
-        assert_eq!(note.test_files, vec!["tests/live.rs"]);
-        assert_eq!(response.broken_file_references.len(), 1);
-        assert_eq!(response.broken_file_references[0].target, "src/missing.rs");
-        assert!(
-            note.schema_warnings
-                .iter()
-                .any(|warning| warning.contains("src/missing.rs"))
-        );
-    }
-
-    #[test]
-    fn vault_document_references_are_valid_and_rechecked_after_removal() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("docs/architecture")).unwrap();
-        fs::create_dir_all(root.path().join("knowledge/obsidian/tests")).unwrap();
-        let documents = [
-            "docs/architecture/adr.md",
-            "docs/architecture/architecture.md",
-            "docs/architecture/contract.md",
-            "docs/architecture/spec.md",
-        ];
-        for path in documents {
-            fs::write(root.path().join(path), "# Architecture\n").unwrap();
-        }
-        let note = format!(
-            "---\nsource-files:\n{}test-files:\n  - knowledge/obsidian/tests/scenarios.md\n---\n# Architecture tests\nScenarios are authored. No execution evidence is available.\n",
-            documents
-                .iter()
-                .map(|p| format!("  - {p}\n"))
-                .collect::<String>()
-        );
-        for name in ["scenarios.md", "report.md"] {
-            fs::write(
-                root.path().join("knowledge/obsidian/tests").join(name),
-                &note,
-            )
-            .unwrap();
-        }
-        let mut cache = VaultIndexCache::default();
-        let index = get_workspace_vault_index(
-            root.path(),
-            &mut cache,
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: true,
-            },
-        )
-        .unwrap();
-        assert!(index.broken_file_references.is_empty());
-        assert_eq!(
-            index
-                .notes
-                .iter()
-                .map(|note| note.source_files.len() + note.test_files.len())
-                .sum::<usize>(),
-            10
-        );
-
-        fs::remove_file(root.path().join(documents[0])).unwrap();
-        // Reference validity is refreshed even when the referring notes did not change.
-        let index = get_workspace_vault_index(
-            root.path(),
-            &mut cache,
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(index.broken_file_references.len(), 2);
-        assert!(
-            index
-                .broken_file_references
-                .iter()
-                .all(|issue| issue.target == documents[0] && !issue.reason.is_empty())
-        );
-    }
-
-    #[test]
-    fn vault_file_reference_issues_preserve_invalid_directory_and_security_failures() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("docs")).unwrap();
-        fs::write(root.path().join(".env"), "TOKEN=fixture\n").unwrap();
-        fs::write(root.path().join("ignored.rs"), "fn ignored() {}\n").unwrap();
-        fs::write(root.path().join(".gitignore"), "ignored.rs\n").unwrap();
-        fs::write(root.path().join("references.md"), "---\nsource-files: ['../outside.md', docs, .env, ignored.rs]\ntest-files: [missing.rs]\n---\n# References\n").unwrap();
-        let index = get_workspace_vault_index(
-            root.path(),
-            &mut VaultIndexCache::default(),
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: true,
-            },
-        )
-        .unwrap();
-        let mut targets = index
-            .broken_file_references
-            .iter()
-            .map(|issue| issue.target.as_str())
-            .collect::<Vec<_>>();
-        targets.sort();
-        assert_eq!(
-            targets,
-            vec!["../outside.md", ".env", "docs", "ignored.rs", "missing.rs"]
-        );
-        assert!(
-            index
-                .broken_file_references
-                .iter()
-                .all(|issue| !issue.reason.is_empty())
-        );
-    }
-
-    #[test]
-    fn generated_feature_and_test_notes_require_both_physical_fields() {
-        let root = prepare_root();
-        let missing = validate_generated_vault_note(
-            root.path(),
-            "knowledge/obsidian/features/new.md",
-            "---\ntype: feature\nsource-files: [src/lib.rs]\n---\n# New\n",
-        );
-        assert!(matches!(
-            missing,
-            Err(WorkspaceServiceError::InvalidQuery(_))
-        ));
-
-        validate_generated_vault_note(
-            root.path(),
-            "knowledge/obsidian/tests/new.test.md",
-            "---\ntype: test\nsource-files: [src/lib.rs]\ntest-files: [tests/new.rs]\n---\n# Test\n",
-        )
-        .expect("new notes with both fields should pass schema validation");
     }
 
     #[test]
@@ -3400,7 +3057,7 @@ mod document_cache_tests {
     fn watcher_accepts_code_and_notes_without_broadening_editor_file_types() {
         assert!(is_watched_path(Path::new("src/lib.rs")));
         assert!(is_watched_path(Path::new(
-            "knowledge/obsidian/components/runtime.md"
+            "knowledge/obsidian/notes/runtime.md"
         )));
         assert!(!is_watched_path(Path::new(".env")));
         assert!(!is_allowed_extension(Path::new("src/lib.rs")));

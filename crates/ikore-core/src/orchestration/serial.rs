@@ -437,11 +437,6 @@ impl PersistenceService {
         {
             return Err(invalid("Feedback excede 16.000 caracteres."));
         }
-        let fresh_component_proposals = if request.decision == HitlDecision::Approve {
-            self.preflight_component_proposals(&request.pulsation_id)?
-        } else {
-            HashSet::new()
-        };
         let sky_gate = self.sky_completion_guard(&request.pulsation_id);
         let _sky_hold = sky_gate
             .lock()
@@ -581,13 +576,6 @@ impl PersistenceService {
                     )?;
                 }
                 tx.execute("UPDATE artifacts SET acceptance='accepted' WHERE pulsation_id=?1 AND producer_stage=?2 AND acceptance='candidate'",params![pulse,current.stage.as_db_value()])?;
-                if current.stage == PulsationStage::Specification {
-                    Self::materialize_component_proposals(
-                        &tx,
-                        &current,
-                        &fresh_component_proposals,
-                    )?;
-                }
                 if current.stage == PulsationStage::Integrator {
                     Self::transition_pulsation(
                         &tx,
@@ -1736,18 +1724,11 @@ impl PersistenceService {
             return Ok(());
         };
         if class == "background" {
-            let valid = match kind.as_str() {
-                "component" => tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM brownfield_component_notes note JOIN runtime_settings consent ON consent.key='brownfield.onboarding_consent.'||note.project_id AND consent.value='true' WHERE note.publication_artifact_id=?1 AND note.publication_state='publishing' AND note.mapping_status='proposed')",
-                    [id],
-                    |r| r.get(0),
-                )?,
-                _ => false,
-            };
-            if !valid {
-                tx.commit()?;
-                return Ok(());
-            }
+            // Background disk publications (legacy Learning vault notes, graph patches,
+            // and brownfield component notes) are retired in slice 4i; leave any leftover
+            // rows unapplied without touching user files.
+            tx.commit()?;
+            return Ok(());
         } else {
             Self::check_project_admission(&tx, &pulse)?;
         }
@@ -1872,9 +1853,6 @@ impl PersistenceService {
                     [id],
                 )?;
                 if class == "background" {
-                    if kind == "component" {
-                        tx.execute("UPDATE brownfield_component_notes SET publication_state='published',diagnostic=NULL,updated_at=?2 WHERE publication_artifact_id=?1",params![id,Self::now_iso()])?;
-                    }
                     super::preimages::record(&tx, &replaced, &Self::now_iso())?;
                     tx.commit()?;
                     return Ok(());
@@ -1925,9 +1903,6 @@ impl PersistenceService {
                     )?;
                 }
                 if class == "background" {
-                    if kind == "component" {
-                        tx.execute("UPDATE brownfield_component_notes SET publication_state='conflict',diagnostic=?2,updated_at=?3 WHERE publication_artifact_id=?1",params![id,error.to_string(),Self::now_iso()])?;
-                    }
                     tx.commit()?;
                     return Err(error);
                 }

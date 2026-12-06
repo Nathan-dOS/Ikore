@@ -107,20 +107,6 @@ pub(crate) fn custom_mode_reason(
         None
     }
 }
-fn numbers(current: impl ToString, values: impl IntoIterator<Item = impl ToString>) -> Vec<Choice> {
-    let current = current.to_string();
-    let mut values = values
-        .into_iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>();
-    if !values.contains(&current) {
-        values.push(current.clone());
-    }
-    values
-        .into_iter()
-        .map(|v| Choice::new(&v, &v, v == current))
-        .collect()
-}
 
 impl AppModel {
     fn agent_is_running(&self, role: AgentRole, cx: &App) -> bool {
@@ -488,7 +474,6 @@ impl AppModel {
             return vec![];
         };
         let config = &snapshot.config;
-        let prep = &snapshot.preparation;
         match field {
             "api-cycle-connection" | "settings-route-target" => snapshot
                 .connections
@@ -611,8 +596,6 @@ impl AppModel {
                     })
                     .collect()
             }
-            "brownfield-llm-budget" => numbers(prep.brownfield_llm_budget, [0, 1, 2, 4, 8]),
-            "brownfield-expansion-radius" => numbers(prep.brownfield_expansion_radius, [1, 2]),
             "settings-route-limits" => {
                 let current = format!(
                     "{}/{}/{}",
@@ -875,13 +858,6 @@ impl AppModel {
             "composition-override-thinking" => self.settings.update(cx, |s, _| {
                 s.composition_override_thinking = value.to_owned().into()
             }),
-            "brownfield-expansion-radius" => self.toggle_brownfield_expansion_radius(cx),
-            "brownfield-llm-budget" => self.set_brownfield_budget(
-                value
-                    .parse()
-                    .expect("numeric value comes from the validated live choice set"),
-                cx,
-            ),
             "settings-binding-role" => {
                 self.settings
                     .update(cx, |s, _| s.binding_agent_role = value.to_string().into());

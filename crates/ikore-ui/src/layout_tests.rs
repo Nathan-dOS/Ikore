@@ -3089,8 +3089,6 @@ fn hovering_a_vault_dot_names_its_file_above_it(cx: &mut TestAppContext) {
         outgoing_paths: Vec::new(),
         backlink_paths: Vec::new(),
         schema_warnings: Vec::new(),
-        source_files: Vec::new(),
-        test_files: Vec::new(),
     };
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     model.update(visual, |m, cx| {
@@ -3103,7 +3101,6 @@ fn hovering_a_vault_dot_names_its_file_above_it(cx: &mut TestAppContext) {
                 ],
                 edges: Vec::new(),
                 broken_links: Vec::new(),
-                broken_file_references: Vec::new(),
                 indexed_at: "now".into(),
             });
         });

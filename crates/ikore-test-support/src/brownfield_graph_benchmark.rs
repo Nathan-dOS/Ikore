@@ -334,16 +334,13 @@ fn relational_stage_response(case: RelationalCase, request: &RecordedRequest) ->
             "content": format!("# {stage}\n{grounding}: {:?}. No-op; no generated write.", case)
         }])
     };
-    let mut output = json!({
+    let output = json!({
         "outputLanguage": "en",
         "summary": format!("{stage} RS2 fixture"),
         "statusUpdate": if stage == "Intake" { "advance" } else { "checkpoint_ready" },
         "notes": [],
         "artifacts": artifacts
     });
-    if stage == "SPECIFICATION" {
-        output["componentProposals"] = json!([]);
-    }
     ScriptedResponse::json(
         200,
         json!({

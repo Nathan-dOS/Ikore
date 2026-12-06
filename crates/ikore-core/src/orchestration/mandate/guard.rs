@@ -21,7 +21,7 @@ pub enum WriteSource {
     PipelineStage,
     /// Learning report or knowledge-graph patch (`learning.rs`, background).
     BackgroundLearning,
-    /// Brownfield component note (`component_notes.rs`, background).
+    /// Historical background component publication (retired in Sky slice 4i).
     BackgroundComponent,
     /// Feature Forge publication (`feature_forge/publication.rs`).
     ForgePublication,

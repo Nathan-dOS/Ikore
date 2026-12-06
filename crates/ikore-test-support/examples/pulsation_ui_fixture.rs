@@ -137,7 +137,7 @@ fn main() {
             && !user.contains("JWT assinado")
         {
             return response(
-                json!({"outputLanguage":"en","summary":"The format requires confirmation","statusUpdate":"needs_clarification","notes":[],"artifacts":[],"componentProposals":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Use a signed JWT for the fixture."}]}),
+                json!({"outputLanguage":"en","summary":"The format requires confirmation","statusUpdate":"needs_clarification","notes":[],"artifacts":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Use a signed JWT for the fixture."}]}),
             );
         }
         if user.contains("- stage: Code") && user.contains("M5 Conflito") {

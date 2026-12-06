@@ -1188,12 +1188,6 @@ fn brownfield_progress_panel(coverage: BrownfieldCoverageMetrics) -> impl IntoEl
                     coverage.extraction_failed_sources
                 ))
                 .child(format!(
-                    "Documentation: {} proposed · {} validated · {} stale",
-                    coverage.documentation_proposed_sources,
-                    coverage.documentation_validated_sources,
-                    coverage.documentation_stale_sources
-                ))
-                .child(format!(
                     "Relations: {} resolved · {} ambiguous · {} external · {} pending{}",
                     coverage.resolved_references,
                     coverage.ambiguous_references,

@@ -472,7 +472,7 @@ fn legacy_reply(prompt: &str, fixture: &Fixture, malformed: bool) -> Value {
             })
         })
         .collect();
-    let mut output = json!({
+    let output = json!({
         "outputLanguage": "en",
         "summary": format!("{stage} fixture"),
         "statusUpdate": if matches!(stage, "Intake" | "Code") { "advance" } else { "checkpoint_ready" },
@@ -480,9 +480,6 @@ fn legacy_reply(prompt: &str, fixture: &Fixture, malformed: bool) -> Value {
         "artifacts": artifacts,
         "taskEvidence": evidence
     });
-    if stage == "SPECIFICATION" {
-        output["componentProposals"] = json!([]);
-    }
     output
 }
 

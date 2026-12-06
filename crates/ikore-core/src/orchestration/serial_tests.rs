@@ -917,15 +917,12 @@ fn windows_junction_cannot_escape_publication_root() {
     fs::remove_dir(link).unwrap();
 }
 
-/// Field incident, 2026-09-09 (pulsation `250892e3-...`): the Test stage's
-/// second attempt passed all 5 model-output validations but was then rejected
-/// by `validate_generated_vault_note` for a missing `source-files` frontmatter
-/// key - and, because that check used `invalid()` (host-side, never
-/// retryable), the job died there with no third attempt and no raw output
-/// persisted anywhere. All 4 publication checks in this loop only inspect the
-/// artifacts of the response being accepted right now, never other stored
-/// artifacts, so they belong in the same `ModelOutputInvalid` retry gate as
-/// the 5 validations that precede them.
+/// Field incident, 2026-09-09 (pulsation `250892e3-...`): publication checks
+/// that used `invalid()` (host-side, never retryable) killed the job with no
+/// third attempt and no raw output persisted. All publication checks in this
+/// loop only inspect the artifacts of the response being accepted right now,
+/// never other stored artifacts, so they belong in the same `ModelOutputInvalid`
+/// retry gate as the validations that precede them.
 #[test]
 fn oversized_artifact_content_is_a_retryable_model_output_error() {
     let f = Fixture::new(PulsationStage::Code);
@@ -960,26 +957,6 @@ fn a_reserved_artifact_kind_is_a_retryable_model_output_error() {
         f.accept(&output),
         Err(PersistenceServiceError::ModelOutputInvalid(_))
     ));
-}
-
-#[test]
-fn a_vault_note_missing_source_files_is_a_retryable_model_output_error() {
-    let f = Fixture::new(PulsationStage::Test);
-    let output = f.output_artifacts(
-        "advance",
-        vec![GeneratedArtifact {
-            name: "T1_1".into(),
-            kind: "test".into(),
-            relative_path: Some("knowledge/obsidian/tests/T1_1-architecture.md".into()),
-            content: "# Architecture decisions documented\n".into(),
-        }],
-    );
-    let error = f
-        .accept(&output)
-        .expect_err("missing source-files must fail");
-    assert!(
-        matches!(error, PersistenceServiceError::ModelOutputInvalid(ref message) if message.contains("source-files"))
-    );
 }
 
 #[test]

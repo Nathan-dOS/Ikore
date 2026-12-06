@@ -33,7 +33,7 @@ fn input(fixture: &PulsationFixture) -> StageExecutionInput {
 
 fn valid_output() -> String {
     json!({
-        "outputLanguage":"en", "summary":"Specification fixture", "statusUpdate":"checkpoint_ready", "notes":[], "componentProposals":[],
+        "outputLanguage":"en", "summary":"Specification fixture", "statusUpdate":"checkpoint_ready", "notes":[],
         "artifacts":[{"name":"spec","kind":"specification","relativePath":null,"content":"# Specification fixture\n"}]
     })
     .to_string()

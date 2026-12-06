@@ -1424,9 +1424,6 @@ mod tests {
                     extracted_stale_sources: 0,
                     extraction_failed_sources: 0,
                     extraction_progress_basis_points: 6_666,
-                    documentation_proposed_sources: 1,
-                    documentation_validated_sources: 0,
-                    documentation_stale_sources: 0,
                     ..Default::default()
                 }),
                 details: Vec::new(),

@@ -87,10 +87,7 @@ pub fn stage_response(request: &RecordedRequest) -> ScriptedResponse {
     } else {
         json!([{"name":stage,"kind":kind,"relativePath":null,"content":format!("# {stage}\nFixture: reject an expired token with status 401. No-op; do not run Git or tests.")}])
     };
-    let mut output = json!({"outputLanguage":"en","summary":format!("{stage} fixture"),"statusUpdate":if stage=="Intake" {"advance"}else{"checkpoint_ready"},"notes":[],"artifacts":artifacts});
-    if stage == "SPECIFICATION" {
-        output["componentProposals"] = json!([]);
-    }
+    let output = json!({"outputLanguage":"en","summary":format!("{stage} fixture"),"statusUpdate":if stage=="Intake" {"advance"}else{"checkpoint_ready"},"notes":[],"artifacts":artifacts});
     // Simulated usage, not a tokenizer or a price estimate.
     ScriptedResponse::json(200, json!({"model":model,"choices":[{"message":{"content":output.to_string()},"finish_reason":"stop"}],"usage":{"prompt_tokens":prompt.chars().count().div_ceil(4),"completion_tokens":80}}).to_string())
 }

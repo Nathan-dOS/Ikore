@@ -1161,35 +1161,6 @@ pub(crate) fn preparation_page(
                 )],
             ),
         )
-        .section(
-            "Brownfield enrichment",
-            section(
-                "Brownfield enrichment",
-                Some("Opportunistic LLM calls that map an existing codebase while you work."),
-                vec![
-                    row(
-                        "brownfield-budget",
-                        hl,
-                        select(
-                            "brownfield-llm-budget",
-                            preparation.brownfield_llm_budget.to_string(),
-                            !busy,
-                            cx,
-                        ),
-                    ),
-                    row(
-                        "brownfield-radius",
-                        hl,
-                        select(
-                            "brownfield-expansion-radius",
-                            format!("k={}", preparation.brownfield_expansion_radius),
-                            !busy,
-                            cx,
-                        ),
-                    ),
-                ],
-            ),
-        )
 }
 
 fn inline_save(input: impl IntoElement, save: impl IntoElement) -> impl IntoElement {

@@ -10369,12 +10369,9 @@ mod tests {
                 outgoing_paths: Vec::new(),
                 backlink_paths: Vec::new(),
                 schema_warnings: Vec::new(),
-                source_files: Vec::new(),
-                test_files: Vec::new(),
             }],
             edges: Vec::new(),
             broken_links: Vec::new(),
-            broken_file_references: Vec::new(),
             indexed_at: "now".into(),
         }
     }
