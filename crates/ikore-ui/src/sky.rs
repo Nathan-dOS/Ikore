@@ -16,11 +16,11 @@ use ikore_core::sky_ui::{
     SkyApplySymbolUpdateOutcome, SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdOutcome,
     SkyApproveDuplicateStarIdRequest, SkyBranchInventoryView, SkyBranchSwitchOutcomeView,
     SkyBranchSwitchPreviewView, SkyCompanionFixView, SkyConflictResolutionOutcome, SkyConflictSide,
-    SkyConstellationView, SkyDirtyWorktreeAction, SkyEditorLifecycleEvent,
-    SkyExecuteBranchSwitchRequest, SkyHumanEditNoticeView, SkyProjectOverview,
-    SkyResolveConstellationConflictRequest, SkyResolveJournalOutcome, SkyResolveJournalRequest,
-    SkyResolveStarMetadataConflictRequest, SkyRevertHumanEditOutcome, SkyRevertHumanEditRequest,
-    SkyStarView, SkyUiError, sky_open_observatory_editor_session,
+    SkyDirtyWorktreeAction, SkyEditorLifecycleEvent, SkyExecuteBranchSwitchRequest,
+    SkyHumanEditNoticeView, SkyProjectOverview, SkyResolveConstellationConflictRequest,
+    SkyResolveJournalOutcome, SkyResolveJournalRequest, SkyResolveStarMetadataConflictRequest,
+    SkyRevertHumanEditOutcome, SkyRevertHumanEditRequest, SkyStarView, SkyUiError,
+    sky_open_observatory_editor_session,
 };
 use ikore_editor::TextPosition;
 
@@ -429,6 +429,9 @@ pub(crate) struct SkyUi {
     pub(crate) seen_git_import_seqs: HashSet<u64>,
     /// Tracks whether `open_observatory_editor_session` already showed the first-edit English notice.
     pub(crate) observatory_first_edit_seen: bool,
+    /// Last editor lifecycle events returned by `open_observatory_editor_session` (`HE-R12`).
+    #[cfg(test)]
+    pub(crate) last_editor_events: Vec<SkyEditorLifecycleEvent>,
     /// Notice text shown in the native editor when an Observatory note is open (`HE-R12`, `4-Q100`).
     pub(crate) editor_english_notice: Option<String>,
     /// 1-based linter highlight lines per workspace-relative path (`4-Q100`).
@@ -557,7 +560,10 @@ impl SkyUi {
             .unwrap_or(SKY_COVERAGE_GUIDANCE)
     }
 
-    pub(crate) fn selected_constellation(&self) -> Option<&SkyConstellationView> {
+    #[cfg(test)]
+    pub(crate) fn selected_constellation(
+        &self,
+    ) -> Option<&ikore_core::sky_ui::SkyConstellationView> {
         let overview = self.overview.as_ref()?;
         let id = self.selected_constellation_id.as_ref()?;
         overview.constellations.iter().find(|c| &c.id == id)
@@ -585,6 +591,7 @@ impl SkyUi {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(crate) fn actionable_human_edit_notices(&self) -> Vec<&SkyHumanEditNoticeView> {
         self.overview
             .as_ref()
@@ -618,10 +625,14 @@ impl SkyUi {
         let norm = workspace_relative_path.replace('\\', "/");
         let Some(constellation_rel) = norm.strip_prefix("observatory/") else {
             self.editor_english_notice = None;
+            #[cfg(test)]
+            self.last_editor_events.clear();
             return Vec::new();
         };
         if constellation_rel.starts_with(".sky/") || !constellation_rel.ends_with(".md") {
             self.editor_english_notice = None;
+            #[cfg(test)]
+            self.last_editor_events.clear();
             return Vec::new();
         }
         let first = !self.observatory_first_edit_seen;
@@ -638,6 +649,10 @@ impl SkyUi {
         if self.editor_english_notice.is_none() {
             self.editor_english_notice =
                 Some(ikore_core::sky_ui::SKY_INITIAL_ENGLISH_NOTICE.to_owned());
+        }
+        #[cfg(test)]
+        {
+            self.last_editor_events = events.clone();
         }
         events
     }
@@ -976,19 +991,36 @@ impl AppModel {
         error_lines: Vec<u32>,
         cx: &mut Context<Self>,
     ) {
-        if !error_lines.is_empty() {
+        let norm_path = workspace_relative_path.replace('\\', "/");
+        if error_lines.is_empty() {
+            self.sky.editor_error_lines.remove(&norm_path);
+        } else {
             self.sky
                 .editor_error_lines
-                .insert(workspace_relative_path.clone(), error_lines.clone());
+                .insert(norm_path.clone(), error_lines.clone());
         }
         let cursor = error_lines.first().copied().map(|line| TextPosition {
             line: line.saturating_sub(1) as usize,
             column: 0,
         });
-        let _ = self
-            .sky
-            .note_observatory_file_opened(&workspace_relative_path);
-        self.open_workspace_file_at(workspace_relative_path, cursor, cx);
+        let tab_open = self
+            .workspace
+            .read(cx)
+            .tab(&workspace_relative_path)
+            .is_some();
+        let will_restore = tab_open || self.workspace_backend.is_some();
+        if !will_restore {
+            let _ = self
+                .sky
+                .note_observatory_file_opened(&workspace_relative_path);
+        }
+        self.open_workspace_file_at(workspace_relative_path.clone(), cursor, cx);
+        if tab_open {
+            let editor = self.workspace.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_error_lines(error_lines, cx);
+            });
+        }
         self.select_view(AppView::Workspace, cx);
         cx.notify();
     }
@@ -1136,6 +1168,56 @@ impl AppModel {
 
     pub(crate) fn dismiss_pending_sky_companion_fix(&mut self, cx: &mut Context<Self>) {
         self.sky.companion_fix = None;
+        cx.notify();
+    }
+
+    /// Inserts the sanitized Companion fix context (`HE-R10`) into the active chat composer
+    /// (or copies it to the clipboard when no conversation is open). Never runs when the edit is
+    /// blocked for secrets, and never writes to disk.
+    pub(crate) fn insert_sky_companion_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.sky.companion_fix.as_ref() else {
+            return;
+        };
+        let ctx = &pending.context;
+        if ctx.send_blocked_for_secret {
+            return;
+        }
+        let mut prompt = format!(
+            "Help fix Sky Star `{}` in `{}`.\nProblem: {}\nDo not edit files directly; return only valid English Markdown so I can review and click Apply.\n",
+            ctx.star_id, ctx.constellation_path, ctx.diagnostic
+        );
+        if ctx.rule_reminder_only {
+            prompt.push_str(&format!(
+                "\nRule reminder: {}\n",
+                ikore_core::sky_ui::SKY_INITIAL_ENGLISH_NOTICE
+            ));
+        } else if let Some(ref sanitized) = ctx.sanitized_edit {
+            prompt.push_str(&format!(
+                "\nSanitized edit:\n```markdown\n{sanitized}\n```\n"
+            ));
+        }
+        if !ctx.last_valid_markdown.trim().is_empty() {
+            prompt.push_str(&format!(
+                "\nLast valid Star version:\n```markdown\n{}\n```\n",
+                ctx.last_valid_markdown
+            ));
+        }
+        let active_id = self
+            .chat
+            .read(cx)
+            .active_conversation
+            .as_ref()
+            .map(ToString::to_string);
+        if let Some(id) = active_id
+            && let Some(input) = self.chat_composer_for(&id)
+        {
+            input.update(cx, |field, cx| field.set_value(prompt, cx));
+            self.sky.notice = Some("Inserted sanitized Sky fix prompt into chat composer.".into());
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+            self.sky.notice =
+                Some("Copied sanitized Sky fix prompt to clipboard (open a chat to paste).".into());
+        }
         cx.notify();
     }
 
@@ -2344,5 +2426,270 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("changed under the execution")
         );
+    }
+
+    #[test]
+    fn observatory_editor_session_emits_notice_before_edit_started_once() {
+        let mut ui = SkyUi::default();
+        let first = ui.note_observatory_file_opened("observatory/billing.md");
+        assert_eq!(
+            first,
+            vec![
+                SkyEditorLifecycleEvent::NoticeShown(SKY_INITIAL_ENGLISH_NOTICE.to_owned()),
+                SkyEditorLifecycleEvent::EditStarted("billing.md".to_owned()),
+            ]
+        );
+        assert_eq!(
+            ui.editor_english_notice.as_deref(),
+            Some(SKY_INITIAL_ENGLISH_NOTICE)
+        );
+
+        // Subsequent open skips NoticeShown but retains the English guidance text.
+        let second = ui.note_observatory_file_opened("observatory/checkout.md");
+        assert_eq!(
+            second,
+            vec![SkyEditorLifecycleEvent::EditStarted(
+                "checkout.md".to_owned()
+            )]
+        );
+        assert_eq!(
+            ui.editor_english_notice.as_deref(),
+            Some(SKY_INITIAL_ENGLISH_NOTICE)
+        );
+
+        // Internal `.sky/` files and non-Observatory paths do not emit Observatory sessions.
+        assert!(
+            ui.note_observatory_file_opened("observatory/.sky/index.db")
+                .is_empty()
+        );
+        assert!(ui.editor_english_notice.is_none());
+        assert!(ui.note_observatory_file_opened("src/lib.rs").is_empty());
+        assert!(ui.editor_english_notice.is_none());
+    }
+
+    #[gpui::test]
+    fn open_sky_constellation_file_moves_cursor_underlines_lines_and_shows_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        let content = "# Billing\n\n## Stars\nline 4 broken\nline 5 ok\nline 6 broken\n";
+        model.update(visual, |m, cx| {
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-sky".into());
+                w.root_path = Some("/tmp/proj".into());
+                let _ = w.open_tab_evicting(
+                    "observatory/billing.md".to_owned(),
+                    content.to_owned(),
+                    "rev-1".to_owned(),
+                );
+                // Leave no active tab yet so `select_workspace_tab` restores the tab's content
+                // instead of syncing the initially empty `NativeEditor` buffer back into it.
+                w.active_relative_path = None;
+            });
+            m.open_sky_constellation_file("observatory/billing.md".to_owned(), vec![4, 6], cx);
+        });
+        visual.run_until_parked();
+
+        model.read_with(visual, |m, cx| {
+            assert_eq!(m.active_view(), AppView::Workspace);
+            let editor = m.workspace.read(cx).editor.read(cx);
+            // 1-based line 4 maps to 0-based line 3.
+            assert_eq!(editor.buffer.selection().head.line, 3);
+            assert_eq!(editor.error_lines(), &[4, 6]);
+            assert_eq!(
+                m.sky.editor_english_notice.as_deref(),
+                Some(SKY_INITIAL_ENGLISH_NOTICE)
+            );
+            assert_eq!(
+                m.sky.last_editor_events,
+                vec![
+                    SkyEditorLifecycleEvent::NoticeShown(SKY_INITIAL_ENGLISH_NOTICE.to_owned()),
+                    SkyEditorLifecycleEvent::EditStarted("billing.md".to_owned()),
+                ]
+            );
+        });
+        assert!(
+            visual
+                .debug_bounds("workspace-sky-english-notice")
+                .is_some(),
+            "English notice must appear in the editor before first keystroke (HE-R12, 4-Q100)"
+        );
+    }
+
+    #[gpui::test]
+    fn home_open_project_displays_initial_english_notice(cx: &mut gpui::TestAppContext) {
+        let (_model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("home-english-notice").is_some(),
+            "initial Home presentation must display the English Observatory notice (HE-R12, 4-Q100)"
+        );
+    }
+
+    #[gpui::test]
+    fn companion_fix_applies_proposal_and_reports_human_edit_changed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
+        *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
+            constellation_path: "billing.md".to_owned(),
+            workspace_relative_path: "observatory/billing.md".to_owned(),
+            star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            expected_edit_hash: "sha256-before".to_owned(),
+            last_valid_markdown: "### Star: Valid\nBody.".to_owned(),
+            sanitized_edit: Some("### Star: Fixed\nClean English body.".to_owned()),
+            diagnostic: "This Star is missing required details.".to_owned(),
+            rule_reminder_only: false,
+            send_blocked_for_secret: false,
+        });
+        let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        model.update(visual, |m, cx| {
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-sky".into());
+                w.root_path = Some("/tmp/proj".into());
+            });
+            m.set_sky_backend_for_test(backend.clone());
+            m.start_sky_companion_fix(
+                "billing.md".to_owned(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                None,
+                cx,
+            );
+        });
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("sky-companion-fix-card").is_some());
+        assert!(visual.debug_bounds("sky-companion-fix-apply").is_some());
+        // Companion never writes on its own before clicking [Apply].
+        assert!(backend.calls.lock().unwrap().applied_fixes.is_empty());
+
+        // Simulate `human_edit_changed` refusal first: must stay open and push notification.
+        *backend.apply_fix_err.lock().unwrap() = Some(SkyUiError::new(
+            "human_edit_changed",
+            "The file changed on disk since this fix was prepared.",
+        ));
+        model.update(visual, |m, cx| m.apply_pending_sky_companion_fix(cx));
+        visual.run_until_parked();
+
+        model.read_with(visual, |m, _| {
+            assert!(m.sky.companion_fix.is_some());
+            assert!(
+                m.notifications
+                    .queue
+                    .history()
+                    .iter()
+                    .any(|n| n.message.contains("changed on disk")),
+                "human_edit_changed refusal must surface as a notification (4-Q100)"
+            );
+        });
+        assert!(
+            visual
+                .debug_bounds("chat-sky-companion-fix-error")
+                .is_some()
+        );
+
+        // Clear refusal and click [Apply]: succeeds and records request.
+        *backend.apply_fix_err.lock().unwrap() = None;
+        model.update(visual, |m, cx| m.apply_pending_sky_companion_fix(cx));
+        visual.run_until_parked();
+
+        model.read_with(visual, |m, _| {
+            assert!(m.sky.companion_fix.is_none());
+        });
+        let applied = &backend.calls.lock().unwrap().applied_fixes;
+        assert_eq!(applied.len(), 2);
+        assert_eq!(applied[1].expected_edit_hash, "sha256-before");
+        assert_eq!(
+            applied[1].proposed_markdown,
+            "### Star: Fixed\nClean English body."
+        );
+    }
+
+    #[gpui::test]
+    fn companion_fix_blocks_secret_and_shows_rule_reminder_without_applying(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
+        *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
+            constellation_path: "billing.md".to_owned(),
+            workspace_relative_path: "observatory/billing.md".to_owned(),
+            star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            expected_edit_hash: "sha256-secret".to_owned(),
+            last_valid_markdown: "### Star: Valid\nBody.".to_owned(),
+            sanitized_edit: None,
+            diagnostic: "A note contains text that looks like a secret.".to_owned(),
+            rule_reminder_only: false,
+            send_blocked_for_secret: true,
+        });
+        let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        model.update(visual, |m, cx| {
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-sky".into());
+                w.root_path = Some("/tmp/proj".into());
+            });
+            m.set_sky_backend_for_test(backend.clone());
+            m.start_sky_companion_fix(
+                "billing.md".to_owned(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                None,
+                cx,
+            );
+        });
+        visual.run_until_parked();
+
+        assert!(
+            visual
+                .debug_bounds("chat-sky-companion-secret-blocked")
+                .is_some()
+        );
+        assert!(
+            visual.debug_bounds("sky-companion-fix-apply").is_none(),
+            "secret-blocked fix must hide [Apply]"
+        );
+        model.update(visual, |m, cx| {
+            m.apply_pending_sky_companion_fix(cx);
+            m.insert_sky_companion_prompt(cx);
+        });
+        visual.run_until_parked();
+        assert!(backend.calls.lock().unwrap().applied_fixes.is_empty());
+
+        // Rule-reminder-only case (non-English edit, HE-R06).
+        *backend.companion_fix_ctx.lock().unwrap() = Some(SkyCompanionFixView {
+            constellation_path: "billing.md".to_owned(),
+            workspace_relative_path: "observatory/billing.md".to_owned(),
+            star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+            expected_edit_hash: "sha256-lang".to_owned(),
+            last_valid_markdown: "### Star: Valid\nBody.".to_owned(),
+            sanitized_edit: None,
+            diagnostic: "All Observatory documentation must be written in English.".to_owned(),
+            rule_reminder_only: true,
+            send_blocked_for_secret: false,
+        });
+        model.update(visual, |m, cx| {
+            m.start_sky_companion_fix(
+                "billing.md".to_owned(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                Some("english_required".to_owned()),
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds("chat-sky-companion-rule-reminder")
+                .is_some()
+        );
+        model.update(visual, |m, cx| {
+            m.revert_sky_human_edit(
+                SkyRevertHumanEditRequest {
+                    constellation_path: "billing.md".to_owned(),
+                    star_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned(),
+                    incident_revision_hash: "sha256-lang".to_owned(),
+                },
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        assert_eq!(backend.calls.lock().unwrap().reverts.len(), 1);
     }
 }

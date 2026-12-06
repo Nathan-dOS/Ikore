@@ -76,6 +76,8 @@ pub struct NativeEditor {
     reveal_cursor: bool,
     autosave_generation: u64,
     syntax: Option<MarkdownSyntax>,
+    /// Sorted, deduplicated 1-based line numbers underlined like a linter (`4-Q100`).
+    error_lines: Vec<u32>,
 }
 
 impl NativeEditor {
@@ -93,6 +95,7 @@ impl NativeEditor {
             reveal_cursor: true,
             autosave_generation: 0,
             syntax: None,
+            error_lines: Vec::new(),
         }
     }
 
@@ -131,6 +134,23 @@ impl NativeEditor {
 
     pub fn syntax_snapshot(&self) -> Option<MarkdownSyntaxSnapshot> {
         self.syntax.as_ref().and_then(MarkdownSyntax::snapshot)
+    }
+
+    /// Sets the 1-based line numbers highlighted with a red linter underline (`4-Q100`).
+    pub fn set_error_lines(&mut self, mut lines: Vec<u32>, cx: &mut Context<Self>) {
+        lines.retain(|&line| line > 0);
+        lines.sort_unstable();
+        lines.dedup();
+        if self.error_lines != lines {
+            self.error_lines = lines;
+            cx.notify();
+        }
+    }
+
+    /// Returns the sorted, deduplicated 1-based line numbers currently underlined.
+    #[cfg(test)]
+    pub fn error_lines(&self) -> &[u32] {
+        &self.error_lines
     }
 
     pub fn edit_generation(&self) -> u64 {
@@ -548,6 +568,8 @@ struct EditorPaintState {
     line_height: Pixels,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    error_line_tints: Vec<PaintQuad>,
+    error_underlines: Vec<PaintQuad>,
 }
 
 impl IntoElement for EditorElement {
@@ -718,6 +740,36 @@ impl Element for EditorElement {
             }
         }
 
+        let mut error_line_tints = Vec::new();
+        let mut error_underlines = Vec::new();
+        if !editor.error_lines.is_empty() {
+            for (visible_index, (line, y)) in lines.iter().enumerate() {
+                let one_based = (visible_start + visible_index + 1) as u32;
+                if editor.error_lines.binary_search(&one_based).is_ok() {
+                    let top = bounds.top() + *y;
+                    error_line_tints.push(fill(
+                        Bounds::new(
+                            point(bounds.left(), top),
+                            size(bounds.size.width, line_height),
+                        ),
+                        theme::danger_soft(),
+                    ));
+                    let underline_height = px(2.0);
+                    let underline_width = line.width.max(px(24.0));
+                    error_underlines.push(fill(
+                        Bounds::new(
+                            point(
+                                bounds.left() - scroll_x,
+                                top + (line_height - underline_height).max(px(0.0)),
+                            ),
+                            size(underline_width, underline_height),
+                        ),
+                        theme::danger(),
+                    ));
+                }
+            }
+        }
+
         self.editor.update(cx, |editor, _| {
             editor.buffer.set_scroll_top(scroll_top);
             editor.scroll_x = scroll_x;
@@ -732,6 +784,8 @@ impl Element for EditorElement {
             line_height,
             cursor,
             selections,
+            error_line_tints,
+            error_underlines,
         }
     }
 
@@ -754,6 +808,9 @@ impl Element for EditorElement {
         // Native paint primitives need the same viewport as their containing panel.
         // Clip text, selection and caret together so long lines cannot cover the preview.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for tint in state.error_line_tints.drain(..) {
+                window.paint_quad(tint);
+            }
             for selection in state.selections.drain(..) {
                 window.paint_quad(selection);
             }
@@ -764,6 +821,9 @@ impl Element for EditorElement {
                     window,
                     cx,
                 );
+            }
+            for underline in state.error_underlines.drain(..) {
+                window.paint_quad(underline);
             }
             if focus_handle.is_focused(window)
                 && let Some(cursor) = state.cursor.take()
@@ -987,5 +1047,45 @@ mod tests {
                 assert_eq!(editor.buffer.text(), "café 👋");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn error_lines_dedup_sort_and_paint_cleanly(cx: &mut TestAppContext) {
+        let (harness, visual) = cx.add_window_view(|_, cx| {
+            let editor = cx.new(NativeEditor::new);
+            EditorHarness(editor)
+        });
+        let editor = harness.read_with(visual, |h, _| h.0.clone());
+        visual.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .restore_workspace_snapshot(
+                        "observatory/billing.md",
+                        EditorSnapshot {
+                            text: "line one\nline two error\nline three\nline four error".into(),
+                            revision: "r1".into(),
+                            selection: Default::default(),
+                            scroll_top: 0.0,
+                            dirty: false,
+                        },
+                    )
+                    .unwrap();
+                editor.set_error_lines(vec![4, 0, 2, 4, 2], cx);
+                assert_eq!(editor.error_lines(), &[2, 4]);
+            });
+        });
+        visual.simulate_resize(size(px(640.0), px(200.0)));
+        visual.run_until_parked();
+        editor.read_with(visual, |editor, _| {
+            assert_eq!(editor.error_lines(), &[2, 4]);
+            assert!(editor.last_lines.len() >= 4);
+        });
+        visual.update(|_, cx| {
+            editor.update(cx, |editor, cx| editor.set_error_lines(Vec::new(), cx));
+        });
+        visual.run_until_parked();
+        editor.read_with(visual, |editor, _| {
+            assert!(editor.error_lines().is_empty());
+        });
     }
 }

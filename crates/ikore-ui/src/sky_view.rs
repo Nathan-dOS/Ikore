@@ -5,7 +5,7 @@
 
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
 use ikore_core::sky_ui::{
-    SKY_EXECUTION_HOLDS_FILES_MESSAGE, SkyApplySymbolUpdateRequest,
+    SKY_EXECUTION_HOLDS_FILES_MESSAGE, SKY_INITIAL_ENGLISH_NOTICE, SkyApplySymbolUpdateRequest,
     SkyApproveDuplicateStarIdRequest, SkyBlockedJournalView, SkyConflictSide,
     SkyConstellationConflictView, SkyDirtyWorktreeAction, SkyDuplicateStarIdView,
     SkyGitImportReportView, SkyHumanEditAction, SkyHumanEditNoticeView, SkyJournalAction,
@@ -1859,4 +1859,245 @@ pub(crate) fn branch_switcher_overlay(
         .with_priority(22)
         .into_any_element(),
     )
+}
+
+/// Companion Star-fix card rendered inside Chat and the Companion dock (`HE-R06`, `HE-R10`, `4-Q100`).
+///
+/// The Companion never writes to `observatory/` on its own: `[Apply]` invokes
+/// `apply_companion_fix_with_store` explicitly, and edits blocked for secrets hide `[Apply]`
+/// while offering `[Open file]`.
+pub(crate) fn companion_fix_card(
+    model: &AppModel,
+    id_prefix: &str,
+    cx: &mut Context<AppModel>,
+) -> Option<AnyElement> {
+    let pending = model.sky.companion_fix.as_ref()?;
+    let ctx = &pending.context;
+    let card_selector = if id_prefix == "chat" {
+        "sky-companion-fix-card".to_owned()
+    } else {
+        format!("{id_prefix}-sky-companion-fix-card")
+    };
+    let apply_selector = if id_prefix == "chat" {
+        "sky-companion-fix-apply".to_owned()
+    } else {
+        format!("{id_prefix}-sky-companion-fix-apply")
+    };
+    let open_path = ctx.workspace_relative_path.clone();
+    let error_lines = model
+        .sky
+        .editor_error_lines
+        .get(&open_path.replace('\\', "/"))
+        .cloned()
+        .unwrap_or_default();
+
+    let mut card = div()
+        .id(SharedString::from(card_selector.clone()))
+        .debug_selector(move || card_selector.clone())
+        .w_full()
+        .flex_shrink_0()
+        .p_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(if ctx.send_blocked_for_secret {
+            theme::danger()
+        } else {
+            theme::accent()
+        })
+        .bg(theme::surface_raised())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(format!(
+                            "Fix with Companion · {} ({})",
+                            ctx.constellation_path, ctx.star_id
+                        )),
+                )
+                .child(btn(
+                    SharedString::from(format!("{id_prefix}-sky-companion-fix-dismiss")),
+                    "Dismiss",
+                    ButtonVariant::Ghost,
+                    !pending.applying,
+                    cx,
+                    |m, cx| m.dismiss_pending_sky_companion_fix(cx),
+                )),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::text())
+                .child(ctx.diagnostic.clone()),
+        );
+
+    if ctx.send_blocked_for_secret {
+        let secret_selector = format!("{id_prefix}-sky-companion-secret-blocked");
+        card = card
+            .child(
+                div()
+                    .id(SharedString::from(secret_selector.clone()))
+                    .debug_selector(move || secret_selector.clone())
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::danger())
+                    .bg(theme::danger_soft())
+                    .text_xs()
+                    .text_color(theme::text())
+                    .child(
+                        "This edit appears to contain a secret. It was not sent to Companion. Remove the secret directly in the editor.",
+                    ),
+            )
+            .child(
+                div().flex().items_center().gap_2().child(btn(
+                    SharedString::from(format!("{id_prefix}-sky-companion-open-file")),
+                    "Open file",
+                    ButtonVariant::Primary,
+                    true,
+                    cx,
+                    move |m, cx| {
+                        m.open_sky_constellation_file(
+                            open_path.clone(),
+                            error_lines.clone(),
+                            cx,
+                        );
+                    },
+                )),
+            );
+        return Some(card.into_any_element());
+    }
+
+    if ctx.rule_reminder_only {
+        let rule_selector = format!("{id_prefix}-sky-companion-rule-reminder");
+        card = card.child(
+            div()
+                .id(SharedString::from(rule_selector.clone()))
+                .debug_selector(move || rule_selector.clone())
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::warning())
+                .bg(theme::warning_soft())
+                .text_xs()
+                .text_color(theme::text())
+                .child(format!(
+                    "Rule reminder only (edit withheld from model): {SKY_INITIAL_ENGLISH_NOTICE}"
+                )),
+        );
+    }
+
+    if !ctx.last_valid_markdown.trim().is_empty() {
+        card = card.child(
+            div()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::canvas())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_muted())
+                        .child("Last valid Star version"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(theme::FONT_MONO)
+                        .text_color(theme::text_muted())
+                        .max_h(px(96.0))
+                        .overflow_hidden()
+                        .child(ctx.last_valid_markdown.clone()),
+                ),
+        );
+    }
+
+    if let Some(input) = model.sky.companion_fix_input.clone() {
+        card = card
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text_muted())
+                    .child("Proposed Star Markdown (Companion never writes on its own)"),
+            )
+            .child(input);
+    }
+
+    if let Some(ref error) = pending.error {
+        let err_selector = format!("{id_prefix}-sky-companion-fix-error");
+        card = card.child(
+            div()
+                .id(SharedString::from(err_selector.clone()))
+                .debug_selector(move || err_selector.clone())
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::danger())
+                .bg(theme::danger_soft())
+                .text_xs()
+                .text_color(theme::danger())
+                .child(error.clone()),
+        );
+    }
+
+    let apply_btn_id = apply_selector.clone();
+    card = card.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{apply_selector}-wrap")))
+                    .debug_selector(move || apply_selector.clone())
+                    .child(btn(
+                        SharedString::from(apply_btn_id),
+                        if pending.applying {
+                            "Applying…"
+                        } else {
+                            "Apply"
+                        },
+                        ButtonVariant::Primary,
+                        !pending.applying && !pending.proposed_markdown.trim().is_empty(),
+                        cx,
+                        |m, cx| m.apply_pending_sky_companion_fix(cx),
+                    )),
+            )
+            .child(btn(
+                SharedString::from(format!("{id_prefix}-sky-companion-insert-prompt")),
+                "Insert prompt in chat",
+                ButtonVariant::Secondary,
+                !pending.applying,
+                cx,
+                |m, cx| m.insert_sky_companion_prompt(cx),
+            ))
+            .child(btn(
+                SharedString::from(format!("{id_prefix}-sky-companion-open-file")),
+                "Open file",
+                ButtonVariant::Ghost,
+                true,
+                cx,
+                move |m, cx| {
+                    m.open_sky_constellation_file(open_path.clone(), error_lines.clone(), cx);
+                },
+            )),
+    );
+
+    Some(card.into_any_element())
 }

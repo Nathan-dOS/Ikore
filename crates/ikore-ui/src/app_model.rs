@@ -327,7 +327,7 @@ pub struct AppModel {
     /// Sky Layer 4h minimal Observatory UI state and backend facade (`4-Q98`–`4-Q103`).
     pub(crate) sky: crate::sky::SkyUi,
     session_persistence: Option<Arc<dyn SessionPersistence>>,
-    workspace_backend: Option<Arc<dyn WorkspaceBackend>>,
+    pub(crate) workspace_backend: Option<Arc<dyn WorkspaceBackend>>,
     pub(crate) pulsations_backend: Option<Arc<dyn PulsationsBackend>>,
     pub(crate) vault_backend: Option<Arc<dyn VaultBackend>>,
     pub(crate) settings_backend: Option<Arc<dyn SettingsBackend>>,
@@ -4255,6 +4255,15 @@ impl AppModel {
         self.suppress_editor_sync = true;
         // A restore resets the editor's generation to 0 and loads exactly the tab's content.
         self.synced_edit_generation = 0;
+        let _ = self.sky.note_observatory_file_opened(&relative_path);
+        let norm_path = relative_path.replace('\\', "/");
+        let error_lines = self
+            .sky
+            .editor_error_lines
+            .get(&norm_path)
+            .or_else(|| self.sky.editor_error_lines.get(&relative_path))
+            .cloned()
+            .unwrap_or_default();
         editor.update(cx, |editor, cx| {
             let mut snapshot = snapshot;
             if editor
@@ -4266,6 +4275,7 @@ impl AppModel {
                     .restore_workspace_snapshot(&relative_path, snapshot)
                     .expect("default selection must be valid");
             }
+            editor.set_error_lines(error_lines, cx);
             cx.notify();
         });
     }

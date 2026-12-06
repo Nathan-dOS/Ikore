@@ -181,6 +181,9 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
         .key_context("CompanionDock")
         .when_some(dock.focus.clone(), |stack, focus| stack.track_focus(&focus));
     if dock.open {
+        if let Some(fix_card) = crate::sky_view::companion_fix_card(model, "dock", cx) {
+            stack = stack.child(div().w(px(360.0)).max_w_full().occlude().child(fix_card));
+        }
         let mut row = div().flex().items_end().gap_2();
         for item in visible {
             row = row.child(topic_window(

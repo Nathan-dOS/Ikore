@@ -271,6 +271,14 @@ fn open_project(steps: Vec<NextStep>, cx: &mut Context<AppModel>) -> AnyElement 
         )
         .child(
             div()
+                .id("home-english-notice")
+                .debug_selector(|| "home-english-notice".into())
+                .text_xs()
+                .text_color(theme::text_subtle())
+                .child(ikore_core::sky_ui::SKY_INITIAL_ENGLISH_NOTICE),
+        )
+        .child(
+            div()
                 .id("home-open-project")
                 .debug_selector(|| "home-open-project".into())
                 .flex()
