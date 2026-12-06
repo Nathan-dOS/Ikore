@@ -483,3 +483,42 @@ fn is_protocol_line(event: &TerminalEvent) -> bool {
                 .content
                 .ends_with("historical protocol payload omitted."))
 }
+
+#[cfg(test)]
+mod path_c_projection_tests {
+    use ikore_core::sky_ui::SKY_PATH_C_WARNING;
+    use ikore_core::terminals::{TerminalEvent, TerminalEventKind};
+
+    use super::{BlockBody, ConsoleFilter, NoticeLevel, Projector};
+
+    #[test]
+    fn path_c_warning_event_projects_as_warning_notice_in_console() {
+        let event = TerminalEvent {
+            id: "evt-path-c".to_owned(),
+            run_id: "run-1".to_owned(),
+            sequence: 1,
+            kind: TerminalEventKind::Warning,
+            stream: None,
+            content: SKY_PATH_C_WARNING.to_owned(),
+            redaction_count: 0,
+            redaction_categories: Vec::new(),
+            created_at: "2026-12-05T00:00:00Z".to_owned(),
+            detail: None,
+            observed_at: None,
+        };
+        let mut projector = Projector::default();
+        projector.extend(&[event]);
+        assert_eq!(projector.blocks().len(), 1);
+        let body = &projector.blocks()[0].body;
+        assert!(matches!(
+            body,
+            BlockBody::Notice {
+                level: NoticeLevel::Warning,
+                text,
+            } if text == SKY_PATH_C_WARNING
+        ));
+        assert!(ConsoleFilter::All.accepts(body));
+        assert!(ConsoleFilter::Errors.accepts(body));
+        assert!(!ConsoleFilter::Actions.accepts(body));
+    }
+}

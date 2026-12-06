@@ -1944,4 +1944,16 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn path_c_warning_matches_between_sky_and_terminal() {
+        assert_eq!(
+            ikore_terminal::terminals::sky_mcp::PATH_C_WARNING,
+            SKY_PATH_C_WARNING
+        );
+        assert_eq!(
+            SKY_PATH_C_WARNING,
+            "Host-mediated search: each search costs an extra turn."
+        );
+    }
 }
