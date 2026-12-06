@@ -369,6 +369,112 @@ pub fn load_dismissed_sky_git_imports(
     Ok(seqs)
 }
 
+/// Persists an auto-revert persistent red banner in `sky_persistent_red_banners` (`V86`, `5-Q12` (3)).
+///
+/// Only persistent red banners are stored durably across restarts; all other human-edit notices
+/// remain in memory only (`4-Q115`, `5-Q12`). Returns the durable `banner_id`.
+#[allow(clippy::too_many_arguments)]
+pub fn save_persistent_red_banner(
+    db: &Connection,
+    project_id: &str,
+    notification: &ikore_sky::human_edits::HumanEditNotification,
+    incident_revision_hash: &str,
+    primary_star_id: Option<&ikore_sky::observatory::StarId>,
+    primary_error_code: Option<ikore_sky::human_edits::HumanEditErrorCode>,
+    recorded_at_ms: u64,
+) -> Result<u64, PersistenceServiceError> {
+    let notification_json = serde_json::to_string(notification)
+        .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?;
+    let recorded = i64::try_from(recorded_at_ms).unwrap_or(i64::MAX);
+    db.execute(
+        "INSERT INTO sky_persistent_red_banners(
+             project_id, constellation_path, notification_json, incident_revision_hash,
+             primary_star_id, primary_error_code, recorded_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            project_id,
+            notification.constellation_path,
+            notification_json,
+            incident_revision_hash,
+            primary_star_id.map(|s| s.0.as_str()),
+            primary_error_code.map(ikore_sky::human_edits::HumanEditErrorCode::as_str),
+            recorded,
+        ],
+    )?;
+    Ok(u64::try_from(db.last_insert_rowid()).unwrap_or(1))
+}
+
+/// Persisted row returned from `sky_persistent_red_banners` (`V86`, `5-Q12` (3)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedRedBannerRow {
+    pub banner_id: u64,
+    pub project_id: String,
+    pub notification: ikore_sky::human_edits::HumanEditNotification,
+    pub incident_revision_hash: String,
+    pub primary_star_id: Option<ikore_sky::observatory::StarId>,
+    pub primary_error_code: Option<String>,
+    pub recorded_at_ms: u64,
+}
+
+/// Loads all undismissed persistent red banners for `project_id` in insertion order (`V86`, `5-Q12` (3)).
+pub fn load_persistent_red_banners(
+    db: &Connection,
+    project_id: &str,
+) -> Result<Vec<PersistedRedBannerRow>, PersistenceServiceError> {
+    let mut stmt = db.prepare(
+        "SELECT banner_id, project_id, notification_json, incident_revision_hash,
+                primary_star_id, primary_error_code, recorded_at_ms
+           FROM sky_persistent_red_banners
+          WHERE project_id = ?1
+          ORDER BY banner_id ASC",
+    )?;
+    let rows = stmt.query_map([project_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, i64>(6)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, pid, json, rev_hash, star_id, error_code, recorded) = row?;
+        let Ok(notification) =
+            serde_json::from_str::<ikore_sky::human_edits::HumanEditNotification>(&json)
+        else {
+            continue;
+        };
+        out.push(PersistedRedBannerRow {
+            banner_id: u64::try_from(id).unwrap_or(0),
+            project_id: pid,
+            notification,
+            incident_revision_hash: rev_hash,
+            primary_star_id: star_id.map(ikore_sky::observatory::StarId),
+            primary_error_code: error_code,
+            recorded_at_ms: u64::try_from(recorded).unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+/// Deletes a persisted red banner after the user explicitly dismisses it (`V86`, `5-Q12` (3)).
+pub fn delete_persistent_red_banner(
+    db: &Connection,
+    project_id: &str,
+    banner_id: u64,
+) -> Result<bool, PersistenceServiceError> {
+    let id = i64::try_from(banner_id).unwrap_or(i64::MAX);
+    let deleted = db.execute(
+        "DELETE FROM sky_persistent_red_banners
+          WHERE project_id = ?1 AND banner_id = ?2",
+        params![project_id, id],
+    )?;
+    Ok(deleted > 0)
+}
+
 impl SkyApp {
     /// Local host-trusted preservation directory outside Git used by `4a` `Revert` recovery (`4-Q83`).
     pub fn preservation_dir(&self, project_id: &str) -> PathBuf {

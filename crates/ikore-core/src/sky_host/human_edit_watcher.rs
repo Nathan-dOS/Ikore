@@ -47,12 +47,15 @@ use rusqlite::Connection;
 
 use super::app::{SkyApp, existing_sky_app};
 use super::git_state::{
-    SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD, claim_sky_ui_flag_once, load_unbound_publication_receipts,
+    SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD, claim_sky_ui_flag_once, delete_persistent_red_banner,
+    load_persistent_red_banners, load_unbound_publication_receipts, save_persistent_red_banner,
 };
 use super::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
 
-/// Maximum human-edit notifications retained in memory per project.
+/// Maximum non-persistent human-edit notifications retained in memory per project.
 const HUMAN_EDIT_MAX_NOTICES_PER_PROJECT: usize = 64;
+/// Offset separating in-memory ephemeral notice IDs from durable SQLite `banner_id`s (`V86`, `5-Q12`).
+const EPHEMERAL_NOTICE_ID_OFFSET: u64 = 1u64 << 62;
 /// Fallback wakeup poll when no pending grace deadline is scheduled.
 const HUMAN_EDIT_WATCHER_IDLE_POLL: Duration = Duration::from_secs(5);
 
@@ -933,20 +936,58 @@ impl SkyApp {
         Ok(outcomes)
     }
 
-    /// Returns queued human-edit notifications for `project_id` (`4-Q97`, `4-Q99`).
+    /// Returns human-edit notifications for `project_id`: durable persistent red banners from
+    /// `V86` (`sky_persistent_red_banners`, `5-Q12` (3)) followed by in-memory non-persistent notices.
     pub fn human_edit_notices(&self, project_id: &str) -> Vec<HumanEditNoticeItem> {
-        self.human_edit_watcher_runtime()
+        let mut combined = Connection::open(self.db_path())
+            .ok()
+            .and_then(|db| load_persistent_red_banners(&db, project_id).ok())
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| HumanEditNoticeItem {
+                        notice_id: row.banner_id,
+                        project_id: row.project_id,
+                        notification: row.notification,
+                        incident_revision_hash: row.incident_revision_hash,
+                        primary_star_id: row.primary_star_id,
+                        primary_error_code: row
+                            .primary_error_code
+                            .as_deref()
+                            .and_then(parse_error_code_str),
+                        recorded_at_ms: row.recorded_at_ms,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let ephemeral = self
+            .human_edit_watcher_runtime()
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .notices
             .get(project_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        combined.extend(ephemeral);
+        combined
     }
 
     /// Removes one human-edit notification by `notice_id` for `project_id`.
+    ///
+    /// Persistent red banners (`notice_id < EPHEMERAL_NOTICE_ID_OFFSET`) are deleted from `V86`
+    /// `sky_persistent_red_banners` so dismissal persists across restarts (`5-Q12` (3)); other
+    /// notices are removed from memory.
     pub fn dismiss_human_edit_notice(&self, project_id: &str, notice_id: u64) -> bool {
+        if notice_id < EPHEMERAL_NOTICE_ID_OFFSET {
+            let deleted = Connection::open(self.db_path())
+                .ok()
+                .and_then(|db| delete_persistent_red_banner(&db, project_id, notice_id).ok())
+                .unwrap_or(false);
+            if deleted {
+                self.bump_project_revision(project_id);
+                return true;
+            }
+        }
         let mut state = self
             .human_edit_watcher_runtime()
             .state
@@ -1732,6 +1773,33 @@ impl SkyApp {
         primary_star_id: Option<StarId>,
         primary_error_code: Option<HumanEditErrorCode>,
     ) -> HumanEditNoticeItem {
+        let recorded_at_ms = now_unix_ms();
+        // 5-Q12 (3): auto-revert persistent red banners are persisted in `V86` until dismissed;
+        // all other human-edit notices remain in memory only.
+        if notification.persistent_red_banner
+            && let Ok(db) = Connection::open(self.db_path())
+            && let Ok(banner_id) = save_persistent_red_banner(
+                &db,
+                project_id,
+                &notification,
+                &incident_revision_hash,
+                primary_star_id.as_ref(),
+                primary_error_code,
+                recorded_at_ms,
+            )
+        {
+            let item = HumanEditNoticeItem {
+                notice_id: banner_id,
+                project_id: project_id.to_owned(),
+                notification,
+                incident_revision_hash,
+                primary_star_id,
+                primary_error_code,
+                recorded_at_ms,
+            };
+            self.bump_project_revision(project_id);
+            return item;
+        }
         let mut state = self
             .human_edit_watcher_runtime()
             .state
@@ -1739,13 +1807,13 @@ impl SkyApp {
             .unwrap_or_else(PoisonError::into_inner);
         state.next_notice_id = state.next_notice_id.saturating_add(1);
         let item = HumanEditNoticeItem {
-            notice_id: state.next_notice_id,
+            notice_id: EPHEMERAL_NOTICE_ID_OFFSET.saturating_add(state.next_notice_id),
             project_id: project_id.to_owned(),
             notification,
             incident_revision_hash,
             primary_star_id,
             primary_error_code,
-            recorded_at_ms: now_unix_ms(),
+            recorded_at_ms,
         };
         let queue = state.notices.entry(project_id.to_owned()).or_default();
         // Replace an earlier non-persistent notice for the exact same Constellation so one
@@ -3401,5 +3469,112 @@ mod tests {
                 .iter()
                 .all(|n| !n.notification.plain_english_summary.contains(&secret))
         );
+    }
+
+    /// 5-Q12 (3): auto-revert persistent red banners survive app restarts in `V86`
+    /// `sky_persistent_red_banners` until explicitly dismissed, while non-persistent notices stay
+    /// in memory only.
+    #[test]
+    fn persistent_red_banner_survives_restart_until_dismissed_while_other_notices_stay_in_memory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, _branch, _head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+        let mut embedder = FakeEmbedder { calls: 0 };
+
+        // Observe the valid baseline so last-valid snapshots are recorded.
+        app.record_host_note_hash(&project_id, workspace.path(), "billing/decisions.md");
+        let seed_res = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert_eq!(
+            seed_res.classification,
+            LocalRevisionClassification::HostPublicationEcho
+        );
+
+        let note_path = workspace.path().join("observatory/billing/decisions.md");
+        let original = fs::read_to_string(&note_path).unwrap();
+
+        // 1st invalid edit -> non-persistent actionable notice (memory only).
+        let broken_1 = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Shipping surcharges without terminal punctuation",
+        );
+        fs::write(&note_path, &broken_1).unwrap();
+        let first = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert!(
+            first
+                .notice
+                .as_ref()
+                .is_some_and(|n| !n.notification.persistent_red_banner),
+            "first failure must produce a non-persistent notice"
+        );
+
+        // Restart before 2nd failure: non-persistent notice must NOT survive in DB.
+        let app_after_first = SkyApp::new_with(service.database_path(), None, false);
+        assert!(
+            app_after_first.human_edit_notices(&project_id).is_empty(),
+            "non-persistent notices remain in memory only"
+        );
+
+        // 2nd distinct invalid edit -> auto-revert with persistent red banner stored in V86.
+        let broken_2 = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Another unfinished shipping surcharge note",
+        );
+        fs::write(&note_path, &broken_2).unwrap();
+        let second = app_after_first
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        let banner = second
+            .notice
+            .expect("second failure auto-revert must emit persistent red banner");
+        assert!(banner.notification.persistent_red_banner);
+        assert!(
+            banner.notice_id < super::EPHEMERAL_NOTICE_ID_OFFSET,
+            "persistent red banner must carry a durable SQLite banner_id"
+        );
+
+        // Restart #1 (fresh SkyApp over the same ikore.db): the red banner MUST return.
+        let restarted_1 = SkyApp::new_with(service.database_path(), None, false);
+        let restored = restarted_1.human_edit_notices(&project_id);
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].notification.persistent_red_banner);
+        assert_eq!(restored[0].notice_id, banner.notice_id);
+        assert_eq!(
+            restored[0].notification.constellation_path,
+            "billing/decisions.md"
+        );
+
+        // Dismiss the red banner, then restart #2: it must NOT return.
+        assert!(restarted_1.dismiss_human_edit_notice(&project_id, banner.notice_id));
+        assert!(restarted_1.human_edit_notices(&project_id).is_empty());
+
+        let restarted_2 = SkyApp::new_with(service.database_path(), None, false);
+        assert!(
+            restarted_2.human_edit_notices(&project_id).is_empty(),
+            "dismissed red banner must stay dismissed across restart"
+        );
+        drop((data, workspace, service));
     }
 }
