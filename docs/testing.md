@@ -243,7 +243,12 @@ excluded. Legacy knowledge code, 16 legacy-only SQLite tables and 11 retired
 `serial_upgrade::v84_to_v85_*`). The `ikore-core` `bench-hooks` feature was
 removed; `ikore-test-support --features sky-baseline` retains the Sky benchmark
 phases (`sky-search`, `e7`, `sqlite`), while the legacy baseline harness remains
-pinned on the annotated tag `sky-legacy-baseline`.
+pinned on the annotated tag `sky-legacy-baseline`. Closing `full` suite totals
+at `4e8b7ea` (`NEXTEST_TEST_THREADS=4`, proxy active without `NO_PROXY`):
+**2,976 passed** (including all 117 promoted `sky-red` tests; `2,930 - 90 + 19 + 117 = 2,976`),
+**31 ignored** (down from 148; 0 ignored tests removed with legacy), **2 doctests**,
+**0 failures**, and 2 `FLAKY` `cli_executor` tests (known *CLI version probe under
+load* category) that passed alone under `cargo nt --profile strict` (`2.293 s` and `2.378 s`).
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
