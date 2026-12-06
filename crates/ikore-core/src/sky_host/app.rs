@@ -50,6 +50,8 @@ pub struct SkyApp {
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
     branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-project mutex serializing every load -> seed -> mutate -> save of `HumanEditStore` (`4-Q109`).
+    human_edit_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     branch_switch_active: Mutex<HashMap<String, usize>>,
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
     app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
@@ -214,15 +216,9 @@ impl PersistenceService {
                 && !rel.starts_with(".sky/")
                 && rel.ends_with(".md")
             {
-                let ready = app.record_observatory_file_change(&project, &root, rel);
-                for due_rel in ready {
-                    if let Err(error) = app.process_observed_human_edit(&project, &root, &due_rel) {
-                        eprintln!(
-                            "Sky human-edit validation failed for {due_rel}: {}",
-                            error.message
-                        );
-                    }
-                }
+                // 4-Q109: enqueue into the grace queue and wake the single watcher thread; never
+                // validate inline on the editor save hook.
+                let _ = app.record_observatory_file_change(&project, &root, rel);
             } else {
                 app.reindex_after_human_edit(&project, &root, path)
                     .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
@@ -296,6 +292,7 @@ impl SkyApp {
             writer,
             attached: Mutex::new(BTreeSet::new()),
             branch_locks: Mutex::new(HashMap::new()),
+            human_edit_locks: Mutex::new(HashMap::new()),
             branch_switch_active: Mutex::new(HashMap::new()),
             paused_watcher_paths: Mutex::new(HashMap::new()),
             app_commit_markers: Mutex::new(HashMap::new()),
@@ -342,6 +339,21 @@ impl SkyApp {
     pub(crate) fn project_branch_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
         let mut locks = self
             .branch_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            locks
+                .entry(project_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// Exclusive per-project guard serializing every `HumanEditStore` load -> seed -> mutate ->
+    /// save operation (`4-Q109`). Lock order: `project_branch_lock` (outer) ->
+    /// `project_human_edit_lock` (inner) -> watcher runtime state (leaf).
+    pub(crate) fn project_human_edit_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .human_edit_locks
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Arc::clone(

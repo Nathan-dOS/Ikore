@@ -582,18 +582,21 @@ pub fn diagnose_constellation_human_edit(
     })
 }
 
-/// Seeds `store` with the currently valid Stars and section bases of a host-published Constellation
-/// without writing anything to disk or changing Star authorship (`4-Q97`).
-pub fn sync_published_constellation_into_store(
+/// Seeds `store` with the currently valid Stars and section bases parsed from `bytes` using
+/// the same validation as [`sync_published_constellation_into_store`], without writing anything
+/// to disk or changing Star authorship (`4-Q108`).
+///
+/// Invalid Stars in `bytes` are skipped while valid sibling Stars are stored in `last_valid_stars`.
+/// Returns the number of valid Stars seeded.
+pub fn seed_constellation_from_bytes(
     store: &mut HumanEditStore,
     project_id: &str,
     checkout_root: &Path,
     constellation_path: &str,
-) -> Result<(), HumanEditError> {
+    bytes: &[u8],
+) -> Result<usize, HumanEditError> {
     let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
-    let note_path = observatory_dir.join(constellation_path);
-    let bytes = read_note_bytes(&note_path)?;
-    let raw_text = std::str::from_utf8(&bytes).map_err(|_| {
+    let raw_text = std::str::from_utf8(bytes).map_err(|_| {
         human_edit_error(
             HumanEditErrorCode::ValidBaseUnavailable,
             "The last valid revision is unavailable.",
@@ -608,9 +611,13 @@ pub fn sync_published_constellation_into_store(
             live_meta_by_id.insert(star_id.clone(), record);
         }
     }
+    let norm_path = normalize_constellation_path(constellation_path);
     let mut known_constellations = Vec::new();
     collect_constellation_markdown_paths(&observatory_dir, "", &mut known_constellations)
         .map_err(map_observatory_error_for_he)?;
+    if !known_constellations.contains(&norm_path) {
+        known_constellations.push(norm_path.clone());
+    }
     known_constellations.sort();
 
     let scan = scan_constellation_for_human_edit(
@@ -621,11 +628,10 @@ pub fn sync_published_constellation_into_store(
     )
     .map_err(map_observatory_error_for_he)?;
     if !scan.structural_errors.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
 
     let mut code = HumanCoordinateSources::new(checkout_root);
-    let norm_path = normalize_constellation_path(constellation_path);
     let state_key = (project_id.to_owned(), norm_path);
     let state = store
         .constellations
@@ -633,6 +639,7 @@ pub fn sync_published_constellation_into_store(
         .or_insert_with(|| ConstellationEditState::new(scan.frontmatter.id.clone()));
     state.constellation_id = scan.frontmatter.id.clone();
 
+    let mut seeded = 0usize;
     for star_val in &scan.stars {
         if star_val.errors.is_empty()
             && let Some(star) = &star_val.parsed_star
@@ -652,12 +659,34 @@ pub fn sync_published_constellation_into_store(
                         star_state,
                     },
                 );
+                seeded += 1;
             }
         }
     }
     if scan.section_errors.is_empty() {
         state.last_valid_section_bases = scan.section_bases;
     }
+    Ok(seeded)
+}
+
+/// Seeds `store` with the currently valid Stars and section bases of a host-published Constellation
+/// without writing anything to disk or changing Star authorship (`4-Q97`).
+pub fn sync_published_constellation_into_store(
+    store: &mut HumanEditStore,
+    project_id: &str,
+    checkout_root: &Path,
+    constellation_path: &str,
+) -> Result<(), HumanEditError> {
+    let observatory_dir = prepare_human_edit_checkout(checkout_root, constellation_path, None)?;
+    let note_path = observatory_dir.join(constellation_path);
+    let bytes = read_note_bytes(&note_path)?;
+    let _ = seed_constellation_from_bytes(
+        store,
+        project_id,
+        checkout_root,
+        constellation_path,
+        &bytes,
+    )?;
     Ok(())
 }
 
@@ -834,6 +863,25 @@ impl HumanEditStore {
     ) -> Option<&ValidStarSnapshot> {
         let key = store_constellation_key(project_id, constellation_path);
         self.constellations.get(&key)?.last_valid_stars.get(star_id)
+    }
+
+    /// Returns `true` when the store already holds state for `(project_id, constellation_path)` (`4-Q108`).
+    pub fn has_constellation_state(&self, project_id: &str, constellation_path: &str) -> bool {
+        let key = store_constellation_key(project_id, constellation_path);
+        self.constellations.contains_key(&key)
+    }
+
+    /// Returns sorted Observatory-relative Constellation paths in `project_id` with at least one
+    /// active human-edit incident waiting for response or pre-pulsation reconciliation (`4-Q107`).
+    pub fn active_incident_constellations(&self, project_id: &str) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .constellations
+            .iter()
+            .filter(|((pid, _), state)| pid == project_id && !state.incidents.is_empty())
+            .map(|((_, path), _)| path.clone())
+            .collect();
+        paths.sort();
+        paths
     }
 }
 

@@ -19,9 +19,7 @@ use ikore_sky::git_branch::{
 };
 use ikore_sky::human_edits::{
     EditorLifecycleEvent, EditorLifecycleObserver, FIRST_TIME_STAR_ORIENTATION_CARD,
-    HumanEditActionButton, HumanEditError, HumanEditErrorCode, INITIAL_ENGLISH_NOTICE,
-    apply_companion_fix_with_store, diagnose_constellation_human_edit, note_content_sha256,
-    open_observatory_editor_session, prepare_companion_fix_context, revert_human_edit_with_store,
+    HumanEditActionButton, HumanEditError, INITIAL_ENGLISH_NOTICE, open_observatory_editor_session,
 };
 use ikore_sky::index::{
     active_branch_generations, active_generation_for_branch, contains_git_conflict_markers,
@@ -1362,7 +1360,7 @@ impl AppCore {
             .insert(generation_seq);
     }
 
-    /// Prepares the sanitized `"Fix with Companion"` context (`HE-R06`, `HE-R10`, `4-Q100`).
+    /// Prepares the sanitized `"Fix with Companion"` context (`HE-R06`, `HE-R10`, `4-Q100`, `4-Q108`, `4-Q109`).
     pub fn prepare_sky_companion_fix(
         &self,
         project_id: &str,
@@ -1372,59 +1370,21 @@ impl AppCore {
     ) -> Result<SkyCompanionFixView, SkyUiError> {
         let workspace_root = self.resolve_sky_project_root(project_id)?;
         let sky = sky_app(self.persistence().database_path());
-        let (branch_ref, head_oid) = current_branch_and_head(&sky, &workspace_root);
-        let store = sky.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
-
-        let norm_rel = constellation_path
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_start_matches("observatory/")
-            .to_owned();
-        let diag =
-            diagnose_constellation_human_edit(&store, project_id, &workspace_root, &norm_rel)
-                .map_err(map_human_edit_error)?;
-
-        let target_star = StarId(star_id.to_owned());
-        let star_diag = diag
-            .star_diagnostics
-            .iter()
-            .find(|s| s.star_id == target_star);
-
-        let last_valid = star_diag
-            .and_then(|s| s.last_valid_markdown.clone())
-            .or_else(|| {
-                store
-                    .last_valid_star(project_id, &norm_rel, &target_star)
-                    .map(|snap| snap.raw_callout.clone())
-            })
-            .unwrap_or_default();
-        let edited_markdown = star_diag.map(|s| s.raw_callout.clone()).unwrap_or_else(|| {
-            fs::read_to_string(workspace_root.join("observatory").join(&norm_rel))
-                .unwrap_or_default()
-        });
-        let resolved_code = error_code
-            .and_then(|code| {
-                HumanEditErrorCode::ALL
-                    .iter()
-                    .copied()
-                    .find(|v| v.as_str() == code)
-            })
-            .or_else(|| star_diag.map(|s| s.primary_error_code))
-            .unwrap_or(HumanEditErrorCode::InvalidCoordinates);
-
-        let ctx = prepare_companion_fix_context(
-            &target_star,
-            &last_valid,
-            &edited_markdown,
-            resolved_code,
-        )
-        .map_err(map_human_edit_error)?;
+        let (norm_rel, ctx, note_sha256) = sky
+            .prepare_companion_fix_locked(
+                project_id,
+                &workspace_root,
+                constellation_path,
+                star_id,
+                error_code,
+            )
+            .map_err(map_human_edit_error)?;
 
         Ok(SkyCompanionFixView {
             workspace_relative_path: format!("observatory/{norm_rel}"),
             constellation_path: norm_rel,
             star_id: ctx.star_id.0,
-            expected_edit_hash: diag.note_sha256,
+            expected_edit_hash: note_sha256,
             last_valid_markdown: ctx.last_valid_markdown,
             sanitized_edit: ctx.sanitized_edit,
             diagnostic: ctx.diagnostic,
@@ -1433,7 +1393,7 @@ impl AppCore {
         })
     }
 
-    /// Applies a Companion-proposed Star fix only on explicit human `[Apply]` (`HE-R06`, `4-Q100`).
+    /// Applies a Companion-proposed Star fix only on explicit human `[Apply]` (`HE-R06`, `4-Q100`, `4-Q108`, `4-Q109`).
     ///
     /// Returns error code `human_edit_changed` if the note on disk changed since the context was prepared.
     pub fn apply_sky_companion_fix(
@@ -1444,45 +1404,16 @@ impl AppCore {
         let workspace_root = self.resolve_sky_project_root(project_id)?;
         let sky = sky_app(self.persistence().database_path());
         sky.attach_persistence(self.persistence().clone());
-        let (branch_ref, head_oid) = current_branch_and_head(&sky, &workspace_root);
-
-        let norm_rel = request
-            .constellation_path
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_start_matches("observatory/")
-            .to_owned();
-        let disk_bytes =
-            fs::read(workspace_root.join("observatory").join(&norm_rel)).map_err(|_| {
-                SkyUiError::new(
-                    "observatory_io_error",
-                    "The Observatory could not be read or written.",
-                )
-            })?;
-        let current_hash = note_content_sha256(&disk_bytes);
-
-        let mut store = sky.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
-        let new_base = apply_companion_fix_with_store(
-            &mut store,
-            project_id,
-            &workspace_root,
-            &norm_rel,
-            &StarId(request.star_id.clone()),
-            &request.expected_edit_hash,
-            &current_hash,
-            &request.proposed_markdown,
-        )
-        .map_err(map_human_edit_error)?;
-
-        let _ = sky.save_project_human_edit_store(project_id, &branch_ref, &head_oid, store);
-        sky.record_host_note_hash(project_id, &workspace_root, &norm_rel);
-        sky.rebuild_index_after_human_edit(
-            project_id,
-            &workspace_root,
-            &branch_ref,
-            &head_oid,
-            &norm_rel,
-        );
+        let new_base = sky
+            .apply_companion_fix_locked(
+                project_id,
+                &workspace_root,
+                &request.constellation_path,
+                &request.star_id,
+                &request.expected_edit_hash,
+                &request.proposed_markdown,
+            )
+            .map_err(map_human_edit_error)?;
 
         Ok(SkyApplyCompanionFixOutcome {
             star_id: request.star_id,
@@ -1491,7 +1422,7 @@ impl AppCore {
     }
 
     /// Reverts an invalid Star edit, preserving safe English edits in `## Human notes` and writing
-    /// the out-of-Git local preservation copy (`HE-R07`, `4-Q100`).
+    /// the out-of-Git local preservation copy (`HE-R07`, `4-Q100`, `4-Q108`, `4-Q109`).
     pub fn revert_sky_human_edit(
         &self,
         project_id: &str,
@@ -1500,49 +1431,15 @@ impl AppCore {
         let workspace_root = self.resolve_sky_project_root(project_id)?;
         let sky = sky_app(self.persistence().database_path());
         sky.attach_persistence(self.persistence().clone());
-        let (branch_ref, head_oid) = current_branch_and_head(&sky, &workspace_root);
-
-        let norm_rel = request
-            .constellation_path
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_start_matches("observatory/")
-            .to_owned();
-        let star_id = StarId(request.star_id.clone());
-        let mut store = sky.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
-        let valid_base_available = store
-            .last_valid_star(project_id, &norm_rel, &star_id)
-            .is_some();
-
-        let preserve_dir = sky.preservation_dir(project_id);
-        fs::create_dir_all(&preserve_dir).map_err(|_| {
-            SkyUiError::new(
-                "observatory_io_error",
-                "The Observatory could not be read or written.",
+        let outcome = sky
+            .revert_human_edit_locked(
+                project_id,
+                &workspace_root,
+                &request.constellation_path,
+                &request.star_id,
+                &request.incident_revision_hash,
             )
-        })?;
-
-        let outcome = revert_human_edit_with_store(
-            &mut store,
-            project_id,
-            &workspace_root,
-            &preserve_dir,
-            &norm_rel,
-            &star_id,
-            &request.incident_revision_hash,
-            valid_base_available,
-        )
-        .map_err(map_human_edit_error)?;
-
-        let _ = sky.save_project_human_edit_store(project_id, &branch_ref, &head_oid, store);
-        sky.record_host_note_hash(project_id, &workspace_root, &norm_rel);
-        sky.rebuild_index_after_human_edit(
-            project_id,
-            &workspace_root,
-            &branch_ref,
-            &head_oid,
-            &norm_rel,
-        );
+            .map_err(map_human_edit_error)?;
 
         Ok(SkyRevertHumanEditOutcome {
             star_id: request.star_id,
@@ -1776,25 +1673,6 @@ impl AppCore {
             constellation_path: request.constellation_path,
         })
     }
-}
-
-fn current_branch_and_head(
-    sky: &crate::sky_host::app::SkyApp,
-    workspace_root: &Path,
-) -> (String, String) {
-    if workspace_root
-        .ancestors()
-        .any(|dir| dir.join(".git").exists())
-        && let Ok(git) = sky.shared_git_runner()
-        && let Ok(probe) = git.run(workspace_root, &["rev-parse", "--git-dir"], None, true)
-        && probe.success
-    {
-        let branch =
-            read_current_branch_name(git, workspace_root).unwrap_or_else(|_| "HEAD".to_owned());
-        let oid = read_head_oid(git, workspace_root).unwrap_or_else(|_| "-".to_owned());
-        return (branch, oid);
-    }
-    ("HEAD".to_owned(), "unknown".to_owned())
 }
 
 #[cfg(test)]

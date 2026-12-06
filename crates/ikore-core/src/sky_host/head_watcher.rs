@@ -608,6 +608,7 @@ impl SkyApp {
         {
             self.acknowledge_app_commit_head(project_id, &new_branch, &new_oid);
             self.update_watched_head(project_id, &new_branch, &new_oid);
+            self.discard_pending_human_edit_events(project_id);
             return Ok(HostExternalHeadOutcome {
                 app_authored_commit: true,
                 outcome: ExternalHeadChangeOutcome {
@@ -723,6 +724,7 @@ impl SkyApp {
             &result.outcome.new_branch,
             &result.outcome.new_oid,
         );
+        self.discard_pending_human_edit_events(project_id);
 
         Ok(HostExternalHeadOutcome {
             app_authored_commit: false,

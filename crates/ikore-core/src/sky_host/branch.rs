@@ -532,6 +532,7 @@ impl SkyApp {
             &result.outcome.target_branch,
             &result.outcome.head_oid,
         );
+        self.discard_pending_human_edit_events(project_id);
 
         Ok(result.outcome)
     }
