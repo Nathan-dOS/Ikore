@@ -826,3 +826,119 @@ pub mod replay;
 pub fn pulsations(corpus: &Corpus, live: bool) -> Result<Value> {
     pulse::run(corpus, live)
 }
+pub fn pulsation_one(corpus: &Corpus, feature: &str) -> Result<Value> {
+    pulse::run_feature(corpus, feature)
+}
+
+/// Serves one-question-at-a-time JSONL retrieval requests (`5-Q3`, `5-Q4`, `5-Q10`).
+///
+/// Each stdin line is `{"question":"<id>","condition":"shadow"|"off"}` (or `{"command":"quit"}`).
+/// Calls the exact same [`LegacyRag::retrieve_with_condition`] (`Mode::Question`) as the batch
+/// `retrieval` and `retrieval-ablation` phases.
+pub fn serve(corpus: &Corpus, scale: Option<usize>) -> Result<()> {
+    use std::collections::BTreeMap;
+    use std::io::{self, BufRead, Write};
+
+    let mut legacy = LegacyRag::open(corpus)?;
+    let by_id: BTreeMap<&str, &Question> = corpus
+        .questions
+        .iter()
+        .map(|q| (q.id.as_str(), q))
+        .collect();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let ready = json!({
+        "ready": true,
+        "notes": scale,
+        "model": MODEL,
+        "indexed_notes": legacy.indexed_notes,
+        "index_problem": legacy.index_problem,
+        "index_ms": legacy.index_ms,
+        "db_bytes": legacy.db_bytes,
+        "questions": corpus.questions.len(),
+    });
+    writeln!(out, "{ready}")?;
+    out.flush()?;
+
+    let stdin = io::stdin();
+    let mut reader = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = serde_json::from_str(trimmed)?;
+        if req.get("command").and_then(Value::as_str) == Some("quit") {
+            break;
+        }
+        let qid = req
+            .get("question")
+            .and_then(Value::as_str)
+            .ok_or("missing question")?;
+        let cond_str = req
+            .get("condition")
+            .and_then(Value::as_str)
+            .ok_or("missing condition")?;
+        let condition = match cond_str {
+            "shadow" => RetrievalCondition::DefaultShadow,
+            "off" => RetrievalCondition::Off,
+            other => return Err(format!("unknown legacy serve condition: {other}").into()),
+        };
+        let q = *by_id
+            .get(qid)
+            .ok_or_else(|| format!("unknown question id: {qid}"))?;
+        let delivery = legacy.retrieve_with_condition(q, Mode::Question, condition)?;
+        let scored = metrics::score(q, &corpus.facts, &delivery);
+        let reply = json!({
+            "question": q.id,
+            "condition": condition.as_str(),
+            "category": q.category,
+            "feature": q.feature,
+            "stage": q.stage,
+            "names_feature": q.names_feature,
+            "strategy": delivery.strategy,
+            "in_process_latency_ms": delivery.latency_ms,
+            "fallback_reason": delivery.trace["fallback_reason"],
+            "query_gateway": delivery.trace["query_gateway"],
+            "facts_in_order": scored["facts_in_order"],
+            "tokens": scored["tokens"],
+            "metrics": scored,
+        });
+        writeln!(out, "{reply}")?;
+        out.flush()?;
+    }
+    legacy.runtime.block_on(legacy.core.shutdown());
+    Ok(())
+}
+
+/// Runs a 12-question batch equivalence sample (every 12th question in `Mode::Question` for both
+/// `shadow` and `off`) to prove `serve` produces identical facts and tokens as the batch path (`5-Q3`).
+pub fn batch_equivalence_sample(corpus: &Corpus) -> Result<Value> {
+    let mut legacy = LegacyRag::open(corpus)?;
+    let sample: Vec<&Question> = corpus.questions.iter().step_by(12).take(12).collect();
+    let mut rows = Vec::new();
+    for condition in [RetrievalCondition::DefaultShadow, RetrievalCondition::Off] {
+        for q in &sample {
+            let delivery = legacy.retrieve_with_condition(q, Mode::Question, condition)?;
+            let scored = metrics::score(q, &corpus.facts, &delivery);
+            rows.push(json!({
+                "question": q.id,
+                "condition": condition.as_str(),
+                "strategy": delivery.strategy,
+                "fallback_reason": delivery.trace["fallback_reason"],
+                "facts_in_order": scored["facts_in_order"],
+                "tokens": scored["tokens"],
+            }));
+        }
+    }
+    legacy.runtime.block_on(legacy.core.shutdown());
+    Ok(json!({
+        "questions": sample.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+        "rows": rows,
+    }))
+}

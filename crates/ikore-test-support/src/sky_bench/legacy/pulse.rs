@@ -43,6 +43,15 @@ pub(super) fn run(corpus: &Corpus, live: bool) -> Result<Value> {
     )
 }
 
+pub(super) fn run_feature(corpus: &Corpus, feature: &str) -> Result<Value> {
+    let tasks: Vec<Task> = data("pulsations.yaml")?;
+    let task = tasks
+        .into_iter()
+        .find(|t| t.feature == feature)
+        .ok_or_else(|| format!("unknown pulsation feature: {feature}"))?;
+    run_one(corpus, false, task)
+}
+
 fn run_one(corpus: &Corpus, live: bool, task: Task) -> Result<Value> {
     let context = LegacyRag::open(corpus)?;
     let service = context.core.persistence();

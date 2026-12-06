@@ -15,8 +15,36 @@ fn main() -> Result<()> {
         let directory = empty_destination(directory)?;
         return config.generate()?.render(directory);
     }
+    if args.first().map(String::as_str) == Some("serve") {
+        let scale_n: Option<usize> = match &args[1..] {
+            [] => None,
+            [flag, n] if flag == "--scale" => Some(n.parse()?),
+            _ => return Err("usage: sky_baseline serve [--scale <N>]".into()),
+        };
+        let corpus = if let Some(n) = scale_n {
+            let configs: Vec<bench::scale::Scale> = bench::data("scale.yaml")?;
+            let config = configs
+                .iter()
+                .find(|c| c.notes == n)
+                .ok_or("unknown scale")?;
+            config.generate()?
+        } else {
+            Corpus::load()?
+        };
+        return legacy::serve(&corpus, scale_n);
+    }
+    if let [command, feature, out] = args.as_slice()
+        && command == "pulsation-task"
+    {
+        let manifest = bench::manifest()?;
+        let corpus = Corpus::load()?;
+        let raw = legacy::pulsation_one(&corpus, feature)?;
+        let output = serde_json::json!({"phase":"pulsation-task","feature":feature,"manifest_sha256":manifest,"results":raw});
+        fs::write(Path::new(out), serde_json::to_vec(&output)?)?;
+        return Ok(());
+    }
     let [phase, out] = args.as_slice() else {
-        return Err("expected a measurement and output file, generate <empty-directory>, or generate-scale <config.yaml> <empty-directory>".into());
+        return Err("expected a measurement and output file, serve [--scale <N>], pulsation-task <feature> <out>, generate <empty-directory>, or generate-scale <config.yaml> <empty-directory>".into());
     };
     let manifest = bench::manifest()?;
     let corpus = Corpus::load()?;
@@ -30,6 +58,7 @@ fn main() -> Result<()> {
         "sqlite" => experiments::database::run()?,
         "e7" => tokio::runtime::Runtime::new()?.block_on(experiments::e7(&corpus))?,
         "retrieval" => legacy::run(&corpus, None)?,
+        "serve-equivalence" => legacy::batch_equivalence_sample(&corpus)?,
         "legacy-graph-cost" => bench::diagnosis::run_legacy_graph_cost(&corpus)?,
         "retrieval-ablation" => legacy::run_ablation(&corpus)?,
         // The Sky search with the deterministic provider, with and without each ablation.
