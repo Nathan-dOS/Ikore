@@ -228,9 +228,22 @@ HTTP clients built through `ikore_terminal::http_client` (re-exported by
 `ikore_core::http_client`) and the leaf `ikore-voice` artifact downloader always
 bypass environment proxies for loopback hosts (`127.0.0.0/8`, `::1`,
 `::ffff:127.0.0.0/104`, `localhost`), while retaining `HTTP_PROXY`/`HTTPS_PROXY`/
-`ALL_PROXY` and user `NO_PROXY` entries for external hosts (`4-Q87`). The full
-test suite passes with `HTTP_PROXY`/`HTTPS_PROXY` (or lowercase `http_proxy`/
-`https_proxy`) set and without `NO_PROXY`.
+`ALL_PROXY` and user `NO_PROXY` entries for external hosts (`4-Q87`). The full test suite passes with `HTTP_PROXY`/`HTTPS_PROXY` (or lowercase
+`http_proxy`/`https_proxy`) set and without `NO_PROXY`.
+
+Slice 4i completes Sky Layer 4 (`4.0,4a,4b,4c,4d,4e,4f,4g,4h,4i`): all 117
+contract/scale `sky-red` tests were promoted into the default workspace test
+suite via approved marker change `4-T10` (`// sky-red:<slice>:<id>`, commit
+`aa74df498a0a6fe67df91129745203e536c57003`, recorded as `frozenBase` in
+`scripts/sky-red-todo-baseline.json`). `scripts/sky-red.ps1` recognizes both
+`#[ignore = "sky-red:..."]` and `// sky-red:...` markers and executes with
+`-- --include-ignored` filtered by `sky_red` so unrelated ignored tests remain
+excluded. Legacy knowledge code, 16 legacy-only SQLite tables and 11 retired
+`runtime_settings` keys were removed in forward-only migration `V85` (covered by
+`serial_upgrade::v84_to_v85_*`). The `ikore-core` `bench-hooks` feature was
+removed; `ikore-test-support --features sky-baseline` retains the Sky benchmark
+phases (`sky-search`, `e7`, `sqlite`), while the legacy baseline harness remains
+pinned on the annotated tag `sky-legacy-baseline`.
 
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
@@ -467,8 +480,8 @@ harness; dependency tests are not executed by normal UI tests.
 Automatic Codex calls confined to host-selected context must retain the local
 rollout used to verify model-less public item events. The hardening tests cover
 all three modes across official backends; CLI executor fixtures reject
-`--ephemeral` for Feature discovery, Notes Scribe and Documentation Reconciler,
-and require it for actual Companion rounds. Missing or changed model evidence
+`--ephemeral` for Feature discovery and Notes Scribe (`Documentation Reconciler`
+was retired in Sky slice 4i), and require it for actual Companion rounds. Missing or changed model evidence
 continues to fail closed. The opt-in
 `authenticated_codex_turn_context_model_smoke` qualifies pipeline and those
 three automatic roles against a signed-in Codex CLI using synthetic prompts.
@@ -739,20 +752,22 @@ ADR-034 tests sit next to their rules: the scope table in `ikore-contracts`
 in `ikore-terminal` `terminals::tests`; risk and coverage in
 `composition::risk`, `review_boundary`, `review_policy` and
 `ikore-test-support/tests/composition_review.rs`; the Forge pre-flight in
-`feature_forge::preflight` and the Forge tests (`persistence_service::forge_batches`);
-documentation reconciliation in `doc_reconciliation` (links, contract and an
-integration suite with a scripted gateway); V52, V53 and V54 in
-`serial_upgrade`; the screens in the `forge`, `doc_drift`, `hitl` and layout
-tests:
+`feature_forge::preflight` (reading Sky decisions via the `host_internal` API
+plus `PROJECT_AGENT.md`) and the Forge tests (`persistence_service::forge_batches`);
+V52, V53 and the V84-to-V85 legacy retirement in `serial_upgrade`; the screens in
+the `forge`, `hitl` and layout tests. Legacy M5 whole-file documentation
+reconciliation (`doc_reconciliation`, `doc_drift` UI and the
+`DocumentationReconciler` execution route) was retired in Sky slice 4i and
+replaced by Star-level `docs_stale` events emitted transactionally from Sky:
 
 ```powershell
-cargo test --locked -p ikore-core --lib doc_reconciliation feature_forge::preflight forge_batches -- --test-threads=2
-cargo test --locked -p ikore-test-support --test serial_upgrade -- --test-threads=2
+cargo nt -E 'package(ikore-core) & (test(/feature_forge::preflight/) | test(/forge_batches/))'
+cargo nt -E 'binary(serial_upgrade)'
 ```
 
-`documentation_reconciler_runs_companion_scoped_under_the_reconciliation_origin`
-in `cli_executor`, like its Notes Scribe twin, needs the Windows `.exe` CLI
-fixtures and fails on Linux before the run starts.
+Legacy `documentation_reconciler` pipeline JSON and historical rows remain
+readable, while execution is rejected with the retired-role warning (covered by
+`sky_red_tests` and `custom_pipelines::tests`).
 
 ## Execution mandates
 
