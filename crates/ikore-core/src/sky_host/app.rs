@@ -885,17 +885,43 @@ impl SkyApp {
     }
 
     fn replay_generation_events(&self, handle: &SkyIndexHandle) -> Result<(), ToolErrorEnvelope> {
-        let db = Connection::open(&self.db_path)
+        let mut db = Connection::open(&self.db_path)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+        let _ = db.pragma_update(None, "foreign_keys", "ON");
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
+        let mut emitted_any = false;
         for generation in active_branch_generations(handle).map_err(index_failure)? {
-            let last: Option<u64> = db.query_row(
-                "SELECT max(generation_seq) FROM sky_events WHERE project_id=?1 AND branch_ref=?2",
-                params![generation.project_id, generation.branch_ref],
-                |row| row.get(0),
-            ).map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+            let last: Option<u64> = db
+                .query_row(
+                    "SELECT max(generation_seq) FROM sky_events WHERE project_id=?1 AND branch_ref=?2",
+                    params![generation.project_id, generation.branch_ref],
+                    |row| row.get(0),
+                )
+                .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
             if generation.seq > last.unwrap_or_default() {
-                self.write_generation_events(handle, &generation)?;
+                match derive_generation_events(handle, &generation).map_err(index_failure)? {
+                    GenerationEvents::Envelopes(envelopes) => {
+                        if !envelopes.is_empty() {
+                            super::events::replay_unemitted_generation_events_on_startup(
+                                &mut db,
+                                &generation.project_id,
+                                &generation.branch_ref,
+                                generation.seq,
+                                &envelopes,
+                            )
+                            .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+                            emitted_any = true;
+                        }
+                    }
+                    GenerationEvents::PreviousGenerationPruned(previous) => eprintln!(
+                        "Sky events could not be recovered for project {} generation {}: predecessor {previous} was pruned.",
+                        generation.project_id, generation.seq,
+                    ),
+                }
             }
+        }
+        if emitted_any && let Some(service) = self.attached_persistence() {
+            service.wake_scheduler();
         }
         Ok(())
     }
@@ -906,10 +932,15 @@ impl SkyApp {
         generation: &GenerationIdentity,
     ) -> Result<(), ToolErrorEnvelope> {
         match derive_generation_events(handle, generation).map_err(index_failure)? {
-            GenerationEvents::Envelopes(envelopes) => self
-                .writer
-                .write_generation_events(envelopes)
-                .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?,
+            GenerationEvents::Envelopes(envelopes) => {
+                let has_envelopes = !envelopes.is_empty();
+                self.writer
+                    .write_generation_events(envelopes)
+                    .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
+                if has_envelopes && let Some(service) = self.attached_persistence() {
+                    service.wake_scheduler();
+                }
+            }
             GenerationEvents::PreviousGenerationPruned(previous) => eprintln!(
                 "Sky events could not be recovered for project {} generation {}: predecessor {previous} was pruned.",
                 generation.project_id, generation.seq,
@@ -1326,6 +1357,100 @@ mod tests {
         )
         .unwrap();
         assert_eq!(project_event_rows(&app, &project), events);
+    }
+
+    #[test]
+    fn real_publication_turning_stars_stale_enqueues_docs_stale_and_dispatches_listener() {
+        use crate::custom_pipelines::{
+            CUSTOM_PIPELINE_SCHEMA_VERSION, CustomPipelineDefinitionV1, DomainEvent, GateStep,
+            PipelineStep, PipelineTrigger, SaveCustomPipelineOutcome, SaveCustomPipelineRequest,
+        };
+
+        let workspace = workspace_with_two_verified_stars();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.attach_persistence(service.clone());
+        let root = workspace.path();
+        let project = project(&service, root);
+
+        let saved = service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: project.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "Sky stale watcher".to_owned(),
+                description: "Dispatched when Sky marks Stars stale.".to_owned(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
+                    trigger: PipelineTrigger::DomainEvent {
+                        event: DomainEvent::DocsStale,
+                        stage: None,
+                    },
+                    steps: vec![PipelineStep::Gate(GateStep {
+                        id: "inspect".to_owned(),
+                        label: "Inspect stale Stars".to_owned(),
+                        prompt: "Inspect the stale Stars reported by Sky.".to_owned(),
+                    })],
+                },
+            })
+            .unwrap();
+        let pipeline_id = match saved {
+            SaveCustomPipelineOutcome::Saved { pipeline } => pipeline.id,
+            other => panic!("expected saved pipeline, got {other:?}"),
+        };
+
+        app.ensure_project(&project, root).unwrap();
+        change_shipping_source(root);
+        let cause = SkyEventCause {
+            kind: SkyEventCauseKind::Publication,
+            paths: vec!["src/billing/order.py".to_owned()],
+        };
+        app.publish_checkout_generation(&project, root, Some(cause))
+            .unwrap();
+
+        let db = service.connection().unwrap();
+        let outbox_rows: Vec<(String, String, String)> = db
+            .prepare(
+                "SELECT subject_id, state, payload_json
+                   FROM domain_trigger_outbox
+                  WHERE project_id=?1 AND event='docs_stale'",
+            )
+            .unwrap()
+            .query_map([&project], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(outbox_rows.len(), 1);
+        assert!(outbox_rows[0].0.starts_with("sky:"));
+        assert!(outbox_rows[0].0.ends_with(":stars.stale"));
+        assert_eq!(outbox_rows[0].1, "pending");
+        let payload: Value = serde_json::from_str(&outbox_rows[0].2).unwrap();
+        assert_eq!(payload["source"], "sky");
+        assert_eq!(payload["starIds"].as_array().unwrap().len(), 2);
+        assert!(payload.get("signalId").is_none());
+        assert!(payload.get("notePath").is_none());
+        assert!(payload.get("codePath").is_none());
+
+        let started = service.dispatch_domain_triggers().unwrap();
+        assert_eq!(started, 1);
+
+        let runs: Vec<(String, String)> = db
+            .prepare(
+                "SELECT pipeline_id, trigger_kind
+                   FROM custom_pipeline_runs
+                  WHERE project_id=?1",
+            )
+            .unwrap()
+            .query_map([&project], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(runs, vec![(pipeline_id, "domain_event".to_owned())]);
     }
 
     #[test]

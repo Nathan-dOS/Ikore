@@ -1,6 +1,6 @@
 //! Sky batch events (`stars.stale`, `stars.quarantined`) and `docs_stale` domain trigger bridge (`CO-R16`, `E10`, `E12`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -106,13 +106,34 @@ pub fn build_generation_event_envelopes(
 }
 
 /// Formats the canonical `domain_trigger_outbox.subject_id` string `sky:<branch>:<generationSeq>:stars.stale` (`E10`, `4i`).
-pub fn format_docs_stale_subject_id(_branch_ref: &str, _generation_seq: u64) -> String {
-    todo!("sky:4i")
+pub fn format_docs_stale_subject_id(branch_ref: &str, generation_seq: u64) -> String {
+    format!("sky:{branch_ref}:{generation_seq}:stars.stale")
 }
 
 /// Builds the `docs_stale` JSON payload from a `stars.stale` batch envelope (`E10`, `4i`).
-pub fn build_docs_stale_payload(_envelope: &SkyEventEnvelope) -> Option<DocsStalePayload> {
-    todo!("sky:4i")
+pub fn build_docs_stale_payload(envelope: &SkyEventEnvelope) -> Option<DocsStalePayload> {
+    if envelope.event != SkyEventKind::StarsStale {
+        return None;
+    }
+    let star_ids: Vec<StarId> = envelope
+        .stars
+        .iter()
+        .map(|transition| transition.star_id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if star_ids.is_empty() {
+        return None;
+    }
+    Some(DocsStalePayload {
+        kind: "domain_event".to_owned(),
+        event: "docs_stale".to_owned(),
+        source: "sky".to_owned(),
+        branch_ref: envelope.branch_ref.clone(),
+        head_oid: envelope.head_oid.clone(),
+        generation_seq: envelope.generation_seq,
+        star_ids,
+    })
 }
 
 #[cfg(test)]
@@ -181,5 +202,53 @@ mod tests {
             .is_empty()
         );
         assert!(envelopes(&[]).is_empty());
+    }
+
+    #[test]
+    fn docs_stale_subject_and_payload_deduplicate_sort_and_skip_non_stale() {
+        assert_eq!(
+            format_docs_stale_subject_id("feat/billing", 12),
+            "sky:feat/billing:12:stars.stale"
+        );
+        let stale_envelope = SkyEventEnvelope {
+            event: SkyEventKind::StarsStale,
+            project_id: "proj-1".to_owned(),
+            branch_ref: "main".to_owned(),
+            head_oid: "abc123".to_owned(),
+            generation_seq: 9,
+            cause: SkyEventCause {
+                kind: SkyEventCauseKind::Publication,
+                paths: vec!["src/lib.rs".to_owned()],
+            },
+            stars: vec![
+                transition("star_z", StarState::Verified, StarState::Stale),
+                transition("star_a", StarState::Verified, StarState::Stale),
+                transition("star_z", StarState::Verified, StarState::Stale),
+            ],
+        };
+        let payload = build_docs_stale_payload(&stale_envelope).expect("stale payload");
+        assert_eq!(payload.kind, "domain_event");
+        assert_eq!(payload.event, "docs_stale");
+        assert_eq!(payload.source, "sky");
+        assert_eq!(payload.branch_ref, "main");
+        assert_eq!(payload.head_oid, "abc123");
+        assert_eq!(payload.generation_seq, 9);
+        assert_eq!(
+            payload.star_ids,
+            vec![StarId("star_a".to_owned()), StarId("star_z".to_owned())]
+        );
+        let json = serde_json::to_value(&payload).expect("serialize");
+        assert_eq!(json["source"], "sky");
+        assert!(json.get("signalId").is_none());
+        assert!(json.get("notePath").is_none());
+        assert!(json.get("codePath").is_none());
+
+        let mut empty = stale_envelope.clone();
+        empty.stars.clear();
+        assert!(build_docs_stale_payload(&empty).is_none());
+
+        let mut quarantined = stale_envelope;
+        quarantined.event = SkyEventKind::StarsQuarantined;
+        assert!(build_docs_stale_payload(&quarantined).is_none());
     }
 }
