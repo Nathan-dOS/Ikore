@@ -1851,4 +1851,43 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ensure_project_for_workspace_starts_human_edit_watcher_on_existing_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let obs = workspace.path().join("observatory");
+        fs::create_dir_all(&obs).unwrap();
+        let service = PersistenceService::initialize(dir.path()).unwrap();
+        let db_path = service.database_path().to_path_buf();
+
+        let created = service
+            .create_project(crate::persistence_service::CreateProjectRequest {
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                name: Some("Existing".to_owned()),
+            })
+            .unwrap()
+            .project;
+
+        // Before reopening the existing project, stop any watcher to mirror a fresh app startup.
+        let app = crate::sky_host::app::sky_app(&db_path);
+        app.stop_human_edit_watcher(&created.id);
+        assert!(!app.is_human_edit_watcher_active(&created.id));
+
+        let ensured = service
+            .ensure_project_for_workspace(
+                crate::persistence_service::EnsureProjectForWorkspaceRequest {
+                    workspace_path: workspace.path().to_string_lossy().into_owned(),
+                    preferred_name: None,
+                },
+            )
+            .unwrap()
+            .project;
+        assert_eq!(ensured.id, created.id);
+        assert!(
+            app.is_human_edit_watcher_active(&created.id),
+            "reopening an existing project via ensure_project_for_workspace must start the Observatory human-edit watcher"
+        );
+        app.stop_human_edit_watcher(&created.id);
+    }
 }

@@ -3086,18 +3086,22 @@ impl PersistenceService {
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
         self.adopt_custom_pipelines(&project.id)?;
-        let sky = crate::sky_host::app::sky_app(self.database_path());
-        sky.attach_persistence(self.clone());
-        if let Err(error) = sky.open_project_sky(&project.id, Path::new(&project.workspace_path)) {
-            eprintln!("Sky project open recovery failed: {}", error.message);
-        }
-        if let Err(error) = sky.start_head_watcher(&project.id, Path::new(&project.workspace_path))
-        {
-            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
-        }
-        sky.start_human_edit_watcher(&project.id, Path::new(&project.workspace_path));
+        self.activate_project_sky(&project.id, &project.workspace_path);
 
         Ok(OpenProjectResponse { project })
+    }
+
+    fn activate_project_sky(&self, project_id: &str, workspace_path: &str) {
+        let sky = crate::sky_host::app::sky_app(self.database_path());
+        sky.attach_persistence(self.clone());
+        let workspace = Path::new(workspace_path);
+        if let Err(error) = sky.open_project_sky(project_id, workspace) {
+            eprintln!("Sky project open recovery failed: {}", error.message);
+        }
+        if let Err(error) = sky.start_head_watcher(project_id, workspace) {
+            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
+        }
+        sky.start_human_edit_watcher(project_id, workspace);
     }
 
     pub fn archive_project(
@@ -3169,6 +3173,7 @@ impl PersistenceService {
             // Feature 25 (P2): the boxes adopt the pipelines' new versions.
             drop(connection);
             self.adopt_custom_pipelines(&project.id)?;
+            self.activate_project_sky(&project.id, &project.workspace_path);
 
             return Ok(EnsureProjectForWorkspaceResponse { project });
         }

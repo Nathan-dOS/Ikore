@@ -939,14 +939,18 @@ fn star_detail_panel(
                                     .gap_2()
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
                                             .text_xs()
                                             .text_color(theme::warning())
                                             .child(format!("Resolved symbol changed: {resolved}")),
                                     )
                                     .when_some(req, |row, request| {
                                         row.child(
-                                            div().debug_selector(move || btn_sel.clone()).child(
-                                                btn(
+                                            div()
+                                                .flex_shrink_0()
+                                                .debug_selector(move || btn_sel.clone())
+                                                .child(btn(
                                                     btn_id,
                                                     "Apply symbol update",
                                                     ButtonVariant::Tinted,
@@ -958,8 +962,7 @@ fn star_detail_panel(
                                                             cx,
                                                         );
                                                     },
-                                                ),
-                                            ),
+                                                )),
                                         )
                                     }),
                             )
