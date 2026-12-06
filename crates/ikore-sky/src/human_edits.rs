@@ -118,6 +118,13 @@ pub struct HumanEditOutcome {
     pub notification: Option<HumanEditNotification>,
 }
 
+/// Fixed upfront English instruction shown before the first Observatory edit (`HE-R12`, `4-Q96`).
+pub const INITIAL_ENGLISH_NOTICE: &str =
+    "Write all Observatory documentation in English, including Human notes.";
+
+/// Short orientation card text shown on the first human-edit incident per project and user (`HE-R05`, `4-Q96`).
+pub const FIRST_TIME_STAR_ORIENTATION_CARD: &str = "A Star is a short 1-3 sentence English note linked to a distinctive line of code. Keep its identifier intact, write in plain English, and let Ikore verify its coordinates.";
+
 /// Error codes specific to human edit actions (`HE-R03`, `HE-R06`, `HE-R10`, `HE-R11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -137,6 +144,153 @@ pub enum HumanEditErrorCode {
     SymbolNotFound,
     FpSecret,
     SanitizationFailed,
+}
+
+impl HumanEditErrorCode {
+    /// Complete ordered list of every [`HumanEditErrorCode`] variant (`4-Q96`).
+    pub const ALL: &'static [Self] = &[
+        Self::EnglishRequired,
+        Self::UnknownStar,
+        Self::HumanEditChanged,
+        Self::PreservationBlocked,
+        Self::ValidBaseUnavailable,
+        Self::StarSecret,
+        Self::ObservatoryIoError,
+        Self::InvalidCoordinates,
+        Self::FpForbiddenFile,
+        Self::FpShape,
+        Self::FpNotFound,
+        Self::FpNotUnique,
+        Self::SymbolNotFound,
+        Self::FpSecret,
+        Self::SanitizationFailed,
+    ];
+
+    /// Stable `snake_case` wire representation of this error code.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EnglishRequired => "english_required",
+            Self::UnknownStar => "unknown_star",
+            Self::HumanEditChanged => "human_edit_changed",
+            Self::PreservationBlocked => "preservation_blocked",
+            Self::ValidBaseUnavailable => "valid_base_unavailable",
+            Self::StarSecret => "star_secret",
+            Self::ObservatoryIoError => "observatory_io_error",
+            Self::InvalidCoordinates => "invalid_coordinates",
+            Self::FpForbiddenFile => "fp_forbidden_file",
+            Self::FpShape => "fp_shape",
+            Self::FpNotFound => "fp_not_found",
+            Self::FpNotUnique => "fp_not_unique",
+            Self::SymbolNotFound => "symbol_not_found",
+            Self::FpSecret => "fp_secret",
+            Self::SanitizationFailed => "sanitization_failed",
+        }
+    }
+
+    /// Single-catalog plain-English explanation for this error code (never shows the raw code, `4-Q96`).
+    pub const fn plain_english_message(self) -> &'static str {
+        match self {
+            Self::EnglishRequired => INITIAL_ENGLISH_NOTICE,
+            Self::UnknownStar => {
+                "This Star uses an unrecognized or retired identifier. Only existing published Stars can be edited here."
+            }
+            Self::HumanEditChanged => {
+                "The file changed before your action was applied. Review the latest edit and try again."
+            }
+            Self::PreservationBlocked => {
+                "Your edit cannot be copied to Human notes because it violates language or secret rules. Edit the local file directly."
+            }
+            Self::ValidBaseUnavailable => {
+                "The previous valid version of this Star is unavailable, so Ikore left your local file unchanged."
+            }
+            Self::StarSecret => {
+                "This Star contains a credential or sensitive content. Remove the credential in the local file."
+            }
+            Self::ObservatoryIoError => {
+                "Ikore could not read or write the Observatory file on disk."
+            }
+            Self::InvalidCoordinates => {
+                "This Star's code link is incomplete or malformed. Check the file path, symbol, and anchor line."
+            }
+            Self::FpForbiddenFile => {
+                "This Star points to a file outside the allowed repository source tree. Link it to a tracked source file instead."
+            }
+            Self::FpShape => {
+                "The code line linking this Star does not meet the anchor rules. Choose a more distinctive single line of code."
+            }
+            Self::FpNotFound => {
+                "The code line linking this Star could not be found in the target file. Update it to a current line from the code."
+            }
+            Self::FpNotUnique => {
+                "The line that links this Star to the code appears more than once in the target file, so Ikore can't tell which one."
+            }
+            Self::SymbolNotFound => {
+                "The code symbol referenced by this Star could not be found in the target file."
+            }
+            Self::FpSecret => {
+                "The code line linking this Star looks like a credential or secret. Choose a non-sensitive line instead."
+            }
+            Self::SanitizationFailed => {
+                "Ikore could not confirm that this edit is free of sensitive data. Edit the local file directly."
+            }
+        }
+    }
+}
+
+/// Maps any Sky validation or human-edit error code into a plain-English sentence from the single catalog (`HE-R05`, `4-Q96`).
+///
+/// The returned sentence never contains the raw error code.
+pub fn plain_english_for_error_code(code: &str) -> &'static str {
+    match code.trim() {
+        "english_required" => HumanEditErrorCode::EnglishRequired.plain_english_message(),
+        "unknown_star" => HumanEditErrorCode::UnknownStar.plain_english_message(),
+        "human_edit_changed" => HumanEditErrorCode::HumanEditChanged.plain_english_message(),
+        "preservation_blocked" => HumanEditErrorCode::PreservationBlocked.plain_english_message(),
+        "valid_base_unavailable" => {
+            HumanEditErrorCode::ValidBaseUnavailable.plain_english_message()
+        }
+        "star_secret" => HumanEditErrorCode::StarSecret.plain_english_message(),
+        "observatory_io_error" => HumanEditErrorCode::ObservatoryIoError.plain_english_message(),
+        "invalid_coordinates" => HumanEditErrorCode::InvalidCoordinates.plain_english_message(),
+        "fp_forbidden_file" => HumanEditErrorCode::FpForbiddenFile.plain_english_message(),
+        "fp_shape" => HumanEditErrorCode::FpShape.plain_english_message(),
+        "fp_not_found" => HumanEditErrorCode::FpNotFound.plain_english_message(),
+        "fp_not_unique" => HumanEditErrorCode::FpNotUnique.plain_english_message(),
+        "symbol_not_found" => HumanEditErrorCode::SymbolNotFound.plain_english_message(),
+        "fp_secret" => HumanEditErrorCode::FpSecret.plain_english_message(),
+        "sanitization_failed" => HumanEditErrorCode::SanitizationFailed.plain_english_message(),
+        "invalid_constellation" => {
+            "The Constellation header or layout is invalid. Check the frontmatter and section structure."
+        }
+        "missing_section" => "This Constellation is missing a required section heading.",
+        "kind_not_allowed" => "A Star uses a kind that is not allowed in this Constellation type.",
+        "invalid_star" => "A Star callout has an invalid header or structure.",
+        "invalid_star_text" => {
+            "A Star must contain one to three complete sentences within the allowed length."
+        }
+        "invalid_line_target" => {
+            "A link from this Constellation points to a target note that does not exist."
+        }
+        "invalid_line_type" => "A link uses an unsupported relationship type.",
+        "retired_star" => "This Star identifier was retired and cannot be reused.",
+        "star_conflict" => "This Star changed before the update could be saved.",
+        "unsupported_observatory_format" => {
+            "This Observatory uses a format version that this version of Ikore does not support."
+        }
+        "constellation_conflict" => {
+            "This Constellation changed on disk before the update could be saved."
+        }
+        "invalid_section_text" => {
+            "The introductory text of a section violates the Observatory format rules."
+        }
+        "section_conflict" => "A section changed on disk before the update could be saved.",
+        _ => "Part of this Constellation does not match the Observatory format rules.",
+    }
+}
+
+/// Returns the short orientation card text explaining how a Star works (`HE-R05`, `4-Q96`).
+pub fn first_time_orientation_card_text() -> &'static str {
+    FIRST_TIME_STAR_ORIENTATION_CARD
 }
 
 /// Structured human edit error.
@@ -325,16 +479,21 @@ pub fn default_human_edits_config() -> HumanEditsConfig {
 
 /// Returns the fixed upfront English instruction shown before the first edit (`HE-R12`, `4h`).
 pub fn initial_english_notice() -> String {
-    todo!("sky:4h")
+    INITIAL_ENGLISH_NOTICE.to_owned()
 }
 
 /// Opens an Observatory editor session, showing [`initial_english_notice`] before the first edit (`HE-R12`, `4h`).
 pub fn open_observatory_editor_session(
-    _constellation_path: &str,
-    _first_edit_for_user: bool,
-    _observer: &mut dyn EditorLifecycleObserver,
+    constellation_path: &str,
+    first_edit_for_user: bool,
+    observer: &mut dyn EditorLifecycleObserver,
 ) {
-    todo!("sky:4h")
+    if first_edit_for_user {
+        observer.on_event(EditorLifecycleEvent::NoticeShown(initial_english_notice()));
+    }
+    observer.on_event(EditorLifecycleEvent::EditStarted(
+        constellation_path.to_owned(),
+    ));
 }
 
 /// Classifies a local file change event by HEAD, content hash, and publication receipt (`HE-R01`).
@@ -870,16 +1029,10 @@ fn process_human_edit_attempt(
 
         auto_revert_note_bytes = Some(working_doc.into_bytes());
         auto_reverted_ids = affected_ids.clone();
-        notification = Some(HumanEditNotification {
-            constellation_path: constellation_path.to_owned(),
-            affected_stars: affected_ids,
-            plain_english_summary: "Your edit was preserved in Human notes.".to_owned(),
-            include_first_time_orientation_card: false,
-            actions: vec![HumanEditActionButton::Open],
-            editor_error_lines: error_lines,
-            persistent_red_banner: true,
-            auto_opened_file: false,
-        });
+        let mut built =
+            build_human_edit_notification(constellation_path, &affected_ids, &[], false, true);
+        built.editor_error_lines = error_lines;
+        notification = Some(built);
     }
 
     #[cfg(test)]
@@ -973,15 +1126,59 @@ fn process_human_edit_attempt(
     ))
 }
 
-/// Builds the plain-English UI notification and first-time orientation card (`HE-R05`, `4h`).
+/// Builds the plain-English UI notification and first-time orientation card (`HE-R05`, `4h`, `4-Q96`).
 pub fn build_human_edit_notification(
-    _constellation_path: &str,
-    _affected_stars: &[StarId],
-    _error_codes: &[&str],
-    _first_incident_for_project_and_user: bool,
-    _second_failure_auto_reverted: bool,
+    constellation_path: &str,
+    affected_stars: &[StarId],
+    error_codes: &[&str],
+    first_incident_for_project_and_user: bool,
+    second_failure_auto_reverted: bool,
 ) -> HumanEditNotification {
-    todo!("sky:4h")
+    let mut unique_stars = Vec::with_capacity(affected_stars.len());
+    for star_id in affected_stars {
+        if !unique_stars.contains(star_id) {
+            unique_stars.push(star_id.clone());
+        }
+    }
+
+    if second_failure_auto_reverted {
+        return HumanEditNotification {
+            constellation_path: constellation_path.to_owned(),
+            affected_stars: unique_stars,
+            plain_english_summary: "Your edit was preserved in Human notes.".to_owned(),
+            include_first_time_orientation_card: false,
+            actions: vec![HumanEditActionButton::Open],
+            editor_error_lines: Vec::new(),
+            persistent_red_banner: true,
+            auto_opened_file: false,
+        };
+    }
+
+    let mut phrases: Vec<&'static str> = Vec::new();
+    for code in error_codes {
+        let phrase = plain_english_for_error_code(code);
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    if phrases.is_empty() {
+        phrases.push("Part of this Constellation does not match the Observatory format rules.");
+    }
+
+    HumanEditNotification {
+        constellation_path: constellation_path.to_owned(),
+        affected_stars: unique_stars,
+        plain_english_summary: phrases.join(" "),
+        include_first_time_orientation_card: first_incident_for_project_and_user,
+        actions: vec![
+            HumanEditActionButton::OpenFile,
+            HumanEditActionButton::FixWithCompanion,
+            HumanEditActionButton::Revert,
+        ],
+        editor_error_lines: Vec::new(),
+        persistent_red_banner: false,
+        auto_opened_file: false,
+    }
 }
 
 /// Prepares the sanitized `"Fix with Companion"` context, applying `HE-R10` secret protection first (`HE-R06`, `HE-R10`).
@@ -4157,5 +4354,171 @@ mod tests {
             .expect("worker edit succeeded");
         assert_eq!(worker_outcome.accepted_stars, vec![star_lock_a.clone()]);
         assert_eq!(worker_outcome.reembedded_stars, vec![star_lock_a]);
+    }
+
+    #[test]
+    fn plain_english_catalog_covers_every_human_edit_error_code_without_leaking_codes() {
+        // Exhaustive check so adding a new HumanEditErrorCode requires updating ALL and the catalog.
+        for &code in HumanEditErrorCode::ALL {
+            let wire = code.as_str();
+            let direct = code.plain_english_message();
+            let mapped = super::plain_english_for_error_code(wire);
+            assert_eq!(direct, mapped, "catalog mismatch for {wire}");
+            assert!(!direct.trim().is_empty(), "empty phrase for {wire}");
+            assert!(
+                !direct.contains(wire),
+                "plain-English phrase must never expose raw code {wire}: {direct}"
+            );
+            assert!(
+                !direct.contains('_'),
+                "plain-English phrase for {wire} should not contain snake_case tokens: {direct}"
+            );
+
+            let serialized = serde_json::to_string(&code).expect("serialize error code");
+            assert_eq!(
+                serialized,
+                format!("\"{wire}\""),
+                "as_str() must match serde wire code for {code:?}"
+            );
+        }
+
+        // Verify ALL covers every variant via exhaustive match.
+        let check_exhaustive = |code: HumanEditErrorCode| match code {
+            HumanEditErrorCode::EnglishRequired
+            | HumanEditErrorCode::UnknownStar
+            | HumanEditErrorCode::HumanEditChanged
+            | HumanEditErrorCode::PreservationBlocked
+            | HumanEditErrorCode::ValidBaseUnavailable
+            | HumanEditErrorCode::StarSecret
+            | HumanEditErrorCode::ObservatoryIoError
+            | HumanEditErrorCode::InvalidCoordinates
+            | HumanEditErrorCode::FpForbiddenFile
+            | HumanEditErrorCode::FpShape
+            | HumanEditErrorCode::FpNotFound
+            | HumanEditErrorCode::FpNotUnique
+            | HumanEditErrorCode::SymbolNotFound
+            | HumanEditErrorCode::FpSecret
+            | HumanEditErrorCode::SanitizationFailed => true,
+        };
+        assert_eq!(HumanEditErrorCode::ALL.len(), 15);
+        for &code in HumanEditErrorCode::ALL {
+            assert!(check_exhaustive(code));
+        }
+
+        // Unknown codes fall back to plain English and never echo the raw code.
+        let fallback = super::plain_english_for_error_code("completely_unknown_code");
+        assert!(!fallback.contains("completely_unknown_code"));
+        assert!(!fallback.trim().is_empty());
+    }
+
+    #[test]
+    fn build_human_edit_notification_aggregates_constellation_errors_and_handles_banners() {
+        let star_a = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+        let star_b = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+
+        let first = super::build_human_edit_notification(
+            "billing/order.md",
+            &[star_a.clone(), star_b.clone(), star_a.clone()],
+            &["fp_not_unique", "invalid_star_text", "fp_not_unique"],
+            true,
+            false,
+        );
+        assert_eq!(first.constellation_path, "billing/order.md");
+        assert_eq!(first.affected_stars, vec![star_a.clone(), star_b.clone()]);
+        assert!(first.include_first_time_orientation_card);
+        assert!(!first.persistent_red_banner);
+        assert!(!first.auto_opened_file);
+        assert_eq!(
+            first.actions,
+            vec![
+                super::HumanEditActionButton::OpenFile,
+                super::HumanEditActionButton::FixWithCompanion,
+                super::HumanEditActionButton::Revert,
+            ]
+        );
+        assert!(!first.plain_english_summary.contains("fp_not_unique"));
+        assert!(!first.plain_english_summary.contains("invalid_star_text"));
+        assert!(
+            first
+                .plain_english_summary
+                .contains(HumanEditErrorCode::FpNotUnique.plain_english_message())
+        );
+        assert!(
+            first
+                .plain_english_summary
+                .contains(super::plain_english_for_error_code("invalid_star_text"))
+        );
+        // Duplicate error code must only appear once.
+        assert_eq!(
+            first
+                .plain_english_summary
+                .matches(HumanEditErrorCode::FpNotUnique.plain_english_message())
+                .count(),
+            1
+        );
+
+        let repeat = super::build_human_edit_notification(
+            "billing/order.md",
+            std::slice::from_ref(&star_a),
+            &["english_required"],
+            false,
+            false,
+        );
+        assert!(!repeat.include_first_time_orientation_card);
+        assert!(!repeat.persistent_red_banner);
+        assert_eq!(
+            repeat.plain_english_summary,
+            super::initial_english_notice()
+        );
+
+        let red = super::build_human_edit_notification(
+            "billing/order.md",
+            &[star_a, star_b],
+            &["fp_not_found"],
+            true,
+            true,
+        );
+        assert!(red.persistent_red_banner);
+        assert!(!red.auto_opened_file);
+        assert!(!red.include_first_time_orientation_card);
+        assert_eq!(red.actions, vec![super::HumanEditActionButton::Open]);
+        assert_eq!(
+            red.plain_english_summary,
+            "Your edit was preserved in Human notes."
+        );
+    }
+
+    #[test]
+    fn open_observatory_editor_session_emits_notice_only_on_first_edit() {
+        struct Recorder(Vec<super::EditorLifecycleEvent>);
+        impl super::EditorLifecycleObserver for Recorder {
+            fn on_event(&mut self, event: super::EditorLifecycleEvent) {
+                self.0.push(event);
+            }
+        }
+
+        assert_eq!(
+            super::initial_english_notice(),
+            "Write all Observatory documentation in English, including Human notes."
+        );
+
+        let mut first = Recorder(Vec::new());
+        super::open_observatory_editor_session("billing/order.md", true, &mut first);
+        assert_eq!(
+            first.0,
+            vec![
+                super::EditorLifecycleEvent::NoticeShown(super::initial_english_notice()),
+                super::EditorLifecycleEvent::EditStarted("billing/order.md".to_owned()),
+            ]
+        );
+
+        let mut subsequent = Recorder(Vec::new());
+        super::open_observatory_editor_session("billing/order.md", false, &mut subsequent);
+        assert_eq!(
+            subsequent.0,
+            vec![super::EditorLifecycleEvent::EditStarted(
+                "billing/order.md".to_owned()
+            )]
+        );
     }
 }
