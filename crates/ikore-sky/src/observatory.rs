@@ -11,6 +11,7 @@ pub use recovery_review::{
     resolve_blocked_recovery_journal,
 };
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -560,16 +561,21 @@ pub(crate) fn load_observatory_snapshot_with_markdown(
         raw_constellations.push((rel_path.clone(), text.to_owned()));
     }
 
+    let known_index = KnownConstellationIndex::from_loaded(
+        raw_constellations
+            .iter()
+            .map(|(rel, md)| (rel.as_str(), Some(md.as_str()))),
+    );
     let mut constellations = Vec::with_capacity(raw_constellations.len());
     let mut seen_constellation_ids: HashSet<ConstellationId> = HashSet::new();
     let mut seen_star_ids: HashSet<StarId> = HashSet::new();
 
     for (rel_path, markdown) in &raw_constellations {
-        let parsed = parse_and_validate_constellation(
+        let parsed = parse_and_validate_constellation_with_index(
             galaxy_root,
             rel_path,
             markdown,
-            &discovered_rel_paths,
+            &known_index,
             &config,
         )
         .map_err(|errs| {
@@ -624,6 +630,23 @@ pub fn parse_and_validate_constellation(
     known_constellations: &[String],
     config: &ObservatoryConfig,
 ) -> Result<Constellation, Vec<ObservatoryError>> {
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    parse_and_validate_constellation_with_index(
+        galaxy_root,
+        relative_path,
+        markdown,
+        &known_index,
+        config,
+    )
+}
+
+fn parse_and_validate_constellation_with_index(
+    galaxy_root: &Path,
+    relative_path: &str,
+    markdown: &str,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<Constellation, Vec<ObservatoryError>> {
     if let Err(err) = validate_constellation_relative_path(relative_path) {
         return Err(vec![err]);
     }
@@ -632,13 +655,12 @@ pub fn parse_and_validate_constellation(
         Err(err) => return Err(vec![err]),
     };
 
-    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
     validate_constellation_body(
         galaxy_root,
         relative_path,
         frontmatter,
         body,
-        &known_index,
+        known_index,
         config,
     )
 }
@@ -653,10 +675,7 @@ pub(crate) fn parse_constellation_against_index_paths(
     validate_constellation_relative_path(relative_path).map_err(|error| vec![error])?;
     let (frontmatter, body) =
         parse_constellation_frontmatter(markdown).map_err(|error| vec![error])?;
-    let index = KnownConstellationIndex {
-        paths: paths.keys().cloned().collect(),
-        ids_by_path: paths.clone(),
-    };
+    let index = KnownConstellationIndex::from_ids(paths);
     validate_constellation_body(
         galaxy_root,
         relative_path,
@@ -1306,11 +1325,11 @@ pub(crate) fn plan_star_mutation_batch(
     }
 
     if !published_stars.is_empty() {
-        parse_and_validate_constellation(
+        parse_and_validate_constellation_with_index(
             galaxy_root,
             constellation_path,
             &working_doc,
-            known_constellations,
+            &known_index,
             config,
         )
         .map_err(|errs| {
@@ -2801,12 +2820,87 @@ pub(crate) fn read_valid_manifest_only(
     parse_manifest_strict(text).ok_or_else(unsupported_observatory_format_error)
 }
 
-struct KnownConstellationIndex {
-    paths: Vec<String>,
+pub(crate) struct KnownConstellationIndex {
     ids_by_path: HashMap<String, ConstellationId>,
+    /// Normalized path (with and without `.md`) -> `Some(unique_path)` or `None` if ambiguous.
+    by_path_key: HashMap<String, Option<String>>,
+    /// File name and stem -> `Some(unique_path)` or `None` if ambiguous.
+    by_name_key: HashMap<String, Option<String>>,
 }
 
 impl KnownConstellationIndex {
+    fn from_parts(unique: Vec<String>, ids_by_path: HashMap<String, ConstellationId>) -> Self {
+        let mut by_path_key: HashMap<String, Option<String>> =
+            HashMap::with_capacity(unique.len() * 2);
+        let mut by_name_key: HashMap<String, Option<String>> =
+            HashMap::with_capacity(unique.len() * 2);
+        let insert_unique =
+            |map: &mut HashMap<String, Option<String>>, key: String, path: &str| match map
+                .entry(key)
+            {
+                Entry::Vacant(slot) => {
+                    slot.insert(Some(path.to_owned()));
+                }
+                Entry::Occupied(mut slot) => {
+                    if slot.get().as_deref() != Some(path) {
+                        *slot.get_mut() = None;
+                    }
+                }
+            };
+        for path in &unique {
+            insert_unique(&mut by_path_key, path.clone(), path);
+            if let Some(without_ext) = path.strip_suffix(".md") {
+                insert_unique(&mut by_path_key, without_ext.to_owned(), path);
+            }
+            let file_name = path.rsplit('/').next().unwrap_or(path.as_str());
+            insert_unique(&mut by_name_key, file_name.to_owned(), path);
+            if let Some(stem) = file_name.strip_suffix(".md") {
+                insert_unique(&mut by_name_key, stem.to_owned(), path);
+            }
+        }
+        Self {
+            ids_by_path,
+            by_path_key,
+            by_name_key,
+        }
+    }
+
+    fn from_ids(paths: &HashMap<String, ConstellationId>) -> Self {
+        let mut unique: Vec<String> = Vec::with_capacity(paths.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(paths.len());
+        let mut ids_by_path: HashMap<String, ConstellationId> = HashMap::with_capacity(paths.len());
+        for (raw, id) in paths {
+            let norm = raw.replace('\\', "/");
+            if seen.insert(norm.clone()) {
+                unique.push(norm.clone());
+            }
+            ids_by_path.insert(norm, id.clone());
+        }
+        Self::from_parts(unique, ids_by_path)
+    }
+
+    pub(crate) fn from_loaded<'a, I>(loaded: I) -> Self
+    where
+        I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    {
+        let mut unique: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut ids_by_path: HashMap<String, ConstellationId> = HashMap::new();
+        for (raw, markdown) in loaded {
+            let norm = raw.replace('\\', "/");
+            if seen.insert(norm.clone()) {
+                unique.push(norm.clone());
+            }
+            if let Some(text) = markdown
+                && validate_constellation_relative_path(&norm).is_ok()
+                && let Ok((fm, _)) = parse_constellation_frontmatter(text)
+            {
+                ids_by_path.insert(norm, fm.id);
+            }
+        }
+        Self::from_parts(unique, ids_by_path)
+    }
+
     fn new(galaxy_root: &Path, known_constellations: &[String]) -> Self {
         let mut unique: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -2835,10 +2929,7 @@ impl KnownConstellationIndex {
             }
         }
 
-        Self {
-            paths: unique,
-            ids_by_path,
-        }
+        Self::from_parts(unique, ids_by_path)
     }
 
     fn resolve(&self, target_raw: &str) -> Option<(String, Option<ConstellationId>)> {
@@ -2846,28 +2937,13 @@ impl KnownConstellationIndex {
         if target.is_empty() {
             return None;
         }
-        let matches: Vec<&String> = if target.contains('/') {
-            self.paths
-                .iter()
-                .filter(|k| k.as_str() == target || k.strip_suffix(".md") == Some(target.as_str()))
-                .collect()
+        let resolved = if target.contains('/') {
+            self.by_path_key.get(&target)?.as_ref()?
         } else {
-            self.paths
-                .iter()
-                .filter(|k| {
-                    let file_name = k.rsplit('/').next().unwrap_or(k.as_str());
-                    let stem = file_name.strip_suffix(".md").unwrap_or(file_name);
-                    file_name == target || stem == target
-                })
-                .collect()
+            self.by_name_key.get(&target)?.as_ref()?
         };
-
-        if matches.len() != 1 {
-            return None;
-        }
-        let resolved = matches[0].clone();
-        let id = self.ids_by_path.get(&resolved).cloned();
-        Some((resolved, id))
+        let id = self.ids_by_path.get(resolved).cloned();
+        Some((resolved.clone(), id))
     }
 }
 
@@ -5521,9 +5597,18 @@ pub(crate) fn scan_constellation_for_human_edit(
     known_constellations: &[String],
     config: &ObservatoryConfig,
 ) -> Result<ConstellationHumanEditScan, ObservatoryError> {
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    scan_constellation_for_human_edit_with_index(galaxy_root, markdown, &known_index, config)
+}
+
+pub(crate) fn scan_constellation_for_human_edit_with_index(
+    galaxy_root: &Path,
+    markdown: &str,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<ConstellationHumanEditScan, ObservatoryError> {
     let (frontmatter, body) = parse_constellation_frontmatter(markdown)?;
     let body_offset = body_start_offset(markdown)?;
-    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
 
     let mut structural_errors: Vec<ObservatoryError> = Vec::new();
     let mut section_errors: Vec<ObservatoryError> = Vec::new();
@@ -7851,5 +7936,42 @@ Consequences.
             snap.constellations[0].stars[0].text,
             "Recovered shipping rule."
         );
+    }
+
+    #[test]
+    fn known_constellation_index_resolves_unique_and_rejects_ambiguous_targets_in_o1() {
+        let id_a = ConstellationId("con_01J0000000000000000000000A".into());
+        let id_b = ConstellationId("con_01J0000000000000000000000B".into());
+        let id_c = ConstellationId("con_01J0000000000000000000000C".into());
+        let mut ids = std::collections::HashMap::new();
+        ids.insert("features/shared.md".to_owned(), id_a.clone());
+        ids.insert("domain/shared.md".to_owned(), id_b.clone());
+        ids.insert("features/unique.md".to_owned(), id_c.clone());
+        let index = super::KnownConstellationIndex::from_ids(&ids);
+
+        assert_eq!(
+            index.resolve("unique"),
+            Some(("features/unique.md".to_owned(), Some(id_c.clone())))
+        );
+        assert_eq!(
+            index.resolve("unique.md"),
+            Some(("features/unique.md".to_owned(), Some(id_c.clone())))
+        );
+        assert_eq!(
+            index.resolve("features/unique"),
+            Some(("features/unique.md".to_owned(), Some(id_c)))
+        );
+        // Ambiguous stem/file across directories resolves only with path qualification.
+        assert_eq!(index.resolve("shared"), None);
+        assert_eq!(index.resolve("shared.md"), None);
+        assert_eq!(
+            index.resolve("features/shared"),
+            Some(("features/shared.md".to_owned(), Some(id_a)))
+        );
+        assert_eq!(
+            index.resolve("domain/shared.md"),
+            Some(("domain/shared.md".to_owned(), Some(id_b)))
+        );
+        assert_eq!(index.resolve("missing"), None);
     }
 }

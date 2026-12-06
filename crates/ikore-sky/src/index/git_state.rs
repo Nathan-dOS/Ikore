@@ -12,11 +12,11 @@ use crate::coordinates::{
 };
 use crate::events::SkyEventCause;
 use crate::observatory::{
-    Constellation, ConstellationId, Star, StarId, StarMetadataRecord, checkout_guard,
-    collect_constellation_markdown_paths, default_observatory_config,
+    Constellation, ConstellationId, KnownConstellationIndex, Star, StarId, StarMetadataRecord,
+    checkout_guard, collect_constellation_markdown_paths, default_observatory_config,
     ensure_no_symlinks_under_observatory, is_symlink_or_reparse_point, load_star_metadata_records,
     parse_manifest_version_strict, parse_star_metadata_file, recover_pending_publications,
-    scan_constellation_for_human_edit,
+    scan_constellation_for_human_edit_with_index,
 };
 
 use super::database::{
@@ -596,7 +596,10 @@ pub fn rebuild_index_isolating_invalid_stars(
             StarMetadataRecord::Live { .. } => None,
         })
         .collect();
-    let known_paths: Vec<String> = raw_notes.iter().map(|(rel, _)| rel.clone()).collect();
+    let known_index = KnownConstellationIndex::from_loaded(raw_notes.iter().map(|(rel, bytes)| {
+        let text = std::str::from_utf8(bytes).ok();
+        (rel.as_str(), text)
+    }));
     let obs_config = default_observatory_config();
     let coord_config = default_coordinates_config();
     let pin = pinned_embedding_model();
@@ -632,9 +635,12 @@ pub fn rebuild_index_isolating_invalid_stars(
             isolated_constellations.push(repo_rel);
             continue;
         }
-        let Ok(scan) =
-            scan_constellation_for_human_edit(&root, markdown, &known_paths, &obs_config)
-        else {
+        let Ok(scan) = scan_constellation_for_human_edit_with_index(
+            &root,
+            markdown,
+            &known_index,
+            &obs_config,
+        ) else {
             isolated_constellations.push(repo_rel);
             continue;
         };
