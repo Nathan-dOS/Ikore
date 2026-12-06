@@ -70,7 +70,7 @@ fn read_policy(capabilities: Vec<SkyCapability>, limit: u32) -> ExecutorSkyPolic
 }
 
 #[test]
-#[ignore = "sky-red:4.0:ST-R01"]
+// sky-red:4.0:ST-R01
 fn sky_red_4_0_skeleton_minimal_constellation_to_mcp_project_search_e2e() {
     // 4-T7 (4-Q49): the definitive host and an MCP round trip in process.
     let (_dir, host) = tool_host();
@@ -95,7 +95,7 @@ fn sky_red_4_0_skeleton_minimal_constellation_to_mcp_project_search_e2e() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R01"]
+// sky-red:4e:ST-R01
 fn sky_red_st_r01_rejects_empty_kinds_extra_fields_and_missing_feature_context() {
     let (_dir, host) = tool_host();
     let policy = read_policy(
@@ -139,7 +139,7 @@ fn sky_red_st_r01_rejects_empty_kinds_extra_fields_and_missing_feature_context()
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R02"]
+// sky-red:4e:ST-R02
 fn sky_red_st_r02_enforces_exact_path_component_matching_and_all_nine_selectors() {
     let (_dir, host) = tool_host();
     let policy = read_policy(
@@ -192,7 +192,7 @@ fn sky_red_st_r02_enforces_exact_path_component_matching_and_all_nine_selectors(
 }
 
 #[test]
-#[ignore = "sky-red:4f:ST-R03"]
+// sky-red:4f:ST-R03
 fn sky_red_st_r03_denies_ungranted_search_type_and_read_or_write_capability() {
     let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Kind)], 3);
     authorize_sky_capability(&policy, &SkyCapability::Search(SearchQueryType::Kind))
@@ -204,7 +204,7 @@ fn sky_red_st_r03_denies_ungranted_search_type_and_read_or_write_capability() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R04"]
+// sky-red:4e:ST-R04
 fn sky_red_st_r04_admits_batch_atomically_replays_idempotently_and_charges_inspect_only() {
     let (_dir, host) = tool_host();
     let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 2);
@@ -262,7 +262,7 @@ fn sky_red_st_r04_admits_batch_atomically_replays_idempotently_and_charges_inspe
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R05"]
+// sky-red:4e:ST-R05
 fn sky_red_st_r05_returns_grouped_response_with_constellation_id_base_and_no_fp() {
     let (_dir, host) = tool_host();
     let policy = read_policy(vec![SkyCapability::Search(SearchQueryType::Project)], 3);
@@ -287,7 +287,7 @@ fn sky_red_st_r05_returns_grouped_response_with_constellation_id_base_and_no_fp(
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R06"]
+// sky-red:4e:ST-R06
 fn sky_red_st_r06_read_star_allows_host_context_only_without_code_and_hides_unknown_ids() {
     let (_dir, host) = tool_host();
     let policy = read_policy(vec![SkyCapability::ReadStar], 3);
@@ -316,7 +316,7 @@ fn sky_red_st_r06_read_star_allows_host_context_only_without_code_and_hides_unkn
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R07"]
+// sky-red:4e:ST-R07
 fn sky_red_st_r07_propose_stars_upsert_issues_host_id_and_rejects_ungranted_kind() {
     let (_dir, host) = tool_host();
     let policy = read_policy(
@@ -355,7 +355,7 @@ fn sky_red_st_r07_propose_stars_upsert_issues_host_id_and_rejects_ungranted_kind
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R08"]
+// sky-red:4e:ST-R08
 fn sky_red_st_r08_isolates_prepared_items_and_enforces_proposal_volume_ceiling() {
     let (_dir, host) = tool_host();
     let policy = ExecutorSkyPolicy {
@@ -404,7 +404,7 @@ fn sky_red_st_r08_isolates_prepared_items_and_enforces_proposal_volume_ceiling()
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R09"]
+// sky-red:4e:ST-R09
 fn sky_red_st_r09_companion_defaults_to_read_only_sky_and_api_executors_use_same_core() {
     let (_dir, host) = tool_host();
     // Covers 1b-Q2 Companion default Sky read policy + C28 basic API tool loop.
@@ -439,7 +439,7 @@ fn sky_red_st_r09_companion_defaults_to_read_only_sky_and_api_executors_use_same
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R13"]
+// sky-red:4e:ST-R13
 fn sky_red_st_r13_per_call_sky_busy_keeps_connection_alive_and_does_not_debit_budget() {
     // Section 3.5 (ST-R13 case 1): boundary check at max_in_flight_per_connection = 4 plus
     // 5th call and queue_timeout_ms returning sky_busy while QueryBudget::remaining() stays
@@ -519,7 +519,7 @@ fn sky_red_st_r13_per_call_sky_busy_keeps_connection_alive_and_does_not_debit_bu
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R13"]
+// sky-red:4e:ST-R13
 fn sky_red_st_r13_excess_connections_above_max_connections_closes_before_handshake() {
     // Section 3.5 (ST-R13 case 2): 32nd connection accepted; 33rd closed before handshake
     // (never emitting sky_busy); client transport negotiation falls back to Path C when the
@@ -571,7 +571,7 @@ fn sky_red_st_r13_excess_connections_above_max_connections_closes_before_handsha
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R14"]
+// sky-red:4e:ST-R14
 fn sky_red_st_r14_propose_constellation_ensure_prepares_id_and_inspect_hides_ungranted_type() {
     let (_dir, host) = tool_host();
     let policy = read_policy(
@@ -616,7 +616,7 @@ fn sky_red_st_r14_propose_constellation_ensure_prepares_id_and_inspect_hides_ung
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R15"]
+// sky-red:4e:ST-R15
 fn sky_red_st_r15_propose_constellation_set_prose_validates_section_base_and_prepares() {
     let (_dir, host) = tool_host();
     let policy = read_policy(
@@ -657,7 +657,7 @@ fn sky_red_st_r15_propose_constellation_set_prose_validates_section_base_and_pre
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R16"]
+// sky-red:4e:ST-R16
 fn sky_red_st_r16_delete_star_requires_dedicated_delete_grant_on_stored_kind() {
     let (_dir, host) = tool_host();
     // Upsert grant alone must NOT authorize op: "delete".

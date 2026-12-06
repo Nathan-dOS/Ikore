@@ -51,7 +51,7 @@ fn default_cfg() -> CoordinatesConfig {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R02"]
+// sky-red:4b:CO-R02
 fn sky_red_co_r02_maps_six_static_language_profiles_and_disambiguates_homonyms() {
     assert_eq!(
         profile_for_path("src/billing/order.rs"),
@@ -117,7 +117,7 @@ fn sky_red_co_r02_maps_six_static_language_profiles_and_disambiguates_homonyms()
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R03"]
+// sky-red:4b:CO-R03
 fn sky_red_co_r03_falls_back_silently_above_parse_error_fraction_threshold() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = default_cfg();
@@ -172,7 +172,7 @@ fn sky_red_co_r03_falls_back_silently_above_parse_error_fraction_threshold() {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R04"]
+// sky-red:4b:CO-R04
 fn sky_red_co_r04_extracts_stage1_tests_macros_and_trait_implementations() {
     let root = code_fixture_root();
     let cfg = default_cfg();
@@ -214,7 +214,7 @@ fn sky_red_co_r04_extracts_stage1_tests_macros_and_trait_implementations() {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R05"]
+// sky-red:4b:CO-R05
 fn sky_red_co_r05_extracts_module_pseudosymbols_config_keys_overloads_and_csharp_members() {
     let root = code_fixture_root();
     let cfg = default_cfg();

@@ -228,7 +228,7 @@ fn init_sky_git_repo() -> tempfile::TempDir {
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R01"]
+// sky-red:4g:BS-R01
 fn sky_red_bs_r01_groups_local_and_remote_branches_and_validates_new_branch_names() {
     let repo = init_sky_git_repo();
     let inventory = list_branches_grouped(repo.path()).expect("grouped branches");
@@ -246,7 +246,7 @@ fn sky_red_bs_r01_groups_local_and_remote_branches_and_validates_new_branch_name
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R02"]
+// sky-red:4g:BS-R02
 fn sky_red_bs_r02_blocks_switch_during_active_pulsation_and_counts_distinct_impact() {
     let repo = init_sky_git_repo();
     git_ok(repo.path(), &["branch", "feat/orders"]);
@@ -264,7 +264,7 @@ fn sky_red_bs_r02_blocks_switch_during_active_pulsation_and_counts_distinct_impa
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R03"]
+// sky-red:4g:BS-R03
 fn sky_red_bs_r03_never_auto_stashes_and_rejects_switch_when_checkout_changes() {
     let repo = init_sky_git_repo();
     git_ok(repo.path(), &["branch", "feat/orders"]);
@@ -298,7 +298,7 @@ fn sky_red_bs_r03_never_auto_stashes_and_rejects_switch_when_checkout_changes() 
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R04"]
+// sky-red:4g:BS-R04
 fn sky_red_bs_r04_pauses_and_resumes_watchers_and_tracks_renames_across_head_switch() {
     // Real Git repo with a rename between `main` and `feat/orders`.
     let repo = init_sky_git_repo();
@@ -339,7 +339,7 @@ fn sky_red_bs_r04_pauses_and_resumes_watchers_and_tracks_renames_across_head_swi
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R05"]
+// sky-red:4g:BS-R05
 fn sky_red_bs_r05_invalidates_only_diff_paths_and_preserves_untouched_coordinates() {
     let repo = init_sky_git_repo();
     let charges_note = "\
@@ -430,7 +430,7 @@ Calculates bills and taxes separately.
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R06"]
+// sky-red:4g:BS-R06
 fn sky_red_bs_r06_detects_external_same_oid_branch_switch_and_pauses_pulsation() {
     // Real Git repo: create branch `feat/same-oid` at the same OID and switch externally.
     let repo = init_sky_git_repo();
@@ -487,7 +487,7 @@ fn sky_red_bs_r06_detects_external_same_oid_branch_switch_and_pauses_pulsation()
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R07"]
+// sky-red:4g:BS-R07
 fn sky_red_bs_r07_scopes_pending_repair_strictly_to_active_project_and_branch() {
     assert!(is_pending_repair_eligible(
         "proj-1",
@@ -507,7 +507,7 @@ fn sky_red_bs_r07_scopes_pending_repair_strictly_to_active_project_and_branch() 
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R08"]
+// sky-red:4g:BS-R08
 fn sky_red_bs_r08_classifies_change_origin_in_strict_precedence_order() {
     assert_eq!(
         classify_change_origin(true, true, true),
@@ -528,7 +528,7 @@ fn sky_red_bs_r08_classifies_change_origin_in_strict_precedence_order() {
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R09"]
+// sky-red:4g:BS-R09
 fn sky_red_bs_r09_quarantines_invalid_git_star_without_human_attempt_or_auto_revert() {
     // Real Git repo with a commit authored by Alex introducing an invalid Star.
     let repo = init_sky_git_repo();
@@ -590,7 +590,7 @@ fn sky_red_bs_r09_quarantines_invalid_git_star_without_human_attempt_or_auto_rev
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R10"]
+// sky-red:4g:BS-R10
 fn sky_red_bs_r10_isolates_conflicted_constellation_and_never_creates_resolution_commit() {
     // Real Git merge conflict in `observatory/billing/order.md` while `decisions.md` stays clean.
     let repo = init_sky_git_repo();
@@ -672,7 +672,7 @@ fn sky_red_bs_r10_isolates_conflicted_constellation_and_never_creates_resolution
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R11"]
+// sky-red:4g:BS-R11
 fn sky_red_bs_r11_isolates_duplicate_star_id_and_honors_existing_tombstone() {
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
 
@@ -751,7 +751,7 @@ fn sky_red_bs_r11_isolates_duplicate_star_id_and_honors_existing_tombstone() {
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R12"]
+// sky-red:4g:BS-R12
 fn sky_red_bs_r12_checks_manifest_format_version_before_interpreting_stars() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     assert_eq!(
@@ -775,7 +775,7 @@ fn sky_red_bs_r12_checks_manifest_format_version_before_interpreting_stars() {
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R13"]
+// sky-red:4g:BS-R13
 fn sky_red_bs_r13_returns_index_unavailable_after_interruption_until_rebuild_completes() {
     let err =
         recover_index_after_interruption("main", "aaaa1111", "feat/b", "bbbb2222", false, false)
@@ -788,7 +788,7 @@ fn sky_red_bs_r13_returns_index_unavailable_after_interruption_until_rebuild_com
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R14"]
+// sky-red:4g:BS-R14
 fn sky_red_bs_r14_appends_publication_trailers_only_for_complete_receipts_and_formats_copy() {
     let copied = format_publication_trailer("pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A");
     assert_eq!(copied, "Ikore-Publication: pub_01JDXK3M9Q7Z4V8B2N6C5T1R0A");
@@ -838,7 +838,7 @@ fn sky_red_bs_r14_appends_publication_trailers_only_for_complete_receipts_and_fo
 }
 
 #[test]
-#[ignore = "sky-red:4g:BS-R15"]
+// sky-red:4g:BS-R15
 fn sky_red_bs_r15_isolates_star_metadata_conflict_and_enforces_callout_metadata_coherence() {
     // Real Git merge conflict isolated to `observatory/.sky/stars/star_01JDXK3M9Q7Z4V8B2N6C5T1R0B.md`.
     let repo = init_sky_git_repo();

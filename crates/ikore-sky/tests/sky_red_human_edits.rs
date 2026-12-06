@@ -80,7 +80,7 @@ impl EditorLifecycleObserver for RecordingEditorObserver {
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R01"]
+// sky-red:4a:HE-R01
 fn sky_red_he_r01_classifies_host_echo_duplicate_hash_human_edit_and_git_change() {
     assert_eq!(
         classify_local_revision(true, true, false, false),
@@ -101,7 +101,7 @@ fn sky_red_he_r01_classifies_host_echo_duplicate_hash_human_edit_and_git_change(
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R02"]
+// sky-red:4a:HE-R02
 fn sky_red_he_r02_resets_30s_grace_period_and_flushes_immediately_on_file_switch() {
     let cfg = default_human_edits_config();
     assert_eq!(cfg.quiet_seconds, 30);
@@ -118,7 +118,7 @@ fn sky_red_he_r02_resets_30s_grace_period_and_flushes_immediately_on_file_switch
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R03"]
+// sky-red:4a:HE-R03
 fn sky_red_he_r03_accepts_valid_english_edit_and_rejects_non_english_or_invented_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let valid_note = published::seed_checkout(dir.path());
@@ -161,7 +161,7 @@ fn sky_red_he_r03_accepts_valid_english_edit_and_rejects_non_english_or_invented
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R04"]
+// sky-red:4a:HE-R04
 fn sky_red_he_r04_quarantines_only_broken_star_while_siblings_remain_searchable() {
     let dir = tempfile::tempdir().expect("tempdir");
     published::seed_checkout(dir.path());
@@ -216,7 +216,7 @@ Consequences.
 }
 
 #[test]
-#[ignore = "sky-red:4h:HE-R05"]
+// sky-red:4h:HE-R05
 fn sky_red_he_r05_builds_plain_english_notification_and_first_time_orientation_card() {
     let star_a = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
     let first = build_human_edit_notification(
@@ -247,7 +247,7 @@ fn sky_red_he_r05_builds_plain_english_notification_and_first_time_orientation_c
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R06"]
+// sky-red:4a:HE-R06
 fn sky_red_he_r06_fix_with_companion_sanitizes_context_and_rejects_stale_apply() {
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
     let english_ctx = prepare_companion_fix_context(
@@ -273,7 +273,7 @@ fn sky_red_he_r06_fix_with_companion_sanitizes_context_and_rejects_stale_apply()
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R07"]
+// sky-red:4a:HE-R07
 fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_notes_once() {
     // Section 3.9: verify observable bytes on disk inside the Constellation file and in the
     // out-of-Git local preservation directory.
@@ -353,7 +353,7 @@ fn sky_red_he_r07_revert_restores_star_and_preserves_safe_english_edit_in_human_
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R08"]
+// sky-red:4a:HE-R08
 fn sky_red_he_r08_second_distinct_failure_auto_reverts_with_non_modal_red_banner() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = published::seed_checkout(dir.path());
@@ -392,7 +392,7 @@ fn sky_red_he_r08_second_distinct_failure_auto_reverts_with_non_modal_red_banner
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R09"]
+// sky-red:4a:HE-R09
 fn sky_red_he_r09_human_deletion_retires_id_and_human_notes_edit_skips_reembedding() {
     // Section 3.9: verify tombstone file written on disk for human Star deletion, and verify via
     // injected fake EmbeddingProvider that editing only ## Human notes triggers zero embeddings.
@@ -466,7 +466,7 @@ Removed obsolete billing behavior.
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R10"]
+// sky-red:4a:HE-R10
 fn sky_red_he_r10_blocks_preservation_for_secret_or_non_english_and_keeps_local_file_only() {
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
     let synthetic_zeros = "0".repeat(24);
@@ -508,7 +508,7 @@ fn sky_red_he_r10_blocks_preservation_for_secret_or_non_english_and_keeps_local_
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R11"]
+// sky-red:4a:HE-R11
 fn sky_red_he_r11_returns_valid_base_unavailable_without_overwriting_local_edit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let local_preserve = tempfile::tempdir().expect("local preserve");
@@ -526,7 +526,7 @@ fn sky_red_he_r11_returns_valid_base_unavailable_without_overwriting_local_edit(
 }
 
 #[test]
-#[ignore = "sky-red:4h:HE-R12"]
+// sky-red:4h:HE-R12
 fn sky_red_he_r12_displays_fixed_upfront_english_instruction_before_first_edit() {
     // Section 3.9: verify exact upfront notice text AND observe via fake EditorLifecycleObserver
     // that the notice is shown strictly before the first edit starts.
@@ -546,7 +546,7 @@ fn sky_red_he_r12_displays_fixed_upfront_english_instruction_before_first_edit()
 }
 
 #[test]
-#[ignore = "sky-red:4a:HE-R13"]
+// sky-red:4a:HE-R13
 fn sky_red_he_r13_direct_purpose_edit_updates_section_base_without_mutating_stars() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = published::seed_checkout(dir.path());

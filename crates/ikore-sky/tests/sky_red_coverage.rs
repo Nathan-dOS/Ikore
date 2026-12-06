@@ -3,7 +3,7 @@
 use ikore_sky::search::{PublicSymbolSpan, check_coverage_milestone, compute_sky_coverage};
 
 #[test]
-#[ignore = "sky-red:4d:SS-R15"]
+// sky-red:4d:SS-R15
 fn sky_red_ss_r15_computes_line_weighted_public_symbol_coverage_by_region_and_empty_denominator() {
     let spans = vec![
         PublicSymbolSpan {
@@ -34,7 +34,7 @@ fn sky_red_ss_r15_computes_line_weighted_public_symbol_coverage_by_region_and_em
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R16"]
+// sky-red:4d:SS-R16
 fn sky_red_ss_r16_emits_coverage_milestone_only_on_upward_crossing() {
     let milestones = [25u8, 50, 75, 100];
     assert_eq!(

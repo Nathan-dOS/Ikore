@@ -37,7 +37,7 @@ fn fp_config() -> CoordinatesConfig {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R06"]
+// sky-red:4b:CO-R06
 fn sky_red_co_r06_f1_requires_exact_utf8_literal_without_whitespace_normalization() {
     let root = code_fixture_root();
     let config = default_coordinates_config();
@@ -62,7 +62,7 @@ fn sky_red_co_r06_f1_requires_exact_utf8_literal_without_whitespace_normalizatio
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R07"]
+// sky-red:4b:CO-R07
 fn sky_red_co_r07_f2_enforces_length_identifier_and_rejects_trivial_terminators() {
     let config = fp_config();
     validate_fp_shape("return subtotal + shipping", &config).expect("valid F2 shape");
@@ -74,7 +74,7 @@ fn sky_red_co_r07_f2_enforces_length_identifier_and_rejects_trivial_terminators(
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R08"]
+// sky-red:4b:CO-R08
 fn sky_red_co_r08_f3_enforces_uniqueness_in_symbol_scope_or_whole_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
@@ -123,7 +123,7 @@ fn sky_red_co_r08_f3_enforces_uniqueness_in_symbol_scope_or_whole_file() {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R09"]
+// sky-red:4b:CO-R09
 fn sky_red_co_r09_f4_rejects_secrets_long_strings_long_digit_runs_and_credential_urls() {
     let config = fp_config();
 
@@ -156,7 +156,7 @@ fn sky_red_co_r09_f4_rejects_secrets_long_strings_long_digit_runs_and_credential
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R10"]
+// sky-red:4b:CO-R10
 fn sky_red_co_r10_f5_blocks_sensitive_files_case_insensitively_before_fp_checks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = fp_config();
@@ -184,7 +184,7 @@ fn sky_red_co_r10_f5_blocks_sensitive_files_case_insensitively_before_fp_checks(
 }
 
 #[test]
-#[ignore = "sky-red:4c:CO-R11"]
+// sky-red:4c:CO-R11
 fn sky_red_co_r11_f6_excludes_fp_from_star_and_constellation_embeddings() {
     let pin = EmbeddingModelPin {
         tag: "nomic-embed-text:137m-v1.5-fp16".to_owned(),
@@ -249,7 +249,7 @@ fn sky_red_co_r11_f6_excludes_fp_from_star_and_constellation_embeddings() {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R12"]
+// sky-red:4b:CO-R12
 fn sky_red_co_r12_f7_relocates_renamed_symbol_without_mutating_markdown_and_guards_apply() {
     let dir = tempfile::tempdir().expect("tempdir");
     published::seed_checkout(dir.path());
@@ -305,7 +305,7 @@ impl CoordinatesEventSink for RecordingFpEventSink {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R13"]
+// sky-red:4b:CO-R13
 fn sky_red_co_r13_f8_quarantines_after_two_failed_attempts_and_emits_event() {
     let config = fp_config();
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());

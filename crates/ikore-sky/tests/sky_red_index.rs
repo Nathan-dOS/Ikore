@@ -19,7 +19,7 @@ fn fixtures_root() -> PathBuf {
 }
 
 #[test]
-#[ignore = "sky-red:4c:SS-R01"]
+// sky-red:4c:SS-R01
 fn sky_red_ss_r01_rebuilds_index_from_markdown_and_isolates_generations_by_head() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let mut handle = open_sky_index(data_dir.path(), "proj-1").expect("open sky index");
@@ -36,7 +36,7 @@ fn sky_red_ss_r01_rebuilds_index_from_markdown_and_isolates_generations_by_head(
 }
 
 #[test]
-#[ignore = "sky-red:4c:SS-R02"]
+// sky-red:4c:SS-R02
 fn sky_red_ss_r02_excludes_title_from_constellation_and_prefixes_star_with_title_and_heading() {
     let pin = pinned_embedding_model();
     let star = Star {
@@ -77,7 +77,7 @@ fn sky_red_ss_r02_excludes_title_from_constellation_and_prefixes_star_with_title
 }
 
 #[test]
-#[ignore = "sky-red:4c:SS-R03"]
+// sky-red:4c:SS-R03
 fn sky_red_ss_r03_locks_ratified_2q2_nomic_prefixes_and_validates_f32_vectors_and_digest() {
     // Decision 2-Q2: exact Nomic prefixes locked as literals with colon and trailing space.
     let prefixes = ratified_embedding_prefixes();
@@ -105,7 +105,7 @@ fn sky_red_ss_r03_locks_ratified_2q2_nomic_prefixes_and_validates_f32_vectors_an
 }
 
 #[test]
-#[ignore = "sky-red:4c:SS-R04"]
+// sky-red:4c:SS-R04
 fn sky_red_ss_r04_fts5_searches_clean_star_fields_with_or_semantics_excluding_fp() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let mut handle = open_sky_index(data_dir.path(), "proj-1").expect("open sky index");
@@ -128,7 +128,7 @@ fn sky_red_ss_r04_fts5_searches_clean_star_fields_with_or_semantics_excluding_fp
 }
 
 #[test]
-#[ignore = "sky-red:4c:SS-R11"]
+// sky-red:4c:SS-R11
 fn sky_red_ss_r11_computes_nearest_rank_p95_and_scale_parameters() {
     let ids: Vec<ConstellationId> = (0..100)
         .map(|i| ConstellationId(format!("con_{i:026}")))
@@ -180,7 +180,7 @@ impl EmbeddingProvider for RecordingEmbeddingProvider {
 }
 
 #[test]
-#[ignore = "sky-red:4c:E7"]
+// sky-red:4c:E7
 fn sky_red_e7_embedding_scheduler_batches_prioritizes_interactive_and_caches_queries() {
     // Background maintenance batch is queued BEFORE the interactive query; the injected fake
     // provider observes the real dispatch order so the interactive query must arrive first.
@@ -232,7 +232,7 @@ fn sky_red_e7_embedding_scheduler_batches_prioritizes_interactive_and_caches_que
 }
 
 #[test]
-#[ignore = "sky-red:4c:E8"]
+// sky-red:4c:E8
 fn sky_red_e8_opens_sky_index_strictly_in_wal_with_no_delete_path() {
     // Decision 2-Q5 + Section 3.7: open sky/<project_id>.sqlite and verify PRAGMA journal_mode
     // directly with rusqlite instead of calling a self-inspecting helper.
@@ -259,7 +259,7 @@ fn sky_red_e8_opens_sky_index_strictly_in_wal_with_no_delete_path() {
 }
 
 #[test]
-#[ignore = "sky-red:4c:E9"]
+// sky-red:4c:E9
 fn sky_red_e9_generations_share_ranges_relabel_same_tree_and_preserve_pinned_reads() {
     let data_dir = tempfile::tempdir().expect("tempdir");
     let mut handle = open_sky_index(data_dir.path(), "proj-1").expect("open sky index");
