@@ -1910,6 +1910,8 @@ pub(crate) fn companion_fix_card(
                 .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
@@ -1918,14 +1920,14 @@ pub(crate) fn companion_fix_card(
                             ctx.constellation_path, ctx.star_id
                         )),
                 )
-                .child(btn(
+                .child(div().flex_shrink_0().child(btn(
                     SharedString::from(format!("{id_prefix}-sky-companion-fix-dismiss")),
                     "Dismiss",
                     ButtonVariant::Ghost,
                     !pending.applying,
                     cx,
                     |m, cx| m.dismiss_pending_sky_companion_fix(cx),
-                )),
+                ))),
         )
         .child(
             div()

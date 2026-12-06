@@ -1198,6 +1198,11 @@ impl SkyApp {
             match process_result {
                 Ok(outcome) => {
                     let notice = if let Some(red_banner) = outcome.notification.clone() {
+                        if outcome.quarantined_stars.is_empty() {
+                            self.clear_non_persistent_notices_for_constellation(
+                                project_id, &norm_rel,
+                            );
+                        }
                         let primary_star = red_banner.affected_stars.first().cloned();
                         Some(self.push_human_edit_notice(
                             project_id,
@@ -2111,6 +2116,12 @@ mod tests {
         assert!(red.notification.persistent_red_banner);
         assert!(!red.notification.auto_opened_file);
         assert_eq!(red.notification.actions, vec![HumanEditActionButton::Open]);
+        assert!(
+            app.human_edit_notices(&project_id)
+                .iter()
+                .all(|n| n.notification.persistent_red_banner),
+            "auto-revert with no remaining quarantined Stars clears the superseded warning notice"
+        );
         assert!(
             fs::read_to_string(&note_path)
                 .unwrap()
