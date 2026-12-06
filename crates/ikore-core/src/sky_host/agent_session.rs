@@ -215,6 +215,9 @@ impl PersistenceService {
             .map_err(|error| TerminalError::Process(error.to_string()))?;
         let app = sky_app(self.database_path());
         app.attach_persistence(self.clone());
+        // Step 7 of section 9 (`4-Q107`): reconcile active unresolved human-edit incidents
+        // before handing the project's Sky session to a pulsation stage or custom pipeline step.
+        app.reconcile_active_incidents_before_session(project, root);
         Ok(AgentSkySession {
             app,
             project: project.to_owned(),

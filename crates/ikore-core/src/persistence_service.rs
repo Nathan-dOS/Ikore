@@ -3086,17 +3086,33 @@ impl PersistenceService {
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
         self.adopt_custom_pipelines(&project.id)?;
-        let sky = crate::sky_host::app::sky_app(self.database_path());
-        sky.attach_persistence(self.clone());
-        if let Err(error) = sky.open_project_sky(&project.id, Path::new(&project.workspace_path)) {
-            eprintln!("Sky project open recovery failed: {}", error.message);
-        }
-        if let Err(error) = sky.start_head_watcher(&project.id, Path::new(&project.workspace_path))
-        {
-            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
-        }
+        self.activate_project_sky(&project.id, &project.workspace_path);
 
         Ok(OpenProjectResponse { project })
+    }
+
+    fn activate_project_sky(&self, project_id: &str, workspace_path: &str) {
+        let sky = crate::sky_host::app::sky_app(self.database_path());
+        sky.attach_persistence(self.clone());
+        let workspace = Path::new(workspace_path);
+        if let Err(error) = sky.open_project_sky(project_id, workspace) {
+            eprintln!("Sky project open recovery failed: {}", error.message);
+        }
+        // Attach the Observatory index on project open (off the UI thread) so `get_sky_overview`
+        // remains strictly read-only (`4-Q112`). If strict load fails (e.g. a quarantined Star is
+        // on disk), isolate invalid Stars rather than leaving Vault -> Sky empty.
+        if workspace.join("observatory").is_dir()
+            && sky.ensure_project(project_id, workspace).is_err()
+        {
+            let (branch_ref, head_oid, _) =
+                crate::sky_host::human_edit_watcher::current_checkout_identity(&sky, workspace);
+            sky.rebuild_index_after_human_edit(project_id, workspace, &branch_ref, &head_oid, "");
+        }
+        if let Err(error) = sky.start_head_watcher(project_id, workspace) {
+            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
+        }
+        sky.start_human_edit_watcher(project_id, workspace);
+        sky.bump_project_revision(project_id);
     }
 
     pub fn archive_project(
@@ -3126,6 +3142,7 @@ impl PersistenceService {
             })?;
         if let Some(sky) = crate::sky_host::app::existing_sky_app(self.database_path()) {
             sky.stop_head_watcher(&project.id);
+            sky.stop_human_edit_watcher(&project.id);
         }
 
         Ok(ArchiveProjectResponse { project })
@@ -3167,6 +3184,7 @@ impl PersistenceService {
             // Feature 25 (P2): the boxes adopt the pipelines' new versions.
             drop(connection);
             self.adopt_custom_pipelines(&project.id)?;
+            self.activate_project_sky(&project.id, &project.workspace_path);
 
             return Ok(EnsureProjectForWorkspaceResponse { project });
         }

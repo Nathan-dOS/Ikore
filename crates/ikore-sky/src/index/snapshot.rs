@@ -176,6 +176,56 @@ fn decode_vector(blob: Option<Vec<u8>>) -> Option<Vec<f32>> {
     )
 }
 
+/// A quarantined Star row present in a generation for UI visibility (`4-Q98`), kept strictly
+/// out of search snapshots (`HE-R04`, `BS-R09`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantinedStarRow {
+    pub id: StarId,
+    pub constellation_id: ConstellationId,
+    pub heading: String,
+    pub kind: Option<StarKind>,
+    pub text: String,
+}
+
+/// Reads quarantined Stars in `generation` for UI status display without exposing them to search.
+pub fn read_quarantined_stars(
+    handle: &SkyIndexHandle,
+    generation: &GenerationIdentity,
+) -> Result<Vec<QuarantinedStarRow>, IndexError> {
+    let mut connection = connect(handle, false)?;
+    let transaction = connection.transaction()?;
+    require_generation(&transaction, project_id(handle)?, generation)?;
+    let mut statement = transaction.prepare(
+        "SELECT id, constellation_id, heading, kind, text
+         FROM stars
+         WHERE branch_ref = ?1 AND from_generation <= ?2
+           AND (to_generation IS NULL OR to_generation > ?2)
+           AND state = 'quarantined'
+         ORDER BY id",
+    )?;
+    let rows = statement.query_map(params![generation.branch_ref, generation.seq], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, constellation_id, heading, kind, text) = row?;
+        out.push(QuarantinedStarRow {
+            id: StarId(id),
+            constellation_id: ConstellationId(constellation_id),
+            heading: heading.unwrap_or_default(),
+            kind: kind.as_deref().and_then(|value| parse_enum(value).ok()),
+            text: text.unwrap_or_default(),
+        });
+    }
+    Ok(out)
+}
+
 /// Reads the rows of `generation` in one consistent transaction.
 pub fn read_generation_rows(
     handle: &SkyIndexHandle,

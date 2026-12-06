@@ -36,7 +36,7 @@ pub use fusion::{
 };
 pub use params::{SearchAblations, default_search_config, line_weights_for_stage};
 pub use routing::{route_constellations, route_constellations_with_paths};
-pub use source::{GenerationSnapshot, SearchSource};
+pub use source::{GenerationSnapshot, SearchSource, coverage_report_for_generation};
 pub use trace::{
     STRATEGY_BM25, STRATEGY_EXACT, STRATEGY_FLAT, STRATEGY_HNSW, STRATEGY_ROUTED,
     SearchTraceMetrics, SearchTraceParameters, SearchTraceRecord, SourceScaleTrace,

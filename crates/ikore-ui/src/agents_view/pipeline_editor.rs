@@ -279,6 +279,24 @@ fn errors_box(errors: Vec<String>, selector: String) -> Option<AnyElement> {
     })
 }
 
+/// Returns the Path C warning when an agent step with a Sky grant targets a CLI adapter
+/// whose `supports_mcp` is `false` (`4-Q102`, `ST-R10`). Never alters `supports_mcp`.
+pub(crate) fn step_path_c_warning(
+    transport: StepTransport,
+    backend: CliBackend,
+    version: Option<&str>,
+    has_sky_grant: bool,
+) -> Option<&'static str> {
+    if transport == StepTransport::Cli
+        && has_sky_grant
+        && !ikore_core::sky_ui::sky_cli_supports_mcp(backend, version)
+    {
+        Some(ikore_core::sky_ui::SKY_PATH_C_WARNING)
+    } else {
+        None
+    }
+}
+
 fn backend_name(backend: CliBackend) -> &'static str {
     match backend {
         CliBackend::Codex => "Codex",
@@ -514,6 +532,18 @@ fn step_card(
             );
             if transport == StepTransport::Cli {
                 let current = draft.backend;
+                let detected_version = model.agents.read(cx).snapshot.as_ref().and_then(|snap| {
+                    snap.discovery
+                        .iter()
+                        .find(|entry| entry.backend == current)
+                        .and_then(|entry| entry.version.clone())
+                });
+                let path_c_warning = step_path_c_warning(
+                    transport,
+                    current,
+                    detected_version.as_deref(),
+                    draft.sky.is_some(),
+                );
                 let mut backends = div().flex().flex_wrap().gap_1();
                 for backend in BACKENDS {
                     backends = backends.child(choice(
@@ -539,6 +569,23 @@ fn step_card(
                 card = card
                     .child(label("CLI"))
                     .child(backends)
+                    .when_some(path_c_warning, |card, warning| {
+                        let selector = format!("pipeline-editor-path-c-warning:{index}");
+                        card.child(
+                            div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector.clone())
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme::warning())
+                                .bg(theme::warning_soft())
+                                .text_xs()
+                                .text_color(theme::text())
+                                .child(warning),
+                        )
+                    })
                     .child(super::config::config_button(
                         format!("pipeline-editor-model:{index}"),
                         "MODEL",
@@ -1923,5 +1970,57 @@ impl AppModel {
                 cx.notify();
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod path_c_tests {
+    use ikore_core::custom_pipelines::StepTransport;
+    use ikore_core::sky_ui::SKY_PATH_C_WARNING;
+    use ikore_core::terminals::CliBackend;
+
+    use super::step_path_c_warning;
+
+    #[test]
+    fn path_c_warning_shown_only_for_sky_granted_cli_without_mcp() {
+        assert_eq!(
+            step_path_c_warning(StepTransport::Cli, CliBackend::Codex, Some("0.155.1"), true),
+            Some(SKY_PATH_C_WARNING)
+        );
+        assert_eq!(
+            step_path_c_warning(StepTransport::Cli, CliBackend::Claude, Some("1.9.9"), true),
+            Some(SKY_PATH_C_WARNING)
+        );
+        assert_eq!(
+            step_path_c_warning(StepTransport::Cli, CliBackend::Claude, None, true),
+            Some(SKY_PATH_C_WARNING)
+        );
+        for backend in [
+            CliBackend::Gemini,
+            CliBackend::Opencode,
+            CliBackend::Antigravity,
+        ] {
+            assert_eq!(
+                step_path_c_warning(StepTransport::Cli, backend, Some("3.0.0"), true),
+                Some(SKY_PATH_C_WARNING)
+            );
+        }
+        assert_eq!(
+            step_path_c_warning(StepTransport::Cli, CliBackend::Claude, Some("2.0.0"), true),
+            None
+        );
+        assert_eq!(
+            step_path_c_warning(
+                StepTransport::Cli,
+                CliBackend::Codex,
+                Some("0.155.1"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            step_path_c_warning(StepTransport::Api, CliBackend::Codex, Some("0.155.1"), true),
+            None
+        );
     }
 }

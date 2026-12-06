@@ -6260,6 +6260,15 @@ impl TerminalService {
             &run.id,
             &prepared,
         )?;
+        if sky.path_c {
+            self.emit(
+                &run,
+                self.repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::Warning,
+                None,
+                sky_mcp::PATH_C_WARNING,
+            )?;
+        }
         let local_cancellation = CancellationToken::new();
         self.active
             .lock()
@@ -6772,6 +6781,15 @@ impl TerminalService {
             run.llm_execution_id.as_deref().unwrap_or(&run.id),
             &prepared,
         )?;
+        if sky.path_c {
+            self.emit(
+                &run,
+                self.repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::Warning,
+                None,
+                sky_mcp::PATH_C_WARNING,
+            )?;
+        }
         let local_cancellation = CancellationToken::new();
         self.active
             .lock()

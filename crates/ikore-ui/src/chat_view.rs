@@ -307,6 +307,7 @@ pub(crate) fn chat_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEle
                 .flex_col()
                 .items_center()
                 .gap_3()
+                .children(crate::sky_view::companion_fix_card(model, "chat", cx))
                 .when(show_tool_activity, |panel| panel.child(div().w_full().flex().justify_end().child(action(
                     "chat-toggle-activity", if tool_activity_open { "Hide activity" } else { "Show activity" }, true, cx,
                     |model, cx| { model.chat.update(cx, |chat, _| chat.tool_activity_open = !chat.tool_activity_open); cx.notify(); }

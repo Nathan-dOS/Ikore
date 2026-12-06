@@ -18,6 +18,9 @@ use super::{CliBackend, CliProcessSpec, TerminalError};
 /// Name of the Sky server inside the CLI's MCP configuration; tools become `mcp__ikore__<tool>`.
 pub const SKY_MCP_SERVER: &str = "ikore";
 pub const OBSERVATORY_READ_RULE: &str = "Do not open, search, or read any file under observatory/.";
+/// Warning emitted in the execution console when a step runs Sky search via Path C (`4-Q102`).
+/// Must match `ikore_sky::tools::PATH_C_WARNING` verbatim (checked in `ikore-core` tests).
+pub const PATH_C_WARNING: &str = "Host-mediated search: each search costs an extra turn.";
 pub(super) const TOKEN_ENV: &str = "IKORE_MCP_TOKEN";
 const PIPE_ENV: &str = "IKORE_MCP_PIPE";
 

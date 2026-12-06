@@ -324,8 +324,10 @@ pub struct AppModel {
     canvas_close_window: Option<gpui::AnyWindowHandle>,
     /// ADR-034 M5: notes whose linked code changed.
     pub(crate) doc_drift: crate::doc_drift::DocDriftUi,
+    /// Sky Layer 4h minimal Observatory UI state and backend facade (`4-Q98`–`4-Q103`).
+    pub(crate) sky: crate::sky::SkyUi,
     session_persistence: Option<Arc<dyn SessionPersistence>>,
-    workspace_backend: Option<Arc<dyn WorkspaceBackend>>,
+    pub(crate) workspace_backend: Option<Arc<dyn WorkspaceBackend>>,
     pub(crate) pulsations_backend: Option<Arc<dyn PulsationsBackend>>,
     pub(crate) vault_backend: Option<Arc<dyn VaultBackend>>,
     pub(crate) settings_backend: Option<Arc<dyn SettingsBackend>>,
@@ -611,6 +613,8 @@ impl AppModel {
         let canvas_authoring_backend = Arc::new(
             crate::canvas_authoring_ui::CoreCanvasAuthoringBackend::new(Arc::clone(&core)),
         );
+        let sky_backend: Arc<dyn crate::sky::SkyBackend> =
+            Arc::new(crate::sky::CoreSkyBackend::new(Arc::clone(&core)));
         let mut model = Self::build(
             Some(core),
             Some(session_persistence),
@@ -624,6 +628,11 @@ impl AppModel {
         model.logs_backend = Some(logs_backend);
         model.chat_backend = Some(chat_backend);
         model.canvas_authoring.backend = Some(canvas_authoring_backend);
+        model.sky.backend = Some(sky_backend);
+        model.sky.observatory_first_edit_seen = model
+            .core
+            .as_ref()
+            .is_some_and(|core| core.has_seen_sky_english_notice());
         model.start_lifecycle(cx);
         model.start_quota_poller(cx);
         cx.on_app_quit(|model, cx| model.flush_pending_session(cx))
@@ -949,6 +958,7 @@ impl AppModel {
             canvas_project_switching: false,
             canvas_close_window: None,
             doc_drift: crate::doc_drift::DocDriftUi::new(cx),
+            sky: crate::sky::SkyUi::default(),
             session_persistence,
             workspace_backend,
             pulsations_backend: None,
@@ -1435,7 +1445,14 @@ impl AppModel {
             AppView::Canvas => self.refresh_canvas(cx),
             // Both explorers show the same tree; either one opening consumes the stale marker.
             AppView::Vault | AppView::Workspace if self.vault.read(cx).stale => {
-                self.schedule_vault_refresh(cx)
+                self.schedule_vault_refresh(cx);
+                if view == AppView::Vault && self.sky.vault_section == crate::sky::VaultSection::Sky
+                {
+                    self.refresh_sky_overview(cx);
+                }
+            }
+            AppView::Vault if self.sky.vault_section == crate::sky::VaultSection::Sky => {
+                self.refresh_sky_overview(cx);
             }
             AppView::Agents => self.refresh_agents(cx),
             AppView::Logs => self.refresh_logs(cx),
@@ -3476,6 +3493,12 @@ impl AppModel {
         }
         // The indicator follows the Vault: same moments, its own query.
         self.refresh_doc_drift(cx);
+        self.refresh_sky_notices(cx);
+        if self.active_view() == AppView::Vault
+            && self.sky.vault_section == crate::sky::VaultSection::Sky
+        {
+            self.refresh_sky_overview(cx);
+        }
         let Some(backend) = self.vault_backend.clone() else {
             return;
         };
@@ -4241,6 +4264,15 @@ impl AppModel {
         self.suppress_editor_sync = true;
         // A restore resets the editor's generation to 0 and loads exactly the tab's content.
         self.synced_edit_generation = 0;
+        self.record_sky_observatory_file_opened(&relative_path, cx);
+        let norm_path = relative_path.replace('\\', "/");
+        let error_lines = self
+            .sky
+            .editor_error_lines
+            .get(&norm_path)
+            .or_else(|| self.sky.editor_error_lines.get(&relative_path))
+            .cloned()
+            .unwrap_or_default();
         editor.update(cx, |editor, cx| {
             let mut snapshot = snapshot;
             if editor
@@ -4252,6 +4284,7 @@ impl AppModel {
                     .restore_workspace_snapshot(&relative_path, snapshot)
                     .expect("default selection must be valid");
             }
+            editor.set_error_lines(error_lines, cx);
             cx.notify();
         });
     }
@@ -5036,7 +5069,8 @@ impl AppModel {
                 {
                     model.ensure_chat_composer(&id, cx);
                 }
-                model.companion_chat_creation_finished(created_id, cx);
+                model.companion_chat_creation_finished(created_id.clone(), cx);
+                model.sky_companion_chat_creation_finished(created_id, cx);
                 model.schedule_session_persistence(cx);
                 cx.notify();
             });
@@ -5189,6 +5223,14 @@ impl AppModel {
         }) else {
             return false;
         };
+        let baseline_assistant_count = self
+            .chat
+            .read(cx)
+            .messages_for(&conversation_id)
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count();
+        self.note_sky_companion_send_started(&conversation_id, baseline_assistant_count);
         let input = self.ensure_chat_composer(&conversation_id, cx);
         cx.notify();
         let task_key = (conversation_id.clone(), ChatOperation::Send);
@@ -5226,6 +5268,12 @@ impl AppModel {
                     input.update(cx, |input, cx| input.clear(cx));
                     model.companion_draft_changed(conversation_id.clone(), String::new(), cx);
                 }
+                if accepted && model.chat_draft_input.read(cx).value() == content {
+                    model
+                        .chat_draft_input
+                        .update(cx, |draft, cx| draft.clear(cx));
+                }
+                model.sky_companion_send_finished(&conversation_id, accepted, cx);
                 // A target chosen while this send was leaving waits for the reply; if the
                 // send failed there is no reply to wait for.
                 model.flush_deferred_chat_target(cx);
@@ -5326,6 +5374,7 @@ impl AppModel {
         self.flush_deferred_chat_target(cx);
         // The reply ended: the conversation's next queued message leaves.
         self.flush_chat_queue(cx);
+        self.sync_sky_companion_fix_reply(cx);
     }
 
     fn resync_chat_turn(
@@ -5364,6 +5413,7 @@ impl AppModel {
                             model.needs_resync = false;
                             model.status = "Turno do Chat ressincronizado".into();
                             model.refresh_canvas_authoring(cx);
+                            model.sync_sky_companion_fix_reply(cx);
                         }
                     }
                     Err(error) => model.chat.update(cx, |chat, _| {
@@ -8966,11 +9016,13 @@ impl AppModel {
                     if model.workspace.read(cx).project_id.is_some() {
                         model.refresh_resolution_chips(cx);
                         model.poll_resolution_turn_if_pending(cx);
+                        model.refresh_sky_notices(cx);
                     }
                     model.refresh_projects_sidebar(cx);
                     // A queued message whose conversation came free without an event (an error
                     // the developer cleared, a target that was applied) leaves on the poll.
                     model.flush_chat_queue(cx);
+                    model.sync_sky_companion_fix_reply(cx);
                     model.tick_footer_clock(cx);
                     true
                 });

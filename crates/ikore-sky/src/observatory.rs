@@ -2,8 +2,14 @@
 
 pub mod agent_stage;
 mod embedding_text;
+mod recovery_review;
 
 pub(crate) use embedding_text::{clean_embedding_text, embedding_markdown_text};
+pub use recovery_review::{
+    BlockedJournalTarget, BlockedRecoveryJournal, JournalReviewAction, JournalReviewOutcome,
+    ObservatoryScope, RecoveryTargetDiskState, list_blocked_recovery_journals,
+    resolve_blocked_recovery_journal,
+};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -4149,6 +4155,15 @@ pub(crate) fn scan_star_callout_spans(
     }
 
     Ok(spans)
+}
+
+/// Lists valid Star callout IDs declared in a Constellation note using the Observatory parser
+/// (skipping YAML frontmatter, fenced code blocks, and everything under `## Human notes`, `4-Q112`).
+pub fn list_constellation_star_callout_ids(raw_doc: &str) -> Vec<StarId> {
+    let placeholder = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
+    scan_star_callout_spans(raw_doc, &placeholder)
+        .map(|spans| spans.into_iter().map(|span| span.star_id).collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn remove_callout_span(raw_doc: &str, span: &StarCalloutSpan) -> String {

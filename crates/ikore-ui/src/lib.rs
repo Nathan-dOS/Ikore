@@ -84,6 +84,8 @@ mod settings_ui;
 mod settings_view;
 mod shell;
 mod sizing;
+mod sky;
+mod sky_view;
 mod split_pane;
 #[cfg(test)]
 mod test_support;

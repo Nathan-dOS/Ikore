@@ -395,6 +395,7 @@ fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
                             let excess = notices.len() - HEAD_WATCHER_MAX_NOTICES_PER_PROJECT;
                             notices.drain(..excess);
                         }
+                        app.bump_project_revision(&item.project_id);
                     }
                 }
                 Err(error) => {
@@ -608,6 +609,7 @@ impl SkyApp {
         {
             self.acknowledge_app_commit_head(project_id, &new_branch, &new_oid);
             self.update_watched_head(project_id, &new_branch, &new_oid);
+            self.discard_pending_human_edit_events(project_id);
             return Ok(HostExternalHeadOutcome {
                 app_authored_commit: true,
                 outcome: ExternalHeadChangeOutcome {
@@ -717,6 +719,13 @@ impl SkyApp {
             &result.outcome.new_branch,
             &result.outcome.new_oid,
         );
+        self.update_human_edit_watcher_head(
+            project_id,
+            workspace_root,
+            &result.outcome.new_branch,
+            &result.outcome.new_oid,
+        );
+        self.discard_pending_human_edit_events(project_id);
 
         Ok(HostExternalHeadOutcome {
             app_authored_commit: false,

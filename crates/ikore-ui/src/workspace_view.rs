@@ -74,6 +74,14 @@ pub(crate) fn workspace_content_panel(
             .collect::<Vec<_>>()
     };
 
+    let sky_english_notice = active_path.as_deref().and_then(|path| {
+        let norm = path.replace('\\', "/");
+        let rel = norm.strip_prefix("observatory/")?;
+        if rel.starts_with(".sky/") || !rel.ends_with(".md") {
+            return None;
+        }
+        model.sky.editor_english_notice.clone()
+    });
     let editor_panel = div()
         .size_full()
         .min_w_0()
@@ -87,6 +95,7 @@ pub(crate) fn workspace_content_panel(
             preview,
             preview_mode,
             editor,
+            sky_english_notice,
             cx,
         ))
         .into_any_element();
@@ -676,6 +685,7 @@ fn workspace_editor_surface(
     preview: Option<Vec<MarkdownBlock>>,
     preview_mode: bool,
     editor: gpui::Entity<crate::NativeEditor>,
+    sky_english_notice: Option<String>,
     cx: &mut Context<AppModel>,
 ) -> impl IntoElement {
     let has_file = active_tab.is_some();
@@ -808,6 +818,28 @@ fn workspace_editor_surface(
                     ),
             )
         })
+        .when_some(
+            sky_english_notice.filter(|_| has_file),
+            |surface, notice| {
+                surface.child(
+                    div()
+                        .id("workspace-sky-english-notice")
+                        .debug_selector(|| "workspace-sky-english-notice".into())
+                        .flex_shrink_0()
+                        .mx_3()
+                        .mt_2()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme::accent())
+                        .bg(theme::accent_soft())
+                        .text_xs()
+                        .text_color(theme::text())
+                        .child(notice),
+                )
+            },
+        )
         .when(has_file && !preview_mode, |surface| {
             surface.child(
                 div()

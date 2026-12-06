@@ -1143,6 +1143,12 @@ fn rebuild_conflict_resolution_outcome(
     ))
 }
 
+/// Proposes a fresh canonical Star ID absent from `observatory/.sky/stars/` without
+/// rebuilding the index or writing to disk (`4-Q112`, `BS-R11`).
+pub fn propose_unused_star_id(repo_root: &Path, duplicate_id: &StarId) -> StarId {
+    generate_unused_star_id(repo_root, duplicate_id)
+}
+
 fn generate_unused_star_id(repo_root: &Path, duplicate_id: &StarId) -> StarId {
     loop {
         let candidate = issue_star_id();

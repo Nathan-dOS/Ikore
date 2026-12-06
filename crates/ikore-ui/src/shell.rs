@@ -354,6 +354,7 @@ impl Render for AppModel {
                 model.move_keyboard_focus(false, window, cx);
             }))
             .child(header(self, unread, window, cx))
+            .children(crate::sky_view::persistent_red_banner(self, cx))
             .child(
                 div()
                     .id("shell-body")
@@ -424,6 +425,7 @@ impl Render for AppModel {
                 panel.child(crate::resolution_view::expanded_conversation(self, cx))
             })
             .children(self.settings_modal_overlay(window, cx))
+            .children(crate::sky_view::branch_switcher_overlay(self, cx))
     }
 }
 
@@ -497,6 +499,7 @@ fn header(
                             .text_ellipsis()
                             .child(format!("· {name}")),
                     )
+                    .children(crate::sky_view::branch_selector_pill(model, cx))
                 }),
         )
         // The readout takes its content width (up to 60% of the header) and the two flexible

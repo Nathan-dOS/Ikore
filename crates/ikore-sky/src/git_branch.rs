@@ -26,7 +26,7 @@ pub use arrival::{
 pub use conflicts::{
     ConflictResolutionExecutionResult, DUPLICATE_STAR_ID_MESSAGE, MERGE_CONFLICT_MESSAGE,
     MetadataConflictSide, STAR_METADATA_CONFLICT_MESSAGE, StarConflictSides,
-    StarMetadataConflictView, apply_approved_duplicate_star_id_with,
+    StarMetadataConflictView, apply_approved_duplicate_star_id_with, propose_unused_star_id,
     read_constellation_conflict_sides_with, read_constellation_runtime_state_with,
     read_star_metadata_conflict_sides_with, resolve_constellation_merge_conflict_with,
     resolve_duplicate_star_id_with, resolve_star_metadata_conflict_with,

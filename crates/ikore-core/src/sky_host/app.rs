@@ -50,6 +50,10 @@ pub struct SkyApp {
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
     branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-project mutex serializing every load -> seed -> mutate -> save of `HumanEditStore` (`4-Q109`).
+    human_edit_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-project monotonic revision counter polled via lightweight `sky_notices` (`4-Q112`).
+    revisions: Mutex<HashMap<String, u64>>,
     branch_switch_active: Mutex<HashMap<String, usize>>,
     paused_watcher_paths: Mutex<HashMap<String, Vec<String>>>,
     app_commit_markers: Mutex<HashMap<(String, String), BTreeSet<String>>>,
@@ -58,6 +62,7 @@ pub struct SkyApp {
     persistence: Mutex<Option<PersistenceService>>,
     git_runner: OnceLock<Result<super::git_runner::CoreGitRunner, String>>,
     head_watcher_runtime: Arc<super::head_watcher::HeadWatcherRuntime>,
+    human_edit_watcher_runtime: Arc<super::human_edit_watcher::HumanEditWatcherRuntime>,
     background_embeddings: bool,
     #[cfg(windows)]
     listener: Mutex<Option<super::listener::SkyListener>>,
@@ -105,6 +110,7 @@ impl Drop for BranchSwitchSignalGuard<'_> {
 impl Drop for SkyApp {
     fn drop(&mut self) {
         self.head_watcher_runtime.shutdown();
+        self.human_edit_watcher_runtime.shutdown();
     }
 }
 
@@ -207,8 +213,18 @@ impl PersistenceService {
         if let Some((project, _)) = project {
             let app = sky_app(self.database_path());
             app.attach_persistence(self.clone());
-            app.reindex_after_human_edit(&project, &root, path)
-                .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
+            let normalized = path.replace('\\', "/");
+            if let Some(rel) = normalized.strip_prefix("observatory/")
+                && !rel.starts_with(".sky/")
+                && rel.ends_with(".md")
+            {
+                // 4-Q109: enqueue into the grace queue and wake the single watcher thread; never
+                // validate inline on the editor save hook.
+                let _ = app.record_observatory_file_change(&project, &root, rel);
+            } else {
+                app.reindex_after_human_edit(&project, &root, path)
+                    .map_err(|error| PersistenceServiceError::Runtime(error.error.message))?;
+            }
         }
         Ok(())
     }
@@ -278,6 +294,8 @@ impl SkyApp {
             writer,
             attached: Mutex::new(BTreeSet::new()),
             branch_locks: Mutex::new(HashMap::new()),
+            human_edit_locks: Mutex::new(HashMap::new()),
+            revisions: Mutex::new(HashMap::new()),
             branch_switch_active: Mutex::new(HashMap::new()),
             paused_watcher_paths: Mutex::new(HashMap::new()),
             app_commit_markers: Mutex::new(HashMap::new()),
@@ -286,6 +304,9 @@ impl SkyApp {
             persistence: Mutex::new(None),
             git_runner: OnceLock::new(),
             head_watcher_runtime: Arc::new(super::head_watcher::HeadWatcherRuntime::new()),
+            human_edit_watcher_runtime: Arc::new(
+                super::human_edit_watcher::HumanEditWatcherRuntime::new(),
+            ),
             background_embeddings,
             #[cfg(windows)]
             listener: Mutex::new(None),
@@ -317,10 +338,46 @@ impl SkyApp {
             .clone()
     }
 
+    /// Returns the current per-project monotonic revision counter (`4-Q112`).
+    pub(crate) fn project_revision(&self, project_id: &str) -> u64 {
+        self.revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Increments and returns the per-project monotonic revision counter (`4-Q112`).
+    pub(crate) fn bump_project_revision(&self, project_id: &str) -> u64 {
+        let mut map = self
+            .revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = map.entry(project_id.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
+    }
+
     /// Exclusive per-project guard serializing branch switches and HEAD reconciliation (`BS-R04`).
     pub(crate) fn project_branch_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
         let mut locks = self
             .branch_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            locks
+                .entry(project_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// Exclusive per-project guard serializing every `HumanEditStore` load -> seed -> mutate ->
+    /// save operation (`4-Q109`). Lock order: `project_branch_lock` (outer) ->
+    /// `project_human_edit_lock` (inner) -> watcher runtime state (leaf).
+    pub(crate) fn project_human_edit_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .human_edit_locks
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Arc::clone(
@@ -473,6 +530,12 @@ impl SkyApp {
         &self.head_watcher_runtime
     }
 
+    pub(crate) fn human_edit_watcher_runtime(
+        &self,
+    ) -> &Arc<super::human_edit_watcher::HumanEditWatcherRuntime> {
+        &self.human_edit_watcher_runtime
+    }
+
     pub(crate) fn human_edits_map(
         &self,
     ) -> std::sync::MutexGuard<
@@ -502,6 +565,7 @@ impl SkyApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(project_id.to_owned());
+        self.bump_project_revision(project_id);
         Ok(())
     }
 
@@ -975,6 +1039,9 @@ impl SkyApp {
                 "Sky publication receipt recording failed: {}",
                 error.message
             );
+        }
+        for note in &report.notes {
+            self.record_host_note_hash(project_id, workspace_root, note);
         }
         self.reindex_sky_publication(project_id, workspace_root, source, &report.notes)?;
         self.writer.flush();

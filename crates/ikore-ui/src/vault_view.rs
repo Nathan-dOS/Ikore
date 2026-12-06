@@ -388,13 +388,61 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
             cx,
         )
     };
+    let section = model.sky.vault_section;
+    let attention = model.sky.attention_count();
+    let sky_label = if attention > 0 {
+        format!("Sky ({attention})")
+    } else {
+        "Sky".to_owned()
+    };
+    let section_bar = div()
+        .id("vault-section-bar")
+        .debug_selector(|| "vault-section-bar".into())
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_shrink_0()
+        .child(
+            crate::widgets::segment_track(div())
+                .child(
+                    crate::widgets::segment(
+                        div()
+                            .id("vault-section-files")
+                            .debug_selector(|| "vault-section-files".into()),
+                        section == crate::sky::VaultSection::FilesAndGraph,
+                    )
+                    .on_click(cx.listener(|m, _, _, cx| {
+                        m.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
+                    }))
+                    .child("Files & Graph"),
+                )
+                .child(
+                    crate::widgets::segment(
+                        div()
+                            .id("vault-section-sky")
+                            .debug_selector(|| "vault-section-sky".into()),
+                        section == crate::sky::VaultSection::Sky,
+                    )
+                    .on_click(cx.listener(|m, _, _, cx| {
+                        m.select_vault_section(crate::sky::VaultSection::Sky, cx);
+                    }))
+                    .child(sky_label),
+                ),
+        );
+    let body = match section {
+        crate::sky::VaultSection::FilesAndGraph => columns.into_any_element(),
+        crate::sky::VaultSection::Sky => crate::sky_view::sky_vault_section(model, cx),
+    };
     div()
         .flex_1()
         .min_w_0()
         .min_h_0()
         .p_3()
         .flex()
-        .child(columns)
+        .flex_col()
+        .gap_2()
+        .child(section_bar)
+        .child(div().flex_1().min_w_0().min_h_0().flex().child(body))
         .into_any_element()
 }
 

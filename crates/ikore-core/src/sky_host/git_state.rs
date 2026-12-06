@@ -1,7 +1,7 @@
 //! Persistent Sky Git state (`V83__sky_git_state.sql`, `4-Q80`, `4-Q81`) and project-open
 //! recovery ordering (`4-Q83`, `BS-R12`, `BS-R13`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,12 @@ pub const NEBULA_HEAD_OID_MARKER: &str = "-";
 
 /// Retention window in days for bound publication receipts before cleanup on project open (`4-Q80`).
 pub const BOUND_RECEIPT_RETENTION_DAYS: i64 = 30;
+
+/// Per-project `sky_ui_flags` key recording that the first-time Star orientation card was shown (`4-Q111`, `HE-R05`).
+pub const SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD: &str = "human_edit_orientation_card";
+
+/// User-scoped (`project_id IS NULL`) `sky_ui_flags` key recording that the first-edit English notice was shown (`4-Q111`, `HE-R12`).
+pub const SKY_FLAG_OBSERVATORY_ENGLISH_NOTICE_SEEN: &str = "observatory_english_notice_seen";
 
 /// Each ordered phase executed when opening a project's Sky (`4-Q83`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +291,84 @@ pub fn cleanup_stale_human_edit_states(
     Ok(deleted)
 }
 
+/// Returns whether `flag` has already been recorded in `sky_ui_flags` (`V84`, `4-Q111`).
+///
+/// Pass `Some(project_id)` for per-project flags and `None` for user-scoped flags.
+pub fn has_sky_ui_flag(
+    db: &Connection,
+    project_id: Option<&str>,
+    flag: &str,
+) -> Result<bool, PersistenceServiceError> {
+    let exists: bool = match project_id {
+        Some(pid) => db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sky_ui_flags WHERE project_id = ?1 AND flag = ?2)",
+            params![pid, flag],
+            |row| row.get(0),
+        )?,
+        None => db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sky_ui_flags WHERE project_id IS NULL AND flag = ?1)",
+            params![flag],
+            |row| row.get(0),
+        )?,
+    };
+    Ok(exists)
+}
+
+/// Atomically records `flag` in `sky_ui_flags` (`V84`, `4-Q111`), returning `true` ONLY on the
+/// very first insertion for that scope (`Some(project_id)` or user-scoped `None`).
+pub fn claim_sky_ui_flag_once(
+    db: &Connection,
+    project_id: Option<&str>,
+    flag: &str,
+) -> Result<bool, PersistenceServiceError> {
+    let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let inserted = db.execute(
+        "INSERT OR IGNORE INTO sky_ui_flags(project_id, flag, set_at)
+         VALUES (?1, ?2, ?3)",
+        params![project_id, flag, now],
+    )?;
+    Ok(inserted > 0)
+}
+
+/// Persists a `[Keep quarantined]` dismissal for `(project_id, branch_ref, generation_seq)` (`V84`, `4-Q111`).
+pub fn dismiss_sky_git_import(
+    db: &Connection,
+    project_id: &str,
+    branch_ref: &str,
+    generation_seq: u64,
+) -> Result<(), PersistenceServiceError> {
+    let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let seq = i64::try_from(generation_seq).unwrap_or(i64::MAX);
+    db.execute(
+        "INSERT OR IGNORE INTO sky_dismissed_git_imports(
+            project_id, branch_ref, generation_seq, dismissed_at
+         ) VALUES (?1, ?2, ?3, ?4)",
+        params![project_id, branch_ref, seq, now],
+    )?;
+    Ok(())
+}
+
+/// Loads all dismissed Git import `generation_seq` values for `(project_id, branch_ref)` (`V84`, `4-Q111`).
+pub fn load_dismissed_sky_git_imports(
+    db: &Connection,
+    project_id: &str,
+    branch_ref: &str,
+) -> Result<HashSet<u64>, PersistenceServiceError> {
+    let mut stmt = db.prepare(
+        "SELECT generation_seq
+         FROM sky_dismissed_git_imports
+         WHERE project_id = ?1 AND branch_ref = ?2",
+    )?;
+    let rows = stmt.query_map(params![project_id, branch_ref], |row| row.get::<_, i64>(0))?;
+    let mut seqs = HashSet::new();
+    for row in rows {
+        if let Ok(seq) = u64::try_from(row?) {
+            seqs.insert(seq);
+        }
+    }
+    Ok(seqs)
+}
+
 impl SkyApp {
     /// Local host-trusted preservation directory outside Git used by `4a` `Revert` recovery (`4-Q83`).
     pub fn preservation_dir(&self, project_id: &str) -> PathBuf {
@@ -317,6 +401,7 @@ impl SkyApp {
             ),
             store,
         );
+        self.bump_project_revision(project_id);
         Ok(())
     }
 
