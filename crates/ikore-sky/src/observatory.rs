@@ -2,8 +2,14 @@
 
 pub mod agent_stage;
 mod embedding_text;
+mod recovery_review;
 
 pub(crate) use embedding_text::{clean_embedding_text, embedding_markdown_text};
+pub use recovery_review::{
+    BlockedJournalTarget, BlockedRecoveryJournal, JournalReviewAction, JournalReviewOutcome,
+    ObservatoryScope, RecoveryTargetDiskState, list_blocked_recovery_journals,
+    resolve_blocked_recovery_journal,
+};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
