@@ -6,6 +6,14 @@ Status: implemented (migrations V52 to V54); Linux headless validation in
 `quality/feature-10-remaining-validation-2026-10-25.md`. Windows acceptance
 and the T1 real-run measurement are pending.
 
+Amendment (2026-12-06, Sky slice 4i): M5 documentation reconciliation (the
+`doc_reconciliation_*` and `doc_drift_signals` tables, the
+`documentation_reconciler` role, the status-bar indicator and the drift view)
+was retired, and its tables were dropped in forward-only migration V85; V54
+remains as history. M6 remains active and reads Sky decisions through an
+internal host API alongside `PROJECT_AGENT.md`, and `docs_stale` is now emitted
+by Sky.
+
 ## Context
 
 ADR-032 gave the composed (pipeline v4) Integrator classified inputs, a
