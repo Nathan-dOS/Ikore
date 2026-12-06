@@ -147,6 +147,13 @@ pub(crate) fn existing_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
         .cloned()
 }
 
+pub(crate) fn close_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
+    sky_apps()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(db_path)
+}
+
 impl PersistenceService {
     /// Resolves the Forge link for this pulsation, including completed and mixed-source batches.
     pub(crate) fn active_sky_feature(
@@ -1146,9 +1153,45 @@ impl SkyApp {
         transaction: &rusqlite::Transaction<'_>,
         execution: &ExecutionId,
     ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
+        self.pause_step_with_reason(transaction, execution, None)
+    }
+
+    /// Saves a pausing step with an optional durable `pause_reason` and revokes its token (`V86`, `5-Q12`).
+    pub fn pause_step_with_reason(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        execution: &ExecutionId,
+        pause_reason: Option<&str>,
+    ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
         match self.transport.pause_step(execution) {
             Some(snapshot) => {
-                super::step_state::save_paused_step(transaction, &snapshot)?;
+                super::step_state::save_paused_step_with_reason(
+                    transaction,
+                    &snapshot,
+                    pause_reason,
+                )?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Snapshots an active in-memory Sky step into `sky_step_state` with `pause_reason` without
+    /// revoking its token yet, so a crash between a `base_changed` pause request and parking still
+    /// preserves step state (`V86`, `5-Q12`, `FD2`).
+    pub fn snapshot_step_for_pause_with_reason(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        execution: &ExecutionId,
+        pause_reason: &str,
+    ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
+        match self.transport.tools().states().snapshot(execution) {
+            Some(snapshot) => {
+                super::step_state::save_paused_step_with_reason(
+                    transaction,
+                    &snapshot,
+                    Some(pause_reason),
+                )?;
                 Ok(true)
             }
             None => Ok(false),

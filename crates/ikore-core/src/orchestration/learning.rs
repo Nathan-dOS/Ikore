@@ -469,7 +469,7 @@ impl PersistenceService {
                     params![claim.job.id, base_changed_message, now],
                 )?;
             }
-            self.close_sky_stage_in_tx(&tx, &claim.job.id, true)?;
+            self.close_sky_stage_in_tx_with_reason(&tx, &claim.job.id, true, Some("base_changed"))?;
             tx.commit()?;
             return Ok(true);
         }

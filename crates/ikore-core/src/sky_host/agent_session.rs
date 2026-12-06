@@ -113,16 +113,43 @@ impl PersistenceService {
         job_id: &str,
         pause: bool,
     ) -> Result<(), PersistenceServiceError> {
+        self.close_sky_stage_in_tx_with_reason(tx, job_id, pause, None)
+    }
+
+    pub(crate) fn close_sky_stage_in_tx_with_reason(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        job_id: &str,
+        pause: bool,
+        pause_reason: Option<&str>,
+    ) -> Result<(), PersistenceServiceError> {
         let app = super::app::existing_sky_app(self.database_path());
         for key in sky_keys_for_job(tx, job_id)? {
             match &app {
                 Some(app) if pause => {
-                    app.pause_step(tx, &key)?;
+                    app.pause_step_with_reason(tx, &key, pause_reason)?;
                 }
                 Some(app) => app.end_pipeline_step(tx, &key)?,
                 None if !pause => super::step_state::delete_step_state(tx, &key)?,
                 None => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Snapshots any live Sky step(s) belonging to `job_id` into `sky_step_state` alongside
+    /// `pause_reason` without ending them, so a crash before parking retains step state (`V86`, `5-Q12`).
+    pub(crate) fn snapshot_sky_stage_for_pause_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        job_id: &str,
+        pause_reason: &str,
+    ) -> Result<(), PersistenceServiceError> {
+        let Some(app) = super::app::existing_sky_app(self.database_path()) else {
+            return Ok(());
+        };
+        for key in sky_keys_for_job(tx, job_id)? {
+            app.snapshot_step_for_pause_with_reason(tx, &key, pause_reason)?;
         }
         Ok(())
     }

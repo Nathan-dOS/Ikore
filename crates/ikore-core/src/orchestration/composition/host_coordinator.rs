@@ -2990,7 +2990,8 @@ impl PersistenceService {
             .ok_or_else(|| PersistenceServiceError::NotFound("Pulsation missing.".into()))?;
         let parked =
             Self::park_in_tx_without_execution(&tx, job, parent_run_id, stage, &current, failure)?;
-        self.close_sky_stage_in_tx(&tx, &job.id, parked)?;
+        let pause_reason = (parked && failure.code == "base_changed").then_some("base_changed");
+        self.close_sky_stage_in_tx_with_reason(&tx, &job.id, parked, pause_reason)?;
         tx.commit()?;
         self.wake_scheduler();
         Ok(())
@@ -3149,7 +3150,8 @@ impl PersistenceService {
             )?,
             None => false,
         };
-        self.close_sky_stage_in_tx(&tx, &job.id, parked)?;
+        let pause_reason = (parked && failure.code == "base_changed").then_some("base_changed");
+        self.close_sky_stage_in_tx_with_reason(&tx, &job.id, parked, pause_reason)?;
         if parked && let Some(context) = validation_context {
             let checkpoint: String = tx.query_row(
                 "SELECT checkpoint_id FROM stage_failure_requests WHERE stage_execution_id=?1 AND decision IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
