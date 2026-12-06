@@ -13,39 +13,10 @@ fn frozen_corpus_survives_both_encodings_and_the_real_vault_parser() {
     corpus.render(a.path()).unwrap();
     corpus.render(b.path()).unwrap();
     corpus.validate(a.path()).unwrap();
-    for root in ["observatory", "knowledge"] {
-        assert_eq!(
-            tree_hashes(&a.path().join(root)).unwrap(),
-            tree_hashes(&b.path().join(root)).unwrap()
-        );
-    }
-    let mut cache = ikore_core::workspace_service::VaultIndexCache::default();
-    let index = ikore_core::workspace_service::get_workspace_vault_index(
-        b.path(),
-        &mut cache,
-        ikore_core::workspace_service::GetWorkspaceVaultIndexRequest {
-            force_rebuild: true,
-        },
-    )
-    .unwrap();
-    let parsed: BTreeMap<_, _> = index
-        .notes
-        .iter()
-        .map(|n| (n.relative_path.as_str(), n))
-        .collect();
-    for fact in &corpus.facts {
-        let path = format!("knowledge/obsidian/{}", fact.constellation.path);
-        let note = parsed[path.as_str()];
-        assert!(note.frontmatter.is_some());
-        if let Some(code) = &fact.code {
-            let paths = if fact.kind == "test" {
-                &note.test_files
-            } else {
-                &note.source_files
-            };
-            assert!(paths.contains(&code.path));
-        }
-    }
+    assert_eq!(
+        tree_hashes(&a.path().join("observatory")).unwrap(),
+        tree_hashes(&b.path().join("observatory")).unwrap()
+    );
     let mut categories = BTreeMap::new();
     for q in &corpus.questions {
         *categories.entry(&q.category).or_insert(0) += 1;

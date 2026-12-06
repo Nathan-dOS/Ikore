@@ -54,7 +54,7 @@ fn sample_star_hit(id: &str) -> StarHit {
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R05"]
+// sky-red:4d:SS-R05
 fn sky_red_ss_r05_routes_top3_ordinary_seeds_and_pins_feature_only_in_feature_or_stage_scope() {
     // Covers SS-R05 and Decision 2-Q6 (project scope does not privilege the active feature).
     let cfg = default_search_config();
@@ -117,7 +117,7 @@ fn sky_red_ss_r05_routes_top3_ordinary_seeds_and_pins_feature_only_in_feature_or
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R06"]
+// sky-red:4d:SS-R06
 fn sky_red_ss_r06_v1_scores_simple_paths_backlinks_and_discards_seed_revisit() {
     let cfg = default_search_config();
     let billing = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R01".to_owned());
@@ -175,7 +175,7 @@ fn sky_red_ss_r06_v1_scores_simple_paths_backlinks_and_discards_seed_revisit() {
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R07"]
+// sky-red:4d:SS-R07
 fn sky_red_ss_r07_v2_filters_low_cosine_neighbors_and_v3_applies_stage_weights() {
     let cfg = default_search_config();
     let test_weights = line_weights_for_stage(Some("Test"));
@@ -222,7 +222,7 @@ fn sky_red_ss_r07_v2_filters_low_cosine_neighbors_and_v3_applies_stage_weights()
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R08"]
+// sky-red:4d:SS-R08
 fn sky_red_ss_r08_cluster_ranks_all_neighbors_before_fanout_cutoff() {
     let cfg = default_search_config();
     assert_eq!(cfg.cluster_fanout, 5);
@@ -273,7 +273,7 @@ fn sky_red_ss_r08_cluster_ranks_all_neighbors_before_fanout_cutoff() {
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R09"]
+// sky-red:4d:SS-R09
 fn sky_red_ss_r09_fuses_three_lists_with_rrf_and_separates_project_from_feature_scope() {
     let s1 = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R01".to_owned());
     let s2 = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R02".to_owned());
@@ -301,7 +301,7 @@ fn sky_red_ss_r09_fuses_three_lists_with_rrf_and_separates_project_from_feature_
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R10"]
+// sky-red:4d:SS-R10
 fn sky_red_ss_r10_applies_absolute_and_relative_cosine_cuts_and_sorts_by_cosine_desc() {
     let cfg = default_search_config();
     let candidates = vec![
@@ -329,7 +329,7 @@ fn sky_red_ss_r10_applies_absolute_and_relative_cosine_cuts_and_sorts_by_cosine_
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R12"]
+// sky-red:4d:SS-R12
 fn sky_red_ss_r12_uses_hnsw_above_50k_and_keeps_v4_v5_and_candidate_lines_disabled() {
     let cfg = default_search_config();
     let (used_hnsw, candidates_examined, candidate_lines_enabled) =
@@ -343,7 +343,7 @@ fn sky_red_ss_r12_uses_hnsw_above_50k_and_keeps_v4_v5_and_candidate_lines_disabl
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R13"]
+// sky-red:4d:SS-R13
 fn sky_red_ss_r13_degrades_to_lexical_bm25_with_explicit_warning_when_ollama_unavailable() {
     let cfg = default_search_config();
     let resp = search_degraded_lexical(
@@ -363,7 +363,7 @@ fn sky_red_ss_r13_degrades_to_lexical_bm25_with_explicit_warning_when_ollama_una
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R14"]
+// sky-red:4d:SS-R14
 fn sky_red_ss_r14_deduplicates_stars_across_batch_groups_keeping_first_full_hit() {
     let shared_id = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
     let groups = vec![
@@ -397,7 +397,7 @@ fn sky_red_ss_r14_deduplicates_stars_across_batch_groups_keeping_first_full_hit(
 }
 
 #[test]
-#[ignore = "sky-red:4d:SS-R16"]
+// sky-red:4d:SS-R16
 fn sky_red_ss_r16_records_local_search_trace_without_query_body_or_fp() {
     let probe = "TOP_SECRET_QUERY_PROBE_TOKEN";
     let trace = build_search_trace(
@@ -415,7 +415,7 @@ fn sky_red_ss_r16_records_local_search_trace_without_query_body_or_fp() {
 }
 
 #[test]
-#[ignore = "sky-red:4f:SS-R17"]
+// sky-red:4f:SS-R17
 fn sky_red_ss_r17_builds_free_initial_feature_package_capped_at_12_without_charging_budget() {
     // Covers SS-R17 and Decision 2-Q6 (feature/stage initial package free of query budget).
     let cfg = SearchConfig {

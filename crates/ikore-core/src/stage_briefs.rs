@@ -25,7 +25,7 @@ DELIVER: classification notes and, at most, decision records, as `artifacts` ent
 
 const SPECIFICATION: &str = "ROLE: Turn the approved intent into ONE actionable specification. Read the supplied context, map the files, modules and dependencies involved, and write the specification: objective, functional scope, files likely touched, explicit requirements, open questions, perceived risks, acceptance criteria and testing notes. If the supplied context already lists existing source files, treat the project as having a real baseline: reference every one that is relevant in `existingFileRefs`, and state in `decisions` why any of them is being superseded rather than reused. Never call a task greenfield when existing sources are present in your context - the host checks this.
 DO NOT: implement code. You prepare instructions for the stages that follow.
-DELIVER: at least one specification artifact whenever `statusUpdate` is `advance` or `checkpoint_ready`. `componentProposals` is a separate field and never substitutes for it; leaving `artifacts` empty while referencing artifact position 0 is always invalid.";
+DELIVER: at least one specification artifact whenever `statusUpdate` is `advance` or `checkpoint_ready`; leaving `artifacts` empty while referencing artifact position 0 is always invalid.";
 
 const CONTRACT: &str = "ROLE: Define the interfaces between layers: endpoints, request and response payloads, DTOs, schemas, events, and the authentication or authorization notes relevant to those contracts.
 DO NOT: implement business logic, write handlers or services, or author tests.

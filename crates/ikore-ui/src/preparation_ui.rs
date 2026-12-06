@@ -3,9 +3,8 @@ use super::*;
 use crate::pulsations::PulsationAction;
 use ikore_core::orchestration::{
     ClarificationAnswerV1, ConfirmDescriptionReviewRequest, LearningActionRequest,
-    LearningGraphDecision, LearningRefinementMode, ReviewLearningGraphDecision,
-    ReviewLearningGraphRequest, RevisePulsationDescriptionRequest,
-    SubmitSpecificationAnswersRequest, VaguenessScore, validate_specification_answers,
+    RevisePulsationDescriptionRequest, SubmitSpecificationAnswersRequest, VaguenessScore,
+    validate_specification_answers,
 };
 
 impl AppModel {
@@ -23,7 +22,6 @@ impl AppModel {
         }
         self.preparation_scope = key;
         self.pulsations.update(cx, |p, _| p.validation_error = None);
-        self.learning_graph_decisions.clear();
         self.question_subscriptions.clear();
         self.specification_answer_inputs.clear();
         let description = self
@@ -198,149 +196,6 @@ impl AppModel {
             backend.update_preparation(settings).await?;
             Ok("Learning settings updated; no history will be reprocessed and call limits are preserved.".into())
         }), cx);
-    }
-
-    pub(crate) fn toggle_learning_refinement_mode(&mut self, cx: &mut Context<Self>) {
-        if self.settings.read(cx).busy {
-            return;
-        }
-        let Some(backend) = self.settings_backend.clone() else {
-            return;
-        };
-        let Some(mut settings) = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.preparation.clone())
-        else {
-            return;
-        };
-        settings.learning_refinement_mode = match settings.learning_refinement_mode {
-            LearningRefinementMode::Observe => LearningRefinementMode::Propose,
-            LearningRefinementMode::Propose => LearningRefinementMode::Observe,
-        };
-        self.run_settings_operation(
-            Box::pin(async move {
-                backend.update_preparation(settings).await?;
-                Ok("Learning refinement mode updated; pending publications respect the kill switch.".into())
-            }),
-            cx,
-        );
-    }
-
-    pub(crate) fn choose_learning_graph_decision(
-        &mut self,
-        proposal_id: String,
-        decision: LearningGraphDecision,
-        cx: &mut Context<Self>,
-    ) {
-        self.learning_graph_decisions.insert(proposal_id, decision);
-        cx.notify();
-    }
-
-    pub(crate) fn submit_learning_graph_review(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self
-            .pulsations
-            .read(cx)
-            .detail()
-            .and_then(|detail| detail.learning_run.clone())
-        else {
-            return;
-        };
-        let pending = run
-            .graph_proposals
-            .iter()
-            .filter(|proposal| proposal.decision == "pending")
-            .collect::<Vec<_>>();
-        if pending.is_empty()
-            || pending
-                .iter()
-                .any(|proposal| !self.learning_graph_decisions.contains_key(&proposal.id))
-        {
-            self.pulsations.update(cx, |pulsations, _| {
-                pulsations.error =
-                    Some("Approve or reject each pending proposal individually.".into());
-            });
-            cx.notify();
-            return;
-        }
-        let decisions = pending
-            .into_iter()
-            .map(|proposal| ReviewLearningGraphDecision {
-                proposal_id: proposal.id.clone(),
-                decision: *self
-                    .learning_graph_decisions
-                    .get(&proposal.id)
-                    .expect("pending proposal decision"),
-            })
-            .collect();
-        self.learning_graph_decisions.clear();
-        self.run_pulsation_action(
-            PulsationAction::ReviewLearningGraph(ReviewLearningGraphRequest {
-                job_id: run.job_id,
-                expected_generation: run.generation,
-                decisions,
-            }),
-            cx,
-        );
-    }
-
-    pub(crate) fn set_brownfield_budget(&mut self, budget: u8, cx: &mut Context<Self>) {
-        if self.settings.read(cx).busy {
-            return;
-        }
-        let Some(backend) = self.settings_backend.clone() else {
-            return;
-        };
-        let Some(mut settings) = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.preparation.clone())
-        else {
-            return;
-        };
-        settings.brownfield_llm_budget = budget;
-
-        self.run_settings_operation(
-            Box::pin(async move {
-                backend.update_preparation(settings).await?;
-                Ok("Brownfield LLM budget updated; zero disables opportunistic calls.".into())
-            }),
-            cx,
-        );
-    }
-
-    pub(crate) fn toggle_brownfield_expansion_radius(&mut self, cx: &mut Context<Self>) {
-        if self.settings.read(cx).busy {
-            return;
-        }
-        let Some(backend) = self.settings_backend.clone() else {
-            return;
-        };
-        let Some(mut settings) = self
-            .settings
-            .read(cx)
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.preparation.clone())
-        else {
-            return;
-        };
-        settings.brownfield_expansion_radius = if settings.brownfield_expansion_radius == 1 {
-            2
-        } else {
-            1
-        };
-        self.run_settings_operation(
-            Box::pin(async move {
-                backend.update_preparation(settings).await?;
-                Ok("Brownfield expansion radius updated for subsequent batches.".into())
-            }),
-            cx,
-        );
     }
 
     fn run_pulsation_action(&mut self, action: PulsationAction, cx: &mut Context<Self>) {

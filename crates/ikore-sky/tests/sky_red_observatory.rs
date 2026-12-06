@@ -36,7 +36,7 @@ fn fixture_config() -> ObservatoryConfig {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R01"]
+// sky-red:4a:OF-R01
 fn sky_red_of_r01_observatory_isolates_project_notes_from_companion_notes() {
     let root = fixtures_root();
     let observatory_note = root.join("observatory/billing/order.md");
@@ -52,7 +52,7 @@ fn sky_red_of_r01_observatory_isolates_project_notes_from_companion_notes() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:OF-R01"]
+// sky-red:4e:OF-R01
 fn sky_red_of_r01_excludes_observatory_from_cli_workspace_snapshot() {
     assert!(is_excluded_from_cli_snapshot("observatory/sky.toml"));
     assert!(is_excluded_from_cli_snapshot(
@@ -65,7 +65,7 @@ fn sky_red_of_r01_excludes_observatory_from_cli_workspace_snapshot() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R02"]
+// sky-red:4a:OF-R02
 fn sky_red_of_r02_validates_constellation_frontmatter_and_rejects_traversal() {
     let root = fixtures_root();
     let valid_md = fs::read_to_string(root.join("observatory/billing/order.md"))
@@ -94,7 +94,7 @@ fn sky_red_of_r02_validates_constellation_frontmatter_and_rejects_traversal() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R03"]
+// sky-red:4a:OF-R03
 fn sky_red_of_r03_enforces_required_sections_order_and_allowed_kinds() {
     let root = fixtures_root();
     let config = fixture_config();
@@ -158,7 +158,7 @@ Consequences text.
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R04"]
+// sky-red:4a:OF-R04
 fn sky_red_of_r04_parses_star_callout_order_and_rejects_unknown_kind() {
     let root = fixtures_root();
     let config = fixture_config();
@@ -198,7 +198,7 @@ Summary text.
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R05"]
+// sky-red:4a:OF-R05
 fn sky_red_of_r05_validates_sentence_count_abbreviations_length_and_english() {
     let config = default_observatory_config();
     assert_eq!(config.star_min_sentences, 1);
@@ -225,7 +225,7 @@ fn sky_red_of_r05_validates_sentence_count_abbreviations_length_and_english() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R06"]
+// sky-red:4a:OF-R06
 fn sky_red_of_r06_enforces_coordinate_cardinality_and_forbids_persisted_line() {
     let root = fixtures_root();
     let config = fixture_config();
@@ -297,7 +297,7 @@ Purpose.
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R07"]
+// sky-red:4a:OF-R07
 fn sky_red_of_r07_resolves_base_line_types_and_rejects_unknown_or_missing_targets() {
     let root = fixtures_root();
     let config = fixture_config();
@@ -331,7 +331,7 @@ implements:: [[MissingTarget]]
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R08"]
+// sky-red:4a:OF-R08
 fn sky_red_of_r08_validates_human_notes_in_english_and_ignores_cited_callouts() {
     validate_human_notes("Check carrier rules before changing rates.")
         .expect("English human notes pass");
@@ -341,7 +341,7 @@ fn sky_red_of_r08_validates_human_notes_in_english_and_ignores_cited_callouts() 
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R09"]
+// sky-red:4a:OF-R09
 fn sky_red_of_r09_rejects_secrets_in_star_and_fails_closed_when_sanitizer_unavailable() {
     let synthetic_prefix = format!("{}_{}_", "sk", "live");
     let synthetic_zeros = "0".repeat(24);
@@ -375,7 +375,7 @@ fn sky_red_of_r09_rejects_secrets_in_star_and_fails_closed_when_sanitizer_unavai
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R10"]
+// sky-red:4a:OF-R10
 fn sky_red_of_r10_issues_canonical_ulid_ids_and_rejects_invented_star_id() {
     let con_id = issue_constellation_id();
     let star_id = issue_star_id();
@@ -391,7 +391,7 @@ fn sky_red_of_r10_issues_canonical_ulid_ids_and_rejects_invented_star_id() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R11"]
+// sky-red:4a:OF-R11
 fn sky_red_of_r11_deletes_star_into_per_star_tombstone_and_retires_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
@@ -423,7 +423,7 @@ fn sky_red_of_r11_deletes_star_into_per_star_tombstone_and_retires_id() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R12"]
+// sky-red:4a:OF-R12
 fn sky_red_of_r12_merges_distinct_stars_and_detects_same_star_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
     published::seed_checkout(dir.path());
@@ -461,7 +461,7 @@ fn sky_red_of_r12_merges_distinct_stars_and_detects_same_star_conflict() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R13"]
+// sky-red:4a:OF-R13
 fn sky_red_of_r13_round_trips_per_star_provenance_and_tombstone_files() {
     let root = fixtures_root();
     let live_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
@@ -481,7 +481,7 @@ fn sky_red_of_r13_round_trips_per_star_provenance_and_tombstone_files() {
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R14"]
+// sky-red:4a:OF-R14
 fn sky_red_of_r14_initializes_manifest_idempotently_and_rejects_unmanifested_files() {
     let empty_dir = tempfile::tempdir().expect("tempdir");
     let first = init_manifest(empty_dir.path()).expect("init manifest");
@@ -505,7 +505,7 @@ fn sky_red_of_r14_initializes_manifest_idempotently_and_rejects_unmanifested_fil
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R15"]
+// sky-red:4a:OF-R15
 fn sky_red_of_r15_creates_constellation_idempotently_and_rejects_type_conflict() {
     let dir = tempfile::tempdir().expect("tempdir");
     let req = EnsureConstellationInput {
@@ -530,7 +530,7 @@ fn sky_red_of_r15_creates_constellation_idempotently_and_rejects_type_conflict()
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R16"]
+// sky-red:4a:OF-R16
 fn sky_red_of_r16_bootstraps_brownfield_and_feature_with_english_fallback_title() {
     let dir = tempfile::tempdir().expect("tempdir");
     let comp = bootstrap_brownfield_component(dir.path(), Some("src/billing"), "Billing")
@@ -561,7 +561,7 @@ fn sky_red_of_r16_bootstraps_brownfield_and_feature_with_english_fallback_title(
 }
 
 #[test]
-#[ignore = "sky-red:4a:OF-R17"]
+// sky-red:4a:OF-R17
 fn sky_red_of_r17_replaces_section_intro_prose_and_checks_section_base() {
     let dir = tempfile::tempdir().expect("tempdir");
     published::seed_checkout(dir.path());

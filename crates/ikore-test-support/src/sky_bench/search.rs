@@ -223,7 +223,7 @@ impl SkySearch {
                 blocked_by: blockers,
             }));
         }
-        corpus.render_formats(root.path(), false, true)?;
+        corpus.render(root.path())?;
         let EmbeddingSetup {
             mut provider,
             mut counter,

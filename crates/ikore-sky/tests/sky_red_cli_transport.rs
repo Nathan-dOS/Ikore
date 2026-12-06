@@ -47,7 +47,7 @@ fn policy_with_project_search() -> ExecutorSkyPolicy {
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R10"]
+// sky-red:4e:ST-R10
 fn sky_red_st_r10_injects_ikore_mcp_via_env_and_applies_token_revocation_policy() {
     let caps = CliTransportCapabilities {
         backend: "claude".to_owned(),
@@ -100,7 +100,7 @@ fn sky_red_st_r10_injects_ikore_mcp_via_env_and_applies_token_revocation_policy(
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R11"]
+// sky-red:4e:ST-R11
 fn sky_red_st_r11_negotiates_path_c_with_exact_warnings_and_closed_structured_turn() {
     let (_dir, host) = path_c_host();
     let no_mcp_caps = CliTransportCapabilities {
@@ -163,7 +163,7 @@ fn sky_red_st_r11_negotiates_path_c_with_exact_warnings_and_closed_structured_tu
 }
 
 #[test]
-#[ignore = "sky-red:4e:ST-R12"]
+// sky-red:4e:ST-R12
 fn sky_red_st_r12_disables_sky_with_red_alert_when_neither_mcp_nor_resume_available() {
     let caps = CliTransportCapabilities {
         backend: "minimal-cli".to_owned(),

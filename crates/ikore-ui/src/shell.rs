@@ -7,7 +7,6 @@ use gpui::{
 };
 use ikore_core::AppCore;
 use ikore_core::embedding_service::ModelPullEvent;
-use ikore_core::orchestration::IndexingEvent;
 
 use crate::agents_view::agents_panel;
 use crate::app_model::{AppModel, AppTab, AppView, TabBadges};
@@ -913,12 +912,6 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
     let event_count = model.event_count();
     let needs_resync = model.needs_resync();
     let hitl_count = badges.engine_awaiting_hitl;
-    // `Idle` means the backlog is caught up — nothing to show, fall back to "System ready"
-    // below instead of a chip that would otherwise linger for the rest of the session.
-    let indexing = model
-        .indexing_status()
-        .filter(|event| !matches!(event, IndexingEvent::Idle { .. }))
-        .cloned();
     let model_pull = match model.model_pull_status() {
         Some(ModelPullEvent::Started { .. }) => Some("Pulling embedding model".to_string()),
         Some(ModelPullEvent::Progress {
@@ -993,46 +986,6 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                         cx,
                     ))
                 })
-                .when_some(indexing.as_ref(), |seg, event| {
-                    let (color, glyph, label) = match event {
-                        IndexingEvent::Progress { remaining, .. } => (
-                            theme::accent(),
-                            Icon::Database,
-                            format!("Indexing knowledge: {remaining} remaining"),
-                        ),
-                        IndexingEvent::Paused { remaining, .. } => (
-                            theme::text_muted(),
-                            Icon::Pause,
-                            format!("Indexing paused ({remaining}) — foreground priority"),
-                        ),
-                        IndexingEvent::Failed { .. } => (
-                            theme::danger(),
-                            Icon::TriangleAlert,
-                            "Embedding failed".to_string(),
-                        ),
-                        IndexingEvent::Idle { .. } => unreachable!("filtered out above"),
-                    };
-                    seg.child(status_segment(
-                        "status-indexing",
-                        color,
-                        Some(glyph),
-                        label,
-                        FlowTarget::Settings(SettingsPage::Embeddings),
-                        cx,
-                    ))
-                })
-                .when(model.doc_drift.overview.drifted() > 0, |seg| {
-                    seg.child(status_segment(
-                        "status-doc-drift",
-                        theme::warning(),
-                        Some(Icon::Zap),
-                        ikore_core::doc_reconciliation::indicator_text(
-                            model.doc_drift.overview.drifted(),
-                        ),
-                        FlowTarget::View(AppView::Vault),
-                        cx,
-                    ))
-                })
                 .when_some(model_pull, |seg, label| {
                     seg.child(status_segment(
                         "status-model-pull",
@@ -1045,7 +998,7 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                 })
                 // What is running lives in the header's centre readout; the footer only says
                 // when nothing else needs saying.
-                .when(hitl_count == 0 && indexing.is_none(), |seg| {
+                .when(hitl_count == 0, |seg| {
                     seg.child(div().text_color(theme::text_subtle()).child("System ready"))
                 }),
         )
@@ -1318,39 +1271,6 @@ mod tests {
             let badges = model.sidebar_badges(cx);
             assert_eq!(badges.engine_awaiting_hitl, 2);
             assert_eq!(badges.engine_running_jobs, 3);
-        });
-    }
-
-    #[gpui::test]
-    fn indexing_status_reflects_the_latest_applied_event(cx: &mut TestAppContext) {
-        let model = cx.new(AppModel::new_for_test);
-
-        assert!(cx.read(|cx| model.read(cx).indexing_status().is_none()));
-
-        model.update(cx, |model, _| {
-            model.indexing_status = Some(IndexingEvent::Progress {
-                workspace_path: "C:\\vault".into(),
-                remaining: 3,
-            });
-        });
-        cx.read(|cx| {
-            assert!(matches!(
-                model.read(cx).indexing_status(),
-                Some(IndexingEvent::Progress { remaining: 3, .. })
-            ));
-        });
-
-        model.update(cx, |model, _| {
-            model.indexing_status = Some(IndexingEvent::Failed {
-                workspace_path: "C:\\vault".into(),
-                error: "Ollama unreachable".into(),
-            });
-        });
-        cx.read(|cx| {
-            assert!(matches!(
-                model.read(cx).indexing_status(),
-                Some(IndexingEvent::Failed { .. })
-            ));
         });
     }
 

@@ -13,8 +13,9 @@ use crate::custom_pipelines::{
     CustomPipelinesSnapshot, DecidePipelineGateRequest, MAX_ACTIVE_PIPELINES,
     MAX_DESCRIPTION_CHARS, MAX_GATE_NOTE_BYTES, MAX_PROJECT_PIPELINES, PipelineRunStatus,
     PipelineRunView, PipelineStep, PipelineStepRunView, PipelineTrigger, PipelineValidationError,
-    RECENT_RUNS_PER_PIPELINE, SaveCustomPipelineOutcome, SaveCustomPipelineRequest, StepRunStatus,
-    StepTransport, child_changes, parse_child, parse_definition, resolve_child,
+    RECENT_RUNS_PER_PIPELINE, RETIRED_RECONCILER_WARNING, SaveCustomPipelineOutcome,
+    SaveCustomPipelineRequest, StepRunStatus, StepTransport, child_changes,
+    definition_retired_role_warning, parse_child, parse_definition, resolve_child,
     validate_definition, validate_name,
 };
 use crate::custom_pipelines::{
@@ -139,6 +140,23 @@ pub(super) fn resolved_for(
     }
 }
 
+/// Returns the retired-role warning when a pipeline uses a retired canonical role
+/// or points to a removed built-in template key (`E12`, `4-Q118`).
+pub(super) fn retired_warning_for(
+    definition: &CustomPipelineDefinitionV1,
+    template_key: Option<&str>,
+) -> Option<&'static str> {
+    if let Some(warning) = definition_retired_role_warning(definition) {
+        return Some(warning);
+    }
+    if template_key
+        .is_some_and(|key| !super::custom_pipeline_templates::is_known_builtin_template(key))
+    {
+        return Some(RETIRED_RECONCILER_WARNING);
+    }
+    None
+}
+
 fn load_views(
     db: &Connection,
     project_id: &str,
@@ -165,6 +183,12 @@ fn load_views(
                 }
                 _ => stored_definition(&json)?,
             };
+            if let Some(warning) =
+                retired_warning_for(&view.definition, view.template_key.as_deref())
+            {
+                view.ready = false;
+                view.needs_edit_reason = Some(warning.to_owned());
+            }
             Ok(view)
         })
         .collect()
@@ -617,16 +641,17 @@ pub(super) fn insert_run(
     trigger: &RunTrigger,
     now: &str,
 ) -> Result<Result<String, String>, PersistenceServiceError> {
-    let (archived, version, state, parent, parent_version): (
+    let (archived, version, state, parent, parent_version, template_key): (
         bool,
         u32,
         String,
         Option<String>,
         Option<u32>,
+        Option<String>,
     ) = tx
         .query_row(
             "SELECT p.archived,a.adopted_version,a.state,p.parent_pipeline_id,
-                    a.adopted_parent_version
+                    a.adopted_parent_version,p.template_key
                FROM custom_pipeline_activations a
                JOIN custom_pipelines p ON p.id=a.pipeline_id
               WHERE a.project_id=?1 AND a.pipeline_id=?2",
@@ -638,6 +663,7 @@ pub(super) fn insert_run(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
@@ -646,15 +672,18 @@ pub(super) fn insert_run(
     if archived {
         return Ok(Err("Restore the pipeline before running it.".into()));
     }
-    if state != "ready" {
-        return Ok(Err("Edit the pipeline before running it.".into()));
-    }
     let (definition, conflicts) = resolved_for(
         tx,
         pipeline_id,
         version,
         parent.as_deref().zip(parent_version),
     )?;
+    if let Some(warning) = retired_warning_for(&definition, template_key.as_deref()) {
+        return Ok(Err(warning.to_owned()));
+    }
+    if state != "ready" {
+        return Ok(Err("Edit the pipeline before running it.".into()));
+    }
     if !conflicts.is_empty() {
         return Ok(Err("Edit the pipeline before running it.".into()));
     }
@@ -740,7 +769,9 @@ impl PersistenceService {
             .prepare(
                 "SELECT p.id,p.name,p.description,p.current_version,
                         (SELECT name FROM custom_pipelines m WHERE m.id=p.parent_pipeline_id),
-                        (p.template_key IS NOT NULL)
+                        p.template_key,
+                        p.parent_pipeline_id,
+                        (SELECT current_version FROM custom_pipelines m WHERE m.id=p.parent_pipeline_id)
                    FROM custom_pipelines p
                   WHERE p.scope='global' AND p.archived=0
                     AND NOT EXISTS(SELECT 1 FROM custom_pipeline_activations a
@@ -748,16 +779,43 @@ impl PersistenceService {
                   ORDER BY (p.template_key IS NULL),lower(p.name),p.id",
             )?
             .query_map([project_id], |row| {
-                Ok(GlobalPipelineSummary {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    description: row.get(2)?,
-                    current_version: row.get(3)?,
-                    parent_name: row.get(4)?,
-                    is_builtin: row.get(5)?,
-                })
+                let template_key: Option<String> = row.get(5)?;
+                Ok((
+                    GlobalPipelineSummary {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        description: row.get(2)?,
+                        current_version: row.get(3)?,
+                        parent_name: row.get(4)?,
+                        is_builtin: template_key.is_some(),
+                    },
+                    template_key,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<u32>>(7)?,
+                ))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(summary, template_key, parent_id, parent_version)| {
+                if template_key.as_deref().is_some_and(|key| {
+                    !super::custom_pipeline_templates::is_known_builtin_template(key)
+                }) {
+                    return false;
+                }
+                match resolved_for(
+                    &db,
+                    &summary.id,
+                    summary.current_version,
+                    parent_id.as_deref().zip(*parent_version),
+                ) {
+                    Ok((definition, _)) => {
+                        retired_warning_for(&definition, template_key.as_deref()).is_none()
+                    }
+                    Err(_) => true,
+                }
+            })
+            .map(|(summary, _, _, _)| summary)
+            .collect();
         Ok(CustomPipelinesSnapshot {
             project_id: project_id.to_owned(),
             pipelines,

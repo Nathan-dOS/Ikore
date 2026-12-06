@@ -116,8 +116,6 @@ pub(crate) enum Icon {
     Plug,
     /// LLM routes.
     Route,
-    /// Second Brain navigation.
-    Brain,
     /// Token usage.
     ChartColumn,
     /// General settings.
@@ -164,7 +162,7 @@ pub(crate) enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 78] = [
+    pub(crate) const ALL: [Self; 77] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -221,7 +219,6 @@ impl Icon {
         Self::Info,
         Self::FlaskConical,
         Self::Route,
-        Self::Brain,
         Self::ChartColumn,
         Self::SlidersHorizontal,
         Self::Workflow,
@@ -295,7 +292,6 @@ impl Icon {
             Self::Workflow => "icons/workflow.svg",
             Self::SlidersHorizontal => "icons/sliders-horizontal.svg",
             Self::ChartColumn => "icons/chart-column.svg",
-            Self::Brain => "icons/brain.svg",
             Self::Route => "icons/route.svg",
             Self::FlaskConical => "icons/flask-conical.svg",
             Self::Info => "icons/info.svg",

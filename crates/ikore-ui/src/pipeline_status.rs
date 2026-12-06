@@ -237,12 +237,9 @@ pub(crate) fn job_activity(kind: &str) -> (&'static str, &'static str) {
         "learning_report" => ("LearningAgent", "Learning report"),
         "visualize_checkpoint" => ("Visualizer", "Writing review brief notes"),
         "learning-publish" => ("LearningAgent", "Publishing learning notes"),
-        "index_embedding" | "index-scan" => ("Embeddings", "Indexing knowledge"),
         "prepare_context" => ("Preparation", "Preparing context"),
         "brownfield_map" => ("Brownfield", "Mapping the codebase"),
-        "brownfield_enrich" => ("Brownfield", "Enriching component notes"),
         "brownfield_resolve" => ("Brownfield", "Resolving references"),
-        "component-publish" => ("Brownfield", "Publishing component notes"),
         "user_task" => ("Brownfield", "Running a task"),
         "publication" => ("Publisher", "Publishing artifacts"),
         "busy" => ("Cleanup", "Removing leftover files"),
@@ -391,7 +388,7 @@ mod tests {
             )],
             active_jobs: vec![
                 job("main", "run_stage::Code", Some("pulse")),
-                job("background", "index_embedding", None),
+                job("background", "brownfield_map", None),
             ],
             ..Default::default()
         };
@@ -400,7 +397,7 @@ mod tests {
             now.text,
             "Feature · Code · BackendAgent · Running · 1:02:05"
         );
-        assert_eq!(now.also.as_deref(), Some("Indexing knowledge"));
+        assert_eq!(now.also.as_deref(), Some("Mapping the codebase"));
     }
 
     #[test]

@@ -786,13 +786,13 @@ fn a_global_pipeline_serves_each_project_that_adds_it_and_is_adopted_when_it_ope
         .collect();
     assert_eq!(offered_user_globals.len(), 1);
     assert_eq!(offered_user_globals[0].id, global.id);
-    assert!(
+    assert_eq!(
         offered
             .available_globals
             .iter()
             .filter(|g| g.is_builtin)
-            .count()
-            == 5
+            .count(),
+        4
     );
     let added = saved(
         f.service
@@ -1505,16 +1505,21 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
         .iter()
         .filter(|g| g.is_builtin)
         .collect();
-    assert_eq!(builtins.len(), 5);
+    assert_eq!(builtins.len(), 4);
+    assert!(
+        builtins
+            .iter()
+            .all(|g| g.id != "builtin-docs-reconciliation")
+    );
     assert!(
         snapshot
             .available_globals
             .iter()
-            .take(5)
+            .take(4)
             .all(|g| g.is_builtin)
     );
 
-    // Reopening leaves the five templates unique and preserves zero user global count.
+    // Reopening leaves the four templates unique and preserves zero user global count.
     drop(snapshot);
     let _reopened = PersistenceService::initialize(f._data.path()).unwrap();
     let db = f.db();
@@ -1525,7 +1530,7 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(template_count, 5);
+    assert_eq!(template_count, 4);
 
     // User can still create all MAX_GLOBAL_PIPELINES user global pipelines.
     for idx in 0..MAX_GLOBAL_PIPELINES {
@@ -1686,24 +1691,47 @@ async fn canonical_pipeline_step_builds_hardened_context_and_refuses_custom_cli_
 #[test]
 fn domain_trigger_outbox_fires_on_all_four_events_and_dispatches_idempotently() {
     use crate::companion_notes::{CaptureNoteRequest, NoteScribeRuntime, NoteSource};
-    use crate::custom_pipelines::DomainEvent;
-    use crate::doc_reconciliation::DriftOrigin;
-    use crate::doc_reconciliation::store::record_signal;
+    use crate::custom_pipelines::{CUSTOM_PIPELINE_SCHEMA_VERSION, DomainEvent};
     use crate::feature_forge::{
         AcceptanceCriterion, CreateFeatureRequest, FeatureBrief, FeatureForgeService, TaskDraft,
         TaskKind,
     };
+    use crate::sky_host::events::emit_sky_events_and_docs_stale_in_tx;
+    use ikore_sky::coordinates::{StarState, StarStateTransition};
+    use ikore_sky::events::{SkyEventCause, SkyEventCauseKind, SkyEventEnvelope, SkyEventKind};
+    use ikore_sky::observatory::{ConstellationId, StarId};
 
     let f = fixture();
-    // Activate all four domain-event built-in pipelines in this project.
+    // Activate the three remaining domain-event built-in pipelines plus a
+    // project pipeline listening to Sky's `docs_stale` event.
     for id in [
         "builtin-companion-notes",
-        "builtin-docs-reconciliation",
         "builtin-checkpoint-visualizer",
         "builtin-feature-handoff",
     ] {
         saved(f.service.activate_custom_pipeline(&f.project, id).unwrap());
     }
+    saved(
+        f.service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: f.project.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                name: "Sky stale docs listener".into(),
+                description: "Listens to Sky docs_stale domain events.".into(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
+                    trigger: PipelineTrigger::DomainEvent {
+                        event: DomainEvent::DocsStale,
+                        stage: None,
+                    },
+                    steps: vec![agent("handle-stale")],
+                },
+                scope: Some("project".into()),
+                parent_pipeline_id: None,
+            })
+            .unwrap(),
+    );
 
     // 1. FeatureApproved via FeatureForgeService::approve
     let forge = FeatureForgeService::new(f.service.clone());
@@ -1745,19 +1773,33 @@ fn domain_trigger_outbox_fires_on_all_four_events_and_dispatches_idempotently() 
         .approve(&f.project, &revised.id, revised.revision)
         .unwrap();
 
-    // 2. DocsStale via doc_reconciliation::store::record_signal
-    let db = f.db();
-    record_signal(
-        &db,
-        &f.project,
-        "Vault/architecture.md",
-        "src/lib.rs",
-        Some("old"),
-        Some("new"),
-        DriftOrigin::Watcher,
-        None,
-    )
-    .unwrap();
+    // 2. DocsStale via Sky transactional emitter
+    let mut db = f.db();
+    {
+        let tx = db.transaction().unwrap();
+        emit_sky_events_and_docs_stale_in_tx(
+            &tx,
+            &SkyEventEnvelope {
+                event: SkyEventKind::StarsStale,
+                project_id: f.project.clone(),
+                branch_ref: "main".into(),
+                head_oid: "1111111111111111111111111111111111111111".into(),
+                generation_seq: 1,
+                cause: SkyEventCause {
+                    kind: SkyEventCauseKind::Reindex,
+                    paths: vec!["src/lib.rs".into()],
+                },
+                stars: vec![StarStateTransition {
+                    star_id: StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".into()),
+                    constellation_id: ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".into()),
+                    previous_state: StarState::Verified,
+                    state: StarState::Stale,
+                }],
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
 
     // 3. CheckpointReady (Integrator) via PersistenceService::open_checkpoint
     db.execute(
@@ -1889,7 +1931,117 @@ fn deleting_a_project_purges_domain_trigger_outbox_and_keeps_builtins() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(remaining_builtins, 5);
+    assert_eq!(remaining_builtins, 4);
+}
+
+#[test]
+fn retired_builtin_docs_reconciliation_is_unseeded_and_orphan_activation_stays_disabled() {
+    use crate::custom_pipelines::{DomainEvent, RETIRED_RECONCILER_WARNING};
+
+    let f = fixture();
+    // Fresh DB does not seed the removed builtin:docs-reconciliation template.
+    let seeded_removed: bool = f
+        .db()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM custom_pipelines WHERE template_key='builtin:docs-reconciliation')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!seeded_removed);
+
+    // Seed a pre-4i orphan builtin:docs-reconciliation pipeline and activate it in project 1
+    // while leaving it unactivated in project 2.
+    let (_other_ws, other_project) = second_project(&f, "Other project");
+    let legacy_json = r#"{
+        "schemaVersion": 1,
+        "trigger": { "kind": "domain_event", "event": "docs_stale" },
+        "steps": [
+            {
+                "kind": "canonical",
+                "id": "reconcile-docs",
+                "label": "Documentation Reconciler",
+                "role": "documentation_reconciler",
+                "instructionsAppend": ""
+            }
+        ]
+    }"#;
+    let now = "2026-11-26T00:00:00Z";
+    {
+        let db = f.db();
+        db.execute(
+            "INSERT INTO custom_pipelines(
+                id, scope, project_id, name, description, current_version,
+                archived, created_at, updated_at, parent_pipeline_id, template_key
+             ) VALUES('builtin-docs-reconciliation', 'global', NULL, 'Docs reconciliation', 'Legacy template', 1, 0, ?1, ?1, NULL, 'builtin:docs-reconciliation')",
+            [now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO custom_pipeline_versions(
+                pipeline_id, version, definition_json, definition_sha256, created_at
+             ) VALUES('builtin-docs-reconciliation', 1, ?1, ?2, ?3)",
+            rusqlite::params![legacy_json, "0".repeat(64), now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO custom_pipeline_activations(
+                project_id, pipeline_id, position, adopted_version,
+                adopted_parent_version, state, needs_edit_reason, created_at, updated_at
+             ) VALUES(?1, 'builtin-docs-reconciliation', 0, 1, NULL, 'ready', NULL, ?2, ?2)",
+            rusqlite::params![f.project, now],
+        )
+        .unwrap();
+    }
+
+    // Project with the orphan activation still sees it (never disappears or crashes),
+    // marked disabled with the exact retired-role warning, and cannot run it.
+    let snapshot = f.service.custom_pipelines_snapshot(&f.project).unwrap();
+    let orphan = snapshot
+        .pipelines
+        .iter()
+        .find(|p| p.id == "builtin-docs-reconciliation")
+        .expect("orphan activation remains visible in snapshot");
+    assert!(!orphan.ready);
+    assert_eq!(
+        orphan.needs_edit_reason.as_deref(),
+        Some(RETIRED_RECONCILER_WARNING)
+    );
+    let run_err = f
+        .service
+        .start_custom_pipeline_run(&f.project, "builtin-docs-reconciliation")
+        .expect_err("orphan retired builtin must not run");
+    assert!(
+        run_err.to_string().contains(RETIRED_RECONCILER_WARNING),
+        "unexpected error: {run_err}"
+    );
+
+    // Even when DB row still says state='ready', retired pipelines do not listen to docs_stale.
+    let db = f.db();
+    let queued = PersistenceService::record_domain_event_in_tx(
+        &db,
+        &f.project,
+        DomainEvent::DocsStale,
+        None,
+        Some("sky:main:1:stars.stale"),
+        serde_json::json!({"kind":"domain_event","event":"docs_stale","source":"sky"}),
+        now,
+    )
+    .unwrap();
+    assert!(
+        !queued,
+        "retired reconciler activation must not listen to docs_stale"
+    );
+
+    // Another project that did not activate it does not see it offered in available_globals.
+    let other_snap = f.service.custom_pipelines_snapshot(&other_project).unwrap();
+    assert!(
+        other_snap
+            .available_globals
+            .iter()
+            .all(|g| g.id != "builtin-docs-reconciliation"),
+        "retired builtin must not be offered for new activation"
+    );
 }
 
 #[test]

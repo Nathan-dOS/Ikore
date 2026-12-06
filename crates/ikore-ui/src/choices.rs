@@ -2,7 +2,6 @@
 use crate::{
     AppModel,
     agent_console::{model::RunDisplay, projection::ConsoleFilter},
-    app_model::{RuntimeConfigUpdateExt, runtime_config_update},
     chat::{ChatModel, ChatTargetEdit},
     select_menu::Choice,
 };
@@ -20,11 +19,7 @@ pub(crate) fn segments(id: &str) -> Option<Vec<(&'static str, &'static str)>> {
     if id.starts_with("agent-mode:") || id.starts_with("free-form-mode:") {
         return Some(vec![("api", "API Key Mode"), ("cli", "CLI Mode")]);
     }
-    match id {
-        "settings-context-strategy" => Some(vec![("graph", "Graph"), ("rag", "Graph + RAG")]),
-        "learning-refinement-mode" => Some(vec![("observe", "Observe"), ("propose", "Propose")]),
-        _ => None,
-    }
+    None
 }
 
 const BACKENDS: [CliBackend; 6] = CliBackend::ALL;
@@ -111,20 +106,6 @@ pub(crate) fn custom_mode_reason(
     } else {
         None
     }
-}
-fn numbers(current: impl ToString, values: impl IntoIterator<Item = impl ToString>) -> Vec<Choice> {
-    let current = current.to_string();
-    let mut values = values
-        .into_iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>();
-    if !values.contains(&current) {
-        values.push(current.clone());
-    }
-    values
-        .into_iter()
-        .map(|v| Choice::new(&v, &v, v == current))
-        .collect()
 }
 
 impl AppModel {
@@ -493,8 +474,6 @@ impl AppModel {
             return vec![];
         };
         let config = &snapshot.config;
-        let policy = &config.dynamic_context_policy;
-        let prep = &snapshot.preparation;
         match field {
             "api-cycle-connection" | "settings-route-target" => snapshot
                 .connections
@@ -560,28 +539,6 @@ impl AppModel {
                 .into_iter()
                 .map(|v| Choice::new(v.as_str(), v.as_str(), config.routing_v2_mode == v))
                 .collect(),
-            "settings-adaptive-mode" => ["off", "shadow", "on"]
-                .into_iter()
-                .map(|v| Choice::new(v, v, config.adaptive_context_mode.as_str() == v))
-                .collect(),
-            "settings-context-strategy" => vec![
-                Choice::new(
-                    "graph",
-                    "Graph",
-                    config.context_strategy
-                        == ikore_core::agent_runtime::ContextStrategy::YamlGraph,
-                ),
-                Choice::new(
-                    "rag",
-                    "Graph + RAG",
-                    config.context_strategy
-                        == ikore_core::agent_runtime::ContextStrategy::YamlGraphRag,
-                ),
-            ],
-            "learning-refinement-mode" => ["observe", "propose"]
-                .into_iter()
-                .map(|v| Choice::new(v, v, prep.learning_refinement_mode.as_str() == v))
-                .collect(),
             "composition-max-in-flight" => {
                 let current = snapshot
                     .composition
@@ -639,26 +596,6 @@ impl AppModel {
                     })
                     .collect()
             }
-            "brownfield-llm-budget" => numbers(prep.brownfield_llm_budget, [0, 1, 2, 4, 8]),
-            "brownfield-expansion-radius" => numbers(prep.brownfield_expansion_radius, [1, 2]),
-            "settings-embedding-top-k" => numbers(config.embedding_top_k, [3, 5, 10, 20]),
-            "settings-adaptive-initial-k" => numbers(policy.initial_k, 1..=policy.max_k),
-            "settings-adaptive-max-k" => numbers(policy.max_k, 1..=3),
-            "settings-adaptive-similarity" => {
-                numbers(policy.min_similarity, [0.50, 0.65, 0.75, 0.85])
-            }
-            "settings-adaptive-min-candidates" => {
-                numbers(policy.min_candidates_count, 1..=policy.max_notes_budget)
-            }
-            "settings-adaptive-max-notes" => numbers(policy.max_notes_budget, [4, 8, 12, 20]),
-            "settings-adaptive-beam" => numbers(policy.beam_width, [4, 8, 12]),
-            "settings-adaptive-files" => numbers(policy.max_source_files, [3, 5, 8, 12]),
-            "settings-adaptive-code" => {
-                numbers(policy.max_code_chars, [16000, 32000, 48000, 80000])
-            }
-            "settings-adaptive-timeout" => {
-                numbers(policy.timeout_ms, [500, 1000, 1500, 3000, 5000])
-            }
             "settings-route-limits" => {
                 let current = format!(
                     "{}/{}/{}",
@@ -692,7 +629,6 @@ impl AppModel {
                 "learning_agent",
                 "visualizer",
                 "notes_scribe",
-                "documentation_reconciler",
             ]
             .into_iter()
             .map(|r| Choice::new(r, r, settings.binding_agent_role.as_ref() == r))
@@ -907,16 +843,6 @@ impl AppModel {
                 },
                 cx,
             ),
-            "settings-adaptive-mode" => self.update_runtime_config(
-                runtime_config_update().with_adaptive_context_mode(
-                    ikore_core::agent_runtime::AdaptiveContextMode::parse(value)
-                        .expect("adaptive mode comes from the validated live choice set"),
-                ),
-                "Adaptive context mode updated.",
-                cx,
-            ),
-            "settings-context-strategy" => self.toggle_context_strategy(cx),
-            "learning-refinement-mode" => self.toggle_learning_refinement_mode(cx),
             "composition-max-in-flight" => {
                 self.set_composition_max_in_flight(value.parse().unwrap_or(1), cx)
             }
@@ -932,22 +858,6 @@ impl AppModel {
             "composition-override-thinking" => self.settings.update(cx, |s, _| {
                 s.composition_override_thinking = value.to_owned().into()
             }),
-            "brownfield-expansion-radius" => self.toggle_brownfield_expansion_radius(cx),
-            "brownfield-llm-budget" => self.set_brownfield_budget(
-                value
-                    .parse()
-                    .expect("numeric value comes from the validated live choice set"),
-                cx,
-            ),
-            "settings-embedding-top-k" => self.update_runtime_config(
-                runtime_config_update().with_embedding_top_k(
-                    value
-                        .parse()
-                        .expect("numeric value comes from the validated live choice set"),
-                ),
-                "Embedding Top K updated.",
-                cx,
-            ),
             "settings-binding-role" => {
                 self.settings
                     .update(cx, |s, _| s.binding_agent_role = value.to_string().into());
@@ -972,60 +882,6 @@ impl AppModel {
                     s.route_timeout_ms = parts[2];
                 });
                 cx.notify();
-            }
-            _ if field.starts_with("settings-adaptive-") => {
-                self.update_dynamic_context_policy(
-                    |p| match field {
-                        "settings-adaptive-initial-k" => {
-                            p.initial_k = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-max-k" => {
-                            p.max_k = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set");
-                            p.initial_k = p.initial_k.min(p.max_k);
-                        }
-                        "settings-adaptive-similarity" => {
-                            p.min_similarity = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-min-candidates" => {
-                            p.min_candidates_count = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-max-notes" => {
-                            p.max_notes_budget = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-beam" => {
-                            p.beam_width = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-files" => {
-                            p.max_source_files = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-code" => {
-                            p.max_code_chars = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        "settings-adaptive-timeout" => {
-                            p.timeout_ms = value
-                                .parse()
-                                .expect("numeric value comes from the validated live choice set")
-                        }
-                        _ => {}
-                    },
-                    cx,
-                );
             }
             _ => {}
         }
@@ -1289,15 +1145,16 @@ mod tests {
         let model = cx.new(crate::layout_tests::fixture);
         model.update(cx, |m, cx| {
             m.settings.update(cx, |s, _| {
-                s.snapshot
-                    .as_mut()
-                    .unwrap()
-                    .config
-                    .dynamic_context_policy
-                    .timeout_ms = 2345
+                s.route_max_attempts = 4;
+                s.route_attempt_timeout_ms = 2345;
+                s.route_timeout_ms = 9999;
             });
-            let options = m.choice_options("settings-adaptive-timeout", cx);
-            assert!(options.iter().any(|c| c.value == "2345" && c.selected));
+            let options = m.choice_options("settings-route-limits", cx);
+            assert!(
+                options
+                    .iter()
+                    .any(|c| c.value == "4/2345/9999" && c.selected)
+            );
             m.apply_choice("agent-console-filter:free-form:slot-a", "errors", cx);
             assert_eq!(
                 m.agents.read(cx).event_filters.get("free-form:slot-a"),

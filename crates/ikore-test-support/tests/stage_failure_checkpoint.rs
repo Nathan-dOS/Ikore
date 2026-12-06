@@ -70,7 +70,6 @@ fn non_english_intake_response() -> String {
         "summary": "Intake concluído: classificação da tarefa em português",
         "statusUpdate": "advance",
         "notes": [],
-        "contextUsage": [],
         "artifacts": []
     })
     .to_string()

@@ -6,9 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::agent_runtime::{
-    AdaptiveContextMode, AgentRuntimeConfig, AgentRuntimeError, ContextRetrievalTrace,
-    ContextStrategy, DynamicContextPolicy, EmbeddingProvider, LlmProvider, ProviderKeyStatus,
-    StageExecutionInput, StageExecutionResult, execute_stage_with_sky,
+    AgentRuntimeConfig, AgentRuntimeError, LlmProvider, ProviderKeyStatus, StageExecutionInput,
+    StageExecutionResult, execute_stage_with_sky,
 };
 use crate::embedding_service::{
     EmbeddingGateway, ModelPullEvent, ModelPullEventSink, OllamaEmbeddingGateway,
@@ -44,7 +43,6 @@ pub use crate::orchestration::decisions::{
 use crate::orchestration::brownfield::{
     BrownfieldConsentState, BrownfieldCoverageMetrics, BrownfieldOnboardingStatus,
 };
-use crate::orchestration::{IndexingEvent, IndexingEventSink};
 use crate::terminals::{
     CliBackend, CliObservationReport, CliObservationTrial, TerminalRepository, TerminalService,
 };
@@ -74,8 +72,6 @@ pub use crate::attestation::{
 pub use attestation_persistence::ATTESTATION_SEALING_SETTING;
 #[path = "orchestration/brownfield_context.rs"]
 mod brownfield_context;
-#[path = "orchestration/brownfield_enrichment.rs"]
-mod brownfield_enrichment;
 #[path = "orchestration/brownfield_maintenance.rs"]
 mod brownfield_maintenance;
 #[path = "orchestration/brownfield_mapping.rs"]
@@ -86,8 +82,6 @@ mod brownfield_resolution;
 mod clarification;
 #[path = "orchestration/cleanup.rs"]
 mod cleanup;
-#[path = "orchestration/component_notes.rs"]
-mod component_notes;
 #[path = "orchestration/composition/host_cargo_validation.rs"]
 mod composition_cargo_validation;
 #[path = "orchestration/composition/host_coordinator.rs"]
@@ -108,8 +102,6 @@ mod coordination;
 #[path = "feature_forge/persistence.rs"]
 mod forge_batches;
 pub(crate) use forge_batches::StructuredRequest;
-#[path = "orchestration/indexing.rs"]
-mod indexing;
 #[path = "orchestration/integration.rs"]
 mod integration;
 #[path = "orchestration/layers_persistence.rs"]
@@ -230,14 +222,6 @@ const SETTING_RUNTIME_MAX_OUTPUT_TOKENS: &str = "runtime.max_output_tokens";
 const SETTING_RUNTIME_TIMEOUT_MS: &str = "runtime.timeout_ms";
 const SETTING_RUNTIME_MAX_RETRIES: &str = "runtime.max_retries";
 const SETTING_RUNTIME_CONTEXT_LIMIT: &str = "runtime.context_chars_limit";
-const SETTING_RUNTIME_MAX_CONTEXT_FILES: &str = "runtime.max_context_files";
-const SETTING_RUNTIME_CONTEXT_STRATEGY: &str = "runtime.context_strategy";
-const SETTING_RUNTIME_EMBEDDING_ENABLED: &str = "runtime.embedding_enabled";
-const SETTING_RUNTIME_EMBEDDING_PROVIDER: &str = "runtime.embedding_provider";
-const SETTING_RUNTIME_EMBEDDING_MODEL: &str = "runtime.embedding_model";
-const SETTING_RUNTIME_EMBEDDING_TOP_K: &str = "runtime.embedding_top_k";
-const SETTING_RUNTIME_ADAPTIVE_CONTEXT_MODE: &str = "runtime.adaptive_context_mode";
-const SETTING_RUNTIME_DYNAMIC_CONTEXT_POLICY: &str = "runtime.dynamic_context_policy_v1";
 const SETTING_RUNTIME_ROUTING_V2_MODE: &str = "runtime.routing_v2_mode";
 
 #[derive(Debug, Clone, Serialize)]
@@ -1286,14 +1270,6 @@ pub struct UpdateAgentRuntimeConfigRequest {
     pub timeout_ms: Option<u64>,
     pub max_retries: Option<u8>,
     pub context_chars_limit: Option<usize>,
-    pub max_context_files: Option<usize>,
-    pub context_strategy: Option<ContextStrategy>,
-    pub embedding_enabled: Option<bool>,
-    pub embedding_provider: Option<EmbeddingProvider>,
-    pub embedding_model: Option<String>,
-    pub embedding_top_k: Option<usize>,
-    pub adaptive_context_mode: Option<AdaptiveContextMode>,
-    pub dynamic_context_policy: Option<DynamicContextPolicy>,
     pub routing_v2_mode: Option<RoutingMode>,
 }
 
@@ -1301,24 +1277,6 @@ pub struct UpdateAgentRuntimeConfigRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAgentRuntimeConfigResponse {
     pub config: AgentRuntimeConfig,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReindexWorkspaceEmbeddingsRequest {
-    pub model: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReindexWorkspaceEmbeddingsResponse {
-    pub queued_count: usize,
-    pub workspace_path: String,
-    pub model: String,
-    pub indexed_count: usize,
-    pub skipped_count: usize,
-    pub deleted_count: usize,
-    pub failed_count: usize,
 }
 
 /// Three independent, ordered facts about whether embeddings can work at all: each one gates
@@ -1613,11 +1571,7 @@ pub struct PersistenceService {
     api_model_catalog: ApiModelCatalogService,
     terminal_service: Arc<Mutex<Option<Arc<TerminalService>>>>,
     // Attached post-construction (not a constructor param) purely to avoid changing the
-    // signature of `initialize_with_dependencies`, which many tests call directly. Unlike
-    // `terminal_service`, there is no circular-dependency reason for this shape here.
-    indexing_events: Arc<Mutex<Option<Arc<dyn IndexingEventSink>>>>,
-    indexing_last_emitted: Arc<Mutex<HashMap<String, IndexingEvent>>>,
-    // Same "attach after construction" shape as `indexing_events`, for the same reason.
+    // signature of `initialize_with_dependencies`, which many tests call directly.
     model_pull_events: Arc<Mutex<Option<Arc<dyn ModelPullEventSink>>>>,
     pub(crate) document_cache: crate::document_cache::SharedDocumentCache,
     clock: Arc<dyn Clock>,
@@ -1719,8 +1673,6 @@ impl PersistenceService {
             llm_router,
             api_model_catalog,
             terminal_service: Arc::new(Mutex::new(None)),
-            indexing_events: Arc::new(Mutex::new(None)),
-            indexing_last_emitted: Arc::new(Mutex::new(HashMap::new())),
             model_pull_events: Arc::new(Mutex::new(None)),
             document_cache: Default::default(),
             clock,
@@ -1903,41 +1855,11 @@ impl PersistenceService {
         Ok(issues)
     }
 
-    pub fn attach_indexing_event_sink(&self, sink: Arc<dyn IndexingEventSink>) {
-        *self
-            .indexing_events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sink);
-    }
-
     pub fn attach_model_pull_event_sink(&self, sink: Arc<dyn ModelPullEventSink>) {
         *self
             .model_pull_events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sink);
-    }
-
-    /// Publishes `event` unless it is identical to the last event emitted for its workspace,
-    /// so a paused/steady state does not re-publish every supervisor tick.
-    fn emit_indexing_event(&self, event: IndexingEvent) {
-        let key = event.workspace_path().to_string();
-        let mut last = self
-            .indexing_last_emitted
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.get(&key) == Some(&event) {
-            return;
-        }
-        last.insert(key, event.clone());
-        drop(last);
-        if let Some(sink) = self
-            .indexing_events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
-            sink.emit(&event);
-        }
     }
 
     fn emit_model_pull_event(&self, event: ModelPullEvent) {
@@ -2044,63 +1966,6 @@ impl PersistenceService {
             config.context_chars_limit = parsed;
         }
 
-        if let Some(raw_max_context_files) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_MAX_CONTEXT_FILES)?
-            && let Ok(parsed) = raw_max_context_files.parse::<usize>()
-        {
-            config.max_context_files = parsed;
-        }
-
-        if let Some(raw_strategy) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_CONTEXT_STRATEGY)?
-            && let Some(parsed) = ContextStrategy::parse(raw_strategy.trim())
-        {
-            config.context_strategy = parsed;
-        }
-
-        if let Some(raw_embedding_enabled) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_ENABLED)?
-        {
-            config.embedding_enabled = matches!(
-                raw_embedding_enabled.trim(),
-                "1" | "true" | "TRUE" | "yes" | "YES"
-            );
-        }
-
-        if let Some(raw_embedding_provider) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_PROVIDER)?
-            && let Some(parsed) = EmbeddingProvider::parse(raw_embedding_provider.trim())
-        {
-            config.embedding_provider = parsed;
-        }
-
-        if let Some(raw_embedding_model) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_MODEL)?
-        {
-            config.embedding_model = raw_embedding_model;
-        }
-
-        if let Some(raw_embedding_top_k) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_EMBEDDING_TOP_K)?
-            && let Ok(parsed) = raw_embedding_top_k.parse::<usize>()
-        {
-            config.embedding_top_k = parsed;
-        }
-
-        if let Some(raw_mode) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_ADAPTIVE_CONTEXT_MODE)?
-            && let Some(parsed) = AdaptiveContextMode::parse(raw_mode.trim())
-        {
-            config.adaptive_context_mode = parsed;
-        }
-
-        if let Some(raw_policy) =
-            Self::read_runtime_setting(connection, SETTING_RUNTIME_DYNAMIC_CONTEXT_POLICY)?
-            && let Ok(parsed) = serde_json::from_str::<DynamicContextPolicy>(&raw_policy)
-        {
-            config.dynamic_context_policy = parsed;
-        }
-
         if let Some(raw_mode) =
             Self::read_runtime_setting(connection, SETTING_RUNTIME_ROUTING_V2_MODE)?
         {
@@ -2147,51 +2012,6 @@ impl PersistenceService {
             &connection,
             SETTING_RUNTIME_CONTEXT_LIMIT,
             &sanitized.context_chars_limit.to_string(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_MAX_CONTEXT_FILES,
-            &sanitized.max_context_files.to_string(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_CONTEXT_STRATEGY,
-            sanitized.context_strategy.as_str(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_ENABLED,
-            if sanitized.embedding_enabled {
-                "true"
-            } else {
-                "false"
-            },
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_PROVIDER,
-            sanitized.embedding_provider.as_str(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_MODEL,
-            &sanitized.embedding_model,
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_EMBEDDING_TOP_K,
-            &sanitized.embedding_top_k.to_string(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_ADAPTIVE_CONTEXT_MODE,
-            sanitized.adaptive_context_mode.as_str(),
-        )?;
-        Self::upsert_runtime_setting(
-            &connection,
-            SETTING_RUNTIME_DYNAMIC_CONTEXT_POLICY,
-            &serde_json::to_string(&sanitized.dynamic_context_policy)
-                .map_err(|error| PersistenceServiceError::Validation(error.to_string()))?,
         )?;
         Self::upsert_runtime_setting(
             &connection,
@@ -4725,36 +4545,11 @@ impl PersistenceService {
         if let Some(context_chars_limit) = request.context_chars_limit {
             config.context_chars_limit = context_chars_limit;
         }
-        if let Some(max_context_files) = request.max_context_files {
-            config.max_context_files = max_context_files;
-        }
-        if let Some(context_strategy) = request.context_strategy {
-            config.context_strategy = context_strategy;
-        }
-        if let Some(embedding_enabled) = request.embedding_enabled {
-            config.embedding_enabled = embedding_enabled;
-        }
-        if let Some(embedding_provider) = request.embedding_provider {
-            config.embedding_provider = embedding_provider;
-        }
-        if let Some(embedding_model) = request.embedding_model {
-            config.embedding_model = embedding_model;
-        }
-        if let Some(embedding_top_k) = request.embedding_top_k {
-            config.embedding_top_k = embedding_top_k;
-        }
-        if let Some(adaptive_context_mode) = request.adaptive_context_mode {
-            config.adaptive_context_mode = adaptive_context_mode;
-        }
-        if let Some(dynamic_context_policy) = request.dynamic_context_policy {
-            config.dynamic_context_policy = dynamic_context_policy;
-        }
         if let Some(routing_v2_mode) = request.routing_v2_mode {
             config.routing_v2_mode = routing_v2_mode;
         }
 
         let saved = self.persist_runtime_config(&config)?;
-        self.indexing_configuration_changed(&saved)?;
         Ok(UpdateAgentRuntimeConfigResponse { config: saved })
     }
 
@@ -4874,13 +4669,12 @@ impl PersistenceService {
     const READINESS_PROBE_PROMPT: &str = "# Fixture note\n\nThis is a readiness probe standing in for a real knowledge note: a short paragraph of ordinary prose, roughly the length of a note's opening summary, so the check exercises the same code path a real reindex would use rather than a trivial one-word prompt.";
 
     /// Three independent checks, each gating the next, so the UI can point at exactly the step
-    /// blocking embeddings instead of a raw HTTP error. Never returns `Err` for an unready
-    /// state — "not ready yet" is a normal result, not a command failure.
+    /// blocking the pinned Sky embeddings model instead of a raw HTTP error. Never returns `Err`
+    /// for an unready state — "not ready yet" is a normal result, not a command failure.
     pub async fn check_embedding_readiness(
         &self,
     ) -> Result<EmbeddingReadinessReport, PersistenceServiceError> {
-        let config = self.load_runtime_config()?;
-        let model = config.embedding_model.clone();
+        let model = crate::sky_host::pinned_embedding_model_tag();
         let models = match self.embedding_gateway.list_models().await {
             Ok(models) => models,
             Err(error) => {
@@ -4895,7 +4689,7 @@ impl PersistenceService {
         };
         let model_installed = models
             .iter()
-            .any(|installed| crate::embedding_service::model_names_match(installed, &model));
+            .any(|installed| installed.trim() == model.trim());
         if !model_installed {
             return Ok(EmbeddingReadinessReport {
                 model,
@@ -4927,16 +4721,10 @@ impl PersistenceService {
         }
     }
 
-    /// Downloads `model` (or the configured embedding model when `None`), publishing
-    /// `ModelPullEvent`s as it goes so Settings can show live progress without polling.
-    pub async fn pull_embedding_model(
-        &self,
-        model: Option<String>,
-    ) -> Result<(), PersistenceServiceError> {
-        let model = match model {
-            Some(model) => model,
-            None => self.load_runtime_config()?.embedding_model,
-        };
+    /// Downloads the pinned Sky embeddings model via Ollama, publishing `ModelPullEvent`s as it
+    /// goes so Settings can show live progress without polling.
+    pub async fn pull_embedding_model(&self) -> Result<(), PersistenceServiceError> {
+        let model = crate::sky_host::pinned_embedding_model_tag();
         self.embedding_gateway
             .pull_model(&model, &|event| self.emit_model_pull_event(event))
             .await
@@ -5822,104 +5610,6 @@ impl PersistenceService {
                 now
             ],
         )?;
-        Ok(())
-    }
-
-    fn persist_context_retrieval_trace(
-        connection: &Connection,
-        agent_run_id: &str,
-        job: &Job,
-        trace: &ContextRetrievalTrace,
-    ) -> Result<(), PersistenceServiceError> {
-        let Some(pulsation_id) = job.pulsation_id.as_deref() else {
-            return Ok(());
-        };
-        let Some((project_id, stage_name)) = connection
-            .query_row(
-                "SELECT p.project_id,r.agent_name FROM pulsations p JOIN agent_runs r ON r.id=?2 WHERE p.id=?1",
-                params![pulsation_id, agent_run_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-        else {
-            return Ok(());
-        };
-        let now = Self::now_iso();
-        let retrieval_id = connection
-            .query_row(
-                "SELECT id FROM context_retrieval_runs WHERE agent_run_id=?1",
-                [agent_run_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        connection.execute(
-            "INSERT INTO context_retrieval_runs(
-               id,project_id,pulsation_id,job_id,agent_run_id,stage_name,
-               requested_strategy,strategy_used,adaptive_mode,expansion_depth,
-               fallback_used,max_similarity,duration_ms,considered_total,
-               delivered_total,cited_total,created_at,updated_at
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?17)
-             ON CONFLICT(agent_run_id) DO UPDATE SET
-               strategy_used=excluded.strategy_used,
-               expansion_depth=excluded.expansion_depth,
-               fallback_used=excluded.fallback_used,
-               max_similarity=excluded.max_similarity,
-               duration_ms=excluded.duration_ms,
-               considered_total=excluded.considered_total,
-               delivered_total=excluded.delivered_total,
-               cited_total=excluded.cited_total,
-               updated_at=excluded.updated_at",
-            params![
-                retrieval_id,
-                project_id,
-                pulsation_id,
-                job.id,
-                agent_run_id,
-                stage_name,
-                trace.requested_strategy,
-                trace.strategy_used,
-                trace.adaptive_mode,
-                trace
-                    .expansion_depth
-                    .and_then(|value| i64::try_from(value).ok()),
-                trace.fallback_used,
-                trace.max_similarity,
-                i64::try_from(trace.duration_ms).unwrap_or(i64::MAX),
-                i64::try_from(trace.considered_total()).unwrap_or(i64::MAX),
-                i64::try_from(trace.delivered_total()).unwrap_or(i64::MAX),
-                i64::try_from(trace.cited_total()).unwrap_or(i64::MAX),
-                now,
-            ],
-        )?;
-        connection.execute(
-            "DELETE FROM context_retrieval_items WHERE retrieval_run_id=?1",
-            [&retrieval_id],
-        )?;
-        for item in &trace.items {
-            connection.execute(
-                "INSERT INTO context_retrieval_items(
-                   id,retrieval_run_id,relative_path,item_kind,considered,delivered,cited,
-                   content_sha256,rank,graph_score,semantic_similarity,final_score,
-                   delivered_chars,citation_reason
-                 ) VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![
-                    Uuid::new_v4().to_string(),
-                    retrieval_id,
-                    item.relative_path,
-                    item.item_kind,
-                    item.delivered,
-                    item.cited,
-                    item.content_sha256,
-                    i64::try_from(item.rank).unwrap_or(i64::MAX),
-                    item.graph_score.and_then(|value| i64::try_from(value).ok()),
-                    item.semantic_similarity,
-                    item.final_score.and_then(|value| i64::try_from(value).ok()),
-                    i64::try_from(item.delivered_chars).unwrap_or(i64::MAX),
-                    item.citation_reason,
-                ],
-            )?;
-        }
         Ok(())
     }
 
@@ -6992,9 +6682,6 @@ impl PersistenceService {
 
         tokio::select! {
             _ = cancellation.cancelled() => {
-                let trace = ContextRetrievalTrace::empty(runtime_config, "not_started");
-                let connection = self.connection()?;
-                Self::persist_context_retrieval_trace(&connection, agent_run_id, job, &trace)?;
                 return Err(PersistenceServiceError::Cancelled(
                     "Run cancelled before the agent call.".to_string()
                 ));
@@ -7008,19 +6695,7 @@ impl PersistenceService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let sky = if !anticipatory
-            && terminal_service.as_ref().is_some_and(|terminal| {
-                terminal
-                    .repository()
-                    .get_config(
-                        &current.project_id,
-                        AgentRole::for_stage(stage.as_db_value()),
-                    )
-                    .ok()
-                    .is_some_and(|config| {
-                        config.execution_mode == crate::terminals::AgentExecutionMode::CliProcess
-                    })
-            }) {
+        let sky = if !anticipatory {
             let key = crate::sky_host::agent_session::stage_unit_key(&job.id, "serial");
             let grant = crate::sky_host::agent_session::pulsation_grant(stage);
             self.prepare_sky_agent_session(
@@ -7036,10 +6711,8 @@ impl PersistenceService {
             None
         };
         let execution = match execute_stage_with_sky(
-            self.embedding_gateway.as_ref(),
             self.llm_router.as_ref(),
             terminal_service.as_ref(),
-            &self.document_cache,
             runtime_config,
             &execution_input,
             cancellation,
@@ -7049,10 +6722,6 @@ impl PersistenceService {
         {
             Ok(execution) => execution,
             Err(failure) => {
-                if let Some(trace) = failure.context_trace.as_ref() {
-                    let connection = self.connection()?;
-                    Self::persist_context_retrieval_trace(&connection, agent_run_id, job, trace)?;
-                }
                 let error = PersistenceServiceError::from(failure.error);
                 if let (PersistenceServiceError::ModelOutputInvalid(message), Some(output)) =
                     (&error, failure.failed_output.as_ref())
@@ -7071,13 +6740,6 @@ impl PersistenceService {
         };
 
         if cancellation.is_cancelled() {
-            let connection = self.connection()?;
-            Self::persist_context_retrieval_trace(
-                &connection,
-                agent_run_id,
-                job,
-                &execution.context_trace,
-            )?;
             return Err(PersistenceServiceError::Cancelled(
                 "Run cancelled after the agent answered.".into(),
             ));
@@ -7089,14 +6751,8 @@ impl PersistenceService {
             &execution,
             Path::new(&project.workspace_path),
         ) {
-            let connection = self.connection()?;
-            Self::persist_context_retrieval_trace(
-                &connection,
-                agent_run_id,
-                job,
-                &execution.context_trace,
-            )?;
             if let PersistenceServiceError::ModelOutputInvalid(message) = &error {
+                let connection = self.connection()?;
                 Self::persist_agent_run_output(
                     &connection,
                     agent_run_id,
@@ -7310,39 +6966,6 @@ impl PersistenceService {
     }
 }
 
-fn strip_frontmatter_for_embedding(content: &str) -> String {
-    let normalized = content.replace('\r', "");
-    if !normalized.starts_with("---\n") {
-        return normalized;
-    }
-
-    let mut lines = normalized.lines();
-    let Some(first) = lines.next() else {
-        return normalized;
-    };
-    if first.trim() != "---" {
-        return normalized;
-    }
-
-    let mut body_started = false;
-    let mut body_lines = Vec::new();
-    for line in lines {
-        if !body_started {
-            if line.trim() == "---" {
-                body_started = true;
-            }
-            continue;
-        }
-        body_lines.push(line);
-    }
-
-    if body_lines.is_empty() {
-        normalized
-    } else {
-        body_lines.join("\n")
-    }
-}
-
 fn is_unique_constraint(error: &SqlError) -> bool {
     match error {
         SqlError::SqliteFailure(result, _) => result.code == ErrorCode::ConstraintViolation,
@@ -7480,14 +7103,12 @@ mod tests {
         let sink = Arc::new(RecordingModelPullSink::default());
         service.attach_model_pull_event_sink(sink.clone());
 
-        service
-            .pull_embedding_model(Some("nomic-embed-text".into()))
-            .await
-            .unwrap();
+        service.pull_embedding_model().await.unwrap();
 
+        let expected = crate::sky_host::pinned_embedding_model_tag();
         let events = sink.0.lock().unwrap();
-        assert!(matches!(events[0], ModelPullEvent::Started { .. }));
-        assert!(matches!(events[1], ModelPullEvent::Completed { .. }));
+        assert!(matches!(&events[0], ModelPullEvent::Started { model } if model == &expected));
+        assert!(matches!(&events[1], ModelPullEvent::Completed { model } if model == &expected));
     }
 
     #[tokio::test]
@@ -7497,6 +7118,7 @@ mod tests {
         *gateway.list_error.lock().unwrap() = Some("connection refused".into());
         service.embedding_gateway = gateway;
         let report = service.check_embedding_readiness().await.unwrap();
+        assert_eq!(report.model, crate::sky_host::pinned_embedding_model_tag());
         assert!(!report.ollama_reachable);
         assert!(!report.model_installed);
         assert!(!report.embedding_call_ok);
@@ -7507,10 +7129,12 @@ mod tests {
     async fn readiness_report_flags_missing_model_without_calling_embed() {
         let (_root, mut service) = prepare_service();
         let gateway = Arc::new(FakeReadinessGateway::default());
-        *gateway.models.lock().unwrap() = vec!["llama3:8b".into()];
+        *gateway.models.lock().unwrap() =
+            vec!["llama3:8b".into(), "nomic-embed-text:latest".into()];
         *gateway.embed_error.lock().unwrap() = Some("must not be reached".into());
         service.embedding_gateway = gateway;
         let report = service.check_embedding_readiness().await.unwrap();
+        assert_eq!(report.model, crate::sky_host::pinned_embedding_model_tag());
         assert!(report.ollama_reachable);
         assert!(!report.model_installed);
         assert!(!report.embedding_call_ok);
@@ -7521,7 +7145,7 @@ mod tests {
     async fn readiness_report_surfaces_embed_failure_once_model_is_installed() {
         let (_root, mut service) = prepare_service();
         let gateway = Arc::new(FakeReadinessGateway::default());
-        *gateway.models.lock().unwrap() = vec!["nomic-embed-text:latest".into()];
+        *gateway.models.lock().unwrap() = vec![crate::sky_host::pinned_embedding_model_tag()];
         *gateway.embed_error.lock().unwrap() =
             Some("Ollama embedding falhou com status HTTP 500.".into());
         service.embedding_gateway = gateway;
@@ -7539,9 +7163,10 @@ mod tests {
     async fn readiness_report_is_all_clear_once_installed_model_embeds() {
         let (_root, mut service) = prepare_service();
         let gateway = Arc::new(FakeReadinessGateway::default());
-        *gateway.models.lock().unwrap() = vec!["nomic-embed-text:latest".into()];
+        *gateway.models.lock().unwrap() = vec![crate::sky_host::pinned_embedding_model_tag()];
         service.embedding_gateway = gateway;
         let report = service.check_embedding_readiness().await.unwrap();
+        assert_eq!(report.model, crate::sky_host::pinned_embedding_model_tag());
         assert!(report.ollama_reachable);
         assert!(report.model_installed);
         assert!(report.embedding_call_ok);
@@ -7898,58 +7523,6 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(stale.kind, LlmErrorKind::RouteConflict);
-    }
-
-    #[test]
-    fn v18_to_v19_is_additive_preserves_v1_learning_and_does_not_backfill_telemetry() {
-        let root = tempfile::tempdir().expect("tempdir should be created");
-        let db_path = root.path().join(crate::app_names::DATABASE_FILE_NAME);
-        let mut connection = Connection::open(&db_path).expect("v18 db should open");
-        embedded::migrations::runner()
-            .set_target(refinery::Target::Version(18))
-            .run(&mut connection)
-            .expect("v1-v18 should apply");
-        let now = Utc::now().to_rfc3339();
-        connection
-            .execute(
-                "INSERT INTO projects(id,name,workspace_path,created_at,updated_at) VALUES('project','Project',?1,?2,?2)",
-                params![root.path().to_string_lossy(),now],
-            )
-            .unwrap();
-        connection.execute("INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,queue_sequence,pipeline_version) VALUES('pulse','project','Feature','Integrator','done',?1,?1,1,2)",[&now]).unwrap();
-        connection.execute("INSERT INTO jobs(id,pulsation_id,kind,status,created_at,updated_at,project_id,idempotency_key) VALUES('learning-v1','pulse','learning_report','done',?1,?1,'project','learning-v1')",[&now]).unwrap();
-        let v1 = r#"{"schema_version":1,"observations":[],"recommendations":[],"limitations":[]}"#;
-        connection.execute("INSERT INTO learning_runs(job_id,pulsation_id,integration_epoch,report_version,state,report_json,created_at,updated_at) VALUES('learning-v1','pulse',1,1,'published',?1,?2,?2)",params![v1,now]).unwrap();
-        drop(connection);
-
-        let service = PersistenceService::initialize(root.path()).expect("v19 should upgrade");
-        let db = service.connection().unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT report_json FROM learning_runs WHERE job_id='learning-v1'",
-                [],
-                |row| row.get::<_, String>(0)
-            )
-            .unwrap(),
-            v1
-        );
-        for table in [
-            "context_retrieval_runs",
-            "context_retrieval_items",
-            "learning_context_assessments",
-            "learning_graph_proposals",
-        ] {
-            let count: i64 = db
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(count, 0, "V19 não faz backfill de {table}");
-        }
-        assert_eq!(
-            db.query_row("SELECT value FROM runtime_settings WHERE key='orchestration.learning_refinement_mode'", [], |row| row.get::<_,String>(0)).unwrap(),
-            "observe"
-        );
     }
 
     /// V27 rebuilds `checkpoints` to widen both CHECK constraints, and SQLite cannot
@@ -9262,31 +8835,15 @@ mod tests {
                 timeout_ms: Some(20_000),
                 max_retries: Some(1),
                 context_chars_limit: Some(9_000),
-                max_context_files: Some(3),
-                context_strategy: Some(ContextStrategy::YamlGraphRag),
-                embedding_enabled: Some(true),
-                embedding_provider: Some(EmbeddingProvider::Ollama),
-                embedding_model: Some("nomic-embed-text".to_string()),
-                embedding_top_k: Some(7),
                 routing_v2_mode: Some(RoutingMode::Shadow),
-                adaptive_context_mode: Some(AdaptiveContextMode::On),
-                dynamic_context_policy: Some(DynamicContextPolicy {
-                    max_k: 2,
-                    ..DynamicContextPolicy::default()
-                }),
             })
             .expect("runtime config should update")
             .config;
         assert_eq!(updated.provider, LlmProvider::Anthropic);
         assert_eq!(updated.model, "claude-test-model");
         assert_eq!(updated.max_retries, 1);
-        assert_eq!(updated.context_strategy, ContextStrategy::YamlGraphRag);
-        assert!(updated.embedding_enabled);
-        assert_eq!(updated.embedding_provider, EmbeddingProvider::Ollama);
-        assert_eq!(updated.embedding_top_k, 7);
+        assert_eq!(updated.context_chars_limit, 9_000);
         assert_eq!(updated.routing_v2_mode, RoutingMode::Shadow);
-        assert_eq!(updated.adaptive_context_mode, AdaptiveContextMode::On);
-        assert_eq!(updated.dynamic_context_policy.max_k, 2);
 
         let reloaded = service
             .get_agent_runtime_config()
@@ -9294,8 +8851,8 @@ mod tests {
             .config;
         assert_eq!(reloaded.provider, LlmProvider::Anthropic);
         assert_eq!(reloaded.model, "claude-test-model");
-        assert_eq!(reloaded.context_strategy, ContextStrategy::YamlGraphRag);
-        assert!(reloaded.embedding_enabled);
+        assert_eq!(reloaded.context_chars_limit, 9_000);
+        assert_eq!(reloaded.routing_v2_mode, RoutingMode::Shadow);
     }
 
     #[test]
@@ -9405,19 +8962,6 @@ mod tests {
                 .all(|run| run.pulsation_name.as_deref() == Some("Feat: Runtime Output"))
         );
         assert!(runs.iter().all(|run| run.job_kind.is_some()));
-        let trace_count: i64 = service
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM context_retrieval_runs WHERE pulsation_id=?1",
-                [&created.id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            trace_count >= 2,
-            "cada resultado de agente preserva seu trace tipado"
-        );
     }
 
     #[test]

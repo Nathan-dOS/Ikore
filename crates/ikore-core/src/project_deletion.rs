@@ -137,7 +137,7 @@ impl PersistenceService {
             rollback_prepared(&db, id, &root, &quarantine)?;
             return Err(Error::Io(error));
         }
-        match purge_project(&mut db, id, &preview.project, &root) {
+        match purge_project(&mut db, id, &preview.project) {
             Ok(()) => {}
             Err(error) => {
                 rollback_prepared(&db, id, &root, &quarantine)?;
@@ -370,12 +370,7 @@ fn valid_quarantine(root: &Path, quarantine: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn purge_project(
-    db: &mut Connection,
-    id: &str,
-    project: &Project,
-    root: &Path,
-) -> Result<(), Error> {
+fn purge_project(db: &mut Connection, id: &str, project: &Project) -> Result<(), Error> {
     db.pragma_update(None, "secure_delete", "ON")?;
     db.pragma_update(None, "foreign_keys", "OFF")?;
     let result = (|| {
@@ -392,17 +387,6 @@ fn purge_project(
             "INSERT INTO companion_pulsation_digest_fts(companion_pulsation_digest_fts) VALUES('optimize')",
             [],
         )?;
-        let canonical = root.to_string_lossy().to_string();
-        for table in [
-            "workspace_note_embeddings",
-            "embedding_sync_state",
-            "embedding_deltas",
-        ] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE workspace_path IN (?1,?2)"),
-                params![project.workspace_path, canonical],
-            )?;
-        }
         for key in [
             format!("companion.target.{id}"),
             format!("companion.marks.{id}"),

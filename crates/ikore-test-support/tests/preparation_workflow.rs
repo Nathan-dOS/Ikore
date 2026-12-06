@@ -77,9 +77,9 @@ fn first_task_clarifies_through_companion_and_resumes_after_restart_without_extr
     .unwrap();
     assert!(!env.workspace_dir().join("knowledge/obsidian").exists());
     let outputs = [
-        json!({"outputLanguage":"en","summary":"Intake completed","statusUpdate":"advance","contextUsage":[],"notes":[],"artifacts":[]}),
-        json!({"outputLanguage":"en","summary":"The token format is missing","statusUpdate":"needs_clarification","contextUsage":[],"notes":[],"artifacts":[],"componentProposals":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Defines validation in auth.rs"}]}),
-        json!({"outputLanguage":"en","summary":"Specification completed after the human response","statusUpdate":"checkpoint_ready","contextUsage":[],"notes":[],"artifacts":[{"name":"Specification","kind":"specification","relativePath":null,"content":"JWT: reject an expired token with status 401."}],"componentProposals":[]}),
+        json!({"outputLanguage":"en","summary":"Intake completed","statusUpdate":"advance","notes":[],"artifacts":[]}),
+        json!({"outputLanguage":"en","summary":"The token format is missing","statusUpdate":"needs_clarification","notes":[],"artifacts":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Defines validation in auth.rs"}]}),
+        json!({"outputLanguage":"en","summary":"Specification completed after the human response","statusUpdate":"checkpoint_ready","notes":[],"artifacts":[{"name":"Specification","kind":"specification","relativePath":null,"content":"JWT: reject an expired token with status 401."}]}),
     ];
     let mut outputs = outputs.into_iter();
     let server = ScriptedHttpServer::respond_with(move |request| {
@@ -231,8 +231,8 @@ fn clarification_answer_files_tags_are_parsed_and_persisted_alongside_the_prose(
     )
     .unwrap();
     let outputs = [
-        json!({"outputLanguage":"en","summary":"Intake completed","statusUpdate":"advance","contextUsage":[],"notes":[],"artifacts":[]}),
-        json!({"outputLanguage":"en","summary":"The token format is missing","statusUpdate":"needs_clarification","contextUsage":[],"notes":[],"artifacts":[],"componentProposals":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Defines validation in auth.rs"}]}),
+        json!({"outputLanguage":"en","summary":"Intake completed","statusUpdate":"advance","notes":[],"artifacts":[]}),
+        json!({"outputLanguage":"en","summary":"The token format is missing","statusUpdate":"needs_clarification","notes":[],"artifacts":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Defines validation in auth.rs"}]}),
     ];
     let mut outputs = outputs.into_iter();
     let server = ScriptedHttpServer::respond_with(move |request| {

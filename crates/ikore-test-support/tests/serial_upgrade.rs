@@ -90,6 +90,7 @@ fn v65_to_v66_preserves_legacy_failures_without_inventing_validation_evidence() 
         !REBUILT_BY_V70.contains(&table.as_str())
             && !REBUILT_BY_V75.contains(&table.as_str())
             && !REBUILT_BY_V79.contains(&table.as_str())
+            && !DROPPED_BY_V85.contains(&table.as_str())
     }) {
         assert_eq!(
             without_later_columns(
@@ -354,6 +355,35 @@ const REBUILT_BY_V79: [&str; 2] = ["custom_pipeline_runs", "custom_pipeline_step
 
 fn rebuilt_by_v79(sql: &str) -> bool {
     REBUILT_BY_V79.iter().any(|table| {
+        sql.starts_with(&format!("CREATE TABLE \"{table}\" "))
+            || sql.starts_with(&format!("CREATE TABLE {table} "))
+    })
+}
+
+/// V85 retires the 16 legacy-only knowledge tables (Sky slice 4i, `4-Q122`).
+/// Earlier "nothing is rebuilt" checks upgrade all the way to the latest version,
+/// so they exclude these retired tables; `v84_to_v85_...` verifies the drop directly.
+const DROPPED_BY_V85: [&str; 16] = [
+    "workspace_note_embeddings",
+    "embedding_deltas",
+    "embedding_sync_state",
+    "brownfield_component_sources",
+    "brownfield_component_notes",
+    "brownfield_enrichment_runs",
+    "learning_context_assessments",
+    "learning_graph_proposals",
+    "context_retrieval_items",
+    "context_retrieval_runs",
+    "doc_reconciliation_proposals",
+    "doc_drift_signals",
+    "doc_reconciliation_baselines",
+    "doc_reconciliation_blobs",
+    "doc_reconciliation_scans",
+    "doc_reconciliation_pulsations",
+];
+
+fn dropped_by_v85(sql: &str) -> bool {
+    DROPPED_BY_V85.iter().any(|table| {
         sql.starts_with(&format!("CREATE TABLE \"{table}\" "))
             || sql.starts_with(&format!("CREATE TABLE {table} "))
     })
@@ -1740,24 +1770,18 @@ fn v48_to_v49_preserves_history_and_requires_new_sanitization_evidence() {
             1
         );
     }
-    let vector: (String,String,String) = db.query_row("SELECT revision_hash,embedding_vector_json,sanitization_policy_version FROM workspace_note_embeddings WHERE id='vector'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(
-        vector,
-        (
-            "original-revision".into(),
-            "[0.25,0.75]".into(),
-            String::new()
-        )
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT sanitization_policy_version FROM embedding_sync_state",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        ""
-    );
+    for retired in ["workspace_note_embeddings", "embedding_sync_state"] {
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [retired],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0,
+            "{retired} is retired by V85"
+        );
+    }
     let legacy: (String,u64,String) = db.query_row("SELECT visible_output,output_redaction_count,output_redaction_categories_json FROM llm_route_executions WHERE id='legacy-api'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(legacy, (original.into(), 0, "[]".into()));
     assert_eq!(
@@ -2029,7 +2053,11 @@ fn v50_to_v51_adds_the_review_boundary_tables_without_rebuilding_existing_ones()
         .collect::<Result<_, _>>()
         .unwrap();
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v54(sql) && !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql)
+        !rebuilt_by_v54(sql)
+            && !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -2150,7 +2178,11 @@ fn v51_to_v52_adds_the_risk_scrutiny_tables_without_rebuilding_existing_ones() {
         .collect::<Result<_, _>>()
         .unwrap();
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v54(sql) && !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql)
+        !rebuilt_by_v54(sql)
+            && !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -2261,7 +2293,11 @@ fn v52_to_v53_adds_the_forge_preflight_findings_without_rebuilding_existing_ones
         .collect::<Result<_, _>>()
         .unwrap();
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v54(sql) && !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql)
+        !rebuilt_by_v54(sql)
+            && !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -2304,157 +2340,6 @@ fn v52_to_v53_adds_the_forge_preflight_findings_without_rebuilding_existing_ones
         0,
         "findings go with their feature"
     );
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
-            .get::<_, u32>(
-            0
-        ))
-        .unwrap(),
-        0
-    );
-}
-
-/// V54 adds documentation reconciliation (ADR-034 M5). The Documentation
-/// Reconciler is a canonical role, so, as V50 did for the Notes Scribe, the
-/// three role-checked tables are rebuilt and keep every row; everything else
-/// is new. The new rows go with their project, states are closed sets and at
-/// most one signal per note -> path and one open proposal per note are active.
-#[test]
-fn v53_to_v54_adds_the_reconciler_role_and_the_reconciliation_tables() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("ikore.db");
-    let mut db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "foreign_keys", "ON").unwrap();
-    cli_migrations::migrations::runner()
-        .set_target(refinery::Target::Version(53))
-        .run(&mut db)
-        .unwrap();
-    db.execute("INSERT INTO projects(id,name,workspace_path,created_at,updated_at) VALUES('p','V53 fixture','C:/fixture','now','now')",[]).unwrap();
-    db.execute("INSERT INTO cli_agent_configs(project_id,agent_role,execution_mode,backend,created_at,updated_at) VALUES('p','notes_scribe','cli_process','claude','now','now')",[]).unwrap();
-    db.execute("INSERT INTO terminal_slots(id,project_id,kind,agent_role,label,created_at,updated_at) VALUES('slot','p','canonical','notes_scribe','NotesScribe','now','now')",[]).unwrap();
-    db.execute("INSERT INTO terminal_runs(id,project_id,agent_role,origin,execution_mode,status,created_at,updated_at,slot_id) VALUES('run','p','notes_scribe','notes','cli_process','completed','now','now','slot')",[]).unwrap();
-    db.execute("INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at) VALUES('pulse','p','Work','Integrator','done','now','now')",[]).unwrap();
-    let tables = |db: &Connection| -> Vec<String> {
-        db.prepare(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-    };
-    let before = tables(&db);
-    drop(db);
-
-    PersistenceService::initialize(root.path()).unwrap();
-    let db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "foreign_keys", "ON").unwrap();
-    assert!(
-        db.query_row(
-            "SELECT MAX(version) FROM refinery_schema_history",
-            [],
-            |r| r.get::<_, u32>(0)
-        )
-        .unwrap()
-            >= 54
-    );
-    let after = tables(&db);
-    for table in before.iter().filter(|sql| {
-        !rebuilt_by_v54(sql) && !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql)
-    }) {
-        assert!(
-            after.iter().any(|sql| without_later_columns(sql) == *table),
-            "only the role tables are rebuilt: {table}"
-        );
-    }
-    for table in ["cli_agent_configs", "terminal_slots", "terminal_runs"] {
-        assert!(
-            after
-                .iter()
-                .any(|sql| sql.contains(table) && sql.contains("documentation_reconciler")),
-            "{table} admits the new role"
-        );
-    }
-    // The rebuilt tables kept their rows and accept the new role and origin.
-    for table in ["cli_agent_configs", "terminal_slots", "terminal_runs"] {
-        assert_eq!(
-            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
-                .get::<_, u32>(0))
-                .unwrap(),
-            1,
-            "{table} kept its rows"
-        );
-    }
-    db.execute("INSERT INTO cli_agent_configs(project_id,agent_role,execution_mode,backend,created_at,updated_at) VALUES('p','documentation_reconciler','api_direct','codex','now','now')",[])
-        .expect("the new canonical role");
-    db.execute("INSERT INTO terminal_runs(id,project_id,agent_role,origin,execution_mode,status,created_at,updated_at) VALUES('run2','p','documentation_reconciler','reconciliation','cli_process','completed','now','now')",[])
-        .expect("the reconciliation origin");
-    db.execute("INSERT INTO cli_agent_configs(project_id,agent_role,execution_mode,backend,created_at,updated_at) VALUES('p','guessed_role','api_direct','codex','now','now')",[])
-        .expect_err("roles stay a closed set");
-
-    let baseline = |note: &str, code: Option<&str>, base_state: &str, state: &str| {
-        db.execute("INSERT INTO doc_reconciliation_baselines(project_id,note_path,code_path,link_kind,code_sha256,base_state,state,updated_at) VALUES('p',?1,'src/a.rs','source',?2,?3,?4,'now')",params![note, code, base_state, state])
-    };
-    baseline("n1.md", Some("sha"), "stored", "tracking").expect("a stored base");
-    baseline("n2.md", None, "absent", "silenced").expect("an absent, silenced base");
-    baseline("n3.md", None, "stored", "tracking").expect_err("a stored base has a hash");
-    baseline("n4.md", Some("sha"), "absent", "tracking").expect_err("an absent base has none");
-    baseline("n5.md", Some("sha"), "stored", "muted").expect_err("states are a closed set");
-    db.execute("INSERT INTO doc_reconciliation_blobs(project_id,content_sha256,content,byte_len,created_at) VALUES('p','sha','fn a() {}',9,'now')",[])
-        .expect("a base blob");
-    db.execute("INSERT INTO doc_reconciliation_blobs(project_id,content_sha256,content,byte_len,created_at) VALUES('p','big','x',262145,'now')",[])
-        .expect_err("blobs are bounded per file");
-    let signal = |id: &str, state: &str, origin: &str, pulsation: Option<&str>| {
-        db.execute("INSERT INTO doc_drift_signals(id,project_id,note_path,code_path,base_sha256,current_sha256,origin,pulsation_id,state,created_at,updated_at) VALUES(?1,'p','n1.md','src/a.rs','sha','new',?2,?3,?4,'now','now')",params![id, origin, pulsation, state])
-    };
-    signal("s1", "open", "watcher", None).expect("an open signal");
-    signal("s2", "proposed", "startup_scan", None).expect_err("one active signal per pair");
-    signal("s3", "resolved", "pulsation", Some("pulse")).expect("history is kept");
-    signal("s4", "resolved", "watcher", Some("pulse"))
-        .expect_err("only a pulsation signal names one");
-    signal("s5", "resolved", "guessed", None).expect_err("origins are a closed set");
-    let proposal = |id: &str, state: &str| {
-        db.execute("INSERT INTO doc_reconciliation_proposals(id,project_id,note_path,state,expected_note_sha256,expected_code_json,request_sha256,summary_json,edits_json,unresolved_json,code_diffs_json,proposed_content,preview_diff,created_at,updated_at) VALUES(?1,'p','n1.md',?2,'n','[]','r','[]','[]','[]','[]','# N','','now','now')",params![id, state])
-    };
-    proposal("p1", "pending").expect("a proposal");
-    proposal("p2", "edited").expect_err("one open proposal per note");
-    proposal("p3", "invalidated").expect("closed proposals are kept");
-    proposal("p4", "accepted").expect_err("states are a closed set");
-    db.execute("INSERT INTO doc_reconciliation_scans(project_id,state,scanned,total,scanned_at) VALUES('p','partial_scan',2000,2500,'now')",[])
-        .expect("a partial scan");
-    db.execute("INSERT INTO doc_reconciliation_pulsations(pulsation_id,project_id,processed_at) VALUES('pulse','p','now')",[])
-        .expect("a handled pulsation");
-
-    db.execute("DELETE FROM pulsations WHERE id='pulse'", [])
-        .unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT pulsation_id FROM doc_drift_signals WHERE id='s3'",
-            [],
-            |r| r.get::<_, Option<String>>(0)
-        )
-        .unwrap(),
-        None,
-        "a signal outlives its pulsation"
-    );
-    db.execute("DELETE FROM projects WHERE id='p'", []).unwrap();
-    for table in [
-        "doc_reconciliation_baselines",
-        "doc_reconciliation_blobs",
-        "doc_drift_signals",
-        "doc_reconciliation_proposals",
-        "doc_reconciliation_scans",
-        "doc_reconciliation_pulsations",
-    ] {
-        assert_eq!(
-            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
-                .get::<_, u32>(0))
-                .unwrap(),
-            0,
-            "{table} goes with its project"
-        );
-    }
     assert_eq!(
         db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
             .get::<_, u32>(
@@ -2533,6 +2418,7 @@ fn v54_to_v55_adds_cargo_evidence_without_rewriting_or_enabling_legacy_profiles(
         !REBUILT_BY_V70.contains(&name.as_str())
             && !REBUILT_BY_V75.contains(&name.as_str())
             && !REBUILT_BY_V79.contains(&name.as_str())
+            && !DROPPED_BY_V85.contains(&name.as_str())
     }) {
         let after: String = db
             .query_row(
@@ -2663,6 +2549,7 @@ fn v55_to_v57_adds_canvas_tables_without_rewriting_legacy_data() {
         !REBUILT_BY_V70.contains(&name.as_str())
             && !REBUILT_BY_V75.contains(&name.as_str())
             && !REBUILT_BY_V79.contains(&name.as_str())
+            && !DROPPED_BY_V85.contains(&name.as_str())
     }) {
         let after: String = db
             .query_row(
@@ -2876,10 +2763,9 @@ fn v58_to_v59_adds_mandates_and_receipts_without_touching_running_pulsations() {
     let db = Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
-    for table in before
-        .iter()
-        .filter(|sql| !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql))
-    {
+    for table in before.iter().filter(|sql| {
+        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+    }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
             "V59 rebuilds nothing: {table}"
@@ -3001,10 +2887,9 @@ fn v59_to_v60_adds_attestations_without_sealing_pulsations_that_already_ended() 
     let db = Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
-    for table in before
-        .iter()
-        .filter(|sql| !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql))
-    {
+    for table in before.iter().filter(|sql| {
+        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+    }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
             "V60 rebuilds nothing: {table}"
@@ -3137,10 +3022,9 @@ fn v60_to_v61_adds_scope_requests_without_touching_parked_failures() {
     let db = Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
-    for table in before
-        .iter()
-        .filter(|sql| !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql))
-    {
+    for table in before.iter().filter(|sql| {
+        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+    }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
             "V61 rebuilds nothing: {table}"
@@ -3253,10 +3137,9 @@ fn v61_to_v62_adds_the_exchange_log_without_backfilling_history() {
     let db = Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
-    for table in before
-        .iter()
-        .filter(|sql| !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql))
-    {
+    for table in before.iter().filter(|sql| {
+        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+    }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
             "V62 rebuilds nothing: {table}"
@@ -3362,10 +3245,9 @@ fn v62_to_v63_keeps_earlier_runs_strict_and_adds_the_resume_manifest() {
     let db = Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
-    for table in before
-        .iter()
-        .filter(|sql| !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql))
-    {
+    for table in before.iter().filter(|sql| {
+        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+    }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
             "V63 rebuilds nothing: {table}"
@@ -3485,10 +3367,9 @@ fn v63_to_v64_adds_pulsation_digests_without_backfilling_them() {
     let db = Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
-    for table in before
-        .iter()
-        .filter(|sql| !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql))
-    {
+    for table in before.iter().filter(|sql| {
+        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+    }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
             "V64 rebuilds nothing: {table}"
@@ -3614,6 +3495,7 @@ fn v64_and_v65_to_v67_add_event_details_without_touching_old_events() {
                 && !REBUILT_BY_V70.contains(&name.as_str())
                 && !REBUILT_BY_V75.contains(&name.as_str())
                 && !REBUILT_BY_V79.contains(&name.as_str())
+                && !DROPPED_BY_V85.contains(&name.as_str())
         }) {
             assert!(
                 after
@@ -3749,7 +3631,9 @@ fn v74_to_v75_rebuilds_checkpoint_tables_and_adds_stage_verifiers() {
     // 2. Non-rebuilt tables untouched (including terminal_runs).
     let after = table_sqls(&db);
     for table in before.iter().filter(|(name, _)| {
-        !REBUILT_BY_V75.contains(&name.as_str()) && !REBUILT_BY_V79.contains(&name.as_str())
+        !REBUILT_BY_V75.contains(&name.as_str())
+            && !REBUILT_BY_V79.contains(&name.as_str())
+            && !DROPPED_BY_V85.contains(&name.as_str())
     }) {
         let expected_sql = without_later_columns(&table.1);
         assert!(
@@ -4835,6 +4719,362 @@ fn v83_to_v84_adds_sky_ui_state_preserving_populated_v83_rows() {
     assert_eq!(remaining_dismissed, 0);
 
     // Upgraded vs fresh schema parity check.
+    let fresh_root = tempfile::tempdir().unwrap();
+    PersistenceService::initialize(fresh_root.path()).unwrap();
+    let fresh_db = Connection::open(fresh_root.path().join("ikore.db")).unwrap();
+    let schema_objects = |c: &Connection| -> Vec<(String, String, String, Option<String>)> {
+        c.prepare(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    assert_eq!(schema_objects(&conn), schema_objects(&fresh_db));
+}
+
+#[test]
+fn v84_to_v85_retires_legacy_knowledge_tables_and_settings_preserving_live_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("repo");
+    fs::create_dir(&workspace).unwrap();
+    let db_path = root.path().join("ikore.db");
+    let mut db = Connection::open(&db_path).unwrap();
+    db.pragma_update(None, "foreign_keys", "ON").unwrap();
+    cli_migrations::migrations::runner()
+        .set_target(refinery::Target::Version(84))
+        .run(&mut db)
+        .unwrap();
+
+    let sha = "a".repeat(64);
+    let sha_b = "b".repeat(64);
+    let ws = workspace.to_string_lossy().to_string();
+
+    // Seed live tables that MUST survive V85 intact.
+    db.execute(
+        "INSERT INTO projects(id,name,workspace_path,created_at,updated_at) VALUES('p85','Project 85',?1,'now','now')",
+        [&ws],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,queue_sequence,pipeline_version) VALUES('pulse85','p85','Keep me','Integrator','done','now','now',1,2)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO jobs(id,pulsation_id,project_id,kind,status,created_at,updated_at,idempotency_key) VALUES('job-stage','pulse85','p85','run_stage::Integrator','done','now','now','job-stage')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO jobs(id,pulsation_id,project_id,kind,status,created_at,updated_at,idempotency_key) VALUES('job-learn','pulse85','p85','learning_report','done','now','now','job-learn')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO jobs(id,pulsation_id,project_id,kind,status,created_at,updated_at,idempotency_key) VALUES('job-embed','pulse85','p85','index_embedding','done','now','now','job-embed')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO jobs(id,pulsation_id,project_id,kind,status,created_at,updated_at,idempotency_key) VALUES('job-enrich','pulse85','p85','brownfield_enrich','done','now','now','job-enrich')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO agent_runs(id,job_id,agent_name,status,created_at,updated_at) VALUES('run85','job-stage','Integrator','done','now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO artifacts(id,pulsation_id,name,kind,relative_path,content_sha256,created_at,updated_at,content,producer_stage,input_revision) VALUES('art-prop','pulse85','proposal','component_proposal',NULL,?1,'now','now','{}','SPECIFICATION',1)",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO artifacts(id,pulsation_id,name,kind,relative_path,content_sha256,created_at,updated_at,content,producer_stage,input_revision) VALUES('art-learn','pulse85','report','learning_report',NULL,?1,'now','now','# Report','Integrator',1)",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO learning_runs(job_id,pulsation_id,integration_epoch,report_version,state,artifact_id,report_json,created_at,updated_at) VALUES('job-learn','pulse85',1,2,'published','art-learn','{}','now','now')",
+        [],
+    )
+    .unwrap();
+    // Live code-structure brownfield tables (R2).
+    db.execute(
+        "INSERT INTO brownfield_source_cache(project_id,relative_path,content_sha256,language,parser_version,query_version,status,symbols_json,references_json,updated_at) VALUES('p85','src/lib.rs',?1,'rust','1','1','mapped','[]','[]','now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_frontier(project_id,relative_path,status,content_sha256,priority_since,created_at,updated_at) VALUES('p85','src/lib.rs','mapped',?1,'now','now','now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_frontier_state(project_id,initialized,initialized_at,updated_at) VALUES('p85',1,'now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_refresh_queue(project_id,relative_path,content_revision_key,content_sha256,event_kind,state,created_at,updated_at) VALUES('p85','src/lib.rs',?1,?1,'modified','done','now','now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_edges(project_id,source_path,reference_key,relation,observed_text,line,resolution,source_revision_sha256,updated_at) VALUES('p85','src/lib.rs','ref:1','import','crate::a',1,'unresolved',?1,'now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_symbols(project_id,source_path,symbol_key,language,kind,name,qualified_name,visibility,signature,start_line,end_line,source_revision_sha256,updated_at) VALUES('p85','src/lib.rs','sym:1','rust','function','foo','crate::foo','public','pub fn foo()',1,1,?1,'now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_resolution_state(project_id,resolver_version,resolution_context_sha256,state,created_at,updated_at) VALUES('p85','1',?1,'complete','now','now')",
+        [&sha],
+    )
+    .unwrap();
+    // Historical rows using the retired `documentation_reconciler` role MUST stay readable (4-Q122).
+    db.execute(
+        "INSERT INTO cli_agent_configs(project_id,agent_role,execution_mode,backend,created_at,updated_at) VALUES('p85','documentation_reconciler','api_direct','codex','now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO terminal_slots(id,project_id,kind,agent_role,label,created_at,updated_at) VALUES('slot-rec','p85','canonical','documentation_reconciler','Retired reconciler','now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO terminal_runs(id,project_id,agent_role,origin,execution_mode,status,created_at,updated_at,slot_id) VALUES('trun-rec','p85','documentation_reconciler','reconciliation','cli_process','completed','now','now','slot-rec')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sky_ui_flags(project_id,flag) VALUES('p85','human_edit_orientation_card')",
+        [],
+    )
+    .unwrap();
+
+    // Seed rows in ALL 16 legacy tables dropped by V85.
+    db.execute(
+        "INSERT INTO workspace_note_embeddings(id,workspace_path,relative_path,revision_hash,embedding_model,embedding_vector_json,updated_at) VALUES('e1',?1,'n.md','rev','m','[0.1]','now')",
+        [&ws],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO embedding_deltas(workspace_path,relative_path,embedding_model,desired_hash,job_id) VALUES(?1,'n.md','m','rev','job-embed')",
+        [&ws],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO embedding_sync_state(workspace_path,next_reconcile_at,embedding_model) VALUES(?1,'now','m')",
+        [&ws],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_component_notes(id,project_id,pulsation_id,proposal_artifact_id,component_id,title,relative_path,mapping_status,publication_state,generator,generator_version,confidence,created_at,updated_at) VALUES('cn1','p85','pulse85','art-prop','core','Core','knowledge/obsidian/components/core.md','proposed','not_scheduled','spec','1',80,'now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_component_sources(note_id,project_id,relative_path,observed_revision_sha256) VALUES('cn1','p85','src/lib.rs',?1)",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO brownfield_enrichment_runs(job_id,project_id,pulsation_id,state,expansion_radius,budget_limit,seed_paths_json,created_at,updated_at) VALUES('job-enrich','p85','pulse85','completed',1,1,'[]','now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO context_retrieval_runs(id,project_id,pulsation_id,job_id,agent_run_id,stage_name,requested_strategy,strategy_used,adaptive_mode,created_at,updated_at) VALUES('cr1','p85','pulse85','job-stage','run85','Integrator','yaml_graph_rag','yaml_graph_rag','shadow','now','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO context_retrieval_items(id,retrieval_run_id,relative_path,rank) VALUES('cri1','cr1','n.md',1)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO learning_context_assessments(id,learning_job_id,report_version,retrieval_run_id,verdict,rationale,created_at) VALUES('lca1','job-learn',2,'cr1','indeterminate','legacy','now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO learning_graph_proposals(id,learning_job_id,project_id,pulsation_id,candidate_id,source_path,target_path,relation,source_expected_sha256,target_expected_sha256,preview_diff,rationale,created_at,updated_at) VALUES('lgp1','job-learn','p85','pulse85','cand1','a.md','b.md','affects',?1,?2,'+ affects','legacy','now','now')",
+        params![&sha, &sha_b],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc_reconciliation_blobs(project_id,content_sha256,content,byte_len,created_at) VALUES('p85',?1,'fn foo() {}',11,'now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc_reconciliation_baselines(project_id,note_path,code_path,link_kind,code_sha256,base_state,state,updated_at) VALUES('p85','n.md','src/lib.rs','source',?1,'stored','tracking','now')",
+        [&sha],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc_drift_signals(id,project_id,note_path,code_path,base_sha256,current_sha256,origin,state,created_at,updated_at) VALUES('ds1','p85','n.md','src/lib.rs',?1,?2,'watcher','open','now','now')",
+        params![&sha, &sha_b],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc_reconciliation_proposals(id,project_id,note_path,state,expected_note_sha256,expected_code_json,request_sha256,summary_json,edits_json,unresolved_json,code_diffs_json,proposed_content,preview_diff,created_at,updated_at) VALUES('drp1','p85','n.md','pending',?1,'[]',?2,'[]','[]','[]','[]','# N','','now','now')",
+        params![&sha, &sha_b],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc_reconciliation_scans(project_id,state,scanned,total,scanned_at) VALUES('p85','complete',1,1,'now')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc_reconciliation_pulsations(pulsation_id,project_id,processed_at) VALUES('pulse85','p85','now')",
+        [],
+    )
+    .unwrap();
+
+    // Seed ALL 11 retired runtime_settings keys plus live keys that must survive.
+    let retired_keys = [
+        "runtime.max_context_files",
+        "runtime.context_strategy",
+        "runtime.embedding_enabled",
+        "runtime.embedding_provider",
+        "runtime.embedding_model",
+        "runtime.embedding_top_k",
+        "runtime.adaptive_context_mode",
+        "runtime.dynamic_context_policy_v1",
+        "orchestration.learning_refinement_mode",
+        "brownfield_llm_budget",
+        "brownfield_expansion_radius",
+    ];
+    for key in retired_keys {
+        db.execute(
+            "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,'legacy','now') ON CONFLICT(key) DO UPDATE SET value='legacy'",
+            [key],
+        )
+        .unwrap();
+    }
+    let kept_settings = [
+        ("runtime.context_chars_limit", "24000"),
+        ("orchestration.learning_enabled", "true"),
+        ("orchestration.preparation_enabled", "false"),
+        ("orchestration.vagueness_threshold", "40"),
+        ("brownfield.onboarding_consent.p85", "true"),
+    ];
+    for (key, value) in kept_settings {
+        db.execute(
+            "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,?2,'now') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    PersistenceService::initialize(root.path()).expect("upgrade V84 database to V85");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+
+    let version: i64 = conn
+        .query_row(
+            "SELECT max(version) FROM refinery_schema_history",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 85);
+    assert_eq!(version, latest_migration_version());
+
+    for table in DROPPED_BY_V85 {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 0, "V85 must drop legacy table {table}");
+    }
+
+    for key in retired_keys {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM runtime_settings WHERE key=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 0, "V85 must delete retired setting {key}");
+    }
+
+    for (key, expected) in kept_settings {
+        let actual: String = conn
+            .query_row(
+                "SELECT value FROM runtime_settings WHERE key=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(actual, expected, "V85 must preserve live setting {key}");
+    }
+
+    for (table, expected) in [
+        ("projects", 1_i64),
+        ("pulsations", 1),
+        ("jobs", 4),
+        ("agent_runs", 1),
+        ("artifacts", 2),
+        ("learning_runs", 1),
+        ("brownfield_source_cache", 1),
+        ("brownfield_frontier", 1),
+        ("brownfield_frontier_state", 1),
+        ("brownfield_refresh_queue", 1),
+        ("brownfield_edges", 1),
+        ("brownfield_symbols", 1),
+        ("brownfield_resolution_state", 1),
+        ("cli_agent_configs", 1),
+        ("terminal_slots", 1),
+        ("terminal_runs", 1),
+        ("sky_ui_flags", 1),
+    ] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, expected, "V85 must keep rows in {table}");
+    }
+
+    let retired_role_run: (String, String) = conn
+        .query_row(
+            "SELECT agent_role, origin FROM terminal_runs WHERE id='trun-rec'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        retired_role_run,
+        ("documentation_reconciler".into(), "reconciliation".into())
+    );
+
+    let fk_errors: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(fk_errors, 0);
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+
     let fresh_root = tempfile::tempdir().unwrap();
     PersistenceService::initialize(fresh_root.path()).unwrap();
     let fresh_db = Connection::open(fresh_root.path().join("ikore.db")).unwrap();

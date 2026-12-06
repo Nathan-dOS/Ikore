@@ -139,9 +139,6 @@ impl PersistenceService {
                 removed_candidate_dirs += 1;
             }
         }
-        if knowledge_changed {
-            Self::mark_index_dirty(&tx, root)?;
-        }
         let kept_files = resolved.plan.kept_files();
         let summary = serde_json::json!({
             "removedFiles": removed_files,
@@ -156,11 +153,6 @@ impl PersistenceService {
         tx.commit()?;
         if knowledge_changed {
             self.document_cache.invalidate(root);
-            for path in &removed_files {
-                if is_knowledge_note(path) {
-                    self.enqueue_embedding_path_change(root, path)?;
-                }
-            }
             self.wake_scheduler();
         }
         Ok(FailedPulsationCleanupReport {

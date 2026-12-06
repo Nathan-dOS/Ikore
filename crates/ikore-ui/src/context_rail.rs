@@ -8,7 +8,6 @@
 use gpui::{
     AnyElement, App, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
 };
-use ikore_core::orchestration::IndexingEvent;
 use ikore_core::terminals::CliAvailabilityState;
 
 use crate::app_model::{AppModel, AppView, TabBadges};
@@ -444,13 +443,8 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
         None => (Icon::Zap, theme::text_muted(), "LLM  not checked".into()),
     });
 
-    let embeddings_enabled = settings
-        .snapshot
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.config.embedding_enabled);
-    lines.push(match (&settings.embedding_readiness, embeddings_enabled) {
-        (_, false) => (Icon::Database, theme::text_muted(), "EMB  disabled".into()),
-        (Some(report), true) => {
+    lines.push(match &settings.embedding_readiness {
+        Some(report) => {
             let ok = report.ollama_reachable && report.model_installed && report.embedding_call_ok;
             (
                 Icon::Database,
@@ -466,29 +460,13 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
                 },
             )
         }
-        (None, true) => (
+        None => (
             Icon::Database,
             theme::text_muted(),
             "EMB  not checked".into(),
         ),
     });
 
-    match model.indexing_status() {
-        Some(IndexingEvent::Progress { remaining, .. }) => lines.push((
-            Icon::Database,
-            theme::accent(),
-            format!("IDX  {remaining} remaining"),
-        )),
-        Some(IndexingEvent::Paused { remaining, .. }) => lines.push((
-            Icon::Pause,
-            theme::text_muted(),
-            format!("IDX  paused · {remaining} remaining"),
-        )),
-        Some(IndexingEvent::Failed { .. }) => {
-            lines.push((Icon::TriangleAlert, theme::danger(), "IDX  failed".into()))
-        }
-        Some(IndexingEvent::Idle { .. }) | None => {}
-    }
     if let Some(ikore_core::embedding_service::ModelPullEvent::Progress {
         completed, total, ..
     }) = model.model_pull_status()

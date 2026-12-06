@@ -501,9 +501,13 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let db_path = root.path().join("fixture.db");
         let db = Connection::open(&db_path).unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE projects(id TEXT PRIMARY KEY,workspace_path TEXT); CREATE TABLE pulsations(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id) ON DELETE CASCADE); CREATE TABLE artifacts(id TEXT PRIMARY KEY); CREATE TABLE workspace_note_embeddings(id TEXT); CREATE TABLE embedding_sync_state(workspace_path TEXT); CREATE TABLE llm_route_executions(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,pulsation_id TEXT,status TEXT,visible_output_complete INTEGER); CREATE TABLE terminal_runs(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,pulsation_id TEXT,llm_execution_id TEXT,execution_mode TEXT); CREATE TABLE terminal_events(id TEXT PRIMARY KEY,run_id TEXT REFERENCES terminal_runs(id) ON DELETE CASCADE,sequence INTEGER,redaction_count INTEGER,redaction_categories_json TEXT);").unwrap();
-        db.execute_batch(include_str!("../migrations/V49__secret_sanitization.sql"))
-            .unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE projects(id TEXT PRIMARY KEY,workspace_path TEXT); CREATE TABLE pulsations(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id) ON DELETE CASCADE); CREATE TABLE artifacts(id TEXT PRIMARY KEY); CREATE TABLE llm_route_executions(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,pulsation_id TEXT,status TEXT,visible_output_complete INTEGER); CREATE TABLE terminal_runs(id TEXT PRIMARY KEY,project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,pulsation_id TEXT,llm_execution_id TEXT,execution_mode TEXT); CREATE TABLE terminal_events(id TEXT PRIMARY KEY,run_id TEXT REFERENCES terminal_runs(id) ON DELETE CASCADE,sequence INTEGER,redaction_count INTEGER,redaction_categories_json TEXT);").unwrap();
+        let v49_live = include_str!("../migrations/V49__secret_sanitization.sql")
+            .lines()
+            .filter(|line| !line.contains("sanitization_policy_version"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        db.execute_batch(&v49_live).unwrap();
         db.execute(
             "INSERT INTO projects VALUES('p',?1)",
             [workspace.to_str().unwrap()],

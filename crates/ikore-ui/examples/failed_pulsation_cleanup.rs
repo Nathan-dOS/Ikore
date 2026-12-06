@@ -48,7 +48,6 @@ fn reply(request: &ikore_test_support::RecordedRequest) -> ScriptedResponse {
         "outputLanguage": "en",
         "summary": "Code fixture",
         "statusUpdate": "advance",
-        "contextUsage": [],
         "notes": [],
         "artifacts": [
             {"name": "expired_token", "kind": "source", "relativePath": "src/generated/expired_token.rs",

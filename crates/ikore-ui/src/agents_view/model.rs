@@ -27,12 +27,11 @@ pub(super) const PIPELINE: [AgentRole; 6] = [
 ];
 
 /// The agents beside the pipeline.
-pub(super) const SUPPORT: [AgentRole; 5] = [
+pub(super) const SUPPORT: [AgentRole; 4] = [
     AgentRole::FeatureAgent,
     AgentRole::Visualizer,
     AgentRole::LearningAgent,
     AgentRole::NotesScribe,
-    AgentRole::DocumentationReconciler,
 ];
 
 /// What the page shows about one agent.
@@ -205,14 +204,16 @@ pub(super) fn agent_items(
         fallbacks: 0,
         units: 0,
     };
-    // A role in neither list (a newer build's) still shows, with the support agents.
+    // A role in neither list (a newer build's) still shows, with the support agents;
+    // retired roles remain readable in history but stay off the active canvas.
     let mut support = group(&SUPPORT);
     support.extend(
         snapshot
             .agents
             .iter()
             .filter(|agent| {
-                !PIPELINE.contains(&agent.config.agent_role)
+                !agent.config.agent_role.is_retired()
+                    && !PIPELINE.contains(&agent.config.agent_role)
                     && !SUPPORT.contains(&agent.config.agent_role)
             })
             .map(|agent| canonical_item(&agent.config, &agent.recent_runs)),
@@ -269,7 +270,6 @@ mod tests {
                 created_at: "now".into(),
                 updated_at: "now".into(),
             }],
-            key_statuses: vec![],
             resilience: LlmResilienceSnapshot {
                 generated_at: "now".into(),
                 states: vec![],

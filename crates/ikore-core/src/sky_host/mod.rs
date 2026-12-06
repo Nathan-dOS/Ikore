@@ -27,3 +27,8 @@ pub mod runtime;
 mod runtime_tests;
 pub mod step_state;
 pub mod writer;
+
+/// Returns the fixed Ollama model tag pinned by Sky's embedding index (4-Q121 R8).
+pub fn pinned_embedding_model_tag() -> String {
+    ikore_sky::index::pinned_embedding_model().tag
+}

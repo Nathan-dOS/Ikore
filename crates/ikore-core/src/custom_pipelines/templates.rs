@@ -50,34 +50,6 @@ fn builtin_specs() -> Vec<(BuiltinTemplateSpec, CustomPipelineDefinitionV1)> {
         ),
         (
             BuiltinTemplateSpec {
-                id: "builtin-docs-reconciliation",
-                template_key: "builtin:docs-reconciliation",
-                name: "Docs reconciliation",
-                description: "Proposes an update to stale documentation when linked code changes.",
-            },
-            CustomPipelineDefinitionV1 {
-                schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
-                trigger: PipelineTrigger::DomainEvent {
-                    event: DomainEvent::DocsStale,
-                    stage: None,
-                },
-                steps: vec![
-                    PipelineStep::Canonical(CanonicalStep {
-                        id: "reconcile-docs".into(),
-                        label: "Documentation Reconciler".into(),
-                        role: CanonicalPipelineRole::DocumentationReconciler,
-                        instructions_append: String::new(),
-                    }),
-                    PipelineStep::Gate(GateStep {
-                        id: "review-docs".into(),
-                        label: "Review doc update".into(),
-                        prompt: "Review the proposed documentation update before closing.".into(),
-                    }),
-                ],
-            },
-        ),
-        (
-            BuiltinTemplateSpec {
                 id: "builtin-checkpoint-visualizer",
                 template_key: "builtin:checkpoint-visualizer",
                 name: "Checkpoint review notes",
@@ -160,8 +132,15 @@ fn builtin_specs() -> Vec<(BuiltinTemplateSpec, CustomPipelineDefinitionV1)> {
 
 const SEED_TIMESTAMP: &str = "2026-11-26T00:00:00Z";
 
+/// True when `template_key` matches one of the active built-in templates.
+pub(super) fn is_known_builtin_template(template_key: &str) -> bool {
+    builtin_specs()
+        .iter()
+        .any(|(spec, _)| spec.template_key == template_key)
+}
+
 impl PersistenceService {
-    /// Seeds the five built-in default global pipelines idempotently.
+    /// Seeds the four active built-in default global pipelines idempotently.
     pub(super) fn ensure_builtin_templates(
         db: &mut Connection,
     ) -> Result<(), PersistenceServiceError> {

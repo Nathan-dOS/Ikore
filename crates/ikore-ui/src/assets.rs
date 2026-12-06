@@ -44,7 +44,6 @@ pub(crate) static ASSETS: &[(&str, &[u8])] = &[
     icon_asset!("canvas-eraser"),
     icon_asset!("canvas-lock"),
     icon_asset!("canvas-lock-open"),
-    icon_asset!("brain"),
     icon_asset!("chart-column"),
     icon_asset!("check"),
     icon_asset!("circle-help"),

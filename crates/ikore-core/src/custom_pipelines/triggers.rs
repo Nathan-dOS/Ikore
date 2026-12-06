@@ -16,7 +16,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::custom_pipeline_store::{RunTrigger, insert_run, now, resolved_for};
+use super::custom_pipeline_store::{
+    RunTrigger, insert_run, now, resolved_for, retired_warning_for,
+};
 use super::{PersistenceService, PersistenceServiceError, Pulsation, PulsationStatus};
 use crate::custom_pipelines::{DefaultEvent, PipelineTrigger, STAGE_VALUES};
 
@@ -96,33 +98,16 @@ pub(crate) fn event_of(
     }
 }
 
-/// The trigger a project's box follows: the project's own for a global
-/// pipeline (R4b), else the one its adopted version resolves to.
-pub(super) fn effective_trigger(
-    db: &Connection,
-    pipeline_id: &str,
-    version: u32,
-    parent: Option<(&str, u32)>,
-    trigger_override: Option<&str>,
-) -> Option<PipelineTrigger> {
-    if let Some(json) = trigger_override {
-        return serde_json::from_str(json).ok();
-    }
-    resolved_for(db, pipeline_id, version, parent)
-        .ok()
-        .map(|(definition, _)| definition.trigger)
-}
-
 /// The ready, visible boxes of a project and the trigger each follows. A box
-/// whose definition cannot be read listens to nothing: a trigger never
-/// breaks the Ikore pipeline's transition.
+/// whose definition cannot be read or uses a retired role listens to nothing:
+/// a trigger never breaks the Ikore pipeline's transition.
 pub(super) fn listeners(
     db: &Connection,
     project_id: &str,
 ) -> Result<Vec<(String, PipelineTrigger)>, PersistenceServiceError> {
     let mut statement = db.prepare_cached(
         "SELECT a.pipeline_id,a.adopted_version,p.parent_pipeline_id,a.adopted_parent_version,
-                a.trigger_override_json
+                a.trigger_override_json,p.template_key
            FROM custom_pipeline_activations a
            JOIN custom_pipelines p ON p.id=a.pipeline_id
           WHERE a.project_id=?1 AND p.archived=0 AND a.state='ready'
@@ -136,21 +121,28 @@ pub(super) fn listeners(
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<u32>>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, version, parent, parent_version, trigger_override)| {
-            let trigger = effective_trigger(
-                db,
-                &id,
-                version,
-                parent.as_deref().zip(parent_version),
-                trigger_override.as_deref(),
-            )?;
-            (!matches!(trigger, PipelineTrigger::Manual)).then_some((id, trigger))
-        })
+        .filter_map(
+            |(id, version, parent, parent_version, trigger_override, template_key)| {
+                let (definition, conflicts) =
+                    resolved_for(db, &id, version, parent.as_deref().zip(parent_version)).ok()?;
+                if !conflicts.is_empty()
+                    || retired_warning_for(&definition, template_key.as_deref()).is_some()
+                {
+                    return None;
+                }
+                let trigger = match trigger_override.as_deref() {
+                    Some(json) => serde_json::from_str(json).ok()?,
+                    None => definition.trigger,
+                };
+                (!matches!(trigger, PipelineTrigger::Manual)).then_some((id, trigger))
+            },
+        )
         .collect())
 }
 

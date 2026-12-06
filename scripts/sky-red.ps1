@@ -248,7 +248,7 @@ if ($TodoBaseline -and $TodoBaseline.Trim() -ne '') {
     $todoBaselineMismatches = $mismatchList.ToArray()
 }
 
-# 1. Discover every #[ignore = "sky-red:<slice>:<id>"] test in ikore-sky and ikore-core.
+# 1. Discover every sky-red:<slice>:<id> test (ignored attribute or promoted comment marker) in ikore-sky and ikore-core.
 $scanRoots = @(
     (Join-Path $repoRoot 'crates\ikore-sky'),
     (Join-Path $repoRoot 'crates\ikore-core')
@@ -262,8 +262,8 @@ foreach ($scanRoot in $scanRoots) {
         $rel = $file.FullName.Substring($repoRoot.Length + 1).Replace('\', '/')
         $lines = [IO.File]::ReadAllLines($file.FullName)
         for ($i = 0; $i -lt $lines.Length; $i++) {
-            if ($lines[$i] -match '^\s*#\[ignore\s*=\s*"sky-red:([^"]+)"\]') {
-                $payload = $Matches[1]
+            if ($lines[$i] -match '^\s*(?:#\[ignore\s*=\s*"sky-red:([^"]+)"\]|//\s*sky-red:([^\s]+)\s*$)') {
+                $payload = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
                 $parts = $payload.Split(':')
                 if ($parts.Length -ne 2) {
                     throw "Invalid sky-red marker at ${rel}:$($i + 1): '$payload' (expected sky-red:<slice>:<id>)"
@@ -301,7 +301,7 @@ foreach ($scanRoot in $scanRoots) {
 }
 
 if ($discovered.Count -eq 0) {
-    throw 'No #[ignore = "sky-red:<slice>:<id>"] tests were discovered in crates/ikore-sky or crates/ikore-core.'
+    throw 'No #[ignore = "sky-red:<slice>:<id>"] or // sky-red:<slice>:<id> tests were discovered in crates/ikore-sky or crates/ikore-core.'
 }
 
 # Ensure every discovered test matches the `sky_red` filter so none are skipped and
@@ -312,9 +312,10 @@ if ($unmatchedFilter.Count -gt 0) {
     throw "Every sky-red test must match the 'sky_red' filter (in fn name or module): $names"
 }
 
-# 2. Execute all sky-red ignored tests across ikore-sky and ikore-core (--no-fail-fast
-# ensures every test binary runs even though non-green sky-red tests are expected to fail).
-$cargoArgs = 'test --no-fail-fast --locked -p ikore-sky -p ikore-core sky_red -- --ignored --test-threads=2'
+# 2. Execute all sky-red tests (promoted and still-ignored) across ikore-sky and ikore-core
+# (--no-fail-fast ensures every test binary runs even though non-green sky-red tests are expected
+# to fail; the `sky_red` name filter keeps unrelated #[ignore] tests excluded).
+$cargoArgs = 'test --no-fail-fast --locked -p ikore-sky -p ikore-core sky_red -- --include-ignored --test-threads=2'
 Write-Output "Running: cargo $cargoArgs"
 $run = Invoke-ProcessCaptured -FileName 'cargo' -Arguments $cargoArgs -WorkingDirectory $repoRoot
 

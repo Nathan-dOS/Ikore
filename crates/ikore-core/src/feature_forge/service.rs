@@ -1142,7 +1142,13 @@ pub(crate) fn admit_preflight(
         [project],
         |r| r.get(0),
     )?;
-    let current = preflight::read_decisions(std::path::Path::new(&root), &Default::default());
+    let db_path = db.path().map(std::path::Path::new);
+    let current = match db_path {
+        Some(path) => {
+            preflight::read_decisions(path, project, std::path::Path::new(&root), Some(&f.id))
+        }
+        None => preflight::read_agent_only_decisions(std::path::Path::new(&root)),
+    };
     if current.sha256() != finding.inputs_sha256 {
         return Err(invalid(
             "preflight_stale: the project's decisions changed since the triage analysis; run it again before approving",

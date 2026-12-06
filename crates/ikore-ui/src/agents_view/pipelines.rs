@@ -125,7 +125,7 @@ fn step_clip(step: &PipelineStep) -> AnimClip {
         },
         PipelineStep::Gate(_) => AnimClip::AgentsOracle,
         PipelineStep::HostTool(_) => AnimClip::AgentsTerminal,
-        // The five canonical roles a step can run all sit outside the
+        // The active canonical roles a step can run all sit outside the
         // pulsation, which the Agents list draws with the wand.
         PipelineStep::Canonical(_) => AnimClip::AgentsWand,
     }
@@ -877,6 +877,7 @@ pub(super) fn pipeline_synthesis(
         .when_some(pipeline.needs_edit_reason.clone(), |panel, reason| {
             panel.child(
                 div()
+                    .debug_selector(|| "agents-pipeline-needs-edit".into())
                     .text_xs()
                     .text_color(theme::warning())
                     .child(format!("Needs edit · {reason}")),

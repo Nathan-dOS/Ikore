@@ -43,12 +43,6 @@ impl PersistenceService {
                     ))
                 },
             )?;
-        let (documented_stale, documented_validated, documented_proposed): (i64, i64, i64) =
-            db.query_row(
-                "WITH source_states AS (SELECT frontier.relative_path,COALESCE(MAX(CASE WHEN note.mapping_status='stale' THEN 1 ELSE 0 END),0) AS has_stale,COALESCE(MAX(CASE WHEN note.mapping_status='validated' THEN 1 ELSE 0 END),0) AS has_validated,COALESCE(MAX(CASE WHEN note.mapping_status='proposed' THEN 1 ELSE 0 END),0) AS has_proposed FROM brownfield_frontier frontier LEFT JOIN brownfield_component_sources source ON source.project_id=frontier.project_id AND source.relative_path=frontier.relative_path LEFT JOIN brownfield_component_notes note ON note.id=source.note_id AND note.project_id=frontier.project_id WHERE frontier.project_id=?1 AND frontier.status<>'ignored' GROUP BY frontier.relative_path) SELECT COALESCE(SUM(has_stale),0),COALESCE(SUM(CASE WHEN has_stale=0 AND has_validated=1 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN has_stale=0 AND has_validated=0 AND has_proposed=1 THEN 1 ELSE 0 END),0) FROM source_states",
-                [project_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
         let resolution_state = db
             .query_row(
                 "SELECT state,resolver_version,elapsed_us FROM brownfield_resolution_state WHERE project_id=?1",
@@ -87,9 +81,6 @@ impl PersistenceService {
             extracted_stale_sources: count(stale),
             extraction_failed_sources: count(failed),
             extraction_progress_basis_points,
-            documentation_proposed_sources: count(documented_proposed),
-            documentation_validated_sources: count(documented_validated),
-            documentation_stale_sources: count(documented_stale),
             resolution_complete: resolution_state
                 .as_ref()
                 .is_some_and(|(state, _, _)| state == "complete"),
@@ -224,12 +215,6 @@ impl PersistenceService {
         let Some((project_id, _)) = project else {
             return Ok(());
         };
-        // ADR-034 M5: a hash comparison only; it never blocks the maintenance below.
-        if let Err(error) =
-            self.record_doc_drift_change(&db, &project_id, &root, &event.relative_path)
-        {
-            eprintln!("documentation drift detection skipped safely: {error}");
-        }
         let consented = Self::read_runtime_setting(&db, &brownfield_consent_key(&project_id))?
             .as_deref()
             == Some("true");
@@ -262,41 +247,6 @@ impl PersistenceService {
             self.ensure_brownfield_resolution_job(&project_id)?;
         }
 
-        if normalized_path.starts_with("knowledge/obsidian/components/") {
-            self.synchronize_component_mapping_status(&db, &root, &project_id, event)?;
-            self.enqueue_embedding_path_change(&root, &event.relative_path)?;
-        }
-        Ok(())
-    }
-
-    fn synchronize_component_mapping_status(
-        &self,
-        db: &Connection,
-        workspace_root: &Path,
-        project_id: &str,
-        event: &WorkspaceChangedEvent,
-    ) -> Result<(), PersistenceServiceError> {
-        let target = crate::orchestration::publication::safe_target(
-            workspace_root,
-            &event.relative_path,
-            false,
-        )?;
-        let mapping_status = if target.is_file() {
-            let content = crate::workspace_service::read_context_document(
-                workspace_root,
-                &event.relative_path,
-            )
-            .map_err(|error| coordination::invalid(format!("Invalid component note: {error:?}")))?;
-            crate::workspace_service::component_mapping_status(&event.relative_path, &content)
-        } else {
-            Some("stale")
-        };
-        if let Some(mapping_status) = mapping_status {
-            db.execute(
-                "UPDATE brownfield_component_notes SET mapping_status=?3,updated_at=?4 WHERE project_id=?1 AND relative_path=?2",
-                params![project_id, event.relative_path.replace('\\', "/"), mapping_status, Self::now_iso()],
-            )?;
-        }
         Ok(())
     }
 
@@ -404,20 +354,6 @@ impl PersistenceService {
             db.execute(
                 "UPDATE brownfield_frontier SET recent_use_count=MIN(8,recent_use_count+1),last_used_at=?3,priority_reason='recent_user_task',updated_at=?3 WHERE project_id=?1 AND relative_path=?2 AND status<>'ignored'",
                 params![project_id, source.relative_path.as_str(), now],
-            )?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn charge_brownfield_frontier_budget_tx(
-        db: &Connection,
-        project_id: &str,
-        paths: &[RelativeSourcePath],
-    ) -> Result<(), PersistenceServiceError> {
-        for path in paths {
-            db.execute(
-                "UPDATE brownfield_frontier SET budget_consumed=budget_consumed+1,updated_at=?3 WHERE project_id=?1 AND relative_path=?2 AND status<>'ignored'",
-                params![project_id, path.as_str(), Self::now_iso()],
             )?;
         }
         Ok(())

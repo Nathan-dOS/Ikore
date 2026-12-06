@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::references::ReferenceTable;
 use super::{
     CheckSummaryV1, CoverageKind, CriterionAssessmentV1, Handle, IntakePayloadV1,
-    InterfaceContractV1, RelPath, SpecificationContractV1, TestCoverageV1, UnitProposalV1,
-    VerificationMode,
+    InterfaceContractV1, SpecificationContractV1, TestCoverageV1, UnitProposalV1, VerificationMode,
 };
 
 pub const REFERENCE_CONTRACT: &str = "stage-composition-v1";
@@ -46,117 +45,40 @@ impl CoverageState {
     }
 }
 
-/// The v4 generated-note frontmatter. Physical arrays list only files that
-/// exist in the fenced baseline; planned arrays list approved absent
-/// destinations. `coverage_state` describes reference delivery, never
-/// correctness.
+/// The v4 generated-note frontmatter. Physical/planned file arrays were retired
+/// in Sky slice 4i (12.4, replaced by Sky Coordinates); `coverage_state` still
+/// describes reference delivery, never correctness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frontmatter {
-    pub source_files: Vec<RelPath>,
-    pub test_files: Vec<RelPath>,
-    pub planned_source_files: Vec<RelPath>,
-    pub planned_test_files: Vec<RelPath>,
     pub coverage_state: CoverageState,
 }
 
 impl Frontmatter {
-    /// Derives the four arrays from the reference handles a document cites,
-    /// classifying by entry kind and role. Unknown or unavailable handles make
-    /// coverage `partial`.
+    /// Derives `coverage_state` from the reference handles a document cites.
+    /// Unknown or unavailable handles make coverage `partial`.
     pub fn from_references(table: &ReferenceTable, cited: &[Handle]) -> Self {
-        use super::{ReferenceEntryV1, SourceRole};
-        let mut frontmatter = Self {
-            source_files: Vec::new(),
-            test_files: Vec::new(),
-            planned_source_files: Vec::new(),
-            planned_test_files: Vec::new(),
-            coverage_state: CoverageState::Complete,
-        };
+        use super::ReferenceEntryV1;
+        let mut coverage_state = CoverageState::Complete;
         for handle in cited {
             match table.entry(handle) {
-                Some(ReferenceEntryV1::ExistingSource {
-                    relative_path,
-                    source_role,
-                    ..
-                })
-                | Some(ReferenceEntryV1::CandidateSource {
-                    relative_path,
-                    source_role,
-                    ..
-                }) => {
-                    if *source_role == SourceRole::Test {
-                        frontmatter.test_files.push(relative_path.clone());
-                    } else {
-                        frontmatter.source_files.push(relative_path.clone());
-                    }
-                }
-                Some(ReferenceEntryV1::PlannedDestination {
-                    relative_path,
-                    source_role,
-                    ..
-                }) => {
-                    if *source_role == SourceRole::Test {
-                        frontmatter.planned_test_files.push(relative_path.clone());
-                    } else {
-                        frontmatter.planned_source_files.push(relative_path.clone());
-                    }
-                }
+                Some(ReferenceEntryV1::ExistingSource { .. })
+                | Some(ReferenceEntryV1::CandidateSource { .. })
+                | Some(ReferenceEntryV1::PlannedDestination { .. }) => {}
                 Some(ReferenceEntryV1::Unavailable { .. }) | None => {
-                    frontmatter.coverage_state = CoverageState::Partial;
+                    coverage_state = CoverageState::Partial;
                 }
             }
         }
-        for list in [
-            &mut frontmatter.source_files,
-            &mut frontmatter.test_files,
-            &mut frontmatter.planned_source_files,
-            &mut frontmatter.planned_test_files,
-        ] {
-            list.sort();
-            list.dedup();
-        }
-        frontmatter
+        Self { coverage_state }
     }
 
     pub fn render(&self) -> String {
-        fn list(out: &mut String, key: &str, items: &[RelPath]) {
-            if items.is_empty() {
-                let _ = writeln!(out, "{key}: []");
-            } else {
-                let _ = writeln!(out, "{key}:");
-                for item in items {
-                    let _ = writeln!(out, "  - {}", yaml_string(item.as_str()));
-                }
-            }
-        }
         let mut out = String::from("---\n");
         let _ = writeln!(out, "reference-contract: {REFERENCE_CONTRACT}");
-        list(&mut out, "source-files", &self.source_files);
-        list(&mut out, "test-files", &self.test_files);
-        list(&mut out, "planned-source-files", &self.planned_source_files);
-        list(&mut out, "planned-test-files", &self.planned_test_files);
         let _ = writeln!(out, "coverage-state: {}", self.coverage_state.as_str());
         out.push_str("---\n");
         out
     }
-}
-
-/// Double-quoted YAML scalar with the escapes a path or title can need.
-fn yaml_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn task_label(table: &ReferenceTable, handle: &Handle) -> String {
@@ -569,19 +491,16 @@ mod tests {
     }
 
     #[test]
-    fn frontmatter_distinguishes_physical_from_planned_files_and_reports_delivery_coverage() {
+    fn frontmatter_reports_delivery_coverage_without_legacy_file_arrays() {
         let table = table();
-        let frontmatter = Frontmatter::from_references(&table, &[h("src_1"), h("plan_1")]);
-        assert_eq!(frontmatter.coverage_state, CoverageState::Complete);
-        let rendered = frontmatter.render();
+        let complete = Frontmatter::from_references(&table, &[h("src_1"), h("plan_1")]);
+        assert_eq!(complete.coverage_state, CoverageState::Complete);
         assert_eq!(
-            rendered,
-            "---\nreference-contract: stage-composition-v1\nsource-files:\n  - \"src/auth.rs\"\ntest-files: []\nplanned-source-files: []\nplanned-test-files:\n  - \"tests/auth_test.rs\"\ncoverage-state: complete\n---\n"
+            complete.render(),
+            "---\nreference-contract: stage-composition-v1\ncoverage-state: complete\n---\n"
         );
         let partial = Frontmatter::from_references(&table, &[h("unav_1")]);
         assert_eq!(partial.coverage_state, CoverageState::Partial);
-        assert!(partial.render().contains("source-files: []"));
-        // The legacy validator accepts the versioned note with empty physical arrays.
         let note = format!("{}# Greenfield\n", partial.render());
         crate::workspace_service::validate_generated_vault_note(
             std::path::Path::new("."),
@@ -589,32 +508,13 @@ mod tests {
             &note,
         )
         .unwrap();
-        // ...but a legacy note with empty arrays still fails, and a versioned
-        // note missing one of the four arrays fails too.
-        let legacy = "---\nsource-files: []\ntest-files: []\n---\n# x\n";
-        assert!(
-            crate::workspace_service::validate_generated_vault_note(
-                std::path::Path::new("."),
-                "knowledge/obsidian/features/x.md",
-                legacy
-            )
-            .is_err()
-        );
-        let truncated = "---\nreference-contract: stage-composition-v1\nsource-files: []\ntest-files: []\ncoverage-state: complete\n---\n# x\n";
-        assert!(
-            crate::workspace_service::validate_generated_vault_note(
-                std::path::Path::new("."),
-                "knowledge/obsidian/features/x.md",
-                truncated
-            )
-            .is_err()
-        );
-        let bad_state = "---\nreference-contract: stage-composition-v1\nsource-files: []\ntest-files: []\nplanned-source-files: []\nplanned-test-files: []\ncoverage-state: perfect\n---\n# x\n";
+        let bad_state =
+            "---\nreference-contract: stage-composition-v1\ncoverage-state: perfect\n---\n# x\n";
         assert!(
             crate::workspace_service::validate_generated_vault_note(
                 std::path::Path::new("."),
                 "knowledge/obsidian/tests/x.md",
-                bad_state
+                bad_state,
             )
             .is_err()
         );

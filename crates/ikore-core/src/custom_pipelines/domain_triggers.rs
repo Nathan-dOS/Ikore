@@ -1,6 +1,6 @@
 //! Feature 27 (Camada C): transactional domain trigger outbox and dispatcher.
 //!
-//! Domain subsystems (`feature_forge`, `companion_notes`, `doc_reconciliation`,
+//! Domain subsystems (`feature_forge`, `companion_notes`, `sky_host`,
 //! and checkpoint opening) write rows into `domain_trigger_outbox` inside
 //! their own SQLite transactions only when a ready pipeline box in that
 //! project listens to the event. The automation lane dispatches pending rows in

@@ -1,9 +1,7 @@
 use super::*;
 use crate::llm::Clock;
 use crate::orchestration::ContractError;
-use crate::orchestration::ReviewLearningGraphDecision;
 use crate::orchestration::learning_report::LearningFinding;
-use crate::orchestration::learning_report::LearningGraphSelection;
 use crate::persistence_service::CancelPulsationJobsRequest;
 use crate::persistence_service::CreatePulsationRequest;
 use crate::persistence_service::EnsureProjectForWorkspaceRequest;
@@ -67,8 +65,6 @@ fn report(input: &LearningInputV2) -> LearningReportV2 {
             recurring: false,
         }],
         recommendations: vec![],
-        context_assessments: vec![],
-        graph_selections: vec![],
         limitations: vec!["Local evidence only".into()],
     }
 }
@@ -85,59 +81,6 @@ fn assert_done_unblocked(f: &Fixture) {
     assert_eq!(base, ("ready".into(), 1, None));
 }
 
-#[test]
-fn learning_v2_rejects_invented_candidates_and_selection_without_operational_evidence() {
-    let input = LearningInputV2 {
-        pulsation_id: "pulse".into(),
-        integration_epoch: 1,
-        report_version: 2,
-        refinement_mode: LearningRefinementMode::Propose,
-        evidence: vec![LearningEvidence {
-            id: "evidence:1".into(),
-            pulsation_id: "pulse".into(),
-            kind: "context_retrieval_item".into(),
-            text: "delivered=true".into(),
-        }],
-        context_runs: vec![],
-        graph_candidates: vec![LearningGraphCandidate {
-            candidate_id: "candidate:1".into(),
-            source_path: "root.md".into(),
-            target_path: "test.md".into(),
-            relation: "tested-by".into(),
-            source_expected_sha256: "a".repeat(64),
-            target_expected_sha256: "b".repeat(64),
-            preview_diff: "+ tested-by".into(),
-            evidence_ids: vec!["evidence:1".into()],
-        }],
-        omitted: 0,
-    };
-    let mut output = LearningReportV2 {
-        schema_version: 2,
-        observations: vec![],
-        recommendations: vec![],
-        context_assessments: vec![],
-        graph_selections: vec![LearningGraphSelection {
-            candidate_id: "invented".into(),
-            evidence_ids: vec!["evidence:1".into()],
-            rationale: "operational".into(),
-        }],
-        limitations: vec![],
-    };
-    assert!(output.validate(&input).is_err());
-    output.graph_selections[0].candidate_id = "candidate:1".into();
-    output.graph_selections[0].evidence_ids.clear();
-    assert!(output.validate(&input).is_err());
-    output.graph_selections.clear();
-    output.validate(&input).unwrap();
-    output
-        .limitations
-        .push("Relatorio gerado em portugues".into());
-    assert!(matches!(
-        output.validate(&input),
-        Err(ContractError::Invalid("Learning report must be English"))
-    ));
-}
-
 /// "Teste Haiku Only 1" (2026-09-24): a report over its list limits cost a
 /// whole extra Learning call. The host trims it with a note; what it cannot
 /// fix (unknown evidence) is still rejected, with a message that names it.
@@ -147,15 +90,12 @@ fn learning_v2_trims_an_over_limit_report_instead_of_rejecting_it() {
         pulsation_id: "pulse".into(),
         integration_epoch: 1,
         report_version: 1,
-        refinement_mode: LearningRefinementMode::Observe,
         evidence: vec![LearningEvidence {
             id: "evidence:1".into(),
             pulsation_id: "pulse".into(),
             kind: "stage_outcome".into(),
             text: "Integrator accepted".into(),
         }],
-        context_runs: vec![],
-        graph_candidates: vec![],
         omitted: 0,
     };
     let finding = |text: String| LearningFinding {
@@ -169,14 +109,12 @@ fn learning_v2_trims_an_over_limit_report_instead_of_rejecting_it() {
             .map(|n| finding(format!("The stage reran step {n} after a review.")))
             .collect(),
         recommendations: vec![finding("Keep the review short. ".repeat(60))],
-        context_assessments: vec![],
-        graph_selections: vec![],
         limitations: (0..8)
             .map(|n| format!("Local evidence only {n}."))
             .collect(),
     };
     assert!(report.validate(&input).is_err());
-    let trimmed = report.clamp_to_limits(&input);
+    let trimmed = report.clamp_to_limits();
     // 2 observations, 1 long text, 9 repeated ids, 1 limitation for the note.
     assert_eq!(trimmed, 13);
     report.validate(&input).unwrap();
@@ -194,12 +132,12 @@ fn learning_v2_trims_an_over_limit_report_instead_of_rejecting_it() {
 
     // A report within its limits is untouched.
     let mut clean = report.clone();
-    assert_eq!(clean.clamp_to_limits(&input), 0);
+    assert_eq!(clean.clamp_to_limits(), 0);
     assert_eq!(clean.limitations, report.limitations);
 
     // Unknown evidence is a wrong answer, not a length: still rejected.
     report.observations[0].evidence_ids = vec!["evidence:9".into()];
-    assert_eq!(report.clamp_to_limits(&input), 0);
+    assert_eq!(report.clamp_to_limits(), 0);
     assert!(matches!(
         report.validate(&input),
         Err(ContractError::Invalid(
@@ -223,22 +161,17 @@ fn quoting_host_supplied_pulsation_titles_is_not_non_english_prose() {
         pulsation_id: "pulse".into(),
         integration_epoch: 1,
         report_version: 2,
-        refinement_mode: LearningRefinementMode::Observe,
         evidence: vec![
             evidence("pulse:current", "completed_request", "Teste 4"),
             evidence("pulse:a", "historical_summary", "failed: teste 3"),
             evidence("pulse:b", "historical_summary", "failed: Teste 2"),
         ],
-        context_runs: vec![],
-        graph_candidates: vec![],
         omitted: 0,
     };
     let mut output = LearningReportV2 {
         schema_version: 2,
         observations: vec![],
         recommendations: vec![],
-        context_assessments: vec![],
-        graph_selections: vec![],
         limitations: vec![
             "Most failed runs carry terse titles such as 'teste 3', 'Teste 2' and 'Teste 4', so intent is hard to recover.".into(),
         ],
@@ -251,73 +184,6 @@ fn quoting_host_supplied_pulsation_titles_is_not_non_english_prose() {
         output.validate(&input),
         Err(ContractError::Invalid("Learning report must be English"))
     ));
-}
-
-#[test]
-fn switching_to_observe_during_learning_keeps_the_audit_but_discards_new_proposals() {
-    let (f, learning_id, _) = done();
-    let mut settings = f.service.get_preparation_settings().unwrap();
-    settings.learning_refinement_mode = LearningRefinementMode::Propose;
-    f.service
-        .update_preparation_settings(settings.clone())
-        .unwrap();
-    let claim = f
-        .service
-        .claim_background_id(&learning_id)
-        .unwrap()
-        .unwrap();
-    let mut input = f
-        .service
-        .begin_learning_attempt(&learning_id, claim.generation)
-        .unwrap()
-        .0;
-    let evidence_id = input.evidence[0].id.clone();
-    input.graph_candidates.push(LearningGraphCandidate {
-        candidate_id: "candidate:observe-switch".into(),
-        source_path: "knowledge/obsidian/features/root.md".into(),
-        target_path: "knowledge/obsidian/tests/root.md".into(),
-        relation: "tested-by".into(),
-        source_expected_sha256: "a".repeat(64),
-        target_expected_sha256: "b".repeat(64),
-        preview_diff: "+ tested-by".into(),
-        evidence_ids: vec![evidence_id.clone()],
-    });
-    let report = LearningReportV2 {
-        schema_version: 2,
-        observations: vec![],
-        recommendations: vec![],
-        context_assessments: vec![],
-        graph_selections: vec![LearningGraphSelection {
-            candidate_id: "candidate:observe-switch".into(),
-            evidence_ids: vec![evidence_id],
-            rationale: "Operational evidence from the fixture".into(),
-        }],
-        limitations: vec![],
-    };
-    report.validate(&input).unwrap();
-
-    settings.learning_refinement_mode = LearningRefinementMode::Observe;
-    f.service.update_preparation_settings(settings).unwrap();
-    f.service
-        .accept_learning_report(&learning_id, claim.generation, &input, &report)
-        .unwrap();
-    release(&f, &claim);
-
-    assert_eq!(f.count("learning_graph_proposals"), 0);
-    assert_eq!(f.count("learning_context_assessments"), 0);
-    assert_eq!(
-        f.service
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM artifacts WHERE kind='learning_report'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap(),
-        1,
-        "the audit report remains publishable"
-    );
 }
 
 #[test]
@@ -340,175 +206,6 @@ fn failed_cancellation_schedules_learning_without_reopening_the_pulse() {
         .unwrap(),
         "pending"
     );
-}
-
-#[test]
-fn graph_review_groups_source_patch_and_cas_preserves_external_edits() {
-    for conflict in [false, true] {
-        let (f, learning_id, _) = done();
-        let mut settings = f.service.get_preparation_settings().unwrap();
-        settings.learning_refinement_mode = LearningRefinementMode::Propose;
-        f.service.update_preparation_settings(settings).unwrap();
-        let feature_dir = f.workspace.path().join("knowledge/obsidian/features");
-        let test_dir = f.workspace.path().join("knowledge/obsidian/tests");
-        let contract_dir = f.workspace.path().join("knowledge/obsidian/contracts");
-        fs::create_dir_all(&feature_dir).unwrap();
-        fs::create_dir_all(&test_dir).unwrap();
-        fs::create_dir_all(&contract_dir).unwrap();
-        let source_path = "knowledge/obsidian/features/validated-contract.md";
-        let test_path = "knowledge/obsidian/tests/validated-contract.md";
-        let contract_path = "knowledge/obsidian/contracts/validated-contract.md";
-        let source =
-            "---\ntype: feature\nrisk: low\nstatus: active\n---\n# Implementar contrato validado\n";
-        let test = "---\ntype: test\nrisk: low\nstatus: active\n---\n# Teste\n";
-        let contract = "---\ntype: contract\nrisk: low\nstatus: active\n---\n# Contrato\n";
-        fs::write(f.workspace.path().join(source_path), source).unwrap();
-        fs::write(f.workspace.path().join(test_path), test).unwrap();
-        fs::write(f.workspace.path().join(contract_path), contract).unwrap();
-        let source_hash = ContentSha256::of(source.as_bytes());
-        let test_hash = ContentSha256::of(test.as_bytes());
-        let contract_hash = ContentSha256::of(contract.as_bytes());
-        let db = f.service.connection().unwrap();
-        db.execute(
-            "UPDATE jobs SET status='done',finished_at=?2 WHERE id=?1",
-            params![learning_id, PersistenceService::now_iso()],
-        )
-        .unwrap();
-        db.execute(
-            "UPDATE learning_runs SET state='published' WHERE job_id=?1",
-            [&learning_id],
-        )
-        .unwrap();
-        let generation: u64 = db
-            .query_row(
-                "SELECT generation FROM jobs WHERE id=?1",
-                [&learning_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let mut proposal_ids = Vec::new();
-        for (candidate, target, relation, target_hash) in [
-            ("candidate-test", test_path, "tested-by", test_hash.as_str()),
-            (
-                "candidate-contract",
-                contract_path,
-                "contracts",
-                contract_hash.as_str(),
-            ),
-        ] {
-            let proposal_id = Uuid::new_v4().to_string();
-            db.execute(
-                "INSERT INTO learning_graph_proposals(id,learning_job_id,project_id,pulsation_id,candidate_id,source_path,target_path,relation,source_expected_sha256,target_expected_sha256,preview_diff,rationale,evidence_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'preview','evidence','[\"evidence\"]',?11,?11)",
-                params![proposal_id,learning_id,f.pulse.project_id,f.pulse.id,candidate,source_path,target,relation,source_hash.as_str(),target_hash,PersistenceService::now_iso()],
-            ).unwrap();
-            proposal_ids.push(proposal_id);
-        }
-        let review = ReviewLearningGraphRequest {
-            job_id: learning_id.clone(),
-            expected_generation: generation,
-            decisions: proposal_ids
-                .iter()
-                .map(|id| ReviewLearningGraphDecision {
-                    proposal_id: id.clone(),
-                    decision: LearningGraphDecision::Approve,
-                })
-                .collect(),
-        };
-        f.service.review_learning_graph(review.clone()).unwrap();
-        assert!(
-            f.service.review_learning_graph(review).is_err(),
-            "a repeated or stale review click must not create another artifact"
-        );
-        assert_eq!(
-            fs::read_to_string(f.workspace.path().join(source_path)).unwrap(),
-            source
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM artifacts WHERE kind='knowledge_graph_patch'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap(),
-            1,
-            "duas alterações na mesma nota devem compor um artifact"
-        );
-        if conflict {
-            fs::write(f.workspace.path().join(source_path), "human edit").unwrap();
-        }
-        f.service.recover_interrupted_jobs().unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM artifact_publications WHERE state='pending'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap(),
-            1,
-            "recovery must preserve an approved graph publication"
-        );
-        if !conflict {
-            db.execute(
-                "UPDATE artifact_publications SET state='applying' WHERE state='pending'",
-                [],
-            )
-            .unwrap();
-            db.execute(
-                "UPDATE learning_graph_proposals SET publication_state='applying' WHERE publication_state='pending'",
-                [],
-            )
-            .unwrap();
-            let mut settings = f.service.get_preparation_settings().unwrap();
-            settings.learning_enabled = false;
-            settings.learning_refinement_mode = LearningRefinementMode::Observe;
-            f.service.update_preparation_settings(settings).unwrap();
-        }
-        assert!(
-            f.service
-                .reconcile_learning_publication(&CancellationToken::new())
-                .unwrap()
-        );
-        let current = fs::read_to_string(f.workspace.path().join(source_path)).unwrap();
-        if conflict {
-            assert_eq!(current, "human edit");
-            assert_eq!(
-                db.query_row(
-                    "SELECT MIN(publication_state) FROM learning_graph_proposals",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .unwrap(),
-                "conflict"
-            );
-        } else {
-            assert!(current.contains("tested-by:"));
-            assert!(current.contains("contracts:"));
-            let mut cache = crate::workspace_service::VaultIndexCache::default();
-            let candidates = crate::workspace_service::get_context_candidates(
-                f.workspace.path(),
-                &mut cache,
-                crate::workspace_service::GetContextCandidatesRequest {
-                    feature_name: "Implementar contrato validado".into(),
-                    stage_name: None,
-                    agent_scope: None,
-                    max_candidates: 8,
-                    force_rebuild: true,
-                },
-            )
-            .unwrap();
-            assert!(
-                candidates
-                    .required_context_paths
-                    .contains(&test_path.to_string())
-            );
-            assert!(
-                candidates
-                    .required_context_paths
-                    .contains(&contract_path.to_string())
-            );
-        }
-        assert_done_unblocked(&f);
-    }
 }
 
 #[test]
@@ -712,9 +409,17 @@ fn frozen_input_is_bounded_and_recurrence_requires_two_distinct_pulses() {
 }
 
 #[test]
-fn proposed_outbox_replay_and_conflict_never_hold_next_pulse() {
-    for conflict in [false, true] {
+fn advisory_report_persists_in_database_without_writing_legacy_vault_or_holding_next_pulse() {
+    for pre_existing_user_file in [false, true] {
         let (f, id, _) = done();
+        let legacy_path = f
+            .workspace
+            .path()
+            .join(format!("knowledge/obsidian/learning/{}-1.md", f.pulse.id));
+        if pre_existing_user_file {
+            fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+            fs::write(&legacy_path, "human content").unwrap();
+        }
         let claim = f.service.claim_background_id(&id).unwrap().unwrap();
         let input = f
             .service
@@ -725,34 +430,30 @@ fn proposed_outbox_replay_and_conflict_never_hold_next_pulse() {
             .accept_learning_report(&id, claim.generation, &input, &report(&input))
             .unwrap();
         release(&f, &claim);
-        let path = f
-            .workspace
-            .path()
-            .join(format!("knowledge/obsidian/learning/{}-1.md", f.pulse.id));
-        if conflict {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, "human content").unwrap();
-        }
         f.service.recover_interrupted_jobs().unwrap();
-        assert!(
-            f.service
-                .reconcile_learning_publication(&CancellationToken::new())
-                .unwrap()
-        );
-        assert!(
-            !f.service
-                .reconcile_learning_publication(&CancellationToken::new())
-                .unwrap()
-        );
-        let content = fs::read_to_string(&path).unwrap();
-        if conflict {
-            assert_eq!(content, "human content");
-            assert_eq!(state(&f).0, "conflict");
+        assert_eq!(state(&f).0, "published");
+        assert_eq!(f.count("artifact_publications"), 0);
+        let (rel_path, pub_state, content): (Option<String>, String, String) = f
+            .service
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT relative_path, publication_state, content FROM artifacts WHERE kind='learning_report'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(rel_path, None);
+        assert_eq!(pub_state, "not_required");
+        assert!(content.contains("status: proposed"));
+        assert!(content.contains("language: en"));
+        assert!(content.contains("# Consultative learning report"));
+        assert!(!content.contains("## Context audit"));
+        assert!(!content.contains("## Selected graph candidates"));
+        if pre_existing_user_file {
+            assert_eq!(fs::read_to_string(&legacy_path).unwrap(), "human content");
         } else {
-            assert!(content.contains("status: proposed"));
-            assert!(content.contains("language: en"));
-            assert!(content.contains("# Consultative learning report"));
-            assert_eq!(state(&f).0, "published");
+            assert!(!legacy_path.exists());
         }
         assert_done_unblocked(&f);
         f.service
@@ -873,5 +574,5 @@ fn a_report_rejected_for_its_language_is_retryable_and_the_retry_is_told_why() {
     f.service
         .accept_learning_report(&id, claim.generation, &input, &report(&input))
         .unwrap();
-    assert_eq!(state(&f).0, "publishing");
+    assert_eq!(state(&f).0, "published");
 }

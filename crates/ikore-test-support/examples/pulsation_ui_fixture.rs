@@ -129,7 +129,7 @@ fn main() {
             && input["evidence"].is_array()
         {
             return response(
-                json!({"schema_version":2,"observations":[],"recommendations":[],"context_assessments":[],"graph_selections":[],"limitations":["The simulated local smoke does not prove code execution or gains from a real LLM."]}),
+                json!({"schema_version":2,"observations":[],"recommendations":[],"limitations":["The simulated local smoke does not prove code execution or gains from a real LLM."]}),
             );
         }
         if user.contains("- stage: SPECIFICATION")
@@ -137,12 +137,12 @@ fn main() {
             && !user.contains("JWT assinado")
         {
             return response(
-                json!({"outputLanguage":"en","summary":"The format requires confirmation","statusUpdate":"needs_clarification","contextUsage":[],"notes":[],"artifacts":[],"componentProposals":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Use a signed JWT for the fixture."}]}),
+                json!({"outputLanguage":"en","summary":"The format requires confirmation","statusUpdate":"needs_clarification","notes":[],"artifacts":[],"questions":[{"id":"token_format","question":"Which token format should be used?","rationale":"Use a signed JWT for the fixture."}]}),
             );
         }
         if user.contains("- stage: Code") && user.contains("M5 Conflito") {
             return response(
-                json!({"outputLanguage":"en","summary":"The proposal conflicts with a human edit","statusUpdate":"advance","contextUsage":[],"notes":[],"artifacts":[{"name":"Baseline conflict","kind":"stage_note","relativePath":"notes/conflict.md","content":"This simulated proposal must not overwrite a human edit."}]}),
+                json!({"outputLanguage":"en","summary":"The proposal conflicts with a human edit","statusUpdate":"advance","notes":[],"artifacts":[{"name":"Baseline conflict","kind":"stage_note","relativePath":"notes/conflict.md","content":"This simulated proposal must not overwrite a human edit."}]}),
             );
         }
         stage_response(request)

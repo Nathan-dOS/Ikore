@@ -42,10 +42,6 @@ pub struct BrownfieldCoverageMetrics {
     pub extraction_failed_sources: u32,
     /// Integer basis points (`0..=10_000`), avoiding floating-point serialization drift.
     pub extraction_progress_basis_points: u32,
-    /// Documentation counts distinct eligible sources and assigns one state per source.
-    pub documentation_proposed_sources: u32,
-    pub documentation_validated_sources: u32,
-    pub documentation_stale_sources: u32,
     #[serde(default)]
     pub resolution_complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

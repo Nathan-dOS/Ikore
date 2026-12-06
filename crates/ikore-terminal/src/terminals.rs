@@ -619,7 +619,7 @@ pub const CANONICAL_AGENTS: [CanonicalAgentDescriptor; 11] = [
     },
     CanonicalAgentDescriptor {
         role: AgentRole::DocumentationReconciler,
-        name: "DocumentationReconciler",
+        name: "Documentation Reconciler (retired)",
         glyph: "%",
         stage: "Reconciliation",
         color_key: "teal",
@@ -1100,14 +1100,10 @@ impl TerminalRepository {
         };
         let transaction = connection.transaction()?;
         for (position, role) in AgentRole::ALL.into_iter().enumerate() {
-            if matches!(
-                role,
-                AgentRole::NotesScribe | AgentRole::DocumentationReconciler
-            ) {
+            if role == AgentRole::NotesScribe {
                 // A first note should not fail on a route nobody chose: start from the
                 // Feature Agent's, which already serves this project's one-shot planning
-                // calls. A Custom route is not inherited, because the Scribe refuses it
-                // (the Documentation Reconciler, ADR-034 M5, too).
+                // calls. A Custom route is not inherited, because the Scribe refuses it.
                 transaction.execute(
                     "INSERT OR IGNORE INTO cli_agent_configs(
                        project_id,agent_role,execution_mode,backend,model,thinking_level,
@@ -6382,6 +6378,11 @@ impl TerminalService {
         let Some(agent_role) = request.target.agent_role() else {
             return Ok(None);
         };
+        if agent_role.is_retired() {
+            return Err(TerminalError::Validation(
+                ikore_contracts::custom_pipeline::RETIRED_RECONCILER_WARNING.into(),
+            ));
+        }
         let api_recovery_override = request.pulsation_id.as_deref().is_some_and(|pulsation_id| {
             self.repository
                 .has_api_override(pulsation_id, agent_role)
@@ -6533,16 +6534,12 @@ impl TerminalService {
         let feature_discovery =
             request.pulsation_id.is_none() && request.job_chain.starts_with("feature:");
         let notes_scribe = agent_role == AgentRole::NotesScribe;
-        let reconciler = agent_role == AgentRole::DocumentationReconciler;
         let host_context_only = cli_context_scope(request)?;
         // All of them read only host-selected text, so all get the Companion's restrictions.
-        let companion_scoped = feature_discovery || notes_scribe || reconciler || host_context_only;
+        let companion_scoped = feature_discovery || notes_scribe || host_context_only;
         if companion_scoped && config.backend == CliBackend::Custom {
             return Err(TerminalError::Validation(if notes_scribe {
                 "The Notes Scribe requires an official read-only CLI adapter or API transport"
-                    .into()
-            } else if reconciler {
-                "The Documentation Reconciler requires an official read-only CLI adapter or API transport"
                     .into()
             } else if host_context_only {
                 "A composed unit confined to host-selected context requires an official read-only CLI adapter or API transport"
@@ -6697,8 +6694,6 @@ impl TerminalService {
         }
         let origin = if notes_scribe {
             ExecutionOrigin::Notes
-        } else if reconciler {
-            ExecutionOrigin::Reconciliation
         } else if feature_discovery {
             ExecutionOrigin::Feature
         } else if agent_role == AgentRole::LearningAgent {

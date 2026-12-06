@@ -449,16 +449,6 @@ impl RepositoryContext {
         .map_err(|error| RepositoryError(error.to_string()))
     }
 
-    /// Validate a physical reference independently of its eligibility as code.
-    /// Documents use the same containment, visibility and symlink checks.
-    pub(crate) fn validate_file_reference(
-        &self,
-        relative: &crate::orchestration::RelativeSourcePath,
-    ) -> Result<(), RepositoryError> {
-        self.resolve_relative(relative.as_str(), false)?;
-        Ok(())
-    }
-
     pub(crate) fn capture_exact_code_sources(
         &self,
         project: &str,

@@ -119,7 +119,7 @@ fn two_stale_stars_envelope(project_id: &str) -> SkyEventEnvelope {
 }
 
 #[test]
-#[ignore = "sky-red:4i:E10"]
+// sky-red:4i:E10
 fn sky_red_e10_docs_stale_single_outbox_row_per_generation_with_both_stale_stars() {
     let (_data, _ws, service, project_id) = setup_v79_project(true);
     let mut db = service.connection().expect("db connection");
@@ -187,7 +187,7 @@ fn sky_red_e10_docs_stale_single_outbox_row_per_generation_with_both_stale_stars
 }
 
 #[test]
-#[ignore = "sky-red:4i:E10"]
+// sky-red:4i:E10
 fn sky_red_e10_docs_stale_no_duplicate_after_crash_preserves_v79_without_unique_index() {
     let (_data, _ws, service, project_id) = setup_v79_project(true);
     let mut db = service.connection().expect("db connection");
@@ -235,7 +235,7 @@ fn sky_red_e10_docs_stale_no_duplicate_after_crash_preserves_v79_without_unique_
 }
 
 #[test]
-#[ignore = "sky-red:4i:E10"]
+// sky-red:4i:E10
 fn sky_red_e10_docs_stale_rollback_before_commit_leaves_zero_rows() {
     let (_data, _ws, service, project_id) = setup_v79_project(true);
     let mut db = service.connection().expect("db connection");
@@ -275,7 +275,7 @@ fn sky_red_e10_docs_stale_rollback_before_commit_leaves_zero_rows() {
 }
 
 #[test]
-#[ignore = "sky-red:4i:E10"]
+// sky-red:4i:E10
 fn sky_red_e10_docs_stale_without_listener_writes_sky_events_only() {
     let (_data, _ws, service, project_id) = setup_v79_project(false);
     let mut db = service.connection().expect("db connection");
@@ -311,7 +311,7 @@ fn sky_red_e10_docs_stale_without_listener_writes_sky_events_only() {
 }
 
 #[test]
-#[ignore = "sky-red:4i:E12"]
+// sky-red:4i:E12
 fn sky_red_e12_retired_documentation_reconciler_readable_from_json_but_rejected_with_exact_warning()
 {
     // Existing persisted JSON containing `documentation_reconciler` must remain deserializable.
@@ -415,7 +415,7 @@ fn is_windows_pid_alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "sky-red:4e:E1"]
+// sky-red:4e:E1
 fn sky_red_e1_ikore_mcp_bridge_terminates_when_parent_cli_dies() {
     // Launches a fake bridge process under a fake CLI process (system cmd.exe, never a real agent CLI)
     // via sky_host's ProcessTreeJob launcher, kills the CLI process, and verifies by PID that the
@@ -473,7 +473,7 @@ fn sky_red_e1_ikore_mcp_bridge_terminates_when_parent_cli_dies() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:E12"]
+// sky-red:4e:E12
 fn sky_red_e12_ikore_mcp_launches_with_create_no_window_on_windows() {
     // build_mcp_bridge_command produces the sole McpBridgeSpawnSpec consumed by
     // launch_cli_with_mcp_bridge for CreateProcess flags and env injection.
@@ -500,7 +500,7 @@ fn sky_red_e12_ikore_mcp_launches_with_create_no_window_on_windows() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:E2"]
+// sky-red:4e:E2
 fn sky_red_e2_host_commit_on_same_branch_does_not_revoke_other_execution_tokens() {
     let mut registry = ExecutionRegistry::new();
     let exec_a = ExecutionId("exec-a-committer".to_owned());
@@ -549,7 +549,7 @@ fn sky_red_e2_host_commit_on_same_branch_does_not_revoke_other_execution_tokens(
 }
 
 #[test]
-#[ignore = "sky-red:4e:E3"]
+// sky-red:4e:E3
 fn sky_red_e3_execution_id_isolates_budget_proposals_replay_and_token_identity() {
     let mut registry = ExecutionRegistry::new();
     let exec_a = ExecutionId("exec-a".to_owned());
@@ -643,7 +643,7 @@ impl BatchCommitObserver for RecordingBatchCommitObserver {
 }
 
 #[test]
-#[ignore = "sky-red:4c:E8"]
+// sky-red:4c:E8
 fn sky_red_e8_audit_batch_writer_flushes_300_rows_in_two_batches_to_ikore_db() {
     let (_data, _ws, service, project_id) = setup_v79_project(false);
     let mut db = service.connection().expect("db connection");

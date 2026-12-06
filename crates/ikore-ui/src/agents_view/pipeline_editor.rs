@@ -11,8 +11,8 @@ use ikore_core::custom_pipelines::{
     AgentSkyGrantV1, AgentStep, CUSTOM_PIPELINE_SCHEMA_VERSION, CanonicalPipelineRole,
     CanonicalStep, CustomPipelineDefinitionV1, CustomPipelineView, DecidePipelineGateRequest,
     DefaultEvent, DomainEvent, GateStep, HostTool, HostToolStep, MAX_STEPS, PipelineStep,
-    PipelineTrigger, PipelineValidationError, STAGE_VALUES, SaveCustomPipelineOutcome,
-    SaveCustomPipelineRequest, StepAgent, StepOutput, StepTransport,
+    PipelineTrigger, PipelineValidationError, RETIRED_RECONCILER_WARNING, STAGE_VALUES,
+    SaveCustomPipelineOutcome, SaveCustomPipelineRequest, StepAgent, StepOutput, StepTransport,
 };
 use ikore_core::terminals::{CliBackend, ThinkingLevel};
 
@@ -472,7 +472,7 @@ fn step_card(
         DraftKind::Canonical => {
             let selected_role = draft.canonical_role;
             let mut role_row = div().flex().flex_wrap().gap_1();
-            for role in CanonicalPipelineRole::ALL {
+            for role in CanonicalPipelineRole::ACTIVE {
                 role_row = role_row.child(choice(
                     format!("pipeline-editor-role:{index}:{}", role.as_str()),
                     role.label(),
@@ -482,9 +482,36 @@ fn step_card(
                     move |model, cx| model.set_pipeline_step_canonical_role(index, role, cx),
                 ));
             }
+            if selected_role.is_retired() {
+                role_row = role_row.child(choice(
+                    format!("pipeline-editor-role:{index}:retired"),
+                    selected_role.label(),
+                    true,
+                    false,
+                    cx,
+                    |_, _| {},
+                ));
+            }
             card = card
                 .child(label("CANONICAL ROLE"))
                 .child(role_row)
+                .when(selected_role.is_retired(), |card| {
+                    let selector = format!("pipeline-editor-retired-role-warning:{index}");
+                    card.child(
+                        div()
+                            .id(SharedString::from(selector.clone()))
+                            .debug_selector(move || selector.clone())
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme::warning())
+                            .bg(theme::warning_soft())
+                            .text_xs()
+                            .text_color(theme::text())
+                            .child(RETIRED_RECONCILER_WARNING),
+                    )
+                })
                 .child(
                     div()
                         .text_xs()

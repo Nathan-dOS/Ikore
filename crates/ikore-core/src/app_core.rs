@@ -18,23 +18,22 @@ use crate::llm::{
     Clock, CredentialStore, JitterSource, KeyringCredentialStore, LlmEventSink, StableJitter,
     SystemClock,
 };
+use crate::orchestration::CollectionBudget;
 use crate::orchestration::brownfield::{
     BrownfieldOnboardingResult, BrownfieldOnboardingStatus, InventoryScanner,
     SetBrownfieldConsentRequest, SetBrownfieldIgnoredRequest,
 };
-use crate::orchestration::{CollectionBudget, IndexingEventSink};
 use crate::persistence_service::{
     PersistenceCommandError, PersistenceService, PersistenceServiceError,
 };
 use crate::terminals::{TerminalEventSink, TerminalService};
 use crate::workspace_service::{
-    self, BootstrapGreenfieldWorkspaceResponse, GetContextCandidatesRequest,
-    GetContextCandidatesResponse, GetWorkspaceVaultIndexRequest, GetWorkspaceVaultIndexResponse,
-    OpenWorkspaceRequest, OpenWorkspaceResponse, ReadWorkspaceFileRequest,
-    ReadWorkspaceFileResponse, RenameWorkspaceNoteRequest, RenameWorkspaceNoteResponse,
-    SearchWorkspaceTextRequest, SearchWorkspaceTextResponse, WorkspaceCommandError,
-    WorkspaceEventSink, WorkspaceServiceError, WorkspaceTreeResponse, WorkspaceWatcher,
-    WriteWorkspaceFileAtomicRequest, WriteWorkspaceFileAtomicResponse,
+    self, BootstrapGreenfieldWorkspaceResponse, GetWorkspaceVaultIndexRequest,
+    GetWorkspaceVaultIndexResponse, OpenWorkspaceRequest, OpenWorkspaceResponse,
+    ReadWorkspaceFileRequest, ReadWorkspaceFileResponse, RenameWorkspaceNoteRequest,
+    RenameWorkspaceNoteResponse, SearchWorkspaceTextRequest, SearchWorkspaceTextResponse,
+    WorkspaceCommandError, WorkspaceEventSink, WorkspaceServiceError, WorkspaceTreeResponse,
+    WorkspaceWatcher, WriteWorkspaceFileAtomicRequest, WriteWorkspaceFileAtomicResponse,
 };
 
 use crate::app_names::{
@@ -282,7 +281,6 @@ pub struct AppCore {
     chat: Arc<ChatService>,
     feature_agent: Arc<crate::feature_forge::FeatureAgentRuntime>,
     notes_scribe: Arc<crate::companion_notes::NoteScribeRuntime>,
-    doc_reconciler: Arc<crate::doc_reconciliation::DocReconcilerRuntime>,
     voice: Arc<crate::voice::VoiceService>,
     terminals: Arc<TerminalService>,
     /// The store MCP server variables live in (ADR-043).
@@ -377,8 +375,6 @@ impl AppCore {
         )?);
         chat.attach_terminal_service(Arc::clone(&terminals));
         persistence.attach_terminal_service(Arc::clone(&terminals));
-        let indexing_sink: Arc<dyn IndexingEventSink> = events.clone();
-        persistence.attach_indexing_event_sink(indexing_sink);
         let model_pull_sink: Arc<dyn ModelPullEventSink> = events.clone();
         persistence.attach_model_pull_event_sink(model_pull_sink);
         let feature_agent = Arc::new(crate::feature_forge::FeatureAgentRuntime::new(
@@ -391,11 +387,6 @@ impl AppCore {
             events.clone(),
             runtime.clone(),
         )?);
-        let doc_reconciler = Arc::new(crate::doc_reconciliation::DocReconcilerRuntime::new(
-            persistence.clone(),
-            events.clone(),
-            runtime.clone(),
-        ));
         let voice = crate::voice::VoiceService::new(
             ikore_voice::VoiceRuntime::new(paths.voice_dir()),
             persistence.clone(),
@@ -416,7 +407,6 @@ impl AppCore {
             chat,
             feature_agent,
             notes_scribe,
-            doc_reconciler,
             voice,
             terminals,
             credentials,
@@ -538,9 +528,6 @@ impl AppCore {
         self.notes_scribe.clone()
     }
 
-    pub fn doc_reconciler(&self) -> Arc<crate::doc_reconciliation::DocReconcilerRuntime> {
-        self.doc_reconciler.clone()
-    }
     pub fn voice(&self) -> Arc<crate::voice::VoiceService> {
         self.voice.clone()
     }
@@ -748,40 +735,17 @@ impl AppCore {
             .map_err(WorkspaceCommandError::from)
     }
 
-    pub fn get_context_candidates(
-        &self,
-        request: GetContextCandidatesRequest,
-    ) -> Result<GetContextCandidatesResponse, WorkspaceCommandError> {
-        let root = self.workspace_root()?;
-        self.persistence
-            .document_cache
-            .with(&root, |cache| {
-                workspace_service::get_context_candidates(&root, cache, request)
-            })
-            .map_err(WorkspaceCommandError::from)
-    }
-
     pub fn rename_workspace_note(
         &self,
         request: RenameWorkspaceNoteRequest,
     ) -> Result<RenameWorkspaceNoteResponse, WorkspaceCommandError> {
         let root = self.workspace_root()?;
-        let from = request.from_relative_path.clone();
-        let renamed = self
-            .persistence
+        self.persistence
             .document_cache
             .with(&root, |cache| {
                 workspace_service::rename_workspace_note(&root, cache, request)
             })
-            .map_err(WorkspaceCommandError::from)?;
-        // ADR-034 M5: the note keeps its reconciliation baselines and signals.
-        if let Err(error) =
-            self.persistence
-                .rename_doc_drift_note(&root, &from, &renamed.renamed_to)
-        {
-            eprintln!("documentation reconciliation rows kept their old note path: {error}");
-        }
-        Ok(renamed)
+            .map_err(WorkspaceCommandError::from)
     }
 
     pub fn workspace_root(&self) -> Result<PathBuf, WorkspaceCommandError> {
@@ -944,7 +908,6 @@ impl AppCore {
         self.chat.cancel_all_canvas_jobs();
         self.feature_agent.cancel_all();
         self.notes_scribe.cancel_all();
-        self.doc_reconciler.cancel_all();
         self.voice.shutdown();
         self.terminals.cancel_all();
         if let Ok(mut workspace) = self.workspace.lock() {
@@ -970,7 +933,6 @@ impl AppCore {
         self.chat.wait_for_canvas_idle().await;
         self.feature_agent.wait_for_idle().await;
         self.notes_scribe.wait_for_idle().await;
-        self.doc_reconciler.wait_for_idle().await;
         if !self.terminals.wait_for_idle(Duration::from_secs(3)).await {
             self.terminals.cancel_all();
             let _ = self.terminals.wait_for_idle(Duration::from_secs(30)).await;
@@ -1312,9 +1274,9 @@ mod tests {
         let inventory = enabled.inventory.expect("authorized inventory");
         assert_eq!(inventory.manifests, ["Cargo.toml"]);
         assert_eq!(inventory.source_files, 1);
-        let components = workspace.path().join("knowledge/obsidian/components");
-        assert!(components.is_dir());
-        assert_eq!(fs::read_dir(components).unwrap().count(), 0);
+        let obsidian = workspace.path().join("knowledge/obsidian");
+        assert!(obsidian.is_dir());
+        assert_eq!(fs::read_dir(&obsidian).unwrap().count(), 0);
         assert!(!workspace.path().join("docs/PROJECT_AGENT.md").exists());
         let mapping_jobs: i64 = rusqlite::Connection::open(core.persistence().database_path())
             .unwrap()

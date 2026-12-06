@@ -73,6 +73,23 @@ pub enum StarKind {
     Gotcha,
 }
 
+impl StarKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Behavior => "behavior",
+            Self::Test => "test",
+            Self::Contract => "contract",
+            Self::Invariant => "invariant",
+            Self::Config => "config",
+            Self::DataModel => "data-model",
+            Self::Flow => "flow",
+            Self::Decision => "decision",
+            Self::Glossary => "glossary",
+            Self::Gotcha => "gotcha",
+        }
+    }
+}
+
 /// Base Line relation types (`OF-R07`, `C39`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1645,6 +1662,11 @@ pub fn bootstrap_brownfield_component(
 }
 
 /// Bootstraps a feature Constellation applying the English and secret fallback title rule (`OF-R16`, `4-Q17`).
+/// Relative Observatory path for a Forge feature Constellation (`OF-R14`, `4-Q120`).
+pub fn feature_constellation_relative_path(feature_id: &str) -> String {
+    format!("features/{}.md", percent_encode_feature_segment(feature_id))
+}
+
 pub fn bootstrap_feature_constellation(
     galaxy_root: &Path,
     input: &BootstrapFeatureInput,
@@ -1656,7 +1678,7 @@ pub fn bootstrap_feature_constellation(
         ));
     }
     let encoded_id = percent_encode_feature_segment(&input.feature_id);
-    let relative_path = format!("features/{encoded_id}.md");
+    let relative_path = feature_constellation_relative_path(&input.feature_id);
     let fallback_title = format!("Feature {encoded_id}");
 
     let spans = detect_secret_spans(&input.source_title).map_err(|_| {

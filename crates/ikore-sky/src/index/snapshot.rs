@@ -41,6 +41,179 @@ pub fn feature_star_ids_in_document_order(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// A single Star included in a host-internal pre-flight decision unit (`1b-Q4`, `4-Q120`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionStarRecord {
+    pub id: StarId,
+    pub kind: StarKind,
+    pub text: String,
+    pub stale: bool,
+}
+
+/// Deterministic decision unit returned by the host-internal M6 pre-flight reader (`1b-Q4`, `4-Q120`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkyDecisionUnit {
+    pub constellation_id: ConstellationId,
+    /// Path relative to `observatory/` (for example `decisions/storage.md`).
+    pub relative_path: String,
+    /// Constellation title for `type: decision`, or `"Decisions in <title>"` for other Constellations.
+    pub title: String,
+    pub is_decision_constellation: bool,
+    /// Eligible Stars in document order (`ORDER BY row_id`), excluding `quarantined` and `tombstone`.
+    pub stars: Vec<DecisionStarRecord>,
+    /// True when reachable via outgoing Lines from the active feature Constellation.
+    pub linked_to_feature: bool,
+}
+
+/// Host-internal read of decision Constellations and `kind: decision` Stars from `generation`
+/// without grants, budget debits, or search traces (`1b-Q4`, `4-Q120`).
+pub fn read_host_internal_decisions(
+    handle: &SkyIndexHandle,
+    generation: &GenerationIdentity,
+    feature_constellation_path: Option<&str>,
+) -> Result<Vec<SkyDecisionUnit>, IndexError> {
+    use std::collections::{BTreeSet, VecDeque};
+
+    let mut connection = connect(handle, false)?;
+    let tx = connection.transaction()?;
+    require_generation(&tx, project_id(handle)?, generation)?;
+
+    let mut con_stmt = tx.prepare(
+        "SELECT id, path, type, title
+         FROM constellations
+         WHERE branch_ref = ?1 AND from_generation <= ?2
+           AND (to_generation IS NULL OR to_generation > ?2)
+         ORDER BY path",
+    )?;
+    let constellations: Vec<(ConstellationId, String, ConstellationType, String)> = con_stmt
+        .query_map(params![generation.branch_ref, generation.seq], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(id, path, kind, title)| Ok((ConstellationId(id), path, parse_enum(&kind)?, title)))
+        .collect::<Result<Vec<_>, IndexError>>()?;
+
+    let mut linked_ids: BTreeSet<ConstellationId> = BTreeSet::new();
+    if let Some(feature_path) = feature_constellation_path
+        && let Some((feature_id, _, _, _)) = constellations
+            .iter()
+            .find(|(_, path, _, _)| path.eq_ignore_ascii_case(feature_path))
+    {
+        let mut adj: HashMap<ConstellationId, Vec<ConstellationId>> = HashMap::new();
+        let mut line_stmt = tx.prepare(
+            "SELECT source_constellation, target_constellation
+             FROM lines
+             WHERE branch_ref = ?1 AND from_generation <= ?2
+               AND (to_generation IS NULL OR to_generation > ?2)
+             ORDER BY row_id",
+        )?;
+        let line_rows = line_stmt
+            .query_map(params![generation.branch_ref, generation.seq], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (source, target) in line_rows {
+            adj.entry(ConstellationId(source))
+                .or_default()
+                .push(ConstellationId(target));
+        }
+        let mut queue = VecDeque::new();
+        linked_ids.insert(feature_id.clone());
+        queue.push_back(feature_id.clone());
+        while let Some(current) = queue.pop_front() {
+            if let Some(targets) = adj.get(&current) {
+                for target in targets {
+                    if linked_ids.insert(target.clone()) {
+                        queue.push_back(target.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut star_stmt = tx.prepare(
+        "SELECT id, constellation_id, kind, text, state
+         FROM stars
+         WHERE branch_ref = ?1 AND from_generation <= ?2
+           AND (to_generation IS NULL OR to_generation > ?2)
+           AND state IN ('verified','unverified','pending','stale')
+         ORDER BY row_id",
+    )?;
+    let mut stars_by_con: HashMap<ConstellationId, Vec<DecisionStarRecord>> = HashMap::new();
+    let star_rows = star_stmt
+        .query_map(params![generation.branch_ref, generation.seq], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, constellation_id, kind, text, state) in star_rows {
+        let kind: StarKind = parse_enum(&kind.ok_or_else(index_unavailable)?)?;
+        let state: StarState = parse_enum(&state)?;
+        stars_by_con
+            .entry(ConstellationId(constellation_id))
+            .or_default()
+            .push(DecisionStarRecord {
+                id: StarId(id),
+                kind,
+                text: text.unwrap_or_default(),
+                stale: state == StarState::Stale,
+            });
+    }
+
+    let mut units = Vec::new();
+    for (id, path, constellation_type, title) in constellations {
+        let is_decision = constellation_type == ConstellationType::Decision;
+        let all_stars = stars_by_con.remove(&id).unwrap_or_default();
+        let stars: Vec<DecisionStarRecord> = if is_decision {
+            all_stars
+        } else {
+            all_stars
+                .into_iter()
+                .filter(|star| star.kind == StarKind::Decision)
+                .collect()
+        };
+        if stars.is_empty() {
+            continue;
+        }
+        let unit_title = if is_decision {
+            title
+        } else {
+            format!("Decisions in {title}")
+        };
+        let linked = linked_ids.contains(&id);
+        units.push(SkyDecisionUnit {
+            constellation_id: id,
+            relative_path: path,
+            title: unit_title,
+            is_decision_constellation: is_decision,
+            stars,
+            linked_to_feature: linked,
+        });
+    }
+    units.sort_by(|left, right| {
+        (
+            !left.linked_to_feature,
+            left.relative_path.to_ascii_lowercase(),
+        )
+            .cmp(&(
+                !right.linked_to_feature,
+                right.relative_path.to_ascii_lowercase(),
+            ))
+    });
+    Ok(units)
+}
+
 /// A Constellation row with its embedding, when the index holds a valid one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapshotConstellation {

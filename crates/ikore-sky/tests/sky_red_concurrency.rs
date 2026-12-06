@@ -120,7 +120,7 @@ fn assert_valid_guard_phase_order(events: &[PublicationPhaseEvent]) {
 }
 
 #[test]
-#[ignore = "sky-red:4e:E4"]
+// sky-red:4e:E4
 fn sky_red_e4_ipc_listener_enforces_max_frame_bytes_boundary() {
     let limits = IpcListenerLimits {
         max_connections: 32,
@@ -152,7 +152,7 @@ fn sky_red_e4_ipc_listener_enforces_max_frame_bytes_boundary() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:E5"]
+// sky-red:4e:E5
 fn sky_red_e5_search_pool_queue_timeout_returns_sky_busy_without_budget_debit() {
     // E12 item 3: pool queue timeout returns sky_busy and leaves the live QueryBudget untouched.
     let limits = IpcListenerLimits {
@@ -190,7 +190,7 @@ fn sky_red_e5_search_pool_queue_timeout_returns_sky_busy_without_budget_debit() 
 }
 
 #[test]
-#[ignore = "sky-red:4f:E10"]
+// sky-red:4f:E10
 fn sky_red_e10_batch_event_envelope_deduplicates_transitions_per_generation() {
     // Pure envelope construction in ikore-sky (E10): one envelope per event type and (project, branch)
     // per generation with duplicate transitions collapsed. Database persistence and startup replay
@@ -238,7 +238,7 @@ fn sky_red_e10_batch_event_envelope_deduplicates_transitions_per_generation() {
 }
 
 #[test]
-#[ignore = "sky-red:4e:E11"]
+// sky-red:4e:E11
 fn sky_red_e11_publication_guard_runs_validation_and_ollama_outside_guard_with_max_2_retries() {
     let exec_id = ExecutionId("exec-pub-1".to_owned());
 

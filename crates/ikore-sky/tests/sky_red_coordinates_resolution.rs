@@ -31,7 +31,7 @@ fn default_cfg() -> CoordinatesConfig {
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R01"]
+// sky-red:4b:CO-R01
 fn sky_red_co_r01_accepts_generic_path_fp_for_unknown_language_and_rejects_traversal() {
     let root = code_fixture_root();
     let cfg = default_cfg();
@@ -58,7 +58,7 @@ fn sky_red_co_r01_accepts_generic_path_fp_for_unknown_language_and_rejects_trave
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R14"]
+// sky-red:4b:CO-R14
 fn sky_red_co_r14_suggests_unambiguous_body_fp_and_suppresses_ties_or_headers() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::create_dir_all(dir.path().join("src")).expect("mkdir");
@@ -113,7 +113,7 @@ fn sky_red_co_r14_suggests_unambiguous_body_fp_and_suppresses_ties_or_headers() 
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R15"]
+// sky-red:4b:CO-R15
 fn sky_red_co_r15_preserves_pending_and_marks_missing_file_stale_without_line() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = default_cfg();
@@ -138,7 +138,7 @@ fn sky_red_co_r15_preserves_pending_and_marks_missing_file_stale_without_line() 
 }
 
 #[test]
-#[ignore = "sky-red:4b:CO-R16"]
+// sky-red:4b:CO-R16
 fn sky_red_co_r16_aggregates_star_state_by_contract_precedence() {
     assert_eq!(
         aggregate_star_state(
@@ -172,7 +172,7 @@ fn sky_red_co_r16_aggregates_star_state_by_contract_precedence() {
 }
 
 #[test]
-#[ignore = "sky-red:4f:CO-R16"]
+// sky-red:4f:CO-R16
 fn sky_red_co_r16_emits_single_batch_envelope_per_event_type_and_branch() {
     let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".to_owned());
     let transitions = vec![
@@ -206,7 +206,7 @@ fn sky_red_co_r16_emits_single_batch_envelope_per_event_type_and_branch() {
 }
 
 #[test]
-#[ignore = "sky-red:4b:E6"]
+// sky-red:4b:E6
 fn sky_red_e6_shared_coordinates_cache_deduplicates_concurrent_parses_with_single_flight() {
     let root = code_fixture_root();
     let stats = resolve_with_shared_cache(&root, "src/billing/order.rs", 15, 64)

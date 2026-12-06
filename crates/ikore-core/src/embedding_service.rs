@@ -78,7 +78,7 @@ pub trait EmbeddingGateway: Send + Sync {
 }
 
 /// Ollama identifies installed models with a `:tag` suffix (defaulting to `:latest`) that the
-/// app's own `embedding_model` setting never carries — compare only the base name.
+/// Compare only the base model name without tag suffix.
 pub fn model_names_match(installed: &str, configured: &str) -> bool {
     fn base(name: &str) -> &str {
         name.split(':').next().unwrap_or(name)

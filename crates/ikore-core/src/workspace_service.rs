@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -13,9 +13,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use walkdir::WalkDir;
-
-use crate::orchestration::RelativeSourcePath;
-use crate::repository_context::RepositoryContext;
 
 pub const WORKSPACE_CHANGED_EVENT: &str = "workspace://changed";
 
@@ -366,53 +363,6 @@ pub struct GetWorkspaceVaultIndexRequest {
     pub force_rebuild: bool,
 }
 
-fn default_context_candidates_limit() -> usize {
-    24
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GetContextCandidatesRequest {
-    pub feature_name: String,
-    pub stage_name: Option<String>,
-    pub agent_scope: Option<String>,
-    #[serde(default = "default_context_candidates_limit")]
-    pub max_candidates: usize,
-    #[serde(default)]
-    pub force_rebuild: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextCandidate {
-    pub relative_path: String,
-    pub content_sha256: String,
-    pub score: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GetContextCandidatesResponse {
-    pub strategy: String,
-    pub fallback_used: bool,
-    pub feature_note_path: Option<String>,
-    pub scope_file: Option<String>,
-    pub candidates: Vec<ContextCandidate>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_context_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub physical_file_references: Vec<ContextPhysicalFileReference>,
-    pub expansion_depth: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextPhysicalFileReference {
-    pub note_path: String,
-    pub relative_path: String,
-    pub kind: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultLinkReference {
@@ -452,19 +402,6 @@ pub struct VaultNoteSummary {
     pub backlink_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schema_warnings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_files: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub test_files: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VaultBrokenFileReference {
-    pub source_path: String,
-    pub field: String,
-    pub target: String,
-    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -473,8 +410,6 @@ pub struct GetWorkspaceVaultIndexResponse {
     pub notes: Vec<VaultNoteSummary>,
     pub edges: Vec<VaultEdge>,
     pub broken_links: Vec<VaultBrokenLink>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub broken_file_references: Vec<VaultBrokenFileReference>,
     pub indexed_at: String,
 }
 
@@ -514,9 +449,6 @@ struct VaultCachedNote {
     title: String,
     frontmatter: Option<Value>,
     links: Vec<VaultLinkMatch>,
-    source_files: Vec<String>,
-    test_files: Vec<String>,
-    content: String,
 }
 
 #[derive(Debug, Default)]
@@ -668,10 +600,8 @@ const REQUIRED_BOOTSTRAP_DIRECTORIES: &[&str] = &[
     "knowledge/obsidian/features",
     "knowledge/obsidian/tests",
     "knowledge/obsidian/contracts",
-    "knowledge/obsidian/decisions",
     "knowledge/obsidian/incidents",
     "knowledge/obsidian/business-rules",
-    "knowledge/obsidian/bases",
     "knowledge/obsidian/_templates",
     "knowledge/indexes",
 ];
@@ -696,16 +626,12 @@ pub fn bootstrap_greenfield_workspace(
         ));
     }
 
-    // Runs on every open: corrected scope-file defaults would otherwise never
-    // reach a workspace that was already bootstrapped.
-    let repaired = repair_stage_scope_files(root)?;
-
     if is_greenfield_bootstrapped(root) {
         return Ok(GreenfieldBootstrapStatus {
             mode: "greenfield".to_string(),
             initialized: false,
             message: "Greenfield workspace already set up.".to_string(),
-            created_paths: repaired,
+            created_paths: Vec::new(),
         });
     }
 
@@ -717,7 +643,7 @@ pub fn bootstrap_greenfield_workspace(
         )));
     }
 
-    let mut created_paths = repaired;
+    let mut created_paths = Vec::new();
     for relative in REQUIRED_BOOTSTRAP_DIRECTORIES {
         let absolute = root.join(relative);
         if !absolute.exists() {
@@ -774,7 +700,7 @@ pub fn prepare_brownfield_knowledge_root(
     let mut created_paths = Vec::new();
     let mut current = canonical_root.clone();
     let mut relative = PathBuf::new();
-    for segment in ["knowledge", "obsidian", "components"] {
+    for segment in ["knowledge", "obsidian"] {
         current.push(segment);
         relative.push(segment);
         match fs::symlink_metadata(&current) {
@@ -819,9 +745,6 @@ fn is_greenfield_bootstrapped(root: &Path) -> bool {
         && root
             .join("knowledge/obsidian/_templates/feature-template.md")
             .is_file()
-        && root
-            .join("knowledge/obsidian/bases/task-specifier.base")
-            .is_file()
 }
 
 fn detect_disallowed_entries(root: &Path) -> Result<Vec<String>, WorkspaceServiceError> {
@@ -862,142 +785,6 @@ fn detect_disallowed_entries(root: &Path) -> Result<Vec<String>, WorkspaceServic
     Ok(disallowed)
 }
 
-/// Scope views for the six pipeline stages, keyed on the `type` vocabulary the
-/// core actually writes: `feature`, `feature_plan`, `contract`, `test`,
-/// `component`, `decision`, `learning_report`.
-///
-/// The previous defaults were written against the `_templates` vocabulary
-/// (`type: feature`), but the forge publishes plan notes as `type: feature_plan`
-/// ([`crate::feature_forge`]), so they either matched nothing - degrading to the
-/// fail-open branch in `get_context_candidates`, i.e. no scoping at all - or,
-/// for `status != deprecated`, matched everything, because an absent property
-/// makes `not-equals` true. Either way the agent scope never bit, and compact
-/// models received the entire vault.
-///
-/// A filter that matches nothing still degrades to fail-open, and the current
-/// feature note always passes via the scope bypass, so narrowing here can never
-/// starve a stage of context.
-const INTAKE_ROUTER_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "decision", "component"] }
-    ]
-  }
-}
-"#;
-
-const TASK_SPECIFIER_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "feature", "component", "contract", "decision"] }
-    ]
-  }
-}
-"#;
-
-const CONTRACT_AGENT_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["contract", "feature_plan", "component"] }
-    ]
-  }
-}
-"#;
-
-const BACKEND_AGENT_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "contract", "component", "feature"] }
-    ]
-  }
-}
-"#;
-
-const TEST_AGENT_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["test", "feature_plan", "contract", "feature"] }
-    ]
-  }
-}
-"#;
-
-const INTEGRATOR_BASE: &str = r#"{
-  "filters": {
-    "and": [
-      { "property": "type", "operator": "in", "value": ["feature_plan", "contract", "test", "component", "decision"] }
-    ]
-  }
-}
-"#;
-
-/// The six stage scope files, in the order [`resolve_scope_file_name`] names them.
-const STAGE_SCOPE_FILES: [(&str, &str); 6] = [
-    (
-        "knowledge/obsidian/bases/intake_router.base",
-        INTAKE_ROUTER_BASE,
-    ),
-    (
-        "knowledge/obsidian/bases/task_specifier.base",
-        TASK_SPECIFIER_BASE,
-    ),
-    (
-        "knowledge/obsidian/bases/contract_agent.base",
-        CONTRACT_AGENT_BASE,
-    ),
-    (
-        "knowledge/obsidian/bases/backend_agent.base",
-        BACKEND_AGENT_BASE,
-    ),
-    ("knowledge/obsidian/bases/test_agent.base", TEST_AGENT_BASE),
-    ("knowledge/obsidian/bases/integrator.base", INTEGRATOR_BASE),
-];
-
-/// Stage scope files exactly as previously shipped. A file still byte-identical
-/// to one of these was never touched by the developer, so it is safe to realign.
-const STALE_STAGE_BASE_DEFAULTS: [&str; 5] = [
-    "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"status\", \"operator\": \"not-equals\", \"value\": \"deprecated\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"contract\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" },\n      { \"property\": \"domain\", \"operator\": \"equals\", \"value\": \"backend\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"test\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" }\n    ]\n  }\n}\n",
-    "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"incident\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"decision\" }\n    ]\n  }\n}\n",
-];
-
-/// Realigns stage scope files that a project bootstrapped before this change.
-///
-/// `greenfield_file_specs` skips files that already exist and the bootstrap
-/// itself returns early once a workspace is initialized, so corrected defaults
-/// would otherwise never reach an existing project. Only files missing or still
-/// byte-identical to a shipped default are rewritten; anything the developer
-/// edited is preserved. Idempotent: a second run rewrites nothing.
-pub fn repair_stage_scope_files(root: &Path) -> Result<Vec<String>, WorkspaceServiceError> {
-    // Repair only, never create: an unbootstrapped root has no bases directory
-    // and is served by `greenfield_file_specs`, which must not be pre-empted
-    // before `detect_disallowed_entries` has had its say.
-    if !root.join("knowledge/obsidian/bases").is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut repaired = Vec::new();
-    for (relative, desired) in STAGE_SCOPE_FILES {
-        let absolute = root.join(relative);
-        match fs::read_to_string(&absolute) {
-            Ok(current) => {
-                if current == desired || !STALE_STAGE_BASE_DEFAULTS.contains(&current.as_str()) {
-                    continue;
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(WorkspaceServiceError::Io(error)),
-        }
-        if let Some(parent) = absolute.parent() {
-            fs::create_dir_all(parent).map_err(WorkspaceServiceError::Io)?;
-        }
-        fs::write(&absolute, desired).map_err(WorkspaceServiceError::Io)?;
-        repaired.push(relative.to_string());
-    }
-    Ok(repaired)
-}
-
 fn greenfield_file_specs() -> Vec<(&'static str, &'static str)> {
     vec![
         (
@@ -1017,52 +804,6 @@ fn greenfield_file_specs() -> Vec<(&'static str, &'static str)> {
             "knowledge/obsidian/_templates/contract-template.md",
             "---\ntype: contract\nproducers: []\nconsumers: []\naffects-features: []\nstatus: draft\ncontracted-literals: []\n---\n\n# Contract Name\n\n## Contracted literals\n\nEvery literal value this contract fixes (storage keys, field names, enum values), so later stages can be checked against it automatically:\n\n- key: \"storage.tasks.key\"\n  value: \"hvc_tasks\"\n",
         ),
-        (
-            "knowledge/obsidian/bases/task-specifier.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"status\", \"operator\": \"not-equals\", \"value\": \"deprecated\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/backend-agent.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" },\n      { \"property\": \"domain\", \"operator\": \"equals\", \"value\": \"backend\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/frontend-agent.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" },\n      { \"property\": \"domain\", \"operator\": \"equals\", \"value\": \"frontend\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/test-agent.base",
-            "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"test\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"feature\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/contract-agent.base",
-            "{\n  \"filters\": {\n    \"and\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"contract\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/security-agent.base",
-            "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"risk\", \"operator\": \"equals\", \"value\": \"high\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"incident\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/learning-agent.base",
-            "{\n  \"filters\": {\n    \"or\": [\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"incident\" },\n      { \"property\": \"type\", \"operator\": \"equals\", \"value\": \"decision\" }\n    ]\n  }\n}\n",
-        ),
-        (
-            "knowledge/obsidian/bases/intake_router.base",
-            INTAKE_ROUTER_BASE,
-        ),
-        (
-            "knowledge/obsidian/bases/task_specifier.base",
-            TASK_SPECIFIER_BASE,
-        ),
-        (
-            "knowledge/obsidian/bases/contract_agent.base",
-            CONTRACT_AGENT_BASE,
-        ),
-        (
-            "knowledge/obsidian/bases/backend_agent.base",
-            BACKEND_AGENT_BASE,
-        ),
-        ("knowledge/obsidian/bases/test_agent.base", TEST_AGENT_BASE),
-        ("knowledge/obsidian/bases/integrator.base", INTEGRATOR_BASE),
     ]
 }
 
@@ -1369,9 +1110,6 @@ pub fn get_workspace_vault_index(
     let mut notes = Vec::new();
     let mut edges_set = BTreeSet::new();
     let mut broken_links = Vec::new();
-    let mut broken_file_references = Vec::new();
-    let repository = RepositoryContext::new(root)
-        .map_err(|error| WorkspaceServiceError::InvalidRoot(error.to_string()))?;
 
     for note_path in note_paths {
         let Some(note) = cache.notes.get(&note_path) else {
@@ -1402,32 +1140,7 @@ pub fn get_workspace_vault_index(
             });
         }
 
-        let mut schema_warnings = schema_warnings_for_note(note.frontmatter.as_ref());
-        for (field, paths) in [
-            ("source-files", &note.source_files),
-            ("test-files", &note.test_files),
-        ] {
-            for target in paths {
-                let validation = RelativeSourcePath::new(target.clone())
-                    .map_err(|error| error.to_string())
-                    .and_then(|path| {
-                        repository
-                            .validate_file_reference(&path)
-                            .map_err(|error| error.to_string())
-                    });
-                if let Err(reason) = validation {
-                    schema_warnings.push(format!(
-                        "File reference issue in `{field}`: `{target}`. {reason}"
-                    ));
-                    broken_file_references.push(VaultBrokenFileReference {
-                        source_path: note.relative_path.clone(),
-                        field: field.to_string(),
-                        target: target.clone(),
-                        reason,
-                    });
-                }
-            }
-        }
+        let schema_warnings = schema_warnings_for_note(note.frontmatter.as_ref());
 
         notes.push(VaultNoteSummary {
             relative_path: note.relative_path.clone(),
@@ -1439,8 +1152,6 @@ pub fn get_workspace_vault_index(
             outgoing_paths: outgoing_set.into_iter().collect(),
             backlink_paths: Vec::new(),
             schema_warnings,
-            source_files: note.source_files.clone(),
-            test_files: note.test_files.clone(),
         });
     }
 
@@ -1471,235 +1182,8 @@ pub fn get_workspace_vault_index(
         notes,
         edges,
         broken_links,
-        broken_file_references,
         indexed_at: Utc::now().to_rfc3339(),
     })
-}
-
-pub fn get_context_candidates(
-    root: &Path,
-    cache: &mut VaultIndexCache,
-    request: GetContextCandidatesRequest,
-) -> Result<GetContextCandidatesResponse, WorkspaceServiceError> {
-    get_context_candidates_inner(root, cache, request, None)
-}
-
-pub fn get_context_candidates_with_expansion(
-    root: &Path,
-    cache: &mut VaultIndexCache,
-    request: GetContextCandidatesRequest,
-    expansion_depth: usize,
-    beam_width: usize,
-) -> Result<GetContextCandidatesResponse, WorkspaceServiceError> {
-    get_context_candidates_inner(
-        root,
-        cache,
-        request,
-        Some((expansion_depth.clamp(1, 3), beam_width.clamp(1, 64))),
-    )
-}
-
-fn get_context_candidates_inner(
-    root: &Path,
-    cache: &mut VaultIndexCache,
-    request: GetContextCandidatesRequest,
-    expansion: Option<(usize, usize)>,
-) -> Result<GetContextCandidatesResponse, WorkspaceServiceError> {
-    let feature_name = request.feature_name.trim();
-    if feature_name.is_empty() {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "featureName cannot be empty.".to_string(),
-        ));
-    }
-
-    refresh_vault_index_cache(root, cache, request.force_rebuild)?;
-    let lookup = build_vault_lookup_maps(
-        cache
-            .notes
-            .values()
-            .filter(|note| normative_properties(&note.relative_path, note.frontmatter.as_ref()))
-            .map(|note| note.relative_path.as_str()),
-    );
-    let base_scope_file = resolve_scope_file_name(
-        request.agent_scope.as_deref(),
-        request.stage_name.as_deref(),
-    );
-    let scope_filter = load_scope_filter(root, &base_scope_file)?;
-    let scoped_paths = build_scoped_paths(cache, scope_filter.as_ref());
-    let fallback_candidates =
-        build_textual_fallback_candidates(cache, feature_name, request.stage_name.as_deref());
-
-    let Some(feature_note_path) = resolve_feature_note_path(cache, feature_name) else {
-        let max_candidates = request.max_candidates.clamp(1, 200);
-        return Ok(GetContextCandidatesResponse {
-            strategy: "yaml_graph".to_string(),
-            fallback_used: true,
-            feature_note_path: None,
-            scope_file: Some(base_scope_file),
-            candidates: fallback_candidates
-                .into_iter()
-                .take(max_candidates)
-                .collect(),
-            required_context_paths: Vec::new(),
-            physical_file_references: Vec::new(),
-            expansion_depth: 0,
-        });
-    };
-
-    let mut score_by_path: HashMap<String, usize> = HashMap::new();
-    score_by_path.insert(feature_note_path.clone(), 100);
-
-    let feature_note = match cache.notes.get(&feature_note_path) {
-        Some(note) => note,
-        None => {
-            let max_candidates = request.max_candidates.clamp(1, 200);
-            return Ok(GetContextCandidatesResponse {
-                strategy: "yaml_graph".to_string(),
-                fallback_used: true,
-                feature_note_path: None,
-                scope_file: Some(base_scope_file),
-                candidates: fallback_candidates
-                    .into_iter()
-                    .take(max_candidates)
-                    .collect(),
-                required_context_paths: Vec::new(),
-                physical_file_references: Vec::new(),
-                expansion_depth: 0,
-            });
-        }
-    };
-
-    let mut outgoing_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut backlinks_map: HashMap<String, Vec<String>> = HashMap::new();
-    for note in cache.notes.values() {
-        if !normative_properties(&note.relative_path, note.frontmatter.as_ref()) {
-            continue;
-        }
-        let mut outgoing = Vec::new();
-        for link in &note.links {
-            if let Some(target_path) =
-                resolve_wikilink_path(&note.relative_path, &link.target, &lookup)
-            {
-                outgoing.push(target_path.clone());
-                backlinks_map
-                    .entry(target_path)
-                    .or_default()
-                    .push(note.relative_path.clone());
-            }
-        }
-        outgoing_map.insert(note.relative_path.clone(), outgoing);
-    }
-
-    let required_context_paths = direct_context_links(feature_note, &lookup);
-    for path in &required_context_paths {
-        update_score(&mut score_by_path, path.clone(), 85);
-    }
-
-    let expansion_depth = expansion
-        .map(|(depth, _)| depth)
-        .unwrap_or_else(|| expansion_depth_from_risk(feature_note.frontmatter.as_ref()));
-    let beam_width = expansion.map(|(_, width)| width).unwrap_or(usize::MAX);
-    let mut frontier = vec![feature_note_path.clone()];
-    let mut visited: HashSet<String> = HashSet::new();
-
-    for depth in 0..expansion_depth {
-        let mut next_frontier = Vec::new();
-        for node in frontier {
-            if !visited.insert(node.clone()) {
-                continue;
-            }
-
-            let mut neighbors = Vec::new();
-            neighbors.extend(outgoing_map.get(&node).cloned().unwrap_or_default());
-            neighbors.extend(backlinks_map.get(&node).cloned().unwrap_or_default());
-
-            for neighbor in neighbors {
-                let depth_score = 70usize.saturating_sub(depth * 15);
-                update_score(&mut score_by_path, neighbor.clone(), depth_score.max(20));
-                next_frontier.push(neighbor);
-            }
-        }
-        next_frontier.sort_by(|left, right| {
-            score_by_path
-                .get(right)
-                .cmp(&score_by_path.get(left))
-                .then_with(|| left.cmp(right))
-        });
-        next_frontier.dedup();
-        next_frontier.truncate(beam_width);
-        frontier = next_frontier;
-    }
-
-    let feature_scope_bypass = feature_note_path.clone();
-    let mut candidates = score_by_path
-        .into_iter()
-        .filter(|(path, _)| {
-            if !cache
-                .notes
-                .get(path)
-                .is_some_and(|note| normative_properties(path, note.frontmatter.as_ref()))
-            {
-                return false;
-            }
-            if path == &feature_scope_bypass {
-                return true;
-            }
-            if scoped_paths.is_empty() {
-                return true;
-            }
-            scoped_paths.contains(path)
-        })
-        .map(|(relative_path, score)| ContextCandidate {
-            content_sha256: cache.notes[&relative_path].revision.clone(),
-            relative_path,
-            score,
-        })
-        .collect::<Vec<ContextCandidate>>();
-
-    candidates.sort_by(|left, right| {
-        right
-            .score
-            .cmp(&left.score)
-            .then_with(|| left.relative_path.cmp(&right.relative_path))
-    });
-    candidates.truncate(request.max_candidates.clamp(1, 200));
-    let physical_file_references = physical_references_for_candidates(cache, &candidates);
-
-    Ok(GetContextCandidatesResponse {
-        strategy: "yaml_graph".to_string(),
-        fallback_used: false,
-        feature_note_path: Some(feature_note_path),
-        scope_file: Some(base_scope_file),
-        candidates,
-        required_context_paths,
-        physical_file_references,
-        expansion_depth,
-    })
-}
-
-fn physical_references_for_candidates(
-    cache: &VaultIndexCache,
-    candidates: &[ContextCandidate],
-) -> Vec<ContextPhysicalFileReference> {
-    let mut seen = HashSet::new();
-    let mut references = Vec::new();
-    for candidate in candidates {
-        let Some(note) = cache.notes.get(&candidate.relative_path) else {
-            continue;
-        };
-        for (kind, paths) in [("source", &note.source_files), ("test", &note.test_files)] {
-            for path in paths {
-                if seen.insert((candidate.relative_path.clone(), kind, path.clone())) {
-                    references.push(ContextPhysicalFileReference {
-                        note_path: candidate.relative_path.clone(),
-                        relative_path: path.clone(),
-                        kind: kind.to_string(),
-                    });
-                }
-            }
-        }
-    }
-    references
 }
 
 pub fn rename_workspace_note(
@@ -1861,18 +1345,12 @@ fn parse_vault_note(
         .map(|value| value.to_string_lossy().to_string())
         .unwrap_or_else(|| relative_path.to_string());
 
-    let source_files = frontmatter_string_list(parsed.parsed.as_ref(), "source-files");
-    let test_files = frontmatter_string_list(parsed.parsed.as_ref(), "test-files");
-
     Ok(VaultCachedNote {
         relative_path: relative_path.to_string(),
         revision,
         title: extract_markdown_title(&parsed.body).unwrap_or(fallback_title),
         frontmatter: parsed.parsed,
         links,
-        source_files,
-        test_files,
-        content: content.chars().take(8192).collect(),
     })
 }
 
@@ -2157,8 +1635,6 @@ fn normalize_frontmatter_properties(frontmatter: Option<&Value>) -> Option<Value
         "covers",
         "scope",
         "last-pulse",
-        "source-files",
-        "test-files",
     ] {
         if let Some(value) = object.get(key) {
             normalized.insert(key.replace('-', "_"), value.clone());
@@ -2205,50 +1681,13 @@ fn schema_warnings_for_note(frontmatter: Option<&Value>) -> Vec<String> {
         if !has_tested_by {
             warnings.push("feature has no linked `tested-by`.".to_string());
         }
-        if frontmatter_string_list(Some(frontmatter), "source-files").is_empty() {
-            warnings.push("feature has no `source-files`.".to_string());
-        }
-        if frontmatter_string_list(Some(frontmatter), "test-files").is_empty() {
-            warnings.push("feature has no `test-files`.".to_string());
-        }
     }
 
-    if note_type == "test" {
-        if object.get("covers").is_none() {
-            warnings.push("test has no linked `covers`.".to_string());
-        }
-        if frontmatter_string_list(Some(frontmatter), "source-files").is_empty() {
-            warnings.push("test has no `source-files`.".to_string());
-        }
-        if frontmatter_string_list(Some(frontmatter), "test-files").is_empty() {
-            warnings.push("test has no `test-files`.".to_string());
-        }
+    if note_type == "test" && object.get("covers").is_none() {
+        warnings.push("test has no linked `covers`.".to_string());
     }
 
     warnings
-}
-
-fn frontmatter_string_list(frontmatter: Option<&Value>, key: &str) -> Vec<String> {
-    let Some(value) = frontmatter
-        .and_then(Value::as_object)
-        .and_then(|object| object.get(key))
-    else {
-        return Vec::new();
-    };
-    let mut values = match value {
-        Value::Array(values) => values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>(),
-        Value::String(value) if !value.trim().is_empty() => vec![value.trim().to_string()],
-        _ => Vec::new(),
-    };
-    values.sort();
-    values.dedup();
-    values
 }
 
 pub(crate) fn validate_generated_vault_note(
@@ -2266,8 +1705,7 @@ pub(crate) fn validate_generated_vault_note(
     }
     let parsed = parse_frontmatter_and_body(content)?;
     let frontmatter = parsed.parsed.as_ref().and_then(Value::as_object);
-    // A contract note has its own shape (no source/test files); it fixes
-    // literal values other stages must be checked against instead.
+    // A contract note fixes literal values other stages must be checked against.
     if is_contract_note {
         for field in [
             "producers",
@@ -2294,32 +1732,13 @@ pub(crate) fn validate_generated_vault_note(
         }
         return Ok(());
     }
-    // The versioned stage-composition contract (ADR-022) distinguishes physical
-    // files from approved planned destinations, so its physical arrays may be
-    // empty; it must instead carry all four arrays and a coverage state. Legacy
-    // notes keep the original non-empty rule unchanged.
+    // Physical/planned frontmatter arrays were retired in Sky slice 4i (12.4,
+    // replaced by Sky Coordinates). Versioned stage-composition notes still
+    // carry a validated `coverage-state`.
     let reference_contract = frontmatter
         .and_then(|object| object.get("reference-contract"))
         .and_then(Value::as_str);
     if reference_contract == Some(crate::orchestration::composition::render::REFERENCE_CONTRACT) {
-        for field in [
-            "source-files",
-            "test-files",
-            "planned-source-files",
-            "planned-test-files",
-        ] {
-            let present = frontmatter.is_some_and(|object| {
-                matches!(
-                    object.get(field),
-                    Some(Value::Array(_)) | Some(Value::String(_))
-                )
-            });
-            if !present {
-                return Err(WorkspaceServiceError::InvalidQuery(format!(
-                    "Generated note `{relative_path}` (stage-composition-v1) must declare `{field}` (a list, possibly empty)."
-                )));
-            }
-        }
         let coverage = frontmatter
             .and_then(|object| object.get("coverage-state"))
             .and_then(Value::as_str)
@@ -2329,381 +1748,8 @@ pub(crate) fn validate_generated_vault_note(
                 "Generated note `{relative_path}` (stage-composition-v1) must declare `coverage-state` as complete, partial or unavailable."
             )));
         }
-        return Ok(());
-    }
-    for field in ["source-files", "test-files"] {
-        let paths = frontmatter_string_list(parsed.parsed.as_ref(), field);
-        if paths.is_empty() {
-            return Err(WorkspaceServiceError::InvalidQuery(format!(
-                "Generated note `{relative_path}` must fill `{field}`."
-            )));
-        }
     }
     Ok(())
-}
-
-fn resolve_scope_file_name(agent_scope: Option<&str>, stage_name: Option<&str>) -> String {
-    if let Some(scope) = agent_scope.map(str::trim).filter(|value| !value.is_empty()) {
-        let normalized = scope.replace('\\', "/");
-        if normalized.ends_with(".base") {
-            return normalized;
-        }
-        return format!("{normalized}.base");
-    }
-
-    match stage_name.unwrap_or_default().trim() {
-        "Intake" => "intake_router.base".to_string(),
-        "SPECIFICATION" => "task_specifier.base".to_string(),
-        "Contract" => "contract_agent.base".to_string(),
-        "Code" => "backend_agent.base".to_string(),
-        "Test" => "test_agent.base".to_string(),
-        "Integrator" => "integrator.base".to_string(),
-        _ => "task_specifier.base".to_string(),
-    }
-}
-
-fn load_scope_filter(
-    root: &Path,
-    scope_file: &str,
-) -> Result<Option<Value>, WorkspaceServiceError> {
-    let cleaned = scope_file.trim().trim_start_matches('/');
-    if cleaned.is_empty() {
-        return Ok(None);
-    }
-
-    let relative = if cleaned.contains('/') {
-        cleaned.to_string()
-    } else {
-        format!("knowledge/obsidian/bases/{cleaned}")
-    };
-    let absolute = root.join(&relative);
-    if !absolute.exists() || !absolute.is_file() {
-        return Ok(None);
-    }
-
-    let raw = fs::read_to_string(&absolute).map_err(|error| {
-        if error.kind() == io::ErrorKind::InvalidData {
-            WorkspaceServiceError::InvalidUtf8(absolute.to_string_lossy().to_string())
-        } else {
-            WorkspaceServiceError::Io(error)
-        }
-    })?;
-    let parsed = serde_json::from_str::<Value>(&raw).map_err(|error| {
-        WorkspaceServiceError::InvalidQuery(format!("Invalid .base file `{relative}`: {error}"))
-    })?;
-    Ok(parsed.get("filters").cloned())
-}
-
-fn build_scoped_paths(cache: &VaultIndexCache, scope_filter: Option<&Value>) -> HashSet<String> {
-    let mut scoped = HashSet::new();
-    let Some(scope_filter) = scope_filter else {
-        return scoped;
-    };
-
-    for note in cache.notes.values() {
-        if note_matches_scope(note, scope_filter) {
-            scoped.insert(note.relative_path.clone());
-        }
-    }
-
-    scoped
-}
-
-fn note_matches_scope(note: &VaultCachedNote, filter: &Value) -> bool {
-    evaluate_scope_expression(note.frontmatter.as_ref(), filter)
-}
-
-fn evaluate_scope_expression(frontmatter: Option<&Value>, expression: &Value) -> bool {
-    let Some(object) = expression.as_object() else {
-        return true;
-    };
-
-    if let Some(and_values) = object.get("and").and_then(Value::as_array) {
-        return and_values
-            .iter()
-            .all(|item| evaluate_scope_expression(frontmatter, item));
-    }
-
-    if let Some(or_values) = object.get("or").and_then(Value::as_array) {
-        return or_values
-            .iter()
-            .any(|item| evaluate_scope_expression(frontmatter, item));
-    }
-
-    evaluate_scope_clause(frontmatter, expression)
-}
-
-fn evaluate_scope_clause(frontmatter: Option<&Value>, clause: &Value) -> bool {
-    let Some(object) = clause.as_object() else {
-        return true;
-    };
-    let property = object
-        .get("property")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let operator = object
-        .get("operator")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| "equals".to_string());
-    let expected = object.get("value");
-
-    let Some(property) = property else {
-        return true;
-    };
-    let actual = lookup_frontmatter_property(frontmatter, property);
-
-    match operator.as_str() {
-        "equals" => value_matches_equals(actual.as_ref(), expected),
-        "not-equals" => !value_matches_equals(actual.as_ref(), expected),
-        "in" => value_matches_in(actual.as_ref(), expected),
-        _ => true,
-    }
-}
-
-fn lookup_frontmatter_property(frontmatter: Option<&Value>, property: &str) -> Option<Value> {
-    let object = frontmatter?.as_object()?;
-    let normalized = property.trim().to_ascii_lowercase().replace('_', "-");
-
-    if let Some(value) = object.get(&normalized) {
-        return Some(value.clone());
-    }
-
-    let alt = normalized.replace('-', "_");
-    if let Some(value) = object.get(&alt) {
-        return Some(value.clone());
-    }
-
-    for (key, value) in object {
-        if key.to_ascii_lowercase() == normalized {
-            return Some(value.clone());
-        }
-    }
-
-    None
-}
-
-fn value_matches_equals(actual: Option<&Value>, expected: Option<&Value>) -> bool {
-    match (actual, expected) {
-        (Some(Value::String(left)), Some(Value::String(right))) => {
-            left.trim().eq_ignore_ascii_case(right.trim())
-        }
-        (Some(Value::Array(actual_items)), Some(Value::String(right))) => {
-            actual_items.iter().any(|item| {
-                item.as_str()
-                    .map(|value| value.trim().eq_ignore_ascii_case(right.trim()))
-                    .unwrap_or(false)
-            })
-        }
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
-}
-
-fn value_matches_in(actual: Option<&Value>, expected: Option<&Value>) -> bool {
-    let Some(expected_values) = expected.and_then(Value::as_array) else {
-        return false;
-    };
-
-    expected_values
-        .iter()
-        .any(|item| value_matches_equals(actual, Some(item)))
-}
-
-fn resolve_feature_note_path(cache: &VaultIndexCache, feature_name: &str) -> Option<String> {
-    let tokens = feature_name
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| token.len() >= 3)
-        .collect::<Vec<String>>();
-    if tokens.is_empty() {
-        return None;
-    }
-
-    let mut best: Option<(String, usize)> = None;
-    for note in cache.notes.values() {
-        if !normative_properties(&note.relative_path, note.frontmatter.as_ref()) {
-            continue;
-        }
-        let note_type = lookup_frontmatter_property(note.frontmatter.as_ref(), "type")
-            .and_then(|value| value.as_str().map(|raw| raw.to_ascii_lowercase()));
-        if note_type.as_deref() != Some("feature") {
-            continue;
-        }
-
-        let relative_lower = note.relative_path.to_ascii_lowercase();
-        let title_lower = note.title.to_ascii_lowercase();
-        let mut score = 0usize;
-        for token in &tokens {
-            if relative_lower.contains(token) {
-                score += 3;
-            }
-            if title_lower.contains(token) {
-                score += 2;
-            }
-        }
-
-        if relative_lower.contains("knowledge/obsidian/features/") {
-            score += 4;
-        }
-
-        if score == 0 {
-            continue;
-        }
-
-        match &best {
-            Some((_, best_score)) if *best_score >= score => {}
-            _ => best = Some((note.relative_path.clone(), score)),
-        }
-    }
-
-    best.map(|(path, _)| path)
-}
-
-fn direct_context_links(feature_note: &VaultCachedNote, lookup: &VaultLookupMaps) -> Vec<String> {
-    let mut paths = Vec::new();
-    for key in [
-        "tested-by",
-        "affects",
-        "contracts",
-        "decisions",
-        "incidents",
-    ] {
-        for raw_target in extract_frontmatter_links(feature_note.frontmatter.as_ref(), key) {
-            if let Some(resolved) =
-                resolve_wikilink_path(&feature_note.relative_path, &raw_target, lookup)
-            {
-                paths.push(resolved);
-            }
-        }
-    }
-
-    paths
-}
-
-fn extract_frontmatter_links(frontmatter: Option<&Value>, key: &str) -> Vec<String> {
-    let mut links = Vec::new();
-    let Some(value) = lookup_frontmatter_property(frontmatter, key) else {
-        return links;
-    };
-
-    match value {
-        Value::String(raw) => {
-            let trimmed = raw
-                .trim()
-                .trim_start_matches("[[")
-                .trim_end_matches("]]")
-                .trim();
-            if !trimmed.is_empty() {
-                links.push(trimmed.to_string());
-            }
-        }
-        Value::Array(values) => {
-            for item in values {
-                if let Some(raw) = item.as_str() {
-                    let trimmed = raw
-                        .trim()
-                        .trim_start_matches("[[")
-                        .trim_end_matches("]]")
-                        .trim();
-                    if !trimmed.is_empty() {
-                        links.push(trimmed.to_string());
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-
-    links
-}
-
-fn expansion_depth_from_risk(frontmatter: Option<&Value>) -> usize {
-    let risk = lookup_frontmatter_property(frontmatter, "risk")
-        .and_then(|value| value.as_str().map(|raw| raw.to_ascii_lowercase()))
-        .unwrap_or_else(|| "low".to_string());
-
-    match risk.as_str() {
-        "high" => 3,
-        "medium" => 2,
-        _ => 1,
-    }
-}
-
-fn update_score(score_by_path: &mut HashMap<String, usize>, path: String, score: usize) {
-    score_by_path
-        .entry(path)
-        .and_modify(|current| {
-            if score > *current {
-                *current = score;
-            }
-        })
-        .or_insert(score);
-}
-
-fn build_textual_fallback_candidates(
-    cache: &VaultIndexCache,
-    feature_name: &str,
-    stage_name: Option<&str>,
-) -> Vec<ContextCandidate> {
-    let mut terms = feature_name
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| token.len() >= 3)
-        .collect::<Vec<String>>();
-
-    if let Some(stage) = stage_name {
-        terms.extend(
-            stage
-                .split(|ch: char| !ch.is_alphanumeric())
-                .map(|token| token.trim().to_ascii_lowercase())
-                .filter(|token| token.len() >= 3),
-        );
-    }
-    terms.sort();
-    terms.dedup();
-
-    let mut candidates = Vec::new();
-    for note in cache.notes.values() {
-        if !normative_properties(&note.relative_path, note.frontmatter.as_ref()) {
-            continue;
-        }
-        let relative = note.relative_path.clone();
-        let lowered_path = relative.to_ascii_lowercase();
-
-        let mut score = 0usize;
-        for term in &terms {
-            if lowered_path.contains(term) {
-                score += 2;
-            }
-        }
-
-        if score == 0 {
-            let content = note.content.to_ascii_lowercase();
-            for term in &terms {
-                if content.contains(term) {
-                    score += 1;
-                }
-            }
-        }
-
-        if score > 0 {
-            candidates.push(ContextCandidate {
-                content_sha256: note.revision.clone(),
-                relative_path: relative,
-                score,
-            });
-        }
-    }
-
-    candidates.sort_by(|left, right| {
-        right
-            .score
-            .cmp(&left.score)
-            .then_with(|| left.relative_path.cmp(&right.relative_path))
-    });
-    candidates
 }
 
 /// Read the same bounded bytes for both the hash and the content supplied to a model.
@@ -2716,279 +1762,6 @@ pub(crate) fn read_context_document(
     crate::repository_context::RepositoryContext::new(root)
         .and_then(|repository| repository.read_document(relative))
         .map_err(|e| WorkspaceServiceError::PathForbidden(e.to_string()))
-}
-
-pub(crate) fn is_normative_document(relative: &str, content: &str) -> bool {
-    if relative
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .starts_with("knowledge/obsidian/learning/")
-    {
-        return false;
-    }
-    let Ok(parsed) = parse_frontmatter_and_body(content) else {
-        return false;
-    };
-    normative_properties(relative, parsed.parsed.as_ref())
-}
-
-pub(crate) fn patch_learning_graph_relation(
-    content: &str,
-    relation: &str,
-    target_path: &str,
-) -> Result<String, WorkspaceServiceError> {
-    let target = target_path
-        .replace('\\', "/")
-        .strip_suffix(".md")
-        .unwrap_or(&target_path.replace('\\', "/"))
-        .to_string();
-    let link = format!("[[{target}]]");
-    if relation == "wikilink" {
-        let start = "<!-- hvc:learning-relations:start -->";
-        let end = "<!-- hvc:learning-relations:end -->";
-        if content
-            .lines()
-            .filter_map(|line| line.split("[[").nth(1))
-            .filter_map(|tail| tail.split("]]").next())
-            .any(|raw| same_wikilink_target(raw, &target))
-        {
-            return Ok(content.to_string());
-        }
-        let newline = if content.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        if let Some(end_offset) = content.find(end) {
-            if !content[..end_offset].contains(start) {
-                return Err(WorkspaceServiceError::InvalidQuery(
-                    "The managed relations section is incomplete.".to_string(),
-                ));
-            }
-            let mut patched = content.to_string();
-            patched.insert_str(end_offset, &format!("- {link}{newline}"));
-            return Ok(patched);
-        }
-        let separator = if content.is_empty() || content.ends_with(newline) {
-            ""
-        } else {
-            newline
-        };
-        return Ok(format!(
-            "{content}{separator}{newline}{start}{newline}## Relações sugeridas{newline}{newline}- {link}{newline}{end}{newline}"
-        ));
-    }
-    if !matches!(relation, "tested-by" | "contracts" | "affects") {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "Unsupported graph relation.".to_string(),
-        ));
-    }
-    let parsed = parse_frontmatter_and_body(content)?;
-    let Some(frontmatter) = parsed.parsed.as_ref() else {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "This normative note has no editable frontmatter.".to_string(),
-        ));
-    };
-    let Some(object) = frontmatter.as_object() else {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "Frontmatter complexo recusado.".to_string(),
-        ));
-    };
-    if let Some(value) = object.get(relation) {
-        let existing = match value {
-            Value::String(value) => vec![value.as_str()],
-            Value::Array(values) if values.iter().all(Value::is_string) => {
-                values.iter().filter_map(Value::as_str).collect()
-            }
-            _ => {
-                return Err(WorkspaceServiceError::InvalidQuery(format!(
-                    "Field `{relation}` uses complex YAML; the edit was refused."
-                )));
-            }
-        };
-        if existing
-            .iter()
-            .any(|value| same_wikilink_target(value, &target))
-        {
-            return Ok(content.to_string());
-        }
-    }
-    let newline = if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut lines = content
-        .split(newline)
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    if lines.first().map(String::as_str) != Some("---") {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "Frontmatter must start on the first line.".to_string(),
-        ));
-    }
-    let Some(end_index) = lines
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find_map(|(index, line)| (line.trim() == "---").then_some(index))
-    else {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "Frontmatter has no closing delimiter.".to_string(),
-        ));
-    };
-    let key_prefix = format!("{relation}:");
-    if let Some(key_index) = (1..end_index).find(|index| {
-        lines[*index].starts_with(&key_prefix) && !lines[*index].starts_with(char::is_whitespace)
-    }) {
-        let raw = lines[key_index][key_prefix.len()..].to_string();
-        let (value_part, comment) = split_yaml_comment(&raw);
-        let value = object
-            .get(relation)
-            .expect("frontmatter key found in parsed mapping");
-        if value_part.trim().is_empty() {
-            let insert_at = ((key_index + 1)..end_index)
-                .find(|index| {
-                    let line = &lines[*index];
-                    !line.trim().is_empty()
-                        && !line.starts_with(' ')
-                        && !line.starts_with('\t')
-                        && !line.trim_start().starts_with('#')
-                })
-                .unwrap_or(end_index);
-            lines.insert(insert_at, format!("  - {}", yaml_quote(&link)));
-        } else if value_part.trim().starts_with('[') && value_part.trim().ends_with(']') {
-            let trimmed = value_part.trim();
-            let inner = trimmed[1..trimmed.len() - 1].trim();
-            let appended = if inner.is_empty() {
-                yaml_quote(&link)
-            } else {
-                format!("{inner}, {}", yaml_quote(&link))
-            };
-            lines[key_index] = format!("{key_prefix} [{appended}]{}", comment);
-        } else if let Value::String(existing) = value {
-            lines[key_index] = format!(
-                "{key_prefix} [{}, {}]{}",
-                yaml_quote(existing),
-                yaml_quote(&link),
-                comment
-            );
-        } else {
-            return Err(WorkspaceServiceError::InvalidQuery(format!(
-                "Field `{relation}` is not a simple inline or block list; the edit was refused."
-            )));
-        }
-    } else {
-        lines.insert(end_index, format!("{relation}: [{}]", yaml_quote(&link)));
-    }
-    let patched = lines.join(newline);
-    let reparsed = parse_frontmatter_and_body(&patched)?;
-    if reparsed
-        .parsed
-        .as_ref()
-        .and_then(Value::as_object)
-        .is_none()
-    {
-        return Err(WorkspaceServiceError::InvalidQuery(
-            "The patch would produce invalid YAML frontmatter.".to_string(),
-        ));
-    }
-    Ok(patched)
-}
-
-fn same_wikilink_target(raw: &str, expected: &str) -> bool {
-    let normalize = |value: &str| {
-        value
-            .trim()
-            .trim_start_matches("[[")
-            .trim_end_matches("]]")
-            .split('|')
-            .next()
-            .unwrap_or("")
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .replace('\\', "/")
-            .trim_end_matches(".md")
-            .to_ascii_lowercase()
-    };
-    normalize(raw) == normalize(expected)
-}
-
-fn split_yaml_comment(raw: &str) -> (&str, &str) {
-    let mut single = false;
-    let mut double = false;
-    for (index, ch) in raw.char_indices() {
-        match ch {
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            '#' if !single && !double => return (&raw[..index], &raw[index..]),
-            _ => {}
-        }
-    }
-    (raw, "")
-}
-
-fn yaml_quote(value: &str) -> String {
-    serde_json::to_string(value).expect("string serialization")
-}
-
-pub(crate) fn is_embedding_document(relative: &str, content: &str) -> bool {
-    is_normative_document(relative, content) || is_component_document(relative, content)
-}
-
-fn is_component_document(relative: &str, content: &str) -> bool {
-    if !relative
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .starts_with("knowledge/obsidian/components/")
-    {
-        return false;
-    }
-    let Ok(parsed) = parse_frontmatter_and_body(content) else {
-        return false;
-    };
-    lookup_frontmatter_property(parsed.parsed.as_ref(), "type")
-        .as_ref()
-        .and_then(Value::as_str)
-        .is_some_and(|value| value.eq_ignore_ascii_case("component"))
-}
-
-pub(crate) fn component_mapping_status(relative: &str, content: &str) -> Option<&'static str> {
-    if !is_component_document(relative, content) {
-        return None;
-    }
-    let parsed = parse_frontmatter_and_body(content).ok()?;
-    match lookup_frontmatter_property(parsed.parsed.as_ref(), "mapping-status")
-        .as_ref()
-        .and_then(Value::as_str)
-    {
-        Some(value) if value.eq_ignore_ascii_case("proposed") => Some("proposed"),
-        Some(value) if value.eq_ignore_ascii_case("validated") => Some("validated"),
-        Some(value) if value.eq_ignore_ascii_case("stale") => Some("stale"),
-        _ => None,
-    }
-}
-
-fn normative_properties(relative: &str, properties: Option<&Value>) -> bool {
-    if relative
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .starts_with("knowledge/obsidian/learning/")
-    {
-        return false;
-    }
-    !lookup_frontmatter_property(properties, "type")
-        .as_ref()
-        .and_then(Value::as_str)
-        .is_some_and(|v| {
-            v.eq_ignore_ascii_case("learning_report") || v.eq_ignore_ascii_case("component")
-        })
-        && !lookup_frontmatter_property(properties, "status")
-            .as_ref()
-            .and_then(Value::as_str)
-            .is_some_and(|v| v.eq_ignore_ascii_case("deprecated"))
 }
 
 fn split_wikilink_alias(target: &str) -> (&str, Option<&str>) {
@@ -3983,12 +2756,20 @@ mod tests {
                 .is_file()
         );
         assert!(
-            root.path()
+            !root
+                .path()
                 .join("knowledge")
                 .join("obsidian")
                 .join("bases")
-                .join("backend-agent.base")
-                .is_file()
+                .exists()
+        );
+        assert!(
+            !root
+                .path()
+                .join("knowledge")
+                .join("obsidian")
+                .join("decisions")
+                .exists()
         );
     }
 
@@ -4023,17 +2804,10 @@ mod tests {
 
         let created = prepare_brownfield_knowledge_root(root.path())
             .expect("authorized minimal structure should be created");
-        assert_eq!(
-            created,
-            [
-                "knowledge",
-                "knowledge/obsidian",
-                "knowledge/obsidian/components"
-            ]
-        );
-        let components = root.path().join("knowledge/obsidian/components");
-        assert!(components.is_dir());
-        assert_eq!(fs::read_dir(&components).unwrap().count(), 0);
+        assert_eq!(created, ["knowledge", "knowledge/obsidian"]);
+        let obsidian = root.path().join("knowledge/obsidian");
+        assert!(obsidian.is_dir());
+        assert_eq!(fs::read_dir(&obsidian).unwrap().count(), 0);
         assert!(!root.path().join("docs/PROJECT_AGENT.md").exists());
         assert!(!root.path().join("knowledge/obsidian/_templates").exists());
         assert_eq!(fs::read(&source).unwrap(), original);
@@ -4119,163 +2893,6 @@ mod tests {
     }
 
     #[test]
-    fn vault_index_reports_broken_physical_references_without_rejecting_existing_notes() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("src")).unwrap();
-        fs::create_dir_all(root.path().join("tests")).unwrap();
-        fs::create_dir_all(root.path().join("knowledge/obsidian/features")).unwrap();
-        fs::write(root.path().join("src/lib.rs"), "pub fn live() {}\n").unwrap();
-        fs::write(root.path().join("tests/live.rs"), "#[test] fn live() {}\n").unwrap();
-        fs::write(
-            root.path().join("knowledge/obsidian/features/live.md"),
-            "---\ntype: feature\nrisk: medium\nstatus: done\ntested-by: ['[[tests/live]]']\nsource-files:\n  - src/lib.rs\n  - src/missing.rs\ntest-files:\n  - tests/live.rs\n---\n# Live\n",
-        )
-        .unwrap();
-
-        let mut cache = VaultIndexCache::default();
-        let response = get_workspace_vault_index(
-            root.path(),
-            &mut cache,
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: true,
-            },
-        )
-        .unwrap();
-
-        let note = &response.notes[0];
-        assert_eq!(note.source_files, vec!["src/lib.rs", "src/missing.rs"]);
-        assert_eq!(note.test_files, vec!["tests/live.rs"]);
-        assert_eq!(response.broken_file_references.len(), 1);
-        assert_eq!(response.broken_file_references[0].target, "src/missing.rs");
-        assert!(
-            note.schema_warnings
-                .iter()
-                .any(|warning| warning.contains("src/missing.rs"))
-        );
-    }
-
-    #[test]
-    fn vault_document_references_are_valid_and_rechecked_after_removal() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("docs/architecture")).unwrap();
-        fs::create_dir_all(root.path().join("knowledge/obsidian/tests")).unwrap();
-        let documents = [
-            "docs/architecture/adr.md",
-            "docs/architecture/architecture.md",
-            "docs/architecture/contract.md",
-            "docs/architecture/spec.md",
-        ];
-        for path in documents {
-            fs::write(root.path().join(path), "# Architecture\n").unwrap();
-        }
-        let note = format!(
-            "---\nsource-files:\n{}test-files:\n  - knowledge/obsidian/tests/scenarios.md\n---\n# Architecture tests\nScenarios are authored. No execution evidence is available.\n",
-            documents
-                .iter()
-                .map(|p| format!("  - {p}\n"))
-                .collect::<String>()
-        );
-        for name in ["scenarios.md", "report.md"] {
-            fs::write(
-                root.path().join("knowledge/obsidian/tests").join(name),
-                &note,
-            )
-            .unwrap();
-        }
-        let mut cache = VaultIndexCache::default();
-        let index = get_workspace_vault_index(
-            root.path(),
-            &mut cache,
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: true,
-            },
-        )
-        .unwrap();
-        assert!(index.broken_file_references.is_empty());
-        assert_eq!(
-            index
-                .notes
-                .iter()
-                .map(|note| note.source_files.len() + note.test_files.len())
-                .sum::<usize>(),
-            10
-        );
-
-        fs::remove_file(root.path().join(documents[0])).unwrap();
-        // Reference validity is refreshed even when the referring notes did not change.
-        let index = get_workspace_vault_index(
-            root.path(),
-            &mut cache,
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: false,
-            },
-        )
-        .unwrap();
-        assert_eq!(index.broken_file_references.len(), 2);
-        assert!(
-            index
-                .broken_file_references
-                .iter()
-                .all(|issue| issue.target == documents[0] && !issue.reason.is_empty())
-        );
-    }
-
-    #[test]
-    fn vault_file_reference_issues_preserve_invalid_directory_and_security_failures() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("docs")).unwrap();
-        fs::write(root.path().join(".env"), "TOKEN=fixture\n").unwrap();
-        fs::write(root.path().join("ignored.rs"), "fn ignored() {}\n").unwrap();
-        fs::write(root.path().join(".gitignore"), "ignored.rs\n").unwrap();
-        fs::write(root.path().join("references.md"), "---\nsource-files: ['../outside.md', docs, .env, ignored.rs]\ntest-files: [missing.rs]\n---\n# References\n").unwrap();
-        let index = get_workspace_vault_index(
-            root.path(),
-            &mut VaultIndexCache::default(),
-            GetWorkspaceVaultIndexRequest {
-                force_rebuild: true,
-            },
-        )
-        .unwrap();
-        let mut targets = index
-            .broken_file_references
-            .iter()
-            .map(|issue| issue.target.as_str())
-            .collect::<Vec<_>>();
-        targets.sort();
-        assert_eq!(
-            targets,
-            vec!["../outside.md", ".env", "docs", "ignored.rs", "missing.rs"]
-        );
-        assert!(
-            index
-                .broken_file_references
-                .iter()
-                .all(|issue| !issue.reason.is_empty())
-        );
-    }
-
-    #[test]
-    fn generated_feature_and_test_notes_require_both_physical_fields() {
-        let root = prepare_root();
-        let missing = validate_generated_vault_note(
-            root.path(),
-            "knowledge/obsidian/features/new.md",
-            "---\ntype: feature\nsource-files: [src/lib.rs]\n---\n# New\n",
-        );
-        assert!(matches!(
-            missing,
-            Err(WorkspaceServiceError::InvalidQuery(_))
-        ));
-
-        validate_generated_vault_note(
-            root.path(),
-            "knowledge/obsidian/tests/new.test.md",
-            "---\ntype: test\nsource-files: [src/lib.rs]\ntest-files: [tests/new.rs]\n---\n# Test\n",
-        )
-        .expect("new notes with both fields should pass schema validation");
-    }
-
-    #[test]
     fn generated_contract_notes_require_producers_consumers_and_literals() {
         let root = prepare_root();
         let missing = validate_generated_vault_note(
@@ -4304,126 +2921,6 @@ mod tests {
             "---\ntype: contract\nproducers: [Code]\nconsumers: [Test]\naffects-features: []\nstatus: draft\ncontracted-literals:\n  - key: \"storage.tasks.key\"\n    value: \"hvc_tasks\"\n---\n# Local Browser\n",
         )
         .expect("a contract note with every required field should pass schema validation");
-    }
-
-    #[test]
-    fn context_candidates_follow_yaml_graph_with_scope() {
-        let root = prepare_root();
-        fs::write(root.path().join(".gitignore"), "node_modules/\n").expect("write gitignore");
-        bootstrap_greenfield_workspace(root.path()).expect("bootstrap should succeed");
-
-        fs::write(
-            root.path()
-                .join("knowledge")
-                .join("obsidian")
-                .join("features")
-                .join("auth-login.md"),
-            "---\ntype: feature\ndomain: backend\nrisk: high\nstatus: in-progress\ntested-by:\n  - \"[[knowledge/obsidian/tests/auth-login.test]]\"\naffects:\n  - \"[[knowledge/obsidian/features/session-management]]\"\n---\n# Auth Login\n",
-        )
-        .expect("write feature note");
-        fs::write(
-            root.path()
-                .join("knowledge")
-                .join("obsidian")
-                .join("features")
-                .join("session-management.md"),
-            "---\ntype: feature\ndomain: backend\nrisk: medium\nstatus: planned\n---\n# Session Management\n",
-        )
-        .expect("write affected feature note");
-        fs::write(
-            root.path()
-                .join("knowledge")
-                .join("obsidian")
-                .join("tests")
-                .join("auth-login.test.md"),
-            "---\ntype: test\nscope: integration\ncovers: \"[[knowledge/obsidian/features/auth-login]]\"\nstatus: green\n---\n# Auth Login Test\n",
-        )
-        .expect("write test note");
-
-        let root_path = fs::canonicalize(root.path()).expect("canonical root path");
-        let mut cache = VaultIndexCache::default();
-        let response = get_context_candidates(
-            &root_path,
-            &mut cache,
-            GetContextCandidatesRequest {
-                feature_name: "Auth Login".to_string(),
-                stage_name: Some("Test".to_string()),
-                agent_scope: None,
-                max_candidates: 10,
-                force_rebuild: true,
-            },
-        )
-        .expect("context candidates should build");
-
-        assert_eq!(response.strategy, "yaml_graph");
-        assert!(!response.candidates.is_empty());
-        assert_eq!(
-            response.candidates[0].relative_path,
-            "knowledge/obsidian/features/auth-login.md"
-        );
-        assert!(
-            response
-                .candidates
-                .iter()
-                .any(|item| item.relative_path == "knowledge/obsidian/tests/auth-login.test.md")
-        );
-    }
-
-    #[test]
-    fn explicit_graph_expansion_increases_depth_and_returns_physical_targets() {
-        let root = prepare_root();
-        fs::create_dir_all(root.path().join("knowledge/obsidian/features")).unwrap();
-        fs::write(root.path().join("src.rs"), "pub fn entry() {}\n").unwrap();
-        let notes = [
-            (
-                "root.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\nsource-files: [src.rs]\ntest-files: [src.rs]\n---\n# Root\n[[knowledge/obsidian/features/one]]\n",
-            ),
-            (
-                "one.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# One\n[[knowledge/obsidian/features/two]]\n",
-            ),
-            (
-                "two.md",
-                "---\ntype: feature\nrisk: low\nstatus: active\n---\n# Two\n",
-            ),
-        ];
-        for (name, content) in notes {
-            fs::write(
-                root.path().join("knowledge/obsidian/features").join(name),
-                content,
-            )
-            .unwrap();
-        }
-        let request = || GetContextCandidatesRequest {
-            feature_name: "Root".to_string(),
-            stage_name: Some("Code".to_string()),
-            agent_scope: None,
-            max_candidates: 10,
-            force_rebuild: true,
-        };
-        let mut cache = VaultIndexCache::default();
-        let depth_one =
-            get_context_candidates_with_expansion(root.path(), &mut cache, request(), 1, 8)
-                .unwrap();
-        let depth_two =
-            get_context_candidates_with_expansion(root.path(), &mut cache, request(), 2, 8)
-                .unwrap();
-
-        assert!(
-            !depth_one
-                .candidates
-                .iter()
-                .any(|item| item.relative_path.ends_with("two.md"))
-        );
-        assert!(
-            depth_two
-                .candidates
-                .iter()
-                .any(|item| item.relative_path.ends_with("two.md"))
-        );
-        assert_eq!(depth_two.expansion_depth, 2);
-        assert_eq!(depth_two.physical_file_references.len(), 2);
     }
 
     #[test]
@@ -4473,15 +2970,13 @@ mod tests {
 mod document_cache_tests {
     use super::*;
     use crate::document_cache::SharedDocumentCache;
-    fn request() -> GetContextCandidatesRequest {
-        GetContextCandidatesRequest {
-            feature_name: "billing".into(),
-            stage_name: Some("SPECIFICATION".into()),
-            agent_scope: None,
-            max_candidates: 20,
+
+    fn vault_request() -> GetWorkspaceVaultIndexRequest {
+        GetWorkspaceVaultIndexRequest {
             force_rebuild: false,
         }
     }
+
     #[test]
     fn shared_cache_reuses_parsing_and_revalidates_same_size_edits_and_deletions() {
         let root = tempfile::tempdir().unwrap();
@@ -4489,7 +2984,7 @@ mod document_cache_tests {
         let shared = SharedDocumentCache::default();
         let first = shared
             .with(root.path(), |cache| {
-                let result = get_context_candidates(root.path(), cache, request())?;
+                let result = get_workspace_vault_index(root.path(), cache, vault_request())?;
                 assert_eq!(cache.parse_count, 1);
                 Ok(result)
             })
@@ -4497,7 +2992,7 @@ mod document_cache_tests {
         shared
             .clone()
             .with(&root.path().join("."), |cache| {
-                get_context_candidates(root.path(), cache, request())?;
+                get_workspace_vault_index(root.path(), cache, vault_request())?;
                 assert_eq!(cache.parse_count, 1);
                 Ok(())
             })
@@ -4506,290 +3001,65 @@ mod document_cache_tests {
         fs::write(root.path().join("billing.md"), "billing bravo").unwrap();
         let second = shared
             .with(root.path(), |cache| {
-                let result = get_context_candidates(root.path(), cache, request())?;
+                let result = get_workspace_vault_index(root.path(), cache, vault_request())?;
                 assert_eq!(cache.parse_count, 2);
                 Ok(result)
             })
             .unwrap();
-        assert_ne!(
-            first.candidates[0].content_sha256,
-            second.candidates[0].content_sha256
-        );
+        assert_ne!(first.notes[0].revision, second.notes[0].revision);
         fs::remove_file(root.path().join("billing.md")).unwrap();
         shared
             .with(root.path(), |cache| {
                 assert!(
-                    get_context_candidates(root.path(), cache, request())?
-                        .candidates
+                    get_workspace_vault_index(root.path(), cache, vault_request())?
+                        .notes
                         .is_empty()
                 );
                 Ok(())
             })
             .unwrap();
     }
+
     #[test]
     fn root_isolation_txt_fallback_and_ignored_documents_are_preserved() {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         fs::write(left.path().join("billing.txt"), "left billing").unwrap();
-        fs::write(right.path().join("billing.txt"), "right billing").unwrap();
+        fs::write(left.path().join("billing.md"), "# Left billing\n").unwrap();
+        fs::write(right.path().join("billing.md"), "# Right billing\n").unwrap();
         fs::write(left.path().join(".gitignore"), "ignored.md\n").unwrap();
         fs::write(left.path().join("ignored.md"), "billing hidden").unwrap();
         let shared = SharedDocumentCache::default();
-        let left_hash = shared
+        let left_rev = shared
             .with(left.path(), |cache| {
-                let result = get_context_candidates(left.path(), cache, request())?;
-                assert_eq!(result.candidates.len(), 1);
-                assert_eq!(result.candidates[0].relative_path, "billing.txt");
-                assert!(
-                    get_workspace_vault_index(
-                        left.path(),
-                        cache,
-                        GetWorkspaceVaultIndexRequest {
-                            force_rebuild: false
-                        }
-                    )?
-                    .notes
-                    .is_empty()
-                );
-                Ok(result.candidates[0].content_sha256.clone())
+                let result = get_workspace_vault_index(left.path(), cache, vault_request())?;
+                assert_eq!(result.notes.len(), 1);
+                assert_eq!(result.notes[0].relative_path, "billing.md");
+                Ok(result.notes[0].revision.clone())
             })
             .unwrap();
         shared
             .with(right.path(), |cache| {
-                let result = get_context_candidates(right.path(), cache, request())?;
-                assert_ne!(left_hash, result.candidates[0].content_sha256);
+                let result = get_workspace_vault_index(right.path(), cache, vault_request())?;
+                assert_eq!(result.notes.len(), 1);
+                assert_ne!(left_rev, result.notes[0].revision);
                 Ok(())
             })
             .unwrap();
+        assert_eq!(
+            read_context_document(left.path(), "billing.txt").unwrap(),
+            "left billing"
+        );
         assert!(read_context_document(left.path(), "ignored.md").is_err());
-    }
-    #[test]
-    fn learning_and_deprecated_notes_cannot_seed_or_bridge_normative_graph() {
-        let root = tempfile::tempdir().unwrap();
-        for (path, content) in [
-            (
-                "billing.md",
-                "---\ntype: feature\nrisk: high\n---\n# billing\n[[proposal]]",
-            ),
-            (
-                "proposal.md",
-                "---\ntype: learning_report\nstatus: proposed\n---\nbilling [[unrelated]]",
-            ),
-            (
-                "component.md",
-                "---\ntype: component\nmapping-status: proposed\n---\nbilling [[unrelated]]",
-            ),
-            ("deprecated.md", "---\nstatus: deprecated\n---\nbilling"),
-            ("unrelated.md", "must not be reached through a proposal"),
-        ] {
-            fs::write(root.path().join(path), content).unwrap();
-        }
-        let mut cache = VaultIndexCache::default();
-        let result = get_context_candidates(root.path(), &mut cache, request()).unwrap();
-        assert_eq!(
-            result
-                .candidates
-                .iter()
-                .map(|c| c.relative_path.as_str())
-                .collect::<Vec<_>>(),
-            vec!["billing.md"]
-        );
-        let mut query = request();
-        query.feature_name = "proposal".into();
-        let result = get_context_candidates(root.path(), &mut cache, query).unwrap();
-        assert!(
-            result
-                .candidates
-                .iter()
-                .all(|c| c.relative_path != "proposal.md")
-        );
-        let mut query = request();
-        query.feature_name = "component".into();
-        let result = get_context_candidates(root.path(), &mut cache, query).unwrap();
-        assert!(
-            result
-                .candidates
-                .iter()
-                .all(|candidate| candidate.relative_path != "component.md")
-        );
-    }
-
-    #[test]
-    fn learning_graph_patcher_preserves_yaml_shapes_comments_crlf_and_aliases() {
-        let missing = "---\ntype: feature\nrisk: low\n---\n# Root\n";
-        let patched =
-            patch_learning_graph_relation(missing, "tested-by", "knowledge/obsidian/tests/auth.md")
-                .unwrap();
-        assert!(patched.contains("tested-by: [\"[[knowledge/obsidian/tests/auth]]\"]"));
-
-        let inline = "---\ntype: feature\naffects: [\"[[one]]\"] # keep\n---\n# Root\n";
-        let patched =
-            patch_learning_graph_relation(inline, "affects", "knowledge/obsidian/features/two.md")
-                .unwrap();
-        assert!(
-            patched
-                .contains("affects: [\"[[one]]\", \"[[knowledge/obsidian/features/two]]\"]# keep")
-        );
-
-        let block = "---\r\ntype: feature\r\ncontracts: # retained\r\n  - \"[[knowledge/obsidian/contracts/api|API]]\"\r\nrisk: low\r\n---\r\n# Root\r\n";
-        let duplicate = patch_learning_graph_relation(
-            block,
-            "contracts",
-            "knowledge/obsidian/contracts/api.md",
-        )
-        .unwrap();
-        assert_eq!(duplicate, block);
-        let patched = patch_learning_graph_relation(
-            block,
-            "contracts",
-            "knowledge/obsidian/contracts/events.md",
-        )
-        .unwrap();
-        assert!(patched.contains("  - \"[[knowledge/obsidian/contracts/events]]\"\r\nrisk: low"));
-        assert!(patched.contains("contracts: # retained"));
-    }
-
-    #[test]
-    fn learning_graph_patcher_refuses_complex_yaml_and_manages_body_links() {
-        let complex = "---\ntype: feature\naffects:\n  nested: value\n---\n# Root\n";
-        assert!(patch_learning_graph_relation(complex, "affects", "target.md").is_err());
-
-        let body = "---\ntype: decision\n---\n# Root\n";
-        let patched = patch_learning_graph_relation(body, "wikilink", "target.md").unwrap();
-        assert!(patched.contains("<!-- hvc:learning-relations:start -->"));
-        assert!(patched.contains("- [[target]]"));
-        assert_eq!(
-            patch_learning_graph_relation(&patched, "wikilink", "target.md").unwrap(),
-            patched
-        );
     }
 
     #[test]
     fn watcher_accepts_code_and_notes_without_broadening_editor_file_types() {
         assert!(is_watched_path(Path::new("src/lib.rs")));
         assert!(is_watched_path(Path::new(
-            "knowledge/obsidian/components/runtime.md"
+            "knowledge/obsidian/notes/runtime.md"
         )));
         assert!(!is_watched_path(Path::new(".env")));
         assert!(!is_allowed_extension(Path::new("src/lib.rs")));
-    }
-}
-
-#[cfg(test)]
-mod stage_scope_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn matches(base_content: &str, frontmatter: serde_json::Value) -> bool {
-        let filters = serde_json::from_str::<Value>(base_content).unwrap()["filters"].clone();
-        evaluate_scope_expression(Some(&frontmatter), &filters)
-    }
-
-    fn base_for(stage: &str) -> &'static str {
-        let name = resolve_scope_file_name(None, Some(stage));
-        STAGE_SCOPE_FILES
-            .iter()
-            .find(|(path, _)| path.ends_with(&name))
-            .unwrap_or_else(|| panic!("{stage} resolves to {name}, which has no seeded spec"))
-            .1
-    }
-
-    /// The name the retrieval path asks for and the file the bootstrap writes
-    /// have to agree; today they only do by coincidence.
-    #[test]
-    fn every_stage_resolves_to_a_seeded_scope_file() {
-        let specs = greenfield_file_specs();
-        for (_, stage, _) in crate::orchestration::catalog::STAGES {
-            let name = resolve_scope_file_name(None, Some(stage));
-            let relative = format!("knowledge/obsidian/bases/{name}");
-            let (_, content) = specs
-                .iter()
-                .find(|(path, _)| *path == relative)
-                .unwrap_or_else(|| panic!("{stage} wants {relative}, which is never written"));
-            let parsed = serde_json::from_str::<Value>(content)
-                .unwrap_or_else(|error| panic!("{relative} is not valid JSON: {error}"));
-            assert!(
-                parsed.get("filters").is_some(),
-                "{relative} has no `filters` key"
-            );
-        }
-    }
-
-    /// The frontmatter the forge actually publishes, not the `_templates` one.
-    #[test]
-    fn the_published_plan_note_reaches_intake_and_the_integrator() {
-        let plan = json!({ "type": "feature_plan", "status": "approved_plan" });
-        assert!(matches(base_for("Intake"), plan.clone()));
-        assert!(
-            matches(base_for("Integrator"), plan.clone()),
-            "the Integrator reconciles plans; it used to filter for incidents only"
-        );
-        assert!(matches(base_for("SPECIFICATION"), plan.clone()));
-        assert!(matches(base_for("Code"), plan));
-    }
-
-    #[test]
-    fn triage_does_not_receive_test_notes_but_the_test_stage_does() {
-        let test_note = json!({ "type": "test", "status": "red" });
-        assert!(!matches(base_for("Intake"), test_note.clone()));
-        assert!(matches(base_for("Test"), test_note));
-    }
-
-    #[test]
-    fn a_filter_that_matches_nothing_still_degrades_to_no_scoping() {
-        let cache = VaultIndexCache::default();
-        let filter = serde_json::from_str::<Value>(base_for("Intake")).unwrap()["filters"].clone();
-        assert!(
-            build_scoped_paths(&cache, Some(&filter)).is_empty(),
-            "an empty scope set is what the retrieval fail-open branch keys on"
-        );
-    }
-
-    #[test]
-    fn repair_realigns_stale_defaults_and_preserves_developer_edits() {
-        let root = tempfile::tempdir().unwrap();
-        let bases = root.path().join("knowledge/obsidian/bases");
-        fs::create_dir_all(&bases).unwrap();
-
-        // A stale shipped default, a developer-authored file, and a gap.
-        fs::write(
-            bases.join("intake_router.base"),
-            STALE_STAGE_BASE_DEFAULTS[0],
-        )
-        .unwrap();
-        let authored = "{\n  \"filters\": { \"and\": [] }\n}\n";
-        fs::write(bases.join("integrator.base"), authored).unwrap();
-
-        let repaired = repair_stage_scope_files(root.path()).unwrap();
-        assert!(repaired.contains(&"knowledge/obsidian/bases/intake_router.base".to_string()));
-        assert!(!repaired.contains(&"knowledge/obsidian/bases/integrator.base".to_string()));
-
-        assert_eq!(
-            fs::read_to_string(bases.join("intake_router.base")).unwrap(),
-            INTAKE_ROUTER_BASE
-        );
-        assert_eq!(
-            fs::read_to_string(bases.join("integrator.base")).unwrap(),
-            authored,
-            "a customized scope file must survive byte for byte"
-        );
-        assert_eq!(
-            fs::read_to_string(bases.join("test_agent.base")).unwrap(),
-            TEST_AGENT_BASE,
-            "a missing stage file is filled in"
-        );
-
-        assert!(
-            repair_stage_scope_files(root.path()).unwrap().is_empty(),
-            "repair must be idempotent"
-        );
-    }
-
-    #[test]
-    fn repair_never_creates_files_in_an_unbootstrapped_workspace() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(repair_stage_scope_files(root.path()).unwrap().is_empty());
-        assert!(!root.path().join("knowledge").exists());
     }
 }

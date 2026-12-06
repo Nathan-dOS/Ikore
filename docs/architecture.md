@@ -210,11 +210,20 @@ the first time it is read. A running pre-rename instance keeps its folder in use
 Crates and environment variables use the `ikore` prefix with backward-compatibility fallbacks. See
 [`app_names`](../crates/ikore-core/src/app_names.rs).
 
-Project context combines Markdown notes, repository reads, Tree-sitter and
-local embeddings through Ollama. Context traces distinguish delivered sources
-from cited sources. Learning runs in the background after terminality; graph
-changes require human approval and host publication checks.
-See [ADR-008](adr/README.md#adr-008-context-telemetry).
+Project context comes from the Sky Observatory (`observatory/`, Stars and
+Constellations indexed per branch and `HEAD` in SQLite via `ikore-sky` and
+`sky_host`), repository reads, Tree-sitter structural analysis and Sky's pinned
+local embedding model through Ollama (`nomic-embed-text:137m-v1.5-fp16`). Every
+pulsation stage and Sky-granted `agent` step receives the free initial feature
+package (`Sky — initial feature package`) regardless of transport (API without
+tools, CLI without MCP/resume, Path C or MCP), and Forge M6 pre-flight reads
+active Sky decisions through a host-internal API alongside `PROJECT_AGENT.md`.
+Legacy whole-note graph retrieval, per-note embedding indexing, context
+telemetry (`context_retrieval_*`, `contextUsage`), component-note enrichment and
+M5 whole-file reconciliation were retired in Sky slice 4i (`V85`). Learning runs
+as an optional post-terminality background job storing an advisory report in
+SQLite without writing to the retired `knowledge/obsidian/` vault or blocking
+the next pulsation.
 
 ## Process and publication boundaries
 
@@ -233,9 +242,11 @@ cleans up the owned child. Core keeps creation failures distinct from control
 failures in validation receipts. Cleanup covers ordinary failure and unwinding;
 an abrupt host exit before association can still leave a suspended child.
 
-Automatic Feature discovery, Notes Scribe, Documentation Reconciler and
-host-context-only work units use `Hardening::HostContextOnly`: the same native
-tool restrictions and empty temporary workspace as Companion rounds. Codex
+Automatic Feature discovery, Notes Scribe and host-context-only work units use
+`Hardening::HostContextOnly`: the same native tool restrictions and empty
+temporary workspace as Companion rounds (`DocumentationReconciler` was retired
+in Sky slice 4i; stored rows remain readable for history while execution is
+refused). Codex
 retains its local session rollout so each model-less generation can be checked
 against the matching current-run `turn_context.model`. Missing evidence still
 rejects the result. Actual Companion rounds remain stateless and use Codex
@@ -287,9 +298,8 @@ publication and read-only tools remain the controls that bound it.
 Domain writes that other surfaces follow also append one item to a durable
 exchange log in the same transaction: pulsation transitions and checkpoints,
 stage executions and unit attempts, publications, CLI run states, finished
-Companion answers, notes and drawings. Forge turns, documentation
-reconciliation and canvas requests span several transactions, so they record
-right after their last commit. Items reference their domain rows and never
+Companion answers, notes and drawings. Forge turns and canvas requests span
+several transactions, so they record right after their last commit. Items reference their domain rows and never
 copy content; an append with a stale execution fence writes nothing and
 aborts the domain write. The UI follows the log by a
 cursor: a doorbell checks the log every 250 ms and applies new items in order,

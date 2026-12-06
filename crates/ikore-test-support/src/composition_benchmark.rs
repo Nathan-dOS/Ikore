@@ -472,18 +472,14 @@ fn legacy_reply(prompt: &str, fixture: &Fixture, malformed: bool) -> Value {
             })
         })
         .collect();
-    let mut output = json!({
+    let output = json!({
         "outputLanguage": "en",
         "summary": format!("{stage} fixture"),
         "statusUpdate": if matches!(stage, "Intake" | "Code") { "advance" } else { "checkpoint_ready" },
-        "contextUsage": [],
         "notes": [],
         "artifacts": artifacts,
         "taskEvidence": evidence
     });
-    if stage == "SPECIFICATION" {
-        output["componentProposals"] = json!([]);
-    }
     output
 }
 
@@ -695,14 +691,6 @@ fn configure_pilot(
             timeout_ms: None,
             max_retries: None,
             context_chars_limit: None,
-            max_context_files: None,
-            context_strategy: None,
-            embedding_enabled: None,
-            embedding_provider: None,
-            embedding_model: None,
-            embedding_top_k: None,
-            adaptive_context_mode: None,
-            dynamic_context_policy: None,
             routing_v2_mode: None,
         })
         .unwrap();

@@ -104,7 +104,6 @@ pub(crate) fn fixture(cx: &mut Context<AppModel>) -> AppModel {
             api_model_catalogs: vec![],
             routes: vec![],
             bindings: vec![],
-            key_statuses: vec![],
             resilience: LlmResilienceSnapshot {
                 generated_at: "now".into(),
                 states: vec![],
@@ -3026,8 +3025,8 @@ fn settings_explanations_sit_in_info_tips_that_open_on_hover(cx: &mut TestAppCon
     assert!(tooltip.size.width <= px(321.0), "{tooltip:?}");
     assert!(tooltip.right() <= px(1440.0));
     // Section headings with a description get one too.
-    open_settings(&model, visual, Some(SettingsPage::SecondBrain));
-    assert!(visual.debug_bounds("info:section:Note expansion").is_some());
+    open_settings(&model, visual, Some(SettingsPage::Connections));
+    assert!(visual.debug_bounds("info:section:Providers").is_some());
 }
 
 #[gpui::test]
@@ -3090,8 +3089,6 @@ fn hovering_a_vault_dot_names_its_file_above_it(cx: &mut TestAppContext) {
         outgoing_paths: Vec::new(),
         backlink_paths: Vec::new(),
         schema_warnings: Vec::new(),
-        source_files: Vec::new(),
-        test_files: Vec::new(),
     };
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     model.update(visual, |m, cx| {
@@ -3104,7 +3101,6 @@ fn hovering_a_vault_dot_names_its_file_above_it(cx: &mut TestAppContext) {
                 ],
                 edges: Vec::new(),
                 broken_links: Vec::new(),
-                broken_file_references: Vec::new(),
                 indexed_at: "now".into(),
             });
         });
@@ -6932,20 +6928,16 @@ fn a_parked_failure_explains_each_permitted_decision_above_its_facts(cx: &mut Te
 fn settings_rows_keep_to_their_section_and_align_their_controls(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1280.0), px(800.0)));
-    open_settings(&model, visual, Some(SettingsPage::SecondBrain));
+    open_settings(&model, visual, Some(SettingsPage::General));
     let section = visual
-        .debug_bounds("settings-section:Note expansion")
+        .debug_bounds("settings-section:Agent console")
         .unwrap();
     let mut control_right = None;
     for (row, control) in [
+        ("settings-row:agent-console", "settings-agent-console"),
         (
-            "settings-row:adaptive-initial-k",
-            "settings-adaptive-initial-k",
-        ),
-        ("settings-row:adaptive-max-k", "settings-adaptive-max-k"),
-        (
-            "settings-row:adaptive-similarity",
-            "settings-adaptive-similarity",
+            "settings-row:agent-console-follow",
+            "settings-agent-console-follow",
         ),
     ] {
         let row_bounds = visual.debug_bounds(row).unwrap();
@@ -6958,6 +6950,41 @@ fn settings_rows_keep_to_their_section_and_align_their_controls(cx: &mut TestApp
         assert!(control_bounds.right() <= row_bounds.right());
         let right = control_right.get_or_insert(control_bounds.right());
         assert_eq!(*right, control_bounds.right(), "{control} is out of line");
+    }
+}
+
+#[gpui::test]
+fn sky_embeddings_settings_hides_legacy_retrieval_and_shows_read_only_pinned_model(
+    cx: &mut TestAppContext,
+) {
+    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    open_settings(&model, visual, Some(SettingsPage::Embeddings));
+    assert_eq!(SettingsPage::Embeddings.label(), "Sky embeddings model");
+    assert!(
+        visual
+            .debug_bounds("settings-row:embedding-model")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-row:embedding-checklist")
+            .is_some()
+    );
+    for removed in [
+        "settings-row:embeddings-enabled",
+        "settings-row:context-strategy",
+        "settings-row:embedding-top-k",
+        "settings-row:reindex",
+        "settings-embeddings",
+        "settings-context-strategy",
+        "settings-embedding-top-k",
+        "settings-reindex",
+    ] {
+        assert!(
+            visual.debug_bounds(removed).is_none(),
+            "legacy control {removed} must be absent from Sky embeddings settings"
+        );
     }
 }
 
@@ -9003,7 +9030,7 @@ fn the_shortcut_menus_offer_every_modifier_set_and_f1_to_f10(cx: &mut TestAppCon
                 .collect::<Vec<_>>(),
             ["f9"]
         );
-        assert!(m.voice_choices("settings-context-strategy").is_none());
+        assert!(m.voice_choices("settings-routing-mode").is_none());
     });
 }
 
@@ -9787,90 +9814,6 @@ fn forge_triage_shows_the_conformance_card_and_holds_approval_on_a_blocking_conf
     assert!(visual.debug_bounds("triage-approve").is_some());
     assert!(visual.debug_bounds("preflight-dismiss").is_none());
     assert!(visual.debug_bounds("preflight-approval-blocked").is_none());
-}
-
-/// A Vault window drawn once with one drifted note (ADR-034 M5).
-fn open_doc_drift(
-    cx: &mut TestAppContext,
-    with_proposal: bool,
-    open_note: bool,
-    width: f32,
-) -> (Entity<AppModel>, &mut VisualTestContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    model.update(visual, |m, cx| {
-        m.vault.update(cx, |vault, _| {
-            vault.workspace_root = Some("C:\\vault".into());
-        });
-        m.doc_drift.project_id = Some("layout-project".into());
-        m.doc_drift.overview = crate::test_support::drift_overview(with_proposal);
-        if open_note {
-            m.doc_drift.open_note = Some("knowledge/obsidian/features/api.md".into());
-        }
-    });
-    visual.simulate_resize(size(px(width), px(800.0)));
-    select(&model, visual, AppView::Vault);
-    (model, visual)
-}
-
-/// ADR-034 M5: the indicator, the Vault list and the comparison. Debug bounds
-/// outlive the frame that drew them, so each state is drawn in a fresh window.
-#[gpui::test]
-fn documentation_drift_shows_the_indicator_the_list_and_the_comparison(cx: &mut TestAppContext) {
-    for width in [960.0, 1440.0] {
-        let (_, visual) = open_doc_drift(cx, false, false, width);
-        let bar = visual.debug_bounds("status-bar").unwrap();
-        let segment = visual
-            .debug_bounds("status-doc-drift")
-            .expect("the indicator");
-        assert!(segment.right() <= bar.right() && segment.bottom() <= bar.bottom());
-        assert!(visual.debug_bounds("doc-drift-card").is_some());
-        assert!(
-            visual
-                .debug_bounds("doc-drift-note:knowledge/obsidian/features/api.md")
-                .is_some()
-        );
-        assert!(
-            visual
-                .debug_bounds(
-                    "doc-drift-unsilence:knowledge/obsidian/features/api.md:src/legacy.rs"
-                )
-                .is_some()
-        );
-        assert!(visual.debug_bounds("doc-drift-comparison").is_none());
-    }
-
-    // Without a proposal, the comparison offers to ask for one.
-    let (_, visual) = open_doc_drift(cx, false, true, 1440.0);
-    assert!(visual.debug_bounds("doc-drift-comparison").is_some());
-    assert!(visual.debug_bounds("doc-drift-propose").is_some());
-    assert!(visual.debug_bounds("doc-drift-approve").is_none());
-    assert!(
-        visual
-            .debug_bounds("doc-drift-silence:src/api.rs")
-            .is_some()
-    );
-    assert!(visual.debug_bounds("doc-drift-ignore").is_some());
-
-    // With one, both sides sit next to each other inside the column.
-    for width in [960.0, 1440.0] {
-        let (_, visual) = open_doc_drift(cx, true, true, width);
-        let panel = visual.debug_bounds("doc-drift-comparison").unwrap();
-        let code = visual.debug_bounds("doc-drift-code").unwrap();
-        let proposal = visual.debug_bounds("doc-drift-proposal").unwrap();
-        for side in [code, proposal] {
-            assert!(
-                side.left() >= panel.left() && side.right() <= panel.right(),
-                "a side overflows the comparison at {width}: {side:?}"
-            );
-        }
-        for selector in ["doc-drift-approve", "doc-drift-edit", "doc-drift-reject"] {
-            assert!(
-                visual.debug_bounds(selector).is_some(),
-                "{selector} at {width}"
-            );
-        }
-        assert!(visual.debug_bounds("doc-drift-propose").is_none());
-    }
 }
 
 fn attestation(
@@ -10699,6 +10642,117 @@ fn feature_27_default_pipelines_canonical_steps_and_domain_triggers_render(
                     && step.canonical_role == CanonicalPipelineRole::Visualizer
             })
     }));
+}
+
+/// Sky 4i (`4-Q118`): retired Documentation Reconciler role disappears from
+/// step creation lists, while an existing pipeline referencing it renders with
+/// the retired label and warning and keeps Run disabled.
+#[gpui::test]
+fn retired_reconciler_pipeline_renders_warning_and_hides_role_from_creation_lists(
+    cx: &mut TestAppContext,
+) {
+    use ikore_core::custom_pipelines::{
+        CanonicalPipelineRole, CanonicalStep, CustomPipelineDefinitionV1, CustomPipelineView,
+        DomainEvent, PipelineStep, PipelineTrigger, RETIRED_RECONCILER_WARNING,
+    };
+    assert_eq!(
+        CanonicalPipelineRole::DocumentationReconciler.label(),
+        "Documentation Reconciler (retired)"
+    );
+    assert!(
+        !CanonicalPipelineRole::ACTIVE.contains(&CanonicalPipelineRole::DocumentationReconciler)
+    );
+
+    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    visual.simulate_resize(size(px(1440.0), px(2200.0)));
+    select(&model, visual, AppView::Agents);
+
+    let retired = CustomPipelineView {
+        id: "pipe-legacy-reconciler".into(),
+        scope: "project".into(),
+        project_id: Some("layout-project".into()),
+        name: "Legacy Reconciler".into(),
+        description: "Pre-4i pipeline".into(),
+        current_version: 1,
+        adopted_version: 1,
+        position: 0,
+        ready: false,
+        needs_edit_reason: Some(RETIRED_RECONCILER_WARNING.to_owned()),
+        archived: false,
+        definition: CustomPipelineDefinitionV1 {
+            schema_version: 1,
+            trigger: PipelineTrigger::DomainEvent {
+                event: DomainEvent::DocsStale,
+                stage: None,
+            },
+            steps: vec![PipelineStep::Canonical(CanonicalStep {
+                id: "reconcile-docs".into(),
+                label: "Documentation Reconciler".into(),
+                role: CanonicalPipelineRole::DocumentationReconciler,
+                instructions_append: String::new(),
+            })],
+        },
+        run_count: 0,
+        updated_at: "now".into(),
+        parent_pipeline_id: None,
+        parent_name: None,
+        adopted_parent_version: None,
+        children: 0,
+        projects: 1,
+        trigger_override: None,
+        template_key: None,
+    };
+
+    model.update(visual, |model, cx| {
+        model.agents.update(cx, |agents, _| {
+            agents.pipelines.project_id = "layout-project".into();
+            agents.pipelines.pipelines = vec![retired.clone()];
+        });
+        model.select_canvas_pipeline("pipe-legacy-reconciler".into(), cx);
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("agents-pipeline-needs-edit").is_some());
+
+    // Open the retired pipeline in the editor: retired chip and warning appear.
+    click(visual, "pipeline-edit");
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:0:retired")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-retired-role-warning:0")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:0:documentation_reconciler")
+            .is_none()
+    );
+
+    // A newly created canonical step omits the retired role from its choices.
+    click(visual, "pipeline-editor-canonical");
+    visual.run_until_parked();
+    for selector in [
+        "pipeline-editor-role:1:feature_agent",
+        "pipeline-editor-role:1:learning_agent",
+        "pipeline-editor-role:1:visualizer",
+        "pipeline-editor-role:1:notes_scribe",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:1:documentation_reconciler")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("pipeline-editor-role:1:retired")
+            .is_none()
+    );
 }
 
 #[gpui::test]

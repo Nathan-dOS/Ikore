@@ -35,101 +35,13 @@ pub struct LearningReportV1 {
     pub limitations: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LearningRefinementMode {
-    #[default]
-    Observe,
-    Propose,
-}
-
-impl LearningRefinementMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Observe => "observe",
-            Self::Propose => "propose",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "observe" => Some(Self::Observe),
-            "propose" => Some(Self::Propose),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LearningContextRunInput {
-    pub retrieval_run_id: String,
-    pub stage_name: String,
-    pub considered_total: usize,
-    pub delivered_total: usize,
-    pub cited_total: usize,
-    pub fallback_used: bool,
-    pub evidence_ids: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LearningGraphCandidate {
-    pub candidate_id: String,
-    pub source_path: String,
-    pub target_path: String,
-    pub relation: String,
-    pub source_expected_sha256: String,
-    pub target_expected_sha256: String,
-    pub preview_diff: String,
-    pub evidence_ids: Vec<String>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LearningInputV2 {
     pub pulsation_id: String,
     pub integration_epoch: u64,
     pub report_version: u32,
-    pub refinement_mode: LearningRefinementMode,
     pub evidence: Vec<LearningEvidence>,
-    pub context_runs: Vec<LearningContextRunInput>,
-    pub graph_candidates: Vec<LearningGraphCandidate>,
     pub omitted: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextAssessmentVerdict {
-    Material,
-    Supporting,
-    NoObservableUse,
-    Indeterminate,
-}
-
-impl ContextAssessmentVerdict {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Material => "material",
-            Self::Supporting => "supporting",
-            Self::NoObservableUse => "no_observable_use",
-            Self::Indeterminate => "indeterminate",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LearningContextAssessment {
-    pub retrieval_run_id: String,
-    pub verdict: ContextAssessmentVerdict,
-    pub evidence_ids: Vec<String>,
-    pub rationale: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LearningGraphSelection {
-    pub candidate_id: String,
-    pub evidence_ids: Vec<String>,
-    pub rationale: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -138,15 +50,12 @@ pub struct LearningReportV2 {
     pub schema_version: u8,
     pub observations: Vec<LearningFinding>,
     pub recommendations: Vec<LearningFinding>,
-    pub context_assessments: Vec<LearningContextAssessment>,
-    pub graph_selections: Vec<LearningGraphSelection>,
     pub limitations: Vec<String>,
 }
 
 /// Item and text ceilings of a V2 report (also the schema's `maxItems`).
 const MAX_OBSERVATIONS: usize = 8;
 const MAX_RECOMMENDATIONS: usize = 6;
-const MAX_GRAPH_SELECTIONS: usize = 8;
 const MAX_LIMITATIONS: usize = 8;
 const MAX_EVIDENCE_IDS: usize = 8;
 const MAX_TEXT_CHARS: usize = 1000;
@@ -184,11 +93,9 @@ impl LearningReportV2 {
     /// host cannot fix (unknown evidence, wrong language) is still rejected
     /// by `validate`. Returns how many items or texts were trimmed; a
     /// non-zero count is recorded in `limitations`, within its own limit.
-    pub fn clamp_to_limits(&mut self, input: &LearningInputV2) -> usize {
+    pub fn clamp_to_limits(&mut self) -> usize {
         let mut trimmed = clamp_list(&mut self.observations, MAX_OBSERVATIONS)
-            + clamp_list(&mut self.recommendations, MAX_RECOMMENDATIONS)
-            + clamp_list(&mut self.graph_selections, MAX_GRAPH_SELECTIONS)
-            + clamp_list(&mut self.context_assessments, input.context_runs.len());
+            + clamp_list(&mut self.recommendations, MAX_RECOMMENDATIONS);
         for finding in self
             .observations
             .iter_mut()
@@ -196,14 +103,6 @@ impl LearningReportV2 {
         {
             trimmed += usize::from(clamp_text(&mut finding.text));
             trimmed += clamp_ids(&mut finding.evidence_ids);
-        }
-        for assessment in &mut self.context_assessments {
-            trimmed += usize::from(clamp_text(&mut assessment.rationale));
-            trimmed += clamp_ids(&mut assessment.evidence_ids);
-        }
-        for selection in &mut self.graph_selections {
-            trimmed += usize::from(clamp_text(&mut selection.rationale));
-            trimmed += clamp_ids(&mut selection.evidence_ids);
         }
         for limitation in &mut self.limitations {
             trimmed += usize::from(clamp_text(limitation));
@@ -230,8 +129,6 @@ impl LearningReportV2 {
         }
         if self.observations.len() > MAX_OBSERVATIONS
             || self.recommendations.len() > MAX_RECOMMENDATIONS
-            || self.context_assessments.len() > input.context_runs.len()
-            || self.graph_selections.len() > MAX_GRAPH_SELECTIONS
             || self.limitations.len() > MAX_LIMITATIONS
             || self
                 .limitations
@@ -239,97 +136,13 @@ impl LearningReportV2 {
                 .any(|value| value.chars().count() > MAX_TEXT_CHARS)
         {
             return Err(ContractError::Invalid(
-                "Learning report exceeds its limits: at most 8 observations, 6 recommendations, 8 graph selections, 8 limitations, one context assessment per supplied context run, and 1000 characters per text",
+                "Learning report exceeds its limits: at most 8 observations, 6 recommendations, 8 limitations, and 1000 characters per text",
             ));
         }
         validate_findings(
             self.observations.iter().chain(&self.recommendations),
             &input.evidence,
         )?;
-        let allowed_evidence = input
-            .evidence
-            .iter()
-            .map(|item| item.id.as_str())
-            .collect::<HashSet<_>>();
-        let allowed_runs = input
-            .context_runs
-            .iter()
-            .map(|run| run.retrieval_run_id.as_str())
-            .collect::<HashSet<_>>();
-        // Each rejection names exactly what to correct: the retry prompt
-        // quotes it back to the model.
-        let mut assessed = HashSet::new();
-        for assessment in &self.context_assessments {
-            if !allowed_runs.contains(assessment.retrieval_run_id.as_str()) {
-                return Err(ContractError::Invalid(
-                    "a context assessment names a retrieval_run_id that was not supplied",
-                ));
-            }
-            if !assessed.insert(assessment.retrieval_run_id.as_str()) {
-                return Err(ContractError::Invalid(
-                    "two context assessments name the same retrieval_run_id",
-                ));
-            }
-            if assessment.rationale.trim().is_empty()
-                || assessment.rationale.chars().count() > MAX_TEXT_CHARS
-            {
-                return Err(ContractError::Invalid(
-                    "a context assessment rationale must have 1 to 1000 characters",
-                ));
-            }
-            if assessment
-                .evidence_ids
-                .iter()
-                .any(|id| !allowed_evidence.contains(id.as_str()))
-            {
-                return Err(ContractError::Invalid(
-                    "a context assessment cites an evidence_id that was not supplied",
-                ));
-            }
-        }
-        let candidates = input
-            .graph_candidates
-            .iter()
-            .map(|candidate| (candidate.candidate_id.as_str(), candidate))
-            .collect::<HashMap<_, _>>();
-        let mut selected = HashSet::new();
-        for selection in &self.graph_selections {
-            let Some(candidate) = candidates.get(selection.candidate_id.as_str()) else {
-                return Err(ContractError::Invalid(
-                    "a graph selection names a candidate_id that was not supplied",
-                ));
-            };
-            let operational = candidate.evidence_ids.iter().collect::<HashSet<_>>();
-            if !selected.insert(selection.candidate_id.as_str()) {
-                return Err(ContractError::Invalid(
-                    "two graph selections name the same candidate_id",
-                ));
-            }
-            if selection.rationale.trim().is_empty()
-                || selection.rationale.chars().count() > MAX_TEXT_CHARS
-            {
-                return Err(ContractError::Invalid(
-                    "a graph selection rationale must have 1 to 1000 characters",
-                ));
-            }
-            if selection.evidence_ids.is_empty()
-                || selection
-                    .evidence_ids
-                    .iter()
-                    .any(|id| !allowed_evidence.contains(id.as_str()) || !operational.contains(id))
-            {
-                return Err(ContractError::Invalid(
-                    "a graph selection must cite only evidence_ids listed on its own candidate",
-                ));
-            }
-        }
-        if input.refinement_mode == LearningRefinementMode::Observe
-            && !self.graph_selections.is_empty()
-        {
-            return Err(ContractError::Invalid(
-                "Observe mode does not accept graph proposals",
-            ));
-        }
         validate_learning_report_english(self, &developer_titles(input))?;
         Ok(())
     }
@@ -339,7 +152,7 @@ impl LearningReportV2 {
         let source =
             serde_json::to_vec(input).map_err(|_| ContractError::Invalid("input Learning V2"))?;
         let mut text = format!(
-            "---\ntype: learning_report\nstatus: proposed\nlanguage: en\nschema_version: 2\npulsation_id: {}\nintegration_epoch: {}\nreport_version: {}\ninput_sha256: {}\n---\n\n# Consultative learning report\n\nThis report is non-normative. Graph proposals require host publication after human approval.\n",
+            "---\ntype: learning_report\nstatus: proposed\nlanguage: en\nschema_version: 2\npulsation_id: {}\nintegration_epoch: {}\nreport_version: {}\ninput_sha256: {}\n---\n\n# Consultative learning report\n\nThis report is non-normative and does not alter rules, code, queues, or the pulsation outcome.\n",
             serde_json::to_string(&input.pulsation_id).unwrap_or_default(),
             input.integration_epoch,
             input.report_version,
@@ -361,33 +174,6 @@ impl LearningReportV2 {
                     finding.recurring
                 ));
             }
-        }
-        text.push_str("\n## Context audit\n\n");
-        if self.context_assessments.is_empty() {
-            text.push_str(
-                "No observable conclusion; the audit is indeterminate or lacks evidence.\n",
-            );
-        }
-        for assessment in &self.context_assessments {
-            text.push_str(&format!(
-                "- `{}` — `{}`: {} Evidence: {}.\n",
-                assessment.retrieval_run_id,
-                assessment.verdict.as_str(),
-                assessment.rationale,
-                assessment.evidence_ids.join(", ")
-            ));
-        }
-        text.push_str("\n## Selected graph candidates\n\n");
-        if self.graph_selections.is_empty() {
-            text.push_str("No change was selected.\n");
-        }
-        for selection in &self.graph_selections {
-            text.push_str(&format!(
-                "- `{}`: {} Evidence: {}.\n",
-                selection.candidate_id,
-                selection.rationale,
-                selection.evidence_ids.join(", ")
-            ));
         }
         text.push_str("\n## Limitations\n\n");
         for limitation in &self.limitations {
@@ -477,18 +263,6 @@ fn validate_learning_report_english(
         .iter()
         .chain(&report.recommendations)
         .map(|finding| finding.text.as_str())
-        .chain(
-            report
-                .context_assessments
-                .iter()
-                .map(|assessment| assessment.rationale.as_str()),
-        )
-        .chain(
-            report
-                .graph_selections
-                .iter()
-                .map(|selection| selection.rationale.as_str()),
-        )
         .chain(report.limitations.iter().map(String::as_str));
     for text in text_fields {
         let prose = titles
@@ -595,42 +369,10 @@ pub(crate) fn schema() -> serde_json::Value {
     json!({"type":"object","additionalProperties":false,"required":["schema_version","observations","recommendations","limitations"],"properties":{"schema_version":{"type":"integer","const":1},"observations":{"type":"array","maxItems":8,"items":finding},"recommendations":{"type":"array","maxItems":6,"items":finding},"limitations":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":1000}}}})
 }
 
-/// `context_runs` is the number of supplied context runs: the report may
-/// assess each at most once, the same ceiling `validate` applies.
-pub(crate) fn schema_v2(context_runs: usize) -> serde_json::Value {
+pub(crate) fn schema_v2() -> serde_json::Value {
     use serde_json::json;
     let finding = json!({"type":"object","additionalProperties":false,"required":["text","evidence_ids","recurring"],"properties":{"text":{"type":"string","minLength":1,"maxLength":1000},"evidence_ids":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}},"recurring":{"type":"boolean"}}});
-    let assessment = json!({"type":"object","additionalProperties":false,"required":["retrieval_run_id","verdict","evidence_ids","rationale"],"properties":{"retrieval_run_id":{"type":"string","minLength":1},"verdict":{"type":"string","enum":["material","supporting","no_observable_use","indeterminate"]},"evidence_ids":{"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"string"}},"rationale":{"type":"string","minLength":1,"maxLength":1000}}});
-    let selection = json!({"type":"object","additionalProperties":false,"required":["candidate_id","evidence_ids","rationale"],"properties":{"candidate_id":{"type":"string","minLength":1},"evidence_ids":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}},"rationale":{"type":"string","minLength":1,"maxLength":1000}}});
-    json!({"type":"object","additionalProperties":false,"required":["schema_version","observations","recommendations","context_assessments","graph_selections","limitations"],"properties":{"schema_version":{"type":"integer","const":2},"observations":{"type":"array","maxItems":8,"items":finding},"recommendations":{"type":"array","maxItems":6,"items":finding},"context_assessments":{"type":"array","maxItems":context_runs,"items":assessment},"graph_selections":{"type":"array","maxItems":8,"items":selection},"limitations":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":1000}}}})
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextAuditStageSnapshot {
-    pub stage_name: String,
-    pub considered: u32,
-    pub delivered: u32,
-    pub cited: u32,
-    pub audited: u32,
-    pub indeterminate: u32,
-    pub observed_use: u32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LearningGraphProposalSnapshot {
-    pub id: String,
-    pub candidate_id: String,
-    pub source_path: String,
-    pub target_path: String,
-    pub relation: String,
-    pub preview_diff: String,
-    pub rationale: String,
-    pub evidence_ids: Vec<String>,
-    pub decision: String,
-    pub publication_state: String,
-    pub diagnostic: Option<String>,
+    json!({"type":"object","additionalProperties":false,"required":["schema_version","observations","recommendations","limitations"],"properties":{"schema_version":{"type":"integer","const":2},"observations":{"type":"array","maxItems":8,"items":finding},"recommendations":{"type":"array","maxItems":6,"items":finding},"limitations":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":1000}}}})
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -643,34 +385,10 @@ pub struct LearningRunSnapshot {
     pub budget_grants: u32,
     pub artifact_id: Option<String>,
     pub diagnostic: Option<String>,
-    pub context_audit: Vec<ContextAuditStageSnapshot>,
-    pub graph_proposals: Vec<LearningGraphProposalSnapshot>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LearningActionRequest {
     pub job_id: String,
     pub expected_generation: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LearningGraphDecision {
-    Approve,
-    Reject,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReviewLearningGraphDecision {
-    pub proposal_id: String,
-    pub decision: LearningGraphDecision,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReviewLearningGraphRequest {
-    pub job_id: String,
-    pub expected_generation: u64,
-    pub decisions: Vec<ReviewLearningGraphDecision>,
 }

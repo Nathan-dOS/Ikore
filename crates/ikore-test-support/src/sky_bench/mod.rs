@@ -1,8 +1,5 @@
 //! Frozen parcel clearinghouse corpus and measurement-only adapters.
-pub mod diagnosis;
 pub mod experiments;
-#[cfg(feature = "sky-baseline")]
-pub mod legacy;
 pub mod metrics;
 pub mod scale;
 pub mod search;

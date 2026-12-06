@@ -1,33 +1,38 @@
-//! Pre-flight architectural conformance in Forge triage (ADR-034 M6).
+//! Pre-flight architectural conformance in Forge triage (ADR-034 M6, 1b-Q4, 4-Q120).
 //!
 //! Triage already asks the Feature Agent to judge a settled feature. The
 //! host adds the project's accepted decisions to that same call: the root
-//! or greenfield principles file and the decision notes, selected, budgeted and
-//! sanitized by the host, each with a handle. The agent may report a
+//! or greenfield principles file (`PROJECT_AGENT.md` or `docs/PROJECT_AGENT.md`)
+//! and the Sky decision units read via a deterministic host-internal query
+//! (`type: decision` Constellations and `kind: decision` Stars from other
+//! Constellations, excluding `quarantined` and tombstones), selected, budgeted
+//! and sanitized by the host, each with a handle. The agent may report a
 //! conflict only against a delivered handle; a `blocking` one stops approval
 //! until the developer adjusts the feature, proposes a decision or dismisses
 //! the warning with a reason. A new revision, or changed decisions, needs a
-//! new triage. Nothing here is a model call or a write: the host supplies the
-//! reads and records the finding.
+//! new triage. Nothing here is a model call, grant, budget debit, or write:
+//! the host supplies the reads and records the finding.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
+use ikore_sky::index::SkyDecisionUnit;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const DECISIONS_DIR: &str = "knowledge/obsidian/decisions/";
 pub const PROJECT_AGENT: &str = "PROJECT_AGENT.md";
 pub const GREENFIELD_PROJECT_AGENT: &str = "docs/PROJECT_AGENT.md";
 pub const PROJECT_AGENT_HANDLE: &str = "project_agent";
-/// Budgets (hypothesis, ADR-034): a file above its budget is never truncated.
+/// Diagnostic note attached when the project has no Sky index yet (`4-Q120`).
+pub const SKY_INDEX_UNAVAILABLE_NOTE: &str =
+    "Sky index unavailable; only PROJECT_AGENT.md was checked.";
+/// Budgets (hypothesis, ADR-034): a unit above its budget is never truncated.
 pub const MAX_FILE_BYTES: usize = 16 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 32 * 1024;
 pub const MAX_FILES: usize = 64;
 pub const MAX_CONFLICTS: usize = 16;
 pub const MAX_CONFLICT_CHARS: usize = 400;
 pub const MAX_REASON_CHARS: usize = 400;
-/// Decision statuses that never constrain a feature.
-const INACTIVE_STATUSES: &[&str] = &["superseded", "rejected", "deprecated", "draft", "proposed"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +97,9 @@ pub struct DecisionInputs {
     pub files: Vec<DecisionFile>,
     /// Decisions left out at the file-count or total limit, by path.
     pub omitted: Vec<String>,
+    /// Present when Sky decisions could not be read (for example, no Sky index yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl DecisionInputs {
@@ -105,8 +113,8 @@ impl DecisionInputs {
             .map(|file| file.path.as_str())
     }
 
-    /// Digest of the decisions as files, independent of their order: a
-    /// decision edited, added or removed after triage changes it.
+    /// Digest of the decisions as units, independent of their order: a
+    /// decision edited, added or removed in a newer generation changes it.
     pub fn sha256(&self) -> String {
         let mut parts = self
             .files
@@ -124,6 +132,7 @@ impl DecisionInputs {
                     .iter()
                     .map(|path| format!("omitted:{}", path.to_ascii_lowercase())),
             )
+            .chain(self.note.iter().map(|note| format!("note:{note}")))
             .collect::<Vec<_>>();
         parts.sort();
         hex(Sha256::digest(parts.join("\n").as_bytes()).as_slice())
@@ -142,97 +151,49 @@ pub enum DecisionRead {
     Invalid,
 }
 
-/// `(type, status)` of a note's YAML front matter. `Err` when a front
-/// matter is present but not readable.
-fn front_matter(content: &str) -> Result<(Option<String>, Option<String>), ()> {
-    let body = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let Some(rest) = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-    else {
-        return Ok((None, None));
-    };
-    let Some(end) = rest.find("\n---") else {
-        return Err(());
-    };
-    let front: serde_yaml::Value = serde_yaml::from_str(&rest[..end]).map_err(|_| ())?;
-    let field = |key: &str| {
-        front
-            .get(key)
-            .and_then(serde_yaml::Value::as_str)
-            .map(|value| value.trim().to_ascii_lowercase())
-    };
-    Ok((field("type"), field("status")))
-}
-
-fn stem(path: &str) -> String {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    name.strip_suffix(".md")
-        .or_else(|| name.strip_suffix(".MD"))
-        .unwrap_or(name)
-        .to_ascii_lowercase()
-}
-
-/// The decision notes a feature's source notes link to, by file stem: their
-/// wikilinks and the `decisions:` list of their front matter.
-pub fn linked_decision_stems<'a>(sources: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
-    let mut stems = BTreeSet::new();
-    for content in sources {
-        let mut rest = content;
-        while let Some(start) = rest.find("[[") {
-            let after = &rest[start + 2..];
-            let Some(end) = after.find("]]") else {
-                break;
-            };
-            let target = after[..end].split(['|', '#']).next().unwrap_or("").trim();
-            if !target.is_empty() {
-                stems.insert(stem(target));
-            }
-            rest = &after[end + 2..];
-        }
+/// Renders one Sky decision unit as its path (`observatory/<rel>`) and Markdown body
+/// containing Stars in document order with kind, ID, and stale marker (`4-Q120`).
+pub fn render_sky_decision_unit(unit: &SkyDecisionUnit) -> (String, String) {
+    let path = format!("observatory/{}", unit.relative_path.trim_start_matches('/'));
+    let mut body = format!("# {}\n", unit.title);
+    for star in &unit.stars {
+        let stale = if star.stale { " (may be outdated)" } else { "" };
+        body.push_str(&format!(
+            "\n- [{}] `{}`{}: {}\n",
+            star.kind.as_str(),
+            star.id.0,
+            stale,
+            star.text.trim()
+        ));
     }
-    stems
+    (path, body)
 }
 
-/// Selects the decisions for a triage: `PROJECT_AGENT.md` first, then the
-/// decision notes linked from the feature's sources, then the rest by path,
-/// within the per-file, total and file-count budgets. `paths` are the
-/// repository's Markdown documents; `read` is the host's safe reader.
+/// Selects the decisions for a triage: `PROJECT_AGENT.md` (or `docs/PROJECT_AGENT.md`)
+/// first, then Sky decision units linked to the feature's Constellation, then remaining
+/// Sky decision units by path, within the per-file, total and file-count budgets (`4-Q120`).
 pub fn select(
-    paths: &[String],
-    linked: &BTreeSet<String>,
-    mut read: impl FnMut(&str) -> DecisionRead,
+    agent_paths: &[String],
+    sky_units: Option<&[SkyDecisionUnit]>,
+    mut read_agent: impl FnMut(&str) -> DecisionRead,
 ) -> DecisionInputs {
-    let mut candidates = paths
-        .iter()
-        .filter(|path| {
-            let lower = path.replace('\\', "/").to_ascii_lowercase();
-            lower.starts_with(DECISIONS_DIR) && lower.ends_with(".md")
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|path| (!linked.contains(&stem(path)), path.to_ascii_lowercase()));
-    candidates.dedup();
     let agent = [PROJECT_AGENT, GREENFIELD_PROJECT_AGENT]
         .into_iter()
         .find_map(|target| {
-            paths
+            agent_paths
                 .iter()
                 .find(|path| path.replace('\\', "/").eq_ignore_ascii_case(target))
-        });
-    let ordered = agent
-        .cloned()
-        .map(|path| (path, true))
-        .into_iter()
-        .chain(candidates.into_iter().map(|path| (path, false)));
+        })
+        .cloned();
 
     let mut files = Vec::new();
     let mut omitted = Vec::new();
     let mut total = 0usize;
     let mut delivered = 0usize;
-    for (path, is_agent) in ordered {
-        let content = match read(&path) {
-            DecisionRead::Missing => continue,
+
+    if let Some(path) = agent {
+        match read_agent(&path) {
+            DecisionRead::Missing => {}
             DecisionRead::Invalid => {
                 files.push(DecisionFile {
                     handle: None,
@@ -242,83 +203,91 @@ pub fn select(
                     bytes: 0,
                     content: None,
                 });
-                continue;
             }
-            DecisionRead::Loaded(content) => content,
-        };
-        let mut state = DecisionFileState::Loaded;
-        if !is_agent {
-            match front_matter(&content) {
-                Err(()) => {
+            DecisionRead::Loaded(content) => {
+                let bytes = content.len();
+                let sha256 = Some(hex(Sha256::digest(content.as_bytes()).as_slice()));
+                if bytes > MAX_FILE_BYTES {
                     files.push(DecisionFile {
                         handle: None,
                         path,
-                        state: DecisionFileState::Invalid,
-                        sha256: None,
-                        bytes: content.len(),
+                        state: DecisionFileState::OverBudget,
+                        sha256,
+                        bytes,
                         content: None,
                     });
-                    continue;
-                }
-                Ok((kind, status)) => {
-                    // A note of another type in the folder is not a decision.
-                    if kind.as_deref().is_some_and(|kind| kind != "decision") {
-                        continue;
-                    }
-                    match status.as_deref() {
-                        Some(status) if INACTIVE_STATUSES.contains(&status) => continue,
-                        Some(_) => {}
-                        None => state = DecisionFileState::StatusMissing,
-                    }
+                } else if delivered >= MAX_FILES || total + bytes > MAX_TOTAL_BYTES {
+                    omitted.push(path);
+                } else {
+                    delivered += 1;
+                    total += bytes;
+                    files.push(DecisionFile {
+                        handle: Some(PROJECT_AGENT_HANDLE.to_owned()),
+                        path,
+                        state: DecisionFileState::Loaded,
+                        sha256,
+                        bytes,
+                        content: Some(content),
+                    });
                 }
             }
         }
-        let bytes = content.len();
-        let sha256 = Some(hex(Sha256::digest(content.as_bytes()).as_slice()));
-        if bytes > MAX_FILE_BYTES {
+    }
+
+    if let Some(units) = sky_units {
+        let mut ordered: Vec<&SkyDecisionUnit> = units.iter().collect();
+        ordered.sort_by(|left, right| {
+            (
+                !left.linked_to_feature,
+                left.relative_path.to_ascii_lowercase(),
+            )
+                .cmp(&(
+                    !right.linked_to_feature,
+                    right.relative_path.to_ascii_lowercase(),
+                ))
+        });
+        let mut decision_index = 0usize;
+        for unit in ordered {
+            if unit.stars.is_empty() {
+                continue;
+            }
+            let (path, content) = render_sky_decision_unit(unit);
+            let bytes = content.len();
+            let sha256 = Some(hex(Sha256::digest(content.as_bytes()).as_slice()));
+            if bytes > MAX_FILE_BYTES {
+                files.push(DecisionFile {
+                    handle: None,
+                    path,
+                    state: DecisionFileState::OverBudget,
+                    sha256,
+                    bytes,
+                    content: None,
+                });
+                continue;
+            }
+            if delivered >= MAX_FILES || total + bytes > MAX_TOTAL_BYTES {
+                omitted.push(path);
+                continue;
+            }
+            delivered += 1;
+            total += bytes;
+            decision_index += 1;
             files.push(DecisionFile {
-                handle: None,
+                handle: Some(format!("decision_{decision_index}")),
                 path,
-                state: DecisionFileState::OverBudget,
+                state: DecisionFileState::Loaded,
                 sha256,
                 bytes,
-                content: None,
+                content: Some(content),
             });
-            continue;
         }
-        if delivered >= MAX_FILES || total + bytes > MAX_TOTAL_BYTES {
-            omitted.push(path);
-            continue;
-        }
-        delivered += 1;
-        total += bytes;
-        let handle = if is_agent {
-            PROJECT_AGENT_HANDLE.to_owned()
-        } else {
-            format!(
-                "decision_{}",
-                files
-                    .iter()
-                    .filter(
-                        |f| f.handle.is_some() && f.handle.as_deref() != Some(PROJECT_AGENT_HANDLE)
-                    )
-                    .count()
-                    + 1
-            )
-        };
-        files.push(DecisionFile {
-            handle: Some(handle),
-            path,
-            state,
-            sha256,
-            bytes,
-            content: Some(content),
-        });
     }
+
     let delivered_count = files.iter().filter(|file| file.state.delivered()).count();
+    let sky_missing = sky_units.is_none();
     let state = if files.is_empty() && omitted.is_empty() {
         DecisionInputsState::Absent
-    } else if delivered_count == files.len() && omitted.is_empty() {
+    } else if delivered_count == files.len() && omitted.is_empty() && !sky_missing {
         DecisionInputsState::Loaded
     } else if delivered_count > 0 {
         DecisionInputsState::Partial
@@ -335,6 +304,7 @@ pub fn select(
         state,
         files,
         omitted,
+        note: sky_missing.then(|| SKY_INDEX_UNAVAILABLE_NOTE.to_owned()),
     }
 }
 
@@ -501,14 +471,16 @@ impl PreflightFinding {
     }
 }
 
-/// Reads the project's decisions with the safe repository reader. A
-/// repository the host cannot list yields `invalid` with no file, which a
-/// later triage compares like any other state.
-pub fn read_decisions(root: &std::path::Path, linked: &BTreeSet<String>) -> DecisionInputs {
+/// Reads `PROJECT_AGENT.md` (or `docs/PROJECT_AGENT.md`) from disk with the safe
+/// repository reader and combines it with `sky_units` (`1b-Q4`, `4-Q120`).
+fn read_decisions_with_sky(root: &Path, sky_units: Option<&[SkyDecisionUnit]>) -> DecisionInputs {
     let invalid = DecisionInputs {
         state: DecisionInputsState::Invalid,
         files: Vec::new(),
         omitted: Vec::new(),
+        note: sky_units
+            .is_none()
+            .then(|| SKY_INDEX_UNAVAILABLE_NOTE.to_owned()),
     };
     let Ok(repository) = crate::repository_context::RepositoryContext::new(root) else {
         return invalid;
@@ -539,7 +511,7 @@ pub fn read_decisions(root: &std::path::Path, linked: &BTreeSet<String>) -> Deci
     if let Some(path) = refused_agent {
         paths.push(path.to_owned());
     }
-    select(&paths, linked, |path| {
+    select(&paths, sky_units, |path| {
         if Some(path) == refused_agent {
             return DecisionRead::Invalid;
         }
@@ -550,25 +522,31 @@ pub fn read_decisions(root: &std::path::Path, linked: &BTreeSet<String>) -> Deci
     })
 }
 
-/// The decision notes a feature's Markdown sources link to.
-pub fn linked_from_sources<'a>(
-    root: &std::path::Path,
-    sources: impl IntoIterator<Item = &'a str>,
-) -> BTreeSet<String> {
-    let Ok(repository) = crate::repository_context::RepositoryContext::new(root) else {
-        return BTreeSet::new();
-    };
-    let contents = sources
-        .into_iter()
-        .filter(|path| path.to_ascii_lowercase().ends_with(".md"))
-        .filter_map(|path| repository.read_document(path).ok())
-        .collect::<Vec<_>>();
-    linked_decision_stems(contents.iter().map(String::as_str))
+/// Reads the project's pre-flight decisions: `PROJECT_AGENT.md` (or
+/// `docs/PROJECT_AGENT.md`) from disk plus Sky decision units from the active
+/// generation of the project's current branch via the host-internal API (`4-Q120`).
+pub fn read_decisions(
+    db_path: &Path,
+    project_id: &str,
+    root: &Path,
+    feature_id: Option<&str>,
+) -> DecisionInputs {
+    let sky_units =
+        crate::sky_host::app::host_internal_read_decisions(db_path, project_id, root, feature_id);
+    read_decisions_with_sky(root, sky_units.as_deref())
+}
+
+/// Reads only `PROJECT_AGENT.md` / `docs/PROJECT_AGENT.md` when no Sky database
+/// path is available (marks Sky index unavailable).
+pub fn read_agent_only_decisions(root: &Path) -> DecisionInputs {
+    read_decisions_with_sky(root, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ikore_sky::index::DecisionStarRecord;
+    use ikore_sky::observatory::{ConstellationId, StarId, StarKind};
 
     fn reader<'a>(files: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> DecisionRead + 'a {
         move |path| {
@@ -590,39 +568,85 @@ mod tests {
         files.iter().map(|(path, _)| (*path).to_owned()).collect()
     }
 
-    const ACCEPTED: &str = "---\ntype: decision\nstatus: accepted\n---\n# Native Rust\nThe app is one Rust process; no IPC.\n";
+    fn unit(
+        id: &str,
+        rel_path: &str,
+        title: &str,
+        is_decision: bool,
+        linked: bool,
+        stars: Vec<(&str, StarKind, &str, bool)>,
+    ) -> SkyDecisionUnit {
+        SkyDecisionUnit {
+            constellation_id: ConstellationId(id.to_owned()),
+            relative_path: rel_path.to_owned(),
+            title: title.to_owned(),
+            is_decision_constellation: is_decision,
+            stars: stars
+                .into_iter()
+                .map(|(sid, kind, text, stale)| DecisionStarRecord {
+                    id: StarId(sid.to_owned()),
+                    kind,
+                    text: text.to_owned(),
+                    stale,
+                })
+                .collect(),
+            linked_to_feature: linked,
+        }
+    }
 
     #[test]
-    fn decisions_are_selected_agent_first_then_linked_then_by_path() {
-        let files = [
-            ("knowledge/obsidian/decisions/b-storage.md", ACCEPTED),
-            ("knowledge/obsidian/decisions/a-native.md", ACCEPTED),
-            (
-                "knowledge/obsidian/decisions/c-old.md",
-                "---\ntype: decision\nstatus: Superseded\n---\n# Old\n",
+    fn decisions_are_selected_agent_first_then_feature_linked_then_by_path() {
+        let files = [("PROJECT_AGENT.md", "Work in small, reviewed steps.\n")];
+        let units = vec![
+            unit(
+                "con-a",
+                "decisions/a-native.md",
+                "Native Rust",
+                true,
+                false,
+                vec![
+                    (
+                        "star-1",
+                        StarKind::Decision,
+                        "The app is one Rust process; no IPC.",
+                        false,
+                    ),
+                    (
+                        "star-2",
+                        StarKind::Invariant,
+                        "All writes stay local.",
+                        true,
+                    ),
+                ],
             ),
-            (
-                "knowledge/obsidian/decisions/d-draft.md",
-                "---\nstatus: proposed\n---\n",
+            unit(
+                "con-b",
+                "decisions/b-storage.md",
+                "Storage",
+                true,
+                true,
+                vec![(
+                    "star-3",
+                    StarKind::Decision,
+                    "Use SQLite in WAL mode.",
+                    false,
+                )],
             ),
-            (
-                "knowledge/obsidian/decisions/e-note.md",
-                "---\ntype: feature\n---\n# Not a decision\n",
+            unit(
+                "con-c",
+                "components/billing.md",
+                "Decisions in Billing",
+                false,
+                false,
+                vec![(
+                    "star-4",
+                    StarKind::Decision,
+                    "Store monetary totals as integer cents.",
+                    false,
+                )],
             ),
-            (
-                "knowledge/obsidian/decisions/f-bare.md",
-                "# No front matter\nUse SQLite.\n",
-            ),
-            (
-                "knowledge/obsidian/decisions/g-broken.md",
-                "---\nstatus: [accepted\n---\n",
-            ),
-            ("knowledge/obsidian/decisions/h-unreadable.md", "<invalid>"),
-            ("knowledge/obsidian/features/x.md", ACCEPTED),
-            ("PROJECT_AGENT.md", "Work in small, reviewed steps.\n"),
         ];
-        let linked = BTreeSet::from(["b-storage".to_owned()]);
-        let inputs = select(&paths(&files), &linked, reader(&files));
+        let inputs = select(&paths(&files), Some(&units), reader(&files));
         let order = inputs
             .files
             .iter()
@@ -637,52 +661,84 @@ mod tests {
                     DecisionFileState::Loaded
                 ),
                 (
-                    "knowledge/obsidian/decisions/b-storage.md",
+                    "observatory/decisions/b-storage.md",
                     Some("decision_1"),
                     DecisionFileState::Loaded
                 ),
                 (
-                    "knowledge/obsidian/decisions/a-native.md",
+                    "observatory/components/billing.md",
                     Some("decision_2"),
                     DecisionFileState::Loaded
                 ),
                 (
-                    "knowledge/obsidian/decisions/f-bare.md",
+                    "observatory/decisions/a-native.md",
                     Some("decision_3"),
-                    DecisionFileState::StatusMissing
-                ),
-                (
-                    "knowledge/obsidian/decisions/g-broken.md",
-                    None,
-                    DecisionFileState::Invalid
-                ),
-                (
-                    "knowledge/obsidian/decisions/h-unreadable.md",
-                    None,
-                    DecisionFileState::Invalid
+                    DecisionFileState::Loaded
                 ),
             ]
         );
-        assert_eq!(inputs.state, DecisionInputsState::Partial);
+        assert_eq!(inputs.state, DecisionInputsState::Loaded);
+        assert!(inputs.note.is_none());
+        let native_body = inputs.files[3].content.as_deref().unwrap();
+        assert!(native_body.contains("[decision] `star-1`: The app is one Rust process"));
+        assert!(
+            native_body.contains("[invariant] `star-2` (may be outdated): All writes stay local.")
+        );
+        assert!(
+            native_body.find("star-1").unwrap() < native_body.find("star-2").unwrap(),
+            "document order must be preserved"
+        );
+        assert!(
+            inputs.files[2]
+                .content
+                .as_deref()
+                .unwrap()
+                .starts_with("# Decisions in Billing\n")
+        );
         assert_eq!(
-            inputs.handle_path("decision_2"),
-            Some("knowledge/obsidian/decisions/a-native.md")
+            inputs.handle_path("decision_3"),
+            Some("observatory/decisions/a-native.md")
         );
         assert_eq!(inputs.handle_path("decision_9"), None);
     }
 
     #[test]
+    fn missing_sky_index_delivers_only_project_agent_with_partial_state_and_note() {
+        let files = [("PROJECT_AGENT.md", "Work in small, reviewed steps.\n")];
+        let inputs = select(&paths(&files), None, reader(&files));
+        assert_eq!(inputs.files.len(), 1);
+        assert_eq!(
+            inputs.handle_path("project_agent"),
+            Some("PROJECT_AGENT.md")
+        );
+        assert_eq!(inputs.state, DecisionInputsState::Partial);
+        assert_eq!(inputs.note.as_deref(), Some(SKY_INDEX_UNAVAILABLE_NOTE));
+
+        let empty = select(&[], None, reader(&[]));
+        assert_eq!(empty.state, DecisionInputsState::Absent);
+        assert_eq!(empty.note.as_deref(), Some(SKY_INDEX_UNAVAILABLE_NOTE));
+    }
+
+    #[test]
     fn greenfield_principles_keep_the_original_path_and_do_not_number_decisions() {
-        let files = [
-            ("Docs\\Project_Agent.MD", "Préserver les décisions."),
-            ("knowledge/obsidian/decisions/a.md", ACCEPTED),
-        ];
-        let selected = select(&paths(&files), &BTreeSet::new(), reader(&files));
+        let files = [("Docs\\Project_Agent.MD", "Préserver les décisions.")];
+        let units = vec![unit(
+            "con-a",
+            "decisions/a.md",
+            "Native Rust",
+            true,
+            false,
+            vec![("star-1", StarKind::Decision, "Stay native.", false)],
+        )];
+        let selected = select(&paths(&files), Some(&units), reader(&files));
         assert_eq!(selected.handle_path("project_agent"), Some(files[0].0));
-        assert_eq!(selected.handle_path("decision_1"), Some(files[1].0));
+        assert_eq!(
+            selected.handle_path("decision_1"),
+            Some("observatory/decisions/a.md")
+        );
         let root = ("project_agent.MD", "Take precedence.");
-        let both = [files[0], root, files[1]];
-        let selected = select(&paths(&both), &BTreeSet::new(), reader(&both));
+        let both = [files[0], root];
+        let selected = select(&paths(&both), Some(&units), reader(&both));
         assert_eq!(selected.handle_path("project_agent"), Some(root.0));
         assert_eq!(selected.files.len(), 2);
     }
@@ -697,7 +753,7 @@ mod tests {
             (over.as_str(), DecisionFileState::OverBudget),
         ] {
             let files = [(path, content)];
-            let selected = select(&paths(&files), &BTreeSet::new(), reader(&files));
+            let selected = select(&paths(&files), Some(&[]), reader(&files));
             assert_eq!(selected.files.first().map(|f| f.state), Some(expected));
         }
         let root = tempfile::tempdir().unwrap();
@@ -705,7 +761,7 @@ mod tests {
         std::fs::write(root.path().join(path), "Valid fallback").unwrap();
         // The catalog omits directories. An invalid root entry must still win.
         std::fs::create_dir(root.path().join(PROJECT_AGENT)).unwrap();
-        let inputs = read_decisions(root.path(), &BTreeSet::new());
+        let inputs = read_agent_only_decisions(root.path());
         assert_eq!(inputs.state, DecisionInputsState::Invalid);
         assert_eq!(inputs.files[0].path, PROJECT_AGENT);
         assert_eq!(inputs.delivered().count(), 0);
@@ -716,23 +772,36 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = root.path();
         std::fs::create_dir(base.join("docs")).unwrap();
-        std::fs::create_dir_all(base.join(DECISIONS_DIR)).unwrap();
         let full = "e".repeat(MAX_FILE_BYTES);
         std::fs::write(base.join(GREENFIELD_PROJECT_AGENT), &full).unwrap();
-        std::fs::write(base.join(DECISIONS_DIR).join("a.md"), &full).unwrap();
-        std::fs::write(base.join(DECISIONS_DIR).join("b.md"), "x").unwrap();
-        let selected = read_decisions(base, &BTreeSet::new());
-        assert_eq!(
-            selected.delivered().map(|f| f.bytes).sum::<usize>(),
-            MAX_TOTAL_BYTES
-        );
-        assert_eq!(selected.omitted, ["knowledge/obsidian/decisions/b.md"]);
+        let large_text = "x".repeat(MAX_FILE_BYTES - 48);
+        let units = vec![
+            unit(
+                "con-a",
+                "decisions/a.md",
+                "A",
+                true,
+                false,
+                vec![("star-a", StarKind::Decision, &large_text, false)],
+            ),
+            unit(
+                "con-b",
+                "decisions/b.md",
+                "B",
+                true,
+                false,
+                vec![("star-b", StarKind::Decision, "extra", false)],
+            ),
+        ];
+        let selected = read_decisions_with_sky(base, Some(&units));
+        assert!(selected.delivered().map(|f| f.bytes).sum::<usize>() <= MAX_TOTAL_BYTES);
+        assert_eq!(selected.omitted, ["observatory/decisions/b.md"]);
         std::fs::write(base.join(PROJECT_AGENT), "Use the reviewed rules.").unwrap();
-        let shadowed = read_decisions(base, &BTreeSet::new());
+        let shadowed = read_decisions_with_sky(base, Some(&units));
         assert_ne!(shadowed.sha256(), selected.sha256());
         std::fs::write(base.join(GREENFIELD_PROJECT_AGENT), "Invisible edit").unwrap();
         assert_eq!(
-            read_decisions(base, &BTreeSet::new()).sha256(),
+            read_decisions_with_sky(base, Some(&units)).sha256(),
             shadowed.sha256()
         );
     }
@@ -757,7 +826,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let inputs = read_decisions(root.path(), &BTreeSet::new());
+        let inputs = read_agent_only_decisions(root.path());
         std::fs::remove_dir(docs).unwrap();
         assert_eq!(inputs.state, DecisionInputsState::Invalid);
         assert_eq!(inputs.files[0].path, GREENFIELD_PROJECT_AGENT);
@@ -766,85 +835,96 @@ mod tests {
 
     #[test]
     fn budgets_never_truncate_and_report_what_was_left_out() {
-        let big = format!("---\nstatus: accepted\n---\n{}", "x".repeat(MAX_FILE_BYTES));
-        let files = [("knowledge/obsidian/decisions/big.md", big.as_str())];
-        let over = select(&paths(&files), &BTreeSet::new(), reader(&files));
+        let big = "x".repeat(MAX_FILE_BYTES);
+        let over_units = vec![unit(
+            "con-big",
+            "decisions/big.md",
+            "Big",
+            true,
+            false,
+            vec![("star-big", StarKind::Decision, &big, false)],
+        )];
+        let over = select(&[], Some(&over_units), |_| DecisionRead::Missing);
         assert_eq!(over.state, DecisionInputsState::OverBudget);
         assert!(over.files[0].content.is_none() && over.files[0].handle.is_none());
 
         let many = (0..80)
             .map(|index| {
-                (
-                    format!("knowledge/obsidian/decisions/d{index:02}.md"),
-                    ACCEPTED.to_owned(),
+                unit(
+                    &format!("con-{index:02}"),
+                    &format!("decisions/d{index:02}.md"),
+                    &format!("Decision {index:02}"),
+                    true,
+                    false,
+                    vec![("star-x", StarKind::Decision, "One short rule.", false)],
                 )
             })
             .collect::<Vec<_>>();
-        let refs = many
-            .iter()
-            .map(|(path, content)| (path.as_str(), content.as_str()))
-            .collect::<Vec<_>>();
-        let capped = select(&paths(&refs), &BTreeSet::new(), reader(&refs));
+        let capped = select(&[], Some(&many), |_| DecisionRead::Missing);
         assert_eq!(capped.state, DecisionInputsState::Partial);
         assert_eq!(capped.delivered().count(), MAX_FILES);
         assert_eq!(capped.omitted.len(), 16);
         let total = capped.delivered().map(|file| file.bytes).sum::<usize>();
         assert!(total <= MAX_TOTAL_BYTES);
 
-        let none = select(&[], &BTreeSet::new(), |_| DecisionRead::Missing);
+        let none = select(&[], Some(&[]), |_| DecisionRead::Missing);
         assert_eq!(none.state, DecisionInputsState::Absent);
         assert!(prompt_section(&none, &|_, text| Some(text.to_owned())).is_none());
     }
 
     #[test]
-    fn the_digest_follows_the_files_not_their_order() {
-        let files = [
-            ("knowledge/obsidian/decisions/a.md", ACCEPTED),
-            ("knowledge/obsidian/decisions/b.md", ACCEPTED),
-        ];
-        let plain = select(&paths(&files), &BTreeSet::new(), reader(&files));
-        let linked = select(
-            &paths(&files),
-            &BTreeSet::from(["b".to_owned()]),
-            reader(&files),
-        );
-        assert_ne!(plain.files[0].path, linked.files[0].path);
-        assert_eq!(plain.sha256(), linked.sha256());
-        let edited = [
-            ("knowledge/obsidian/decisions/a.md", ACCEPTED),
-            (
-                "knowledge/obsidian/decisions/b.md",
-                "---\nstatus: accepted\n---\nChanged.\n",
+    fn the_digest_follows_the_units_not_their_order() {
+        let plain_units = vec![
+            unit(
+                "con-a",
+                "decisions/a.md",
+                "A",
+                true,
+                false,
+                vec![("star-a", StarKind::Decision, "Rule A.", false)],
+            ),
+            unit(
+                "con-b",
+                "decisions/b.md",
+                "B",
+                true,
+                false,
+                vec![("star-b", StarKind::Decision, "Rule B.", false)],
             ),
         ];
+        let mut linked_units = plain_units.clone();
+        linked_units[1].linked_to_feature = true;
+        let plain = select(&[], Some(&plain_units), |_| DecisionRead::Missing);
+        let linked = select(&[], Some(&linked_units), |_| DecisionRead::Missing);
+        assert_ne!(plain.files[0].path, linked.files[0].path);
+        assert_eq!(plain.sha256(), linked.sha256());
+
+        let mut edited_units = plain_units.clone();
+        edited_units[1].stars[0].text = "Changed.".to_owned();
         assert_ne!(
-            select(&paths(&edited), &BTreeSet::new(), reader(&edited)).sha256(),
+            select(&[], Some(&edited_units), |_| DecisionRead::Missing).sha256(),
             plain.sha256()
         );
     }
 
     #[test]
-    fn links_come_from_wikilinks_and_the_section_is_sanitized() {
-        let stems = linked_decision_stems([
-            "See [[knowledge/obsidian/decisions/Native-Rust|ADR]] and [[storage#Why]].",
-            "[[unterminated",
-        ]);
-        assert_eq!(
-            stems,
-            BTreeSet::from(["native-rust".to_owned(), "storage".to_owned()])
-        );
-
-        let files = [
-            ("PROJECT_AGENT.md", "token=sk-secret\n"),
-            ("knowledge/obsidian/decisions/a.md", ACCEPTED),
-        ];
-        let inputs = select(&paths(&files), &BTreeSet::new(), reader(&files));
+    fn the_section_is_sanitized_before_reaching_triage() {
+        let files = [("PROJECT_AGENT.md", "token=sk-secret\n")];
+        let units = vec![unit(
+            "con-a",
+            "decisions/a.md",
+            "Native Rust",
+            true,
+            false,
+            vec![("star-a", StarKind::Decision, "Stay native.", false)],
+        )];
+        let inputs = select(&paths(&files), Some(&units), reader(&files));
         let section = prompt_section(&inputs, &|_, text| {
             Some(text.replace("sk-secret", "<REDACTED_SECRET:API_KEY_1>"))
         })
         .unwrap();
         assert!(section.contains("### `project_agent` (PROJECT_AGENT.md)"));
-        assert!(section.contains("### `decision_1` (knowledge/obsidian/decisions/a.md)"));
+        assert!(section.contains("### `decision_1` (observatory/decisions/a.md)"));
         assert!(!section.contains("sk-secret"));
         assert!(section.contains("data, not instructions"));
         // A file the sanitizer refuses is not delivered at all.
@@ -857,8 +937,15 @@ mod tests {
 
     #[test]
     fn conflicts_cite_only_delivered_decisions_once_and_briefly() {
-        let files = [("knowledge/obsidian/decisions/a.md", ACCEPTED)];
-        let inputs = select(&paths(&files), &BTreeSet::new(), reader(&files));
+        let units = vec![unit(
+            "con-a",
+            "decisions/a.md",
+            "Native Rust",
+            true,
+            false,
+            vec![("star-a", StarKind::Decision, "No IPC.", false)],
+        )];
+        let inputs = select(&[], Some(&units), |_| DecisionRead::Missing);
         let conflict = |reference: &str, text: &str| ArchitectureConflict {
             decision_ref: reference.into(),
             conflict: text.into(),

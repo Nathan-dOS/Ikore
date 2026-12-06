@@ -18,7 +18,7 @@ use ikore_sky::tools::{ToolUseOutcome, ToolUseRecord, ToolUseSink};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::audit::insert_search_traces;
-use super::events::insert_sky_event_envelopes_in_tx;
+use super::events::emit_sky_events_and_docs_stale_in_tx;
 use crate::persistence_service::PersistenceServiceError;
 
 /// `sky.writer.flush_ms`, `sky.writer.flush_rows`, and the channel capacity of `E8`.
@@ -116,7 +116,9 @@ pub(crate) fn write_batch(
         }
     }
     insert_search_traces(&transaction, &traces)?;
-    insert_sky_event_envelopes_in_tx(&transaction, envelopes)?;
+    for envelope in envelopes {
+        emit_sky_events_and_docs_stale_in_tx(&transaction, envelope)?;
+    }
     transaction.commit()?;
     Ok(())
 }

@@ -202,6 +202,19 @@ impl PersistenceService {
         Ok(())
     }
 
+    pub(crate) fn project_workspace_path(
+        &self,
+        project_id: &str,
+    ) -> Result<PathBuf, PersistenceServiceError> {
+        let db = self.connection()?;
+        let path: String = db.query_row(
+            "SELECT workspace_path FROM projects WHERE id=?1",
+            [project_id],
+            |row| row.get(0),
+        )?;
+        Ok(PathBuf::from(path))
+    }
+
     pub(crate) fn prepare_sky_agent_session(
         &self,
         project: &str,
@@ -341,7 +354,72 @@ pub(crate) fn unavailable_api_route() {
     );
 }
 
+/// Appends an optional `Sky — initial feature package` block to a user prompt,
+/// matching the layout used by the CLI transport (`4-Q119`).
+pub(crate) fn append_initial_package(prompt: &str, package: Option<&str>) -> String {
+    match package {
+        Some(block) if !block.is_empty() => format!("{prompt}\n\n{block}"),
+        _ => prompt.to_owned(),
+    }
+}
+
+/// Returns a request with the optional `Sky — initial feature package` block
+/// appended to `user_prompt` without cloning when absent (`4-Q119`).
+pub(crate) fn request_with_initial_package<'a>(
+    request: &'a LlmRequest,
+    package: Option<&str>,
+) -> std::borrow::Cow<'a, LlmRequest> {
+    match package {
+        Some(block) if !block.is_empty() => {
+            let mut updated = request.clone();
+            updated.user_prompt = append_initial_package(&request.user_prompt, Some(block));
+            std::borrow::Cow::Owned(updated)
+        }
+        _ => std::borrow::Cow::Borrowed(request),
+    }
+}
+
 impl AgentSkySession {
+    /// Builds the free `Sky — initial feature package` block without opening a
+    /// tool token or debiting query budget (`SS-R17`, `4-Q64`, `4-Q119`).
+    ///
+    /// Returns `None` when there is no active feature (including multi-feature
+    /// batches, `4-Q73`) or when Sky is unavailable (logging a warning instead
+    /// of failing the step).
+    pub(crate) fn initial_feature_package_prompt(&self) -> Option<String> {
+        self.feature.as_ref()?;
+        let step = match self.app.prepare_pipeline_context(
+            &self.project,
+            &self.root,
+            &self.execution,
+            &self.grant,
+            self.feature.as_ref(),
+        ) {
+            Ok(step) => step,
+            Err(error) => {
+                eprintln!(
+                    "{}: Sky is unavailable: {}",
+                    self.execution.0, error.error.message
+                );
+                return None;
+            }
+        };
+        if step.transport.policy.capabilities.is_empty() {
+            return None;
+        }
+        match self.app.initial_feature_package(&step) {
+            Ok(Some(package)) => Some(initial_package_prompt(&package)),
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!(
+                    "{}: Sky initial feature package is unavailable: {}",
+                    self.execution.0, error.error.message
+                );
+                None
+            }
+        }
+    }
+
     pub(crate) async fn run_llm_cli(
         &self,
         terminal: &Arc<TerminalService>,
@@ -397,7 +475,12 @@ impl AgentSkySession {
                 self.execution.0,
                 ikore_sky::tools::TRANSPORT_DISABLED_ALERT
             );
-            return call(SkyCliTurn::default()).await;
+            let context = self.initial_feature_package_prompt();
+            return call(SkyCliTurn {
+                context,
+                ..Default::default()
+            })
+            .await;
         }
         let step = match self.app.prepare_pipeline_context(
             &self.project,
@@ -429,7 +512,21 @@ impl AgentSkySession {
         );
         if let CliTransportDecision::Disabled { red_alert, .. } = &decision {
             eprintln!("transport_unavailable: {red_alert}");
-            return call(SkyCliTurn::default()).await;
+            let package = match self.app.initial_feature_package(&step) {
+                Ok(package) => package.as_ref().map(initial_package_prompt),
+                Err(error) => {
+                    eprintln!(
+                        "{}: Sky initial feature package is unavailable: {}",
+                        self.execution.0, error.error.message
+                    );
+                    None
+                }
+            };
+            return call(SkyCliTurn {
+                context: package,
+                ..Default::default()
+            })
+            .await;
         }
         let issued = self
             .app
@@ -481,7 +578,11 @@ impl AgentSkySession {
             }
             CliTransportDecision::Disabled { red_alert, .. } => {
                 eprintln!("transport_unavailable: {red_alert}");
-                return call(SkyCliTurn::default()).await;
+                return call(SkyCliTurn {
+                    context: turn.context,
+                    ..Default::default()
+                })
+                .await;
             }
             CliTransportDecision::Mcp { .. } => unreachable!("MCP ran or failed setup"),
         }
@@ -605,6 +706,428 @@ mod tests {
                 .states()
                 .project_of(&key)
                 .is_err()
+        );
+    }
+
+    struct CaptureGateway {
+        prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CaptureGateway {
+        fn new() -> Self {
+            Self {
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::llm::LlmGateway for CaptureGateway {
+        fn execute<'a>(
+            &'a self,
+            request: &'a LlmRequest,
+            _cancellation: &'a CancellationToken,
+        ) -> crate::llm::GatewayFuture<'a> {
+            Box::pin(async move {
+                use crate::llm::*;
+                self.prompts
+                    .lock()
+                    .unwrap()
+                    .push(request.user_prompt.clone());
+                Ok(LlmResponse {
+                    execution_id: request.execution_id.clone(),
+                    generation_id: request.generation_id.clone(),
+                    route_id: RouteId::new("route-fixture"),
+                    connection_id: ConnectionId::new("conn-fixture"),
+                    provider_id: ProviderId::new("fixture"),
+                    model: "fixture-model".into(),
+                    request_payload: serde_json::json!({}),
+                    response_payload: serde_json::json!({}),
+                    content: "ok".into(),
+                    usage: LlmUsage::default(),
+                    finish_reason: None,
+                    estimated_cost_usd: None,
+                })
+            })
+        }
+    }
+
+    /// Seeds a feature Constellation linked to a pulsation, with two Stars where
+    /// the first is quarantined in the active Sky generation and the second stays active.
+    fn seed_feature_with_active_and_quarantined_star(
+        service: &PersistenceService,
+        project_id: &str,
+        root: &Path,
+        pulse_id: &str,
+    ) -> (String, String) {
+        use ikore_sky::coordinates::CoordinateSpec;
+        use ikore_sky::observatory::{
+            BootstrapFeatureInput, StarAuthor, StarKind, StarPublishMutation,
+            bootstrap_feature_constellation, load_observatory_snapshot, publish_star_mutations,
+        };
+
+        let forge = crate::feature_forge::FeatureForgeService::new(service.clone());
+        let created = forge
+            .create(crate::feature_forge::CreateFeatureRequest {
+                project_id: project_id.to_owned(),
+                request_id: format!("req-{pulse_id}"),
+                title: "Billing Totals".to_owned(),
+                idea: "Compute billing totals cleanly in integer cents".to_owned(),
+            })
+            .unwrap();
+        let feature_id = created.id;
+        let now = "2026-12-06T00:00:00Z";
+        {
+            let db = service.connection().unwrap();
+            db.execute(
+                "INSERT INTO pulsations(
+                    id, project_id, feature_name, status, stage, queue_sequence, created_at, updated_at
+                 ) VALUES(?1, ?2, 'Billing Totals', 'running', 'Code', 1, ?3, ?3)",
+                rusqlite::params![pulse_id, project_id, now],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO work_tasks(
+                    id, project_id, draft_json, feature_id, feature_revision,
+                    active_pulsation_id, created_at, updated_at
+                 ) VALUES('task-4q119', ?1, '{}', ?2, 1, ?3, ?4, ?4)",
+                rusqlite::params![project_id, feature_id, pulse_id, now],
+            )
+            .unwrap();
+        }
+        let feature = BootstrapFeatureInput {
+            feature_id: feature_id.clone(),
+            source_title: "Billing Totals".to_owned(),
+        };
+        let bootstrapped = bootstrap_feature_constellation(root, &feature).unwrap();
+        let mutations = vec![
+            StarPublishMutation {
+                star_id: None,
+                expected_base: None,
+                heading: "Stars".to_owned(),
+                kind: StarKind::Behavior,
+                text: "Quarantined legacy billing star that must never reach the prompt."
+                    .to_owned(),
+                primary_coordinate: Some(CoordinateSpec::Pending),
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Agent,
+                pulse_id: None,
+            },
+            StarPublishMutation {
+                star_id: None,
+                expected_base: None,
+                heading: "Stars".to_owned(),
+                kind: StarKind::Decision,
+                text: "Billing totals always store integer cents.".to_owned(),
+                primary_coordinate: None,
+                also: Vec::new(),
+                lines: Vec::new(),
+                author: StarAuthor::Agent,
+                pulse_id: None,
+            },
+        ];
+        let published =
+            publish_star_mutations(root, &bootstrapped.relative_path, &mutations).unwrap();
+        assert!(published.conflicts.is_empty(), "{:?}", published.conflicts);
+        let snapshot = load_observatory_snapshot(root).unwrap();
+        let note = snapshot
+            .constellations
+            .iter()
+            .find(|note| note.id == bootstrapped.id)
+            .unwrap();
+        let quarantined_id = note.stars[0].id.0.clone();
+        let active_id = note.stars[1].id.0.clone();
+
+        let app = sky_app(service.database_path());
+        app.ensure_project(project_id, root).unwrap();
+        app.reindex_after_human_edit(
+            project_id,
+            root,
+            &format!("observatory/{}", bootstrapped.relative_path),
+        )
+        .unwrap();
+        let binding = app.transport().tools().binding(project_id).unwrap();
+        let index_db = rusqlite::Connection::open(&binding.handle().sqlite_path).unwrap();
+        index_db
+            .execute(
+                "UPDATE stars SET state='quarantined' WHERE id=?1 AND to_generation IS NULL",
+                [&quarantined_id],
+            )
+            .unwrap();
+        app.transport()
+            .tools()
+            .publish_generation(project_id, &binding.generation())
+            .unwrap();
+        (quarantined_id, active_id)
+    }
+
+    fn sample_api_request(project_id: &str, pulse_id: Option<&str>) -> LlmRequest {
+        use crate::llm::*;
+        LlmRequest {
+            execution_id: ExecutionId::new("exec-4q119".to_owned()),
+            generation_id: GenerationId::new("gen-4q119".to_owned()),
+            project_id: project_id.to_owned(),
+            pulsation_id: pulse_id.map(str::to_owned),
+            job_id: None,
+            agent_run_id: None,
+            job_chain: "pulsation:4q119".into(),
+            target: AgentExecutionTarget::canonical(AgentRole::BackendAgent),
+            stage: "Code".into(),
+            system_prompt: "System".into(),
+            user_prompt: "Implement billing totals.".into(),
+            response_format: ResponseFormat::Text,
+            max_output_tokens: 1_024,
+            temperature: 0.2,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            stream: false,
+            legacy_provider: "openai".into(),
+            legacy_model: "fixture".into(),
+            dispatch: DispatchPolicy::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn api_route_receives_free_initial_feature_package_without_quarantined_stars_or_tool_token()
+     {
+        let (_data, workspace, service, project) = fixture();
+        let pulse_id = "pulse-api-4q119";
+        let (quarantined_id, active_id) = seed_feature_with_active_and_quarantined_star(
+            &service,
+            &project,
+            workspace.path(),
+            pulse_id,
+        );
+        let key = stage_unit_key("stage-api-4q119", "serial");
+        let session = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &key,
+                &pulsation_grant(PulsationStage::Code),
+                Some(pulse_id),
+            )
+            .unwrap();
+        let gateway = CaptureGateway::new();
+        let req = sample_api_request(&project, Some(pulse_id));
+        crate::agent_runtime::dispatch_llm(
+            &gateway,
+            None,
+            &req,
+            &CancellationToken::new(),
+            Some(&session),
+        )
+        .await
+        .expect("API dispatch with Sky initial feature package must succeed");
+
+        let prompts = gateway.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].contains("Sky — initial feature package"),
+            "missing package header: {}",
+            prompts[0]
+        );
+        assert!(
+            prompts[0].contains(&active_id),
+            "missing active Star ID {active_id}: {}",
+            prompts[0]
+        );
+        assert!(
+            !prompts[0].contains(&quarantined_id),
+            "quarantined Star ID {quarantined_id} must not appear: {}",
+            prompts[0]
+        );
+        assert!(
+            session
+                .app
+                .transport()
+                .tools()
+                .states()
+                .project_of(&key)
+                .is_err(),
+            "API route without tools must not open a tool token or step state"
+        );
+
+        // Even if a step state already exists, building the initial package never debits budget.
+        let step = session
+            .app
+            .prepare_pipeline_context(
+                &project,
+                workspace.path(),
+                &key,
+                &session.grant,
+                session.feature.as_ref(),
+            )
+            .unwrap();
+        session
+            .app
+            .open_pipeline_step(&step, Some(pulse_id))
+            .unwrap();
+        let before = session
+            .app
+            .transport()
+            .tools()
+            .states()
+            .budget(&key, step.transport.policy.query_limit)
+            .unwrap()
+            .used;
+        assert!(session.initial_feature_package_prompt().is_some());
+        let after = session
+            .app
+            .transport()
+            .tools()
+            .states()
+            .budget(&key, step.transport.policy.query_limit)
+            .unwrap()
+            .used;
+        assert_eq!(before, after, "initial feature package must remain free");
+
+        // Without an active feature, no package block is appended.
+        let no_feature_key = stage_unit_key("stage-no-feature", "serial");
+        let no_feature_session = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &no_feature_key,
+                &pulsation_grant(PulsationStage::Code),
+                None,
+            )
+            .unwrap();
+        let no_feature_gw = CaptureGateway::new();
+        let no_feature_req = sample_api_request(&project, None);
+        crate::agent_runtime::dispatch_llm(
+            &no_feature_gw,
+            None,
+            &no_feature_req,
+            &CancellationToken::new(),
+            Some(&no_feature_session),
+        )
+        .await
+        .unwrap();
+        assert!(!no_feature_gw.prompts()[0].contains("Sky — initial feature package"));
+    }
+
+    #[tokio::test]
+    async fn api_route_continues_without_package_when_sky_is_unavailable() {
+        let (_data, workspace, service, project) = fixture();
+        let pulse_id = "pulse-unavail-4q119";
+        let _ = seed_feature_with_active_and_quarantined_star(
+            &service,
+            &project,
+            workspace.path(),
+            pulse_id,
+        );
+        // Corrupt sky.toml to simulate an unavailable/unsupported Observatory format.
+        std::fs::write(
+            workspace.path().join("observatory").join("sky.toml"),
+            "format_version = 999\n",
+        )
+        .unwrap();
+        let key = stage_unit_key("stage-unavail", "serial");
+        let session = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &key,
+                &pulsation_grant(PulsationStage::Code),
+                Some(pulse_id),
+            )
+            .unwrap();
+        // Force a fresh SkyApp over the unsupported observatory so ensure_project returns Err.
+        let broken = AgentSkySession {
+            app: Arc::new(SkyApp::new_with(service.database_path(), None, false)),
+            project: session.project.clone(),
+            root: session.root.clone(),
+            execution: key,
+            grant: session.grant.clone(),
+            feature: session.feature.clone(),
+            pulse: session.pulse.clone(),
+        };
+        let gateway = CaptureGateway::new();
+        let req = sample_api_request(&project, Some(pulse_id));
+        crate::agent_runtime::dispatch_llm(
+            &gateway,
+            None,
+            &req,
+            &CancellationToken::new(),
+            Some(&broken),
+        )
+        .await
+        .expect("step must proceed without package when Sky is unavailable");
+        assert!(!gateway.prompts()[0].contains("Sky — initial feature package"));
+    }
+
+    #[tokio::test]
+    async fn cli_without_mcp_or_resume_receives_free_initial_feature_package_without_quarantined_stars()
+     {
+        let (_data, workspace, service, project) = fixture();
+        let pulse_id = "pulse-cli-notransport-4q119";
+        let (quarantined_id, active_id) = seed_feature_with_active_and_quarantined_star(
+            &service,
+            &project,
+            workspace.path(),
+            pulse_id,
+        );
+        let key = custom_step_key("no-transport-4q119", 0);
+        let session = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &key,
+                &AgentSkyGrantV1::template(AgentSkyRole::Code),
+                Some(pulse_id),
+            )
+            .unwrap();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let captured_clone = std::sync::Arc::clone(&captured);
+        let outcome = session
+            .run_cli(
+                CliTransportCapabilities {
+                    backend: "custom".to_owned(),
+                    adapter_version: "test".to_owned(),
+                    supports_mcp: false,
+                    native_resume: false,
+                },
+                "no-transport",
+                move |turn| {
+                    let captured = std::sync::Arc::clone(&captured_clone);
+                    async move {
+                        assert!(turn.injection.is_none());
+                        assert!(turn.resume_session_id.is_none());
+                        assert!(!turn.path_c);
+                        *captured.lock().unwrap() = turn.context;
+                        Ok(Some(AutomationStepCompletion {
+                            terminal_run_id: "no-transport-run".to_owned(),
+                            raw_output: "Final".to_owned(),
+                            observed_model: "fake".to_owned(),
+                            native_session_id: None,
+                        }))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.unwrap().raw_output, "Final");
+        let context = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("CLI without transport must still receive initial feature package");
+        assert!(context.contains("Sky — initial feature package"));
+        assert!(context.contains(&active_id));
+        assert!(!context.contains(&quarantined_id));
+        assert!(
+            session
+                .app
+                .transport()
+                .tools()
+                .states()
+                .project_of(&key)
+                .is_err(),
+            "CLI without transport must not open a tool token or step state"
         );
     }
 }

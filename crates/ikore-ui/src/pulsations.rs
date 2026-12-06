@@ -187,7 +187,6 @@ pub(crate) enum PulsationAction {
     Answer(SubmitSpecificationAnswersRequest),
     RetryLearning(ikore_core::orchestration::LearningActionRequest),
     DismissLearning(ikore_core::orchestration::LearningActionRequest),
-    ReviewLearningGraph(ikore_core::orchestration::ReviewLearningGraphRequest),
 }
 
 pub(crate) struct CorePulsationsBackend {
@@ -598,9 +597,6 @@ impl PulsationsBackend for CorePulsationsBackend {
                     }
                     PulsationAction::DismissLearning(request) => {
                         core.persistence().dismiss_learning(request)
-                    }
-                    PulsationAction::ReviewLearningGraph(request) => {
-                        core.persistence().review_learning_graph(request)
                     }
                     PulsationAction::Revise(request) => core
                         .persistence()
@@ -1428,9 +1424,6 @@ mod tests {
                     extracted_stale_sources: 0,
                     extraction_failed_sources: 0,
                     extraction_progress_basis_points: 6_666,
-                    documentation_proposed_sources: 1,
-                    documentation_validated_sources: 0,
-                    documentation_stale_sources: 0,
                     ..Default::default()
                 }),
                 details: Vec::new(),

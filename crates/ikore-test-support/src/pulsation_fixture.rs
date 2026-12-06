@@ -83,7 +83,7 @@ impl PulsationFixture {
                     params![run, job, timestamp],
                 ).expect("fixture run");
                 let output = json!({
-                    "summary":"Legacy specification", "statusUpdate":"checkpoint_ready", "notes":[], "componentProposals":[],
+                    "summary":"Legacy specification", "statusUpdate":"checkpoint_ready", "notes":[],
                     "artifacts":[{"name":"spec","kind":"specification","content":"# Legacy specification\n"}]
                 }).to_string();
                 transaction.execute(

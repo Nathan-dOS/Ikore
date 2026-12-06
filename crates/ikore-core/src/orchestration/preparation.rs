@@ -4,8 +4,8 @@ use super::{
     PulsationStatus, Uuid, coordination, params,
 };
 use crate::orchestration::{
-    ConfirmDescriptionReviewRequest, ContractError, DescriptionReviewState, LearningRefinementMode,
-    PreSpecState, PreparationSettings, PreparationSnapshot, PulsationCoordinationSnapshot,
+    ConfirmDescriptionReviewRequest, ContractError, DescriptionReviewState, PreSpecState,
+    PreparationSettings, PreparationSnapshot, PulsationCoordinationSnapshot,
     RevisePulsationDescriptionRequest, catalog, task_refine,
 };
 use coordination::invalid;
@@ -32,12 +32,6 @@ impl PersistenceService {
         if let Some(value) = Self::read_runtime_setting(db, "orchestration.learning_enabled")? {
             settings.learning_enabled = value == "true";
         }
-        if let Some(value) =
-            Self::read_runtime_setting(db, "orchestration.learning_refinement_mode")?
-        {
-            settings.learning_refinement_mode = LearningRefinementMode::parse(&value)
-                .ok_or_else(|| invalid("Invalid Learning refinement mode."))?;
-        }
         if let Some(value) = Self::read_runtime_setting(db, "orchestration.vagueness_threshold")? {
             settings.vagueness_threshold = value
                 .parse::<u8>()
@@ -45,38 +39,13 @@ impl PersistenceService {
                 .try_into()
                 .map_err(|e: ContractError| invalid(e.to_string()))?;
         }
-        if let Some(value) = Self::read_runtime_setting(db, "brownfield_llm_budget")? {
-            settings.brownfield_llm_budget = value
-                .parse::<u8>()
-                .map_err(|_| invalid("Invalid brownfield LLM budget."))?;
-        }
-        if let Some(value) = Self::read_runtime_setting(db, "brownfield_expansion_radius")? {
-            settings.brownfield_expansion_radius = value
-                .parse::<u8>()
-                .map_err(|_| invalid("Invalid brownfield expansion radius."))?;
-        }
-        Self::validate_brownfield_settings(&settings)?;
         Ok(settings)
-    }
-
-    fn validate_brownfield_settings(
-        settings: &PreparationSettings,
-    ) -> Result<(), PersistenceServiceError> {
-        if settings.brownfield_llm_budget > 8
-            || !matches!(settings.brownfield_expansion_radius, 1 | 2)
-        {
-            return Err(invalid(
-                "Brownfield needs a budget between 0 and 8 and a radius of 1 or 2.",
-            ));
-        }
-        Ok(())
     }
 
     pub fn update_preparation_settings(
         &self,
         settings: PreparationSettings,
     ) -> Result<PreparationSettings, PersistenceServiceError> {
-        Self::validate_brownfield_settings(&settings)?;
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (key, value) in [
@@ -92,46 +61,10 @@ impl PersistenceService {
                 "orchestration.learning_enabled",
                 settings.learning_enabled.to_string(),
             ),
-            (
-                "orchestration.learning_refinement_mode",
-                settings.learning_refinement_mode.as_str().to_string(),
-            ),
-            (
-                "brownfield_llm_budget",
-                settings.brownfield_llm_budget.to_string(),
-            ),
-            (
-                "brownfield_expansion_radius",
-                settings.brownfield_expansion_radius.to_string(),
-            ),
         ] {
             Self::upsert_runtime_setting(&tx, key, &value)?;
         }
-        let mut cancelled = Self::configure_learning(
-            &tx,
-            settings.learning_enabled,
-            settings.learning_refinement_mode,
-        )?;
-        if settings.brownfield_llm_budget == 0 {
-            let enrichment_jobs = tx
-                .prepare(
-                    "SELECT id FROM jobs WHERE kind='brownfield_enrich' AND status IN ('pending','running','interrupted')",
-                )?
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            if !enrichment_jobs.is_empty() {
-                let now = Self::now_iso();
-                tx.execute(
-                    "UPDATE jobs SET status='failed',cancellation_reason='superseded',last_error='Brownfield LLM budget set to zero.',finished_at=?1,updated_at=?1 WHERE kind='brownfield_enrich' AND status IN ('pending','running','interrupted')",
-                    [&now],
-                )?;
-                tx.execute(
-                    "UPDATE brownfield_enrichment_runs SET state='budget_exhausted',diagnostic='Brownfield LLM budget set to zero; no call made.',updated_at=?1 WHERE state IN ('pending','running')",
-                    [&now],
-                )?;
-                cancelled.extend(enrichment_jobs);
-            }
-        }
+        let mut cancelled = Self::configure_learning(&tx, settings.learning_enabled)?;
         if !settings.preparation_enabled {
             let pulses = tx
                 .prepare(

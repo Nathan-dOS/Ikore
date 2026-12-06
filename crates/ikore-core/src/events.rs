@@ -6,7 +6,6 @@ use tokio::sync::broadcast;
 use crate::chat_service::{ChatEventEnvelope, ChatEventSink};
 use crate::embedding_service::{ModelPullEvent, ModelPullEventSink};
 use crate::llm::{LlmEventEnvelope, LlmEventSink};
-use crate::orchestration::{IndexingEvent, IndexingEventSink};
 use crate::persistence_service::PersistenceService;
 use crate::terminals::{AgentActivityPulseV1, TerminalEventEnvelope, TerminalEventSink};
 use crate::workspace_service::{WorkspaceChangedEvent, WorkspaceEventSink};
@@ -22,8 +21,6 @@ pub enum AppEvent {
     Drawings(crate::companion_drawings::service::DrawingsEvent),
     /// Voice setup or dictation changed (ADR-029); the UI rereads the status.
     Voice(crate::voice::VoiceEvent),
-    /// A documentation reconciliation proposal finished (ADR-034 M5).
-    DocDrift(crate::doc_reconciliation::DocDriftEvent),
     WorkspaceChanged(WorkspaceChangedEvent),
     Llm(LlmEventEnvelope),
     Chat(ChatEventEnvelope),
@@ -32,7 +29,6 @@ pub enum AppEvent {
     /// What a live CLI run is doing now (ADR-040 M5): never persisted, never in the exchange
     /// log, never in a prompt.
     TerminalActivity(Box<AgentActivityPulseV1>),
-    Indexing(IndexingEvent),
     ModelPull(ModelPullEvent),
     /// An exchange log item was committed (ADR-037 M2).
     Exchange(crate::exchange::log::ExchangeDoorbellV1),
@@ -64,19 +60,12 @@ impl AppEvent {
             Self::Notes(_) => "notes://changed",
             Self::Drawings(_) => "drawings://changed",
             Self::Voice(_) => "voice://changed",
-            Self::DocDrift(_) => "docs://drift",
             Self::WorkspaceChanged(_) => crate::workspace_service::WORKSPACE_CHANGED_EVENT,
             Self::Llm(envelope) => envelope.event.event_name(),
             Self::Chat(envelope) => envelope.event_name(),
             Self::CanvasAuthoring(_) => "canvas-authoring://changed",
             Self::Terminal(envelope) => envelope.event_name(),
             Self::TerminalActivity(_) => "terminal://activity",
-            Self::Indexing(event) => match event {
-                IndexingEvent::Progress { .. } => "indexing://progress",
-                IndexingEvent::Paused { .. } => "indexing://paused",
-                IndexingEvent::Idle { .. } => "indexing://idle",
-                IndexingEvent::Failed { .. } => "indexing://failed",
-            },
             Self::ModelPull(event) => match event {
                 ModelPullEvent::Started { .. } => "model_pull://started",
                 ModelPullEvent::Progress { .. } => "model_pull://progress",
@@ -96,7 +85,6 @@ impl AppEvent {
             Self::Forge(_) => EventClass::Durable(StreamKind::Forge),
             Self::Notes(_) => EventClass::Durable(StreamKind::Notes),
             Self::Drawings(_) => EventClass::Durable(StreamKind::Drawings),
-            Self::DocDrift(_) => EventClass::Durable(StreamKind::Docs),
             Self::CanvasAuthoring(_) => EventClass::Durable(StreamKind::ChatConversation),
             Self::Chat(envelope) => match envelope.kind {
                 ChatEventKind::TurnCompleted
@@ -107,7 +95,6 @@ impl AppEvent {
             Self::Terminal(_) | Self::GitOperation(_) => EventClass::OwnSequence,
             Self::Llm(_)
             | Self::TerminalActivity(_)
-            | Self::Indexing(_)
             | Self::ModelPull(_)
             | Self::Voice(_)
             | Self::WorkspaceChanged(_) => EventClass::Ephemeral,
@@ -205,12 +192,6 @@ impl TerminalEventSink for AppEventBus {
     }
 }
 
-impl IndexingEventSink for AppEventBus {
-    fn emit(&self, event: &IndexingEvent) {
-        self.publish(AppEvent::Indexing(event.clone()));
-    }
-}
-
 impl ModelPullEventSink for AppEventBus {
     fn emit(&self, event: &ModelPullEvent) {
         self.publish(AppEvent::ModelPull(event.clone()));
@@ -262,9 +243,6 @@ mod tests {
             drawing_id: "d".into(),
             revision: 1,
         });
-        let docs = AppEvent::DocDrift(crate::doc_reconciliation::DocDriftEvent {
-            project_id: "p".into(),
-        });
         let workspace = AppEvent::WorkspaceChanged(WorkspaceChangedEvent {
             kind: "modify".into(),
             relative_path: "a.md".into(),
@@ -283,7 +261,6 @@ mod tests {
         assert_eq!(forge.class(), EventClass::Durable(StreamKind::Forge));
         assert_eq!(notes.class(), EventClass::Durable(StreamKind::Notes));
         assert_eq!(drawings.class(), EventClass::Durable(StreamKind::Drawings));
-        assert_eq!(docs.class(), EventClass::Durable(StreamKind::Docs));
         assert_eq!(workspace.class(), EventClass::Ephemeral);
         assert_eq!(doorbell.class(), EventClass::Doorbell);
         assert_eq!(doorbell.event_name(), "exchange://doorbell");

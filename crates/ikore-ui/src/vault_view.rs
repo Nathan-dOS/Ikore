@@ -91,10 +91,6 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .as_ref()
         .map(|index| index.broken_links.clone())
         .unwrap_or_default();
-    let broken_file_references = index
-        .as_ref()
-        .map(|index| index.broken_file_references.clone())
-        .unwrap_or_default();
 
     let files_column = div()
         .size_full()
@@ -299,65 +295,10 @@ pub(crate) fn vault_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
                     })),
             )
         })
-        .when_some(
-            crate::doc_drift_view::drift_card(model, cx),
-            |panel, card| panel.child(card),
-        )
-        .when(!broken_file_references.is_empty(), |panel| {
-            panel.child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .bg(theme::warning_soft())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::warning())
-                                    .child(format!(
-                                        "File reference issues ({})",
-                                        broken_file_references.len()
-                                    )),
-                            )
-                            .child(crate::widgets::info_tip(
-                                "broken-file-references",
-                                "Checks referenced files, not test execution.",
-                            )),
-                    )
-                    .children(broken_file_references.into_iter().map(|reference| {
-                        let source = reference.source_path.clone();
-                        div()
-                            .id(gpui::SharedString::from(format!(
-                                "broken-file:{}:{}:{}",
-                                source, reference.field, reference.target
-                            )))
-                            .mt_1()
-                            .text_sm()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |model, _, _, cx| {
-                                model.select_vault_path(source.clone(), cx);
-                            }))
-                            .child(format!(
-                                "{} · {} → {}",
-                                reference.source_path, reference.field, reference.target
-                            ))
-                            .child(div().text_xs().child(reference.reason))
-                    })),
-            )
-        })
         .into_any_element();
 
     // Files | (graph | inspector): the same resizable columns Workspace and Forge use. Expanding
     // the graph drops both side columns and their sashes instead of squeezing them.
-    // ADR-034 M5: a note's reconciliation takes the graph's column.
-    let graph_panel = match crate::doc_drift_view::comparison(model, cx) {
-        Some(comparison) => comparison,
-        None => graph_panel,
-    };
     let columns = if graph_expanded {
         graph_panel
     } else {

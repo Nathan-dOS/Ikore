@@ -2828,7 +2828,7 @@ mod tests {
             ));
             assert_eq!(forge.section, ForgeSection::Incubation);
             let draft = forge.message.read(cx).value().to_owned();
-            assert!(draft.contains("knowledge/obsidian/decisions/a-native.md"));
+            assert!(draft.contains("observatory/decisions/a-native.md"));
             assert!(draft.contains("Electron helper process"));
 
             // A dismissal releases the approval; an advisory finding never held it.
