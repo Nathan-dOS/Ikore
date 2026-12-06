@@ -1473,7 +1473,6 @@ fn conflicts_and_duplicates_panel(
 }
 
 /// Header branch selector pill rendered beside the active project name (`4-Q101`).
-#[allow(dead_code)]
 pub(crate) fn branch_selector_pill(
     model: &AppModel,
     cx: &mut Context<AppModel>,
@@ -1509,7 +1508,6 @@ pub(crate) fn branch_selector_pill(
 }
 
 /// Overlay for the branch selector dropdown & branch switch preview dialog (`4-Q101`).
-#[allow(dead_code)]
 pub(crate) fn branch_switcher_overlay(
     model: &AppModel,
     cx: &mut Context<AppModel>,

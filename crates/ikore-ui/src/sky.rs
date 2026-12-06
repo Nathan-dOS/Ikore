@@ -2692,4 +2692,327 @@ pub(crate) mod tests {
         visual.run_until_parked();
         assert_eq!(backend.calls.lock().unwrap().reverts.len(), 1);
     }
+
+    fn sample_preview(dirty_worktree: bool, stash_allowed: bool) -> SkyBranchSwitchPreviewView {
+        SkyBranchSwitchPreviewView {
+            source_branch: "main".to_owned(),
+            source_oid: "1111111".to_owned(),
+            target_branch: "feat/billing".to_owned(),
+            target_oid: "2222222".to_owned(),
+            dirty_worktree,
+            checkout_fingerprint: "fp-abc".to_owned(),
+            stash_allowed,
+            distinct_changed_files: 3,
+            distinct_affected_stars: 2,
+            summary_message: "3 files changed; 2 Stars affected.".to_owned(),
+        }
+    }
+
+    #[gpui::test]
+    fn branch_selector_hidden_on_non_git_and_validates_new_branch_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let non_git = Arc::new(FakeSkyBackend::new(empty_overview(false)));
+        let (model, visual) = cx.add_window_view(|_, cx| {
+            let mut m = AppModel::new_for_test(cx);
+            m.set_sky_backend_for_test(non_git.clone());
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-ng".into());
+                w.root_path = Some("/tmp/ng".into());
+            });
+            m
+        });
+        model.update(visual, |m, cx| m.refresh_sky_overview(cx));
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("sky-branch-selector").is_none(),
+            "non-Git checkout must hide the header branch selector"
+        );
+
+        let git_backend = Arc::new(FakeSkyBackend::new(populated_overview()));
+        model.update(visual, |m, cx| {
+            m.set_sky_backend_for_test(git_backend.clone());
+            m.refresh_sky_overview(cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-branch-selector").is_some());
+
+        model.update(visual, |m, cx| m.toggle_sky_branch_dropdown(cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-branch-dropdown").is_some());
+        model.read_with(visual, |m, _| {
+            let inv = m.sky.branch_switcher.inventory.as_ref().unwrap();
+            assert_eq!(inv.local_branches, vec!["main", "feat/billing"]);
+            assert_eq!(inv.remote_branches, vec!["origin/main", "origin/release"]);
+        });
+
+        // Invalid branch name surfaces validation error and never calls `create_branch`.
+        *git_backend.validate_branch_err.lock().unwrap() = Some(SkyUiError::new(
+            "invalid_branch_name",
+            "Branch name cannot contain spaces.",
+        ));
+        model.update(visual, |m, cx| {
+            m.create_and_preview_sky_branch("bad name".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-new-branch-error").is_some());
+        assert!(
+            git_backend
+                .calls
+                .lock()
+                .unwrap()
+                .created_branches
+                .is_empty()
+        );
+
+        // Valid branch name calls `create_branch` and opens switch preview.
+        *git_backend.validate_branch_err.lock().unwrap() = None;
+        *git_backend.prepare_switch_result.lock().unwrap() = Some(Ok(sample_preview(false, true)));
+        model.update(visual, |m, cx| {
+            m.create_and_preview_sky_branch("feat/new-branch".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            git_backend.calls.lock().unwrap().created_branches,
+            vec!["feat/new-branch"]
+        );
+        assert_eq!(
+            git_backend.calls.lock().unwrap().prepared_switches,
+            vec!["feat/new-branch"]
+        );
+        assert!(visual.debug_bounds("sky-branch-preview-modal").is_some());
+    }
+
+    #[gpui::test]
+    fn branch_switch_preview_handles_dirty_stash_hold_pulsation_and_context_changed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let backend = Arc::new(FakeSkyBackend::new(populated_overview()));
+        let (model, visual) = cx.add_window_view(|_, cx| {
+            let mut m = AppModel::new_for_test(cx);
+            m.set_sky_backend_for_test(backend.clone());
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-git".into());
+                w.root_path = Some("/tmp/repo".into());
+            });
+            m
+        });
+        model.update(visual, |m, cx| m.refresh_sky_overview(cx));
+        visual.run_until_parked();
+
+        // 1) Writing execution (`pulsation_running`) shows refusal modal instead of preview.
+        *backend.prepare_switch_result.lock().unwrap() = Some(Err(SkyUiError::new(
+            "pulsation_running",
+            "Wait for the active writing execution to finish before switching branches.",
+        )));
+        model.update(visual, |m, cx| {
+            m.prepare_sky_branch_switch("feat/billing".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-branch-refusal-modal").is_some());
+        assert!(visual.debug_bounds("sky-branch-preview-modal").is_none());
+
+        // 2) Dirty tree with `stash_allowed = false` disables stash and shows `execution_holds_files`.
+        *backend.prepare_switch_result.lock().unwrap() = Some(Ok(sample_preview(true, false)));
+        model.update(visual, |m, cx| {
+            m.prepare_sky_branch_switch("feat/billing".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-branch-preview-modal").is_some());
+        assert!(visual.debug_bounds("sky-branch-holds-files").is_some());
+        assert!(visual.debug_bounds("sky-branch-commit").is_some());
+        assert!(visual.debug_bounds("sky-branch-cancel").is_some());
+        model.update(visual, |m, cx| {
+            m.confirm_sky_branch_switch(Some(SkyDirtyWorktreeAction::StashAndSwitch), cx);
+        });
+        visual.run_until_parked();
+        assert!(
+            backend.calls.lock().unwrap().executed_switches.is_empty(),
+            "Stash and switch must be ignored when stash_allowed = false (4-Q101)"
+        );
+
+        // 3) `[Commit]` closes preview and opens Settings -> Git.
+        model.update(visual, |m, cx| {
+            m.confirm_sky_branch_switch(Some(SkyDirtyWorktreeAction::Commit), cx);
+        });
+        visual.run_until_parked();
+        model.read_with(visual, |m, _| {
+            assert!(m.sky.branch_switcher.preview.is_none());
+            assert!(m.settings_modal.open);
+        });
+
+        // 4) Dirty tree with `stash_allowed = true`: `switch_context_changed` reopens preview,
+        //    then second confirmation executes cleanly with exact preview shown.
+        let dirty_ok = sample_preview(true, true);
+        *backend.prepare_switch_result.lock().unwrap() = Some(Ok(dirty_ok.clone()));
+        *backend.execute_switch_results.lock().unwrap() = vec![
+            Err(SkyUiError::new(
+                "switch_context_changed",
+                "The repository changed after the preview was calculated.",
+            )),
+            Ok(SkyBranchSwitchOutcomeView {
+                target_branch: "feat/billing".to_owned(),
+                head_oid: "2222222".to_owned(),
+                reanchored_stars: 2,
+                need_repair_stars: 0,
+                notice_message: "Switched to feat/billing.".to_owned(),
+            }),
+        ];
+        model.update(visual, |m, cx| {
+            m.close_settings(false, cx);
+            m.prepare_sky_branch_switch("feat/billing".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        let before_prepare_count = backend.calls.lock().unwrap().prepared_switches.len();
+        model.update(visual, |m, cx| {
+            m.confirm_sky_branch_switch(Some(SkyDirtyWorktreeAction::StashAndSwitch), cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            backend.calls.lock().unwrap().prepared_switches.len(),
+            before_prepare_count + 1,
+            "switch_context_changed must automatically reopen the preview (4-Q101)"
+        );
+        assert!(visual.debug_bounds("sky-branch-preview-modal").is_some());
+
+        model.update(visual, |m, cx| {
+            m.confirm_sky_branch_switch(Some(SkyDirtyWorktreeAction::StashAndSwitch), cx);
+        });
+        visual.run_until_parked();
+        let executed = &backend.calls.lock().unwrap().executed_switches;
+        assert_eq!(executed.len(), 2);
+        assert_eq!(executed[1].preview, dirty_ok);
+        assert_eq!(
+            executed[1].dirty_action,
+            Some(SkyDirtyWorktreeAction::StashAndSwitch)
+        );
+    }
+
+    #[gpui::test]
+    fn conflicts_and_duplicate_star_id_resolution_flow(cx: &mut gpui::TestAppContext) {
+        let mut overview = populated_overview();
+        overview.constellation_conflicts = vec![SkyConstellationConflictView {
+            constellation_path: "billing/order.md".to_owned(),
+            workspace_relative_path: "observatory/billing/order.md".to_owned(),
+            stars: vec![
+                SkyStarConflictSideView {
+                    star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+                    ours_callout: Some("Ours text".to_owned()),
+                    theirs_callout: Some("Theirs text".to_owned()),
+                },
+                SkyStarConflictSideView {
+                    star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned(),
+                    ours_callout: Some("Ours kept".to_owned()),
+                    theirs_callout: None,
+                },
+            ],
+        }];
+        overview.star_metadata_conflicts = vec![SkyStarMetadataConflictView {
+            star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+            ours_summary: "status: verified (ours)".to_owned(),
+            theirs_summary: "status: stale (theirs)".to_owned(),
+            disk_callout: Some("Keep verified?".to_owned()),
+        }];
+        overview.duplicate_star_ids = vec![SkyDuplicateStarIdView {
+            duplicate_star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+            constellation_path: "billing/order.md".to_owned(),
+            workspace_relative_path: "observatory/billing/order.md".to_owned(),
+            occurrence_index: 1,
+            proposed_new_star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T9NEW".to_owned(),
+        }];
+
+        let backend = Arc::new(FakeSkyBackend::new(overview));
+        let (model, visual) = cx.add_window_view(|_, cx| {
+            let mut m = AppModel::new_for_test(cx);
+            m.set_sky_backend_for_test(backend.clone());
+            m.workspace.update(cx, |w, _| {
+                w.project_id = Some("proj-conf".into());
+                w.root_path = Some("/tmp/repo".into());
+            });
+            m.vault.update(cx, |v, _| {
+                v.workspace_root = Some("/tmp/repo".into());
+            });
+            m
+        });
+        model.update(visual, |m, cx| {
+            m.select_view(AppView::Vault, cx);
+            m.select_vault_section(VaultSection::Sky, cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-conflicts-panel").is_some());
+
+        // Incoherent Constellation choice refusal surfaces inline (`sky-conflict-error`).
+        *backend.conflict_err.lock().unwrap() = Some(SkyUiError::new(
+            "incoherent_conflict_choice",
+            "Selected sides produce inconsistent Star links.",
+        ));
+        model.update(visual, |m, cx| {
+            m.set_sky_conflict_choice(
+                "billing/order.md".to_owned(),
+                "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+                SkyConflictSide::Ours,
+                cx,
+            );
+            m.set_sky_conflict_choice(
+                "billing/order.md".to_owned(),
+                "star_01JDXK3M9Q7Z4V8B2N6C5T1R0C".to_owned(),
+                SkyConflictSide::Theirs,
+                cx,
+            );
+            m.resolve_sky_constellation_conflict("billing/order.md".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-conflict-error").is_some());
+
+        // Clear refusal -> resolve Constellation conflict, Star metadata conflict, and approve duplicate ID.
+        *backend.conflict_err.lock().unwrap() = None;
+        model.update(visual, |m, cx| {
+            m.resolve_sky_constellation_conflict("billing/order.md".to_owned(), cx);
+        });
+        visual.run_until_parked();
+        model.update(visual, |m, cx| {
+            m.resolve_sky_star_metadata_conflict(
+                "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+                SkyConflictSide::Ours,
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        model.update(visual, |m, cx| {
+            m.approve_sky_duplicate_star_id(
+                SkyApproveDuplicateStarIdRequest {
+                    constellation_path: "billing/order.md".to_owned(),
+                    duplicate_star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+                    occurrence_index: 1,
+                    approved_new_star_id: "star_01JDXK3M9Q7Z4V8B2N6C5T9NEW".to_owned(),
+                },
+                cx,
+            );
+        });
+        visual.run_until_parked();
+
+        // Incoherent metadata conflict refusal also displays error.
+        *backend.conflict_err.lock().unwrap() = Some(SkyUiError::new(
+            "star_metadata_conflict",
+            "Metadata side does not match the Star state on disk.",
+        ));
+        model.update(visual, |m, cx| {
+            m.resolve_sky_star_metadata_conflict(
+                "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned(),
+                SkyConflictSide::Theirs,
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sky-conflict-error").is_some());
+
+        let calls = backend.calls.lock().unwrap();
+        assert_eq!(calls.constellation_conflicts.len(), 2);
+        assert_eq!(calls.metadata_conflicts.len(), 2);
+        assert_eq!(calls.approved_duplicates.len(), 1);
+        assert_eq!(
+            calls.approved_duplicates[0].approved_new_star_id,
+            "star_01JDXK3M9Q7Z4V8B2N6C5T9NEW"
+        );
+    }
 }
