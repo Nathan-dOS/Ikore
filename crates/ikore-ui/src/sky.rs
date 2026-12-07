@@ -632,6 +632,7 @@ impl SkyUi {
         self.latest_notices = Some(SkyNoticesSnapshot {
             project_id: overview.project_id.clone(),
             revision: overview.revision,
+            is_indexing: overview.is_indexing,
             is_git_repo: overview.is_git_repo,
             current_branch: overview.current_branch.clone(),
             human_edit_notices: overview.human_edit_notices.clone(),
@@ -639,6 +640,14 @@ impl SkyUi {
             git_import_reports: overview.git_import_reports.clone(),
         });
         self.overview = Some(overview);
+    }
+
+    pub(crate) fn is_indexing(&self) -> bool {
+        self.latest_notices
+            .as_ref()
+            .map(|n| n.is_indexing)
+            .or_else(|| self.overview.as_ref().map(|o| o.is_indexing))
+            .unwrap_or(false)
     }
 
     pub(crate) fn is_git_repo(&self) -> bool {
@@ -690,9 +699,13 @@ impl SkyUi {
         }
     }
 
-    /// Returns `"Sky: N% charted"` only when a denominator exists; returns `None` otherwise so
-    /// the UI omits the line completely without invented text (`4-Q98`, `4d` obligation).
+    /// Returns `"Sky: indexing"` while an asynchronous project-open rebuild runs (`5-Q12` (5)),
+    /// otherwise `"Sky: N% charted"` only when a denominator exists; returns `None` when idle
+    /// without a denominator so the UI omits the line completely (`4-Q98`, `4d` obligation).
     pub(crate) fn coverage_line(&self) -> Option<&str> {
+        if self.is_indexing() {
+            return Some(ikore_core::sky_ui::SKY_INDEXING_LABEL);
+        }
         let cov = &self.overview.as_ref()?.coverage;
         if cov.overall_fraction.is_none() || cov.ui_label.trim().is_empty() {
             None
@@ -2225,6 +2238,7 @@ pub(crate) mod tests {
             let snap = SkyNoticesSnapshot {
                 project_id: ov.project_id,
                 revision: ov.revision,
+                is_indexing: ov.is_indexing,
                 is_git_repo: ov.is_git_repo,
                 current_branch: ov.current_branch,
                 human_edit_notices: ov.human_edit_notices,
@@ -2549,6 +2563,7 @@ pub(crate) mod tests {
         SkyProjectOverview {
             project_id: "proj-1".to_owned(),
             revision: 0,
+            is_indexing: false,
             is_git_repo,
             current_branch: is_git_repo.then(|| "main".to_owned()),
             coverage: SkyCoverageView {
@@ -2573,6 +2588,7 @@ pub(crate) mod tests {
         SkyProjectOverview {
             project_id: "proj-1".to_owned(),
             revision: 1,
+            is_indexing: false,
             is_git_repo: true,
             current_branch: Some("main".to_owned()),
             coverage: SkyCoverageView {
@@ -2743,6 +2759,35 @@ pub(crate) mod tests {
         assert!(sky.selected_star().is_none());
         assert_eq!(sky.attention_count(), 0);
         assert!(!sky.overview.as_ref().unwrap().is_git_repo);
+    }
+
+    #[test]
+    fn sky_ui_shows_indexing_label_while_async_open_rebuild_runs_and_restores_coverage_after() {
+        let mut sky = SkyUi::default();
+        let mut indexing = empty_overview(true);
+        indexing.is_indexing = true;
+        sky.apply_overview(indexing);
+        assert!(sky.is_indexing());
+        assert_eq!(sky.coverage_line(), Some("Sky: indexing"));
+
+        let mut ready = populated_overview();
+        ready.is_indexing = false;
+        sky.apply_overview(ready);
+        assert!(!sky.is_indexing());
+        assert_eq!(sky.coverage_line(), Some("Sky: 50% charted"));
+
+        // Polling notices flipping `is_indexing = true` immediately surfaces `"Sky: indexing"`.
+        sky.apply_notices(SkyNoticesSnapshot {
+            project_id: "proj-1".to_owned(),
+            revision: 2,
+            is_indexing: true,
+            is_git_repo: true,
+            current_branch: Some("main".to_owned()),
+            human_edit_notices: Vec::new(),
+            head_watcher_notices: Vec::new(),
+            git_import_reports: Vec::new(),
+        });
+        assert_eq!(sky.coverage_line(), Some("Sky: indexing"));
     }
 
     #[gpui::test]

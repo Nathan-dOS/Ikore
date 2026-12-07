@@ -50,6 +50,9 @@ use crate::terminals::CliBackend;
 /// Discrete fixed guidance text shown once in the Sky section of Vault (`4-Q98`).
 pub const SKY_COVERAGE_GUIDANCE: &str = "The more charted, the better Ikore works.";
 
+/// Fixed status label shown while an asynchronous project-open rebuild runs (`5-Q12` (5)).
+pub const SKY_INDEXING_LABEL: &str = "Sky: indexing";
+
 /// Exact fixed upfront English instruction (`HE-R12`, `4-Q96`, `4-Q100`).
 pub const SKY_INITIAL_ENGLISH_NOTICE: &str = INITIAL_ENGLISH_NOTICE;
 
@@ -546,6 +549,8 @@ pub struct SkyDuplicateStarIdView {
 pub struct SkyNoticesSnapshot {
     pub project_id: String,
     pub revision: u64,
+    #[serde(default)]
+    pub is_indexing: bool,
     pub is_git_repo: bool,
     pub current_branch: Option<String>,
     pub human_edit_notices: Vec<SkyHumanEditNoticeView>,
@@ -558,6 +563,8 @@ pub struct SkyProjectOverview {
     pub project_id: String,
     #[serde(default)]
     pub revision: u64,
+    #[serde(default)]
+    pub is_indexing: bool,
     pub is_git_repo: bool,
     pub current_branch: Option<String>,
     pub coverage: SkyCoverageView,
@@ -1087,6 +1094,7 @@ impl AppCore {
         Ok(SkyNoticesSnapshot {
             project_id: project_id.to_owned(),
             revision,
+            is_indexing: sky.is_project_indexing(project_id),
             is_git_repo,
             current_branch,
             human_edit_notices: map_human_edit_notices(&sky, project_id),
@@ -1530,6 +1538,7 @@ impl AppCore {
         Ok(SkyProjectOverview {
             project_id: project_id.to_owned(),
             revision,
+            is_indexing: sky.is_project_indexing(project_id),
             is_git_repo,
             current_branch,
             coverage,
@@ -2599,13 +2608,18 @@ mod tests {
         assert!(pre.constellations.is_empty());
         assert!(!sky_index_exists(&data.path().join("sky"), &project.id));
 
-        // Opening the project runs `activate_project_sky` and builds the quarantined generation once.
+        // Opening the project runs `activate_project_sky` asynchronously (`5-Q12` (5)) and builds
+        // the quarantined generation once.
         core.persistence()
             .open_project(OpenProjectRequest {
                 project_id: project.id.clone(),
             })
             .unwrap();
         let sky = sky_app(core.persistence().database_path());
+        assert!(
+            sky.wait_for_project_indexing(&project.id, std::time::Duration::from_secs(10)),
+            "async project-open rebuild should complete within 10 s"
+        );
         sky.stop_human_edit_watcher(&project.id);
 
         let index_path =
@@ -2663,5 +2677,125 @@ mod tests {
         assert_eq!(n1.revision, ov1.revision);
         assert_eq!(count_generations(), (seq_before, total_gens_before));
         assert_eq!(count_sky_events(), events_before);
+    }
+
+    #[test]
+    fn async_open_rebuild_exposes_indexing_flag_and_serves_degraded_companion_search() {
+        use crate::persistence_service::{CreateProjectRequest, OpenProjectRequest};
+        use crate::sky_host::app::COMPANION_SKY_SEARCH;
+        use ikore_sky::observatory::{
+            ConstellationId, StarId, compute_star_base, render_star_metadata_file,
+        };
+        use serde_json::json;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let root = ws.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/order.rs"),
+            "pub fn shipping_fee(weight: u32) -> u32 {\n    weight * 5\n}\n",
+        )
+        .unwrap();
+        let con_id = ConstellationId("con_01JDXK3M9Q7Z4V8B2N6C5T1R0A".into());
+        let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".into());
+        let obs = root.join("observatory");
+        fs::create_dir_all(obs.join(".sky/stars")).unwrap();
+        fs::create_dir_all(obs.join("billing")).unwrap();
+        fs::write(obs.join("sky.toml"), "format_version = 1\n").unwrap();
+        let callout = format!(
+            "> [!star] {} · decision\n> Shipping fee multiplies parcel weight by five.",
+            star_id.0
+        );
+        let note = format!(
+            "---\ntype: decision\nid: {}\ntitle: Billing decisions\n---\n\
+             ## Context\n\nOrder pricing rules.\n\n## Decision\n\n{callout}\n\n## Consequences\n\nLinear fee.\n",
+            con_id.0
+        );
+        fs::write(obs.join("billing/order.md"), &note).unwrap();
+        let base = compute_star_base(&callout, &con_id, "Decision");
+        fs::write(
+            obs.join(".sky/stars").join(format!("{}.md", star_id.0)),
+            render_star_metadata_file(&StarMetadataRecord::Live {
+                star_id: star_id.clone(),
+                constellation_id: con_id.clone(),
+                base,
+                author: StarAuthor::Human,
+                origin_pulse: None,
+                last_pulse: None,
+            }),
+        )
+        .unwrap();
+
+        let core =
+            AppCore::initialize(AppPaths::from_data_dir(data.path()), rt.handle().clone()).unwrap();
+        let project = core
+            .persistence()
+            .create_project(CreateProjectRequest {
+                workspace_path: root.to_string_lossy().into_owned(),
+                name: Some("Async open rebuild test".to_owned()),
+            })
+            .unwrap()
+            .project;
+        let sky = sky_app(core.persistence().database_path());
+
+        // Simulate in-flight indexing before any index exists on disk: overview & notices report
+        // `is_indexing = true`, and Companion search immediately returns degraded lexical response.
+        sky.set_project_indexing(&project.id, true);
+        let ov_indexing = core.get_sky_overview(&project.id).unwrap();
+        let notices_indexing = core.sky_notices(&project.id).unwrap();
+        assert!(ov_indexing.is_indexing);
+        assert!(notices_indexing.is_indexing);
+
+        let degraded_empty = sky
+            .run_companion_tool(
+                &project.id,
+                root,
+                "msg-1",
+                "call-1",
+                COMPANION_SKY_SEARCH,
+                &json!({ "queries": [{ "type": "project", "query": "shipping fee" }] }),
+            )
+            .unwrap();
+        assert_eq!(degraded_empty["degraded"], "embeddings_unavailable");
+        assert!(degraded_empty["warning"].as_str().is_some());
+        sky.set_project_indexing(&project.id, false);
+
+        // Now run real async open_project and wait for completion.
+        core.persistence()
+            .open_project(OpenProjectRequest {
+                project_id: project.id.clone(),
+            })
+            .unwrap();
+        assert!(sky.wait_for_project_indexing(&project.id, std::time::Duration::from_secs(10)));
+        sky.stop_human_edit_watcher(&project.id);
+
+        let ov_ready = core.get_sky_overview(&project.id).unwrap();
+        assert!(!ov_ready.is_indexing);
+        assert_eq!(ov_ready.constellations.len(), 1);
+        assert_eq!(ov_ready.constellations[0].stars.len(), 1);
+
+        // Simulate subsequent open rebuild while previous SQLite generation is attached: Companion
+        // search immediately serves degraded BM25 hits from the existing generation!
+        sky.set_project_indexing(&project.id, true);
+        let degraded_cached = sky
+            .run_companion_tool(
+                &project.id,
+                root,
+                "msg-2",
+                "call-2",
+                COMPANION_SKY_SEARCH,
+                &json!({ "queries": [{ "type": "project", "query": "shipping fee" }] }),
+            )
+            .unwrap();
+        assert_eq!(degraded_cached["degraded"], "embeddings_unavailable");
+        let hits = degraded_cached["results"][0]["stars"].as_array().unwrap();
+        assert!(
+            !hits.is_empty(),
+            "expected BM25 hits from existing generation while indexing"
+        );
+        assert_eq!(hits[0]["id"], star_id.0);
+        sky.set_project_indexing(&project.id, false);
     }
 }
