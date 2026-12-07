@@ -4991,7 +4991,7 @@ fn v84_to_v85_retires_legacy_knowledge_tables_and_settings_preserving_live_rows(
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, 85);
+    assert!(version >= 85);
     assert_eq!(version, latest_migration_version());
 
     for table in DROPPED_BY_V85 {

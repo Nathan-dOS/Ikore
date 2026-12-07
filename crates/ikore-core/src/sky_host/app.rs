@@ -524,11 +524,14 @@ impl SkyApp {
         if let Err(error) = self.open_project_sky(project_id, workspace_root) {
             eprintln!("Sky project open recovery failed: {}", error.message);
         }
+        // Start lightweight HEAD and human-edit watchers synchronously on open (`4-Q94`, `4-Q97`)
+        // so project open immediately observes Git and Observatory changes and background rebuild
+        // completion can never resurrect a watcher stopped by `stop_head_watcher` / archive.
+        if let Err(error) = self.start_head_watcher(project_id, workspace_root) {
+            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
+        }
+        self.start_human_edit_watcher(project_id, workspace_root);
         if !workspace_root.join("observatory").is_dir() {
-            if let Err(error) = self.start_head_watcher(project_id, workspace_root) {
-                eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
-            }
-            self.start_human_edit_watcher(project_id, workspace_root);
             self.bump_project_revision(project_id);
             return;
         }
@@ -571,10 +574,6 @@ impl SkyApp {
                         "",
                     );
                 }
-                if let Err(error) = app.start_head_watcher(&project, &workspace) {
-                    eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
-                }
-                app.start_human_edit_watcher(&project, &workspace);
                 app.bump_project_revision(&project);
             });
         if spawn.is_err() {
