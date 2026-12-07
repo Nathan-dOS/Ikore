@@ -914,7 +914,7 @@ fn execute_claude_region(
     Ok((run_obj, hit_quota))
 }
 
-fn inspect_csharp_profile(repo_dir: &Path) -> Result<Value> {
+fn measure_csharp_profile(repo_dir: &Path) -> Result<Value> {
     let coord_cfg = default_coordinates_config();
     let mut cs_eligible_files = 0usize;
     let mut cs_fallback_files = 0usize;
@@ -1290,7 +1290,7 @@ fn main() -> Result<()> {
                 fs::remove_dir_all(&obs_dir)?;
             }
 
-            let csharp_profile = inspect_csharp_profile(&cli.repo_dir)?;
+            let csharp_profile = measure_csharp_profile(&cli.repo_dir)?;
 
             // Create Observatory skeleton (`OF-R14`..`OF-R16`).
             init_manifest(&cli.repo_dir).map_err(|e| format!("init_manifest: {e:?}"))?;
