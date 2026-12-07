@@ -244,7 +244,190 @@ fn the_root_observatory_is_matched_by_component_after_normalization() {
 }
 
 #[test]
-fn propose_stars_schema_documents_concrete_verbatim_fp_coordinate_format() {
+fn tools_list_concrete_coordinate_examples_pass_real_f1_f5_and_resolution() {
+    use crate::coordinates::{
+        CoordinateSpec, CoordinateState, default_coordinates_config, resolve_coordinate,
+        validate_coordinate_f1_f5,
+    };
+    use crate::observatory::ConstellationType;
+    use crate::search::SearchQueryType;
+
+    let all_caps = vec![
+        SkyCapability::Search(SearchQueryType::Project),
+        SkyCapability::Search(SearchQueryType::Symbol),
+        SkyCapability::Search(SearchQueryType::Path),
+        SkyCapability::Search(SearchQueryType::Kind),
+        SkyCapability::Search(SearchQueryType::Language),
+        SkyCapability::Search(SearchQueryType::Docs),
+        SkyCapability::Search(SearchQueryType::Recent),
+        SkyCapability::ReadStar,
+        SkyCapability::ProposeStarsUpsert(StarKind::Behavior),
+        SkyCapability::ProposeStarsUpsert(StarKind::Test),
+        SkyCapability::ProposeStarsUpsert(StarKind::Contract),
+        SkyCapability::ProposeStarsUpsert(StarKind::Invariant),
+        SkyCapability::ProposeStarsUpsert(StarKind::Config),
+        SkyCapability::ProposeStarsUpsert(StarKind::DataModel),
+        SkyCapability::ProposeStarsUpsert(StarKind::Flow),
+        SkyCapability::ProposeStarsUpsert(StarKind::Decision),
+        SkyCapability::ProposeStarsUpsert(StarKind::Glossary),
+        SkyCapability::ProposeStarsUpsert(StarKind::Gotcha),
+        SkyCapability::ProposeStarsDelete(StarKind::Behavior),
+        SkyCapability::ProposeConstellationEnsure(ConstellationType::Component),
+        SkyCapability::ProposeConstellationInspect(ConstellationType::Component),
+        SkyCapability::ProposeConstellationSetProse(ConstellationType::Component),
+    ];
+
+    let fixture = tempfile::tempdir().expect("temp fixture dir");
+    std::fs::create_dir_all(fixture.path().join("src/billing")).expect("rust dir");
+    std::fs::write(
+        fixture.path().join("Cargo.toml"),
+        "[package]\nname = \"billing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("Cargo.toml");
+    std::fs::write(
+        fixture.path().join("src/billing/order.rs"),
+        "pub struct Order {\n    pub subtotal: i64,\n    pub shipping_fee: i64,\n}\n\nimpl Order {\n    pub fn total(&self) -> i64 {\n        self.subtotal + self.shipping_fee\n    }\n}\n",
+    )
+    .expect("order.rs");
+    std::fs::create_dir_all(fixture.path().join("src/Billing")).expect("cs dir");
+    std::fs::write(
+        fixture.path().join("src/Billing/Billing.csproj"),
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
+    )
+    .expect("csproj");
+    std::fs::write(
+        fixture.path().join("src/Billing/Order.cs"),
+        "namespace Billing;\n\npublic class Order\n{\n    private int subtotal;\n\n    public int Add(int amount, string sku)\n    {\n        return subtotal + amount;\n    }\n}\n",
+    )
+    .expect("Order.cs");
+    std::fs::write(
+        fixture.path().join("appsettings.json"),
+        "{\n  \"Logging\": {\n    \"LogLevel\": {\n      \"Default\": \"Info\"\n    }\n  }\n}\n",
+    )
+    .expect("appsettings.json");
+
+    let cfg = default_coordinates_config();
+    let tools = super::mcp::tools_for_policy(&policy(all_caps));
+
+    // Verify search symbol example matches an actual extracted Rust Stage-1 locator.
+    let search = tools
+        .iter()
+        .find(|tool| tool["name"] == "search")
+        .expect("search descriptor");
+    let symbol_example = search["inputSchema"]["examples"]
+        .as_array()
+        .expect("search examples")
+        .iter()
+        .find_map(|ex| ex.pointer("/queries/0/symbol").and_then(|v| v.as_str()))
+        .expect("symbol search example");
+    struct NoopSink;
+    impl crate::coordinates::CoordinatesEventSink for NoopSink {
+        fn emit_user_alert(&mut self, _: &str) {}
+        fn emit_star_quarantined(&mut self, _: &crate::observatory::StarId, _: &str) {}
+    }
+    let rust_src =
+        std::fs::read_to_string(fixture.path().join("src/billing/order.rs")).expect("read rs");
+    let (rust_symbols, _) = crate::coordinates::extract_symbols(
+        fixture.path(),
+        "src/billing/order.rs",
+        &rust_src,
+        &cfg,
+        &mut NoopSink,
+    )
+    .expect("extract rust symbols");
+    assert!(
+        rust_symbols.iter().any(|s| s.locator == symbol_example),
+        "search symbol example {symbol_example:?} must match extracted Stage-1 locator: {rust_symbols:?}"
+    );
+
+    // Verify EVERY concrete coordinate example across ALL tools/list schemas via F1-F5 + resolution.
+    let mut saw_rust = false;
+    let mut saw_csharp = false;
+    let mut concrete_checked = 0usize;
+    for tool in &tools {
+        let Some(examples) = tool["inputSchema"]["examples"].as_array() else {
+            continue;
+        };
+        for example in examples {
+            let Some(items) = example.get("items").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for item in items {
+                let mut coords = Vec::new();
+                if let Some(primary) = item.get("coordinates")
+                    && !primary.is_null()
+                {
+                    coords.push(primary);
+                }
+                if let Some(also) = item.get("also").and_then(|v| v.as_array()) {
+                    coords.extend(also);
+                }
+                for coord_val in coords {
+                    let spec: CoordinateSpec =
+                        serde_json::from_value(coord_val.clone()).expect("valid CoordinateSpec");
+                    if let CoordinateSpec::Concrete {
+                        ref path,
+                        ref symbol,
+                        ..
+                    } = spec
+                    {
+                        concrete_checked += 1;
+                        if path.ends_with(".rs") {
+                            saw_rust = true;
+                        }
+                        if path.ends_with(".cs") {
+                            saw_csharp = true;
+                        }
+                        let validated = validate_coordinate_f1_f5(fixture.path(), &spec, &cfg)
+                            .unwrap_or_else(|err| {
+                                panic!("example {spec:?} failed F1-F5 validation: {err:?}")
+                            });
+                        assert_eq!(
+                            validated.state,
+                            CoordinateState::Verified,
+                            "example {spec:?} must validate as Verified"
+                        );
+                        assert_eq!(
+                            validated.resolved_symbol.as_deref(),
+                            symbol.as_deref(),
+                            "example {spec:?} resolved_symbol must match declared symbol"
+                        );
+                        assert!(
+                            validated.line.is_some(),
+                            "example {spec:?} must have a line"
+                        );
+
+                        let resolved = resolve_coordinate(fixture.path(), &spec, &cfg)
+                            .unwrap_or_else(|err| {
+                                panic!("example {spec:?} failed resolution: {err:?}")
+                            });
+                        assert_eq!(
+                            resolved.state,
+                            CoordinateState::Verified,
+                            "example {spec:?} must resolve as Verified"
+                        );
+                        assert_eq!(resolved.line, validated.line);
+                    }
+                }
+            }
+        }
+    }
+    assert!(concrete_checked >= 2, "must validate concrete examples");
+    assert!(
+        saw_rust,
+        "propose_stars examples must include a Rust concrete example"
+    );
+    assert!(
+        saw_csharp,
+        "propose_stars examples must include a C# concrete example"
+    );
+}
+
+#[test]
+fn propose_stars_schema_numbers_match_default_coordinates_config() {
+    use crate::coordinates::default_coordinates_config;
+
+    let cfg = default_coordinates_config();
     let tools = super::mcp::tools_for_policy(&policy(vec![SkyCapability::ProposeStarsUpsert(
         StarKind::Behavior,
     )]));
@@ -252,19 +435,64 @@ fn propose_stars_schema_documents_concrete_verbatim_fp_coordinate_format() {
         .iter()
         .find(|tool| tool["name"] == "propose_stars")
         .expect("propose_stars descriptor");
-    let description = propose["description"].as_str().expect("description");
+    let top_desc = propose["description"].as_str().expect("top description");
+    let fp_desc = propose
+        .pointer("/inputSchema/properties/items/items/oneOf/0/properties/coordinates/oneOf/0/oneOf/1/properties/fp/description")
+        .and_then(|v| v.as_str())
+        .expect("fp description");
+    let symbol_desc = propose
+        .pointer("/inputSchema/properties/items/items/oneOf/0/properties/coordinates/oneOf/0/oneOf/1/properties/symbol/description")
+        .and_then(|v| v.as_str())
+        .expect("symbol description");
+
+    let range = format!("{}-{}", cfg.fp_min_chars, cfg.fp_max_chars);
     assert!(
-        description.contains("verbatim") && description.contains("not a hash"),
-        "propose_stars description must clarify that fp is a verbatim source-line substring, not a hash"
+        top_desc.contains(&range),
+        "top description must cite {range}: {top_desc}"
     );
-    let examples = propose["inputSchema"]["examples"]
-        .as_array()
-        .expect("examples");
     assert!(
-        examples
-            .iter()
-            .any(|ex| ex.pointer("/items/0/coordinates/kind")
-                == Some(&serde_json::json!("concrete"))),
-        "propose_stars examples must demonstrate a concrete coordinate with path, symbol, and fp"
+        top_desc.contains(&format!(">= {} chars", cfg.fp_min_identifier_chars)),
+        "top description must cite min identifier length {}: {top_desc}",
+        cfg.fp_min_identifier_chars
     );
+    assert!(
+        fp_desc.contains(&format!("{range} scalar characters")),
+        "fp description must cite {range}: {fp_desc}"
+    );
+    assert!(
+        fp_desc.contains(&format!("{} or more chars", cfg.fp_min_identifier_chars)),
+        "fp description must cite min identifier {}: {fp_desc}",
+        cfg.fp_min_identifier_chars
+    );
+    assert!(
+        fp_desc.contains(&format!("longer than {} chars", cfg.fp_max_string_chars)),
+        "fp description must cite fp_max_string_chars {}: {fp_desc}",
+        cfg.fp_max_string_chars
+    );
+    assert!(
+        fp_desc.contains(&format!("longer than {} digits", cfg.fp_max_digit_run)),
+        "fp description must cite fp_max_digit_run {}: {fp_desc}",
+        cfg.fp_max_digit_run
+    );
+    assert!(
+        !fp_desc.to_ascii_lowercase().contains("exclude comments"),
+        "fp description must not invent rules absent from the CO contract: {fp_desc}"
+    );
+    for stale in ["15-80", ">= 4"] {
+        assert!(!top_desc.contains(stale), "stale value {stale} in top_desc");
+        assert!(!fp_desc.contains(stale), "stale value {stale} in fp_desc");
+    }
+    for lang_hint in [
+        "crate::billing::order::Order::total",
+        "src/order.ts#Order.add(number)",
+        "describe(\"Order\") > it(\"adds shipping\")",
+        "src/order.c::total",
+        "Billing.Order.Add(int, string)",
+        "appsettings.json::Logging.LogLevel",
+    ] {
+        assert!(
+            symbol_desc.contains(lang_hint),
+            "symbol description must document Stage-1 format {lang_hint}: {symbol_desc}"
+        );
+    }
 }
