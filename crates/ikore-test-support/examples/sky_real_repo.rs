@@ -398,10 +398,30 @@ fn run_claude_step(
         sky: Some(Box::new(full_doc_grant())),
     });
 
+    let existing_slot: Option<(String, u32)> = {
+        let db_chk = Connection::open(service.database_path())?;
+        let active_cnt: i64 = db_chk.query_row(
+            "SELECT count(*) FROM custom_pipelines WHERE project_id=?1 AND scope='project' AND archived=0",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        if active_cnt >= 5 {
+            db_chk
+                .query_row(
+                    "SELECT id, current_version FROM custom_pipelines WHERE project_id=?1 AND scope='project' AND archived=0 ORDER BY rowid DESC LIMIT 1",
+                    [project_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok()
+        } else {
+            None
+        }
+    };
+
     let pipeline = match service.save_custom_pipeline(SaveCustomPipelineRequest {
         project_id: project_id.to_owned(),
-        pipeline_id: None,
-        expected_version: None,
+        pipeline_id: existing_slot.as_ref().map(|(id, _)| id.clone()),
+        expected_version: existing_slot.as_ref().map(|(_, v)| *v),
         scope: None,
         parent_pipeline_id: None,
         name: pipeline_name.to_owned(),
