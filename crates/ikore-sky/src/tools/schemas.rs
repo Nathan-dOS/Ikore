@@ -77,8 +77,21 @@ fn coordinate() -> Value {
     json!({"oneOf": [
         object(&["kind"], json!({"kind": {"const": "pending"}})),
         object(&["kind", "path", "fp"], json!({
-            "kind": {"const": "concrete"}, "path": string(), "fp": string(),
-            "symbol": {"type": ["string", "null"]},
+            "kind": {"const": "concrete"},
+            "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Repository-relative POSIX path to the source file (e.g. \"src/billing/order.rs\").",
+            },
+            "symbol": {
+                "type": ["string", "null"],
+                "description": "Stage-1 symbol locator (e.g. \"ClassName\" or \"ClassName.MethodName\"), or null for top-level/file-scope code.",
+            },
+            "fp": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Verbatim 15-80 character single-line substring copied directly from the target source line (not a hash); must include an identifier >= 4 chars, be unique within the symbol (or file if symbol is null), and exclude comments, blanks, and secrets.",
+            },
         })),
     ]})
 }
@@ -112,7 +125,13 @@ fn star_branch(capability: &SkyCapability) -> Option<(Value, Value)> {
             json!({
                 "op": "upsert", "key": "shipping-total", "constellation": "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
                 "heading": "Stars", "kind": kind, "text": "Shipping is added to the order total.",
-                "coordinates": {"kind": "pending"}, "also": [], "lines": [],
+                "coordinates": {
+                    "kind": "concrete",
+                    "path": "src/billing/order.rs",
+                    "symbol": "Order.total",
+                    "fp": "subtotal + shipping_fee",
+                },
+                "also": [], "lines": [],
             }),
         )),
         _ => None,
@@ -196,12 +215,18 @@ fn append_examples(description: &str, examples: &[Value]) -> String {
 
 fn granted_targets(name: &str, policy: &ExecutorSkyPolicy) -> String {
     let mut deletes = Vec::new();
+    let mut ensures = Vec::new();
     let mut reads = Vec::new();
     let mut prose = Vec::new();
     for capability in &policy.capabilities {
         match capability {
             SkyCapability::ProposeStarsDelete(kind) if name == TOOL_PROPOSE_STARS => {
                 deletes.push(json!(kind));
+            }
+            SkyCapability::ProposeConstellationEnsure(kind)
+                if name == TOOL_PROPOSE_CONSTELLATION =>
+            {
+                ensures.push(json!(kind));
             }
             SkyCapability::ProposeConstellationInspect(kind)
                 if name == TOOL_PROPOSE_CONSTELLATION =>
@@ -219,6 +244,7 @@ fn granted_targets(name: &str, policy: &ExecutorSkyPolicy) -> String {
     let mut description = String::new();
     for (operation, targets) in [
         ("delete", deletes),
+        ("ensure", ensures),
         ("inspect", reads),
         ("set_prose", prose),
     ] {
@@ -276,7 +302,7 @@ pub(super) fn descriptor(name: &str, policy: &ExecutorSkyPolicy) -> Value {
             }
             let (variants, examples): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
             (
-                "Propose Stars for host publication after step approval. Delete permission depends on the stored Star kind.",
+                "Propose Stars for host publication after step approval. For code-anchored Stars, pass concrete coordinates with a verbatim 15-80 character substring copied directly from the target source line in fp (not a hash), unique inside the symbol (or file when symbol is null). Use pending only when the code does not exist yet. Delete permission depends on the stored Star kind.",
                 object(
                     &["items"],
                     json!({"items": {"type": "array", "minItems": 1, "items": {"oneOf": variants}}}),

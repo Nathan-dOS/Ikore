@@ -242,3 +242,29 @@ fn the_root_observatory_is_matched_by_component_after_normalization() {
     let refused = reject_edit_set_touching_observatory("observatory/x.md").expect_err("refused");
     assert_eq!(refused.error.message, "Invalid star proposal.");
 }
+
+#[test]
+fn propose_stars_schema_documents_concrete_verbatim_fp_coordinate_format() {
+    let tools = super::mcp::tools_for_policy(&policy(vec![SkyCapability::ProposeStarsUpsert(
+        StarKind::Behavior,
+    )]));
+    let propose = tools
+        .iter()
+        .find(|tool| tool["name"] == "propose_stars")
+        .expect("propose_stars descriptor");
+    let description = propose["description"].as_str().expect("description");
+    assert!(
+        description.contains("verbatim") && description.contains("not a hash"),
+        "propose_stars description must clarify that fp is a verbatim source-line substring, not a hash"
+    );
+    let examples = propose["inputSchema"]["examples"]
+        .as_array()
+        .expect("examples");
+    assert!(
+        examples
+            .iter()
+            .any(|ex| ex.pointer("/items/0/coordinates/kind")
+                == Some(&serde_json::json!("concrete"))),
+        "propose_stars examples must demonstrate a concrete coordinate with path, symbol, and fp"
+    );
+}
