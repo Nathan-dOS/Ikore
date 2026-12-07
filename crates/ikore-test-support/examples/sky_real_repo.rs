@@ -566,6 +566,7 @@ fn collect_run_telemetry_from_db(
         .collect::<rusqlite::Result<_>>()?;
 
     let mut token_check_lines: Vec<String> = Vec::new();
+    let mut path_c_warning_lines: Vec<String> = Vec::new();
     let mut observatory_block_lines: Vec<String> = Vec::new();
     let mut mcp_calls_by_tool: BTreeMap<String, usize> = BTreeMap::new();
     let mut stars_proposed: usize = 0;
@@ -581,6 +582,10 @@ fn collect_run_telemetry_from_db(
     for (kind, content) in events {
         if content.starts_with("Sky MCP token check:") {
             token_check_lines.push(content.clone());
+            continue;
+        }
+        if content.starts_with("Host-mediated search:") {
+            path_c_warning_lines.push(content.clone());
             continue;
         }
         if content.starts_with("Observatory files are excluded") {
@@ -682,11 +687,27 @@ fn collect_run_telemetry_from_db(
     let token_check_ok = token_check_lines
         .iter()
         .any(|l| l == "Sky MCP token check: argv=false; process_output=false.");
+    let is_path_c_fallback = !path_c_warning_lines.is_empty()
+        && mcp_calls_by_tool.is_empty()
+        && token_check_lines.is_empty();
+    let transport = if is_path_c_fallback {
+        "path_c_fallback"
+    } else {
+        "mcp"
+    };
+    let (token_check_status, token_exposed) = if token_check_ok {
+        ("verified_clean", false)
+    } else if is_path_c_fallback {
+        ("not_applicable_no_mcp_token", false)
+    } else {
+        ("missing_or_exposed", true)
+    };
     let cli_ver = cli_version.unwrap_or_else(claude_cli_version);
 
     let val = json!({
         "step_id": step_id,
         "region": region_desc,
+        "transport": transport,
         "pipeline_name": pipeline_name,
         "pipeline_run_id": pipeline_run_id,
         "terminal_run_id": term_run_id,
@@ -715,7 +736,8 @@ fn collect_run_telemetry_from_db(
         },
         "residual_bridge_pids": residual_bridges,
         "token_check_lines": token_check_lines,
-        "token_exposed_in_argv_or_output": !token_check_ok,
+        "token_check_status": token_check_status,
+        "token_exposed_in_argv_or_output": token_exposed,
         "observatory_block_lines": observatory_block_lines,
     });
     Ok((val, refusals_by_code, quota_exhausted))
@@ -1226,7 +1248,24 @@ fn main() -> Result<()> {
     let sky_dir = cli.data_dir.join("sky");
     let baseline_bridges = bridge_pids();
 
-    let (service, state) = match cli.phase {
+    if cli.phase != RunPhase::FinalizeOnly {
+        let exe = env::current_exe()?;
+        let exe_dir = exe
+            .parent()
+            .ok_or("cannot determine executable directory")?;
+        let bridge_name = format!("ikore-mcp{}", env::consts::EXE_SUFFIX);
+        let adjacent = exe_dir.join(&bridge_name);
+        if !adjacent.is_file() {
+            return Err(format!(
+                "missing adjacent MCP bridge {}; copy target/<profile>/{bridge_name} next to {} before running Claude so MCP does not fall back to Path C",
+                adjacent.display(),
+                exe.display(),
+            )
+            .into());
+        }
+    }
+
+    let (service, mut state) = match cli.phase {
         RunPhase::All | RunPhase::Runs12 => {
             if state_path.exists() {
                 return Err(format!(
@@ -2159,11 +2198,78 @@ fn main() -> Result<()> {
     }
     drop(head_handle);
 
-    let any_token_exposed = state.runs.iter().any(|r| {
-        r["token_exposed_in_argv_or_output"]
-            .as_bool()
-            .unwrap_or(true)
-    });
+    // Refresh transport / MCP token check classification directly from `ikore.db` so
+    // Path C fallback runs (where no MCP listener or token was ever injected) are
+    // accurately distinguished from MCP runs, and list every `terminal_runs` row.
+    let db_audit = Connection::open(service.database_path())?;
+    for run in &mut state.runs {
+        let Some(tid) = run["terminal_run_id"].as_str() else {
+            continue;
+        };
+        let path_c_warn: i64 = db_audit.query_row(
+            "SELECT count(*) FROM terminal_events WHERE run_id=?1 AND content LIKE 'Host-mediated search:%'",
+            [tid],
+            |r| r.get(0),
+        )?;
+        let token_ok = run["token_check_lines"].as_array().is_some_and(|arr| {
+            arr.iter().any(|v| {
+                v.as_str() == Some("Sky MCP token check: argv=false; process_output=false.")
+            })
+        });
+        let no_mcp_calls = run["mcp_calls_by_tool"]
+            .as_object()
+            .is_none_or(serde_json::Map::is_empty);
+        let no_token_lines = run["token_check_lines"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
+        let is_path_c = path_c_warn > 0 && no_mcp_calls && no_token_lines;
+        let (transport, status_str, exposed) = if token_ok {
+            ("mcp", "verified_clean", false)
+        } else if is_path_c {
+            ("path_c_fallback", "not_applicable_no_mcp_token", false)
+        } else {
+            ("mcp", "missing_or_exposed", true)
+        };
+        run["transport"] = json!(transport);
+        run["token_check_status"] = json!(status_str);
+        run["token_exposed_in_argv_or_output"] = json!(exposed);
+    }
+    let mut tr_stmt = db_audit.prepare(
+        "SELECT r.id, r.free_form_label, r.status, r.exit_code, r.observed_model,
+                COALESCE(t.input_tokens,0), COALESCE(t.output_tokens,0), COALESCE(t.total_tokens,0)
+         FROM terminal_runs r
+         LEFT JOIN token_usage_records t ON t.source_kind='terminal_run' AND t.source_id=r.id
+         WHERE r.project_id=?1
+         ORDER BY r.rowid ASC",
+    )?;
+    let all_terminal_runs: Vec<Value> = tr_stmt
+        .query_map([&state.project_id], |r| {
+            Ok(json!({
+                "terminal_run_id": r.get::<_, String>(0)?,
+                "label": r.get::<_, Option<String>>(1)?,
+                "status": r.get::<_, String>(2)?,
+                "exit_code": r.get::<_, Option<i32>>(3)?,
+                "observed_model": r.get::<_, Option<String>>(4)?,
+                "input_tokens": r.get::<_, u64>(5)?,
+                "output_tokens": r.get::<_, u64>(6)?,
+                "total_tokens": r.get::<_, u64>(7)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(tr_stmt);
+    drop(db_audit);
+
+    let mcp_token_checked_runs = state
+        .runs
+        .iter()
+        .filter(|r| r["token_check_status"].as_str() == Some("verified_clean"))
+        .count();
+    let any_token_exposed = mcp_token_checked_runs == 0
+        || state.runs.iter().any(|r| {
+            r["token_exposed_in_argv_or_output"]
+                .as_bool()
+                .unwrap_or(true)
+        });
     let any_residual_bridge = state.runs.iter().any(|r| {
         !r["residual_bridge_pids"]
             .as_array()
@@ -2220,8 +2326,10 @@ fn main() -> Result<()> {
         "final_r0_prime_coordinates_concrete": r0_all_concrete_coordinates,
         "final_r0_prime_coordinates_verified": r0_all_verified_coordinates,
         "final_r0_prime_coordinates_pending": r0_all_pending_coordinates,
+        "mcp_token_checked_runs": mcp_token_checked_runs,
         "any_token_exposed": any_token_exposed,
         "any_residual_bridge": any_residual_bridge,
+        "all_terminal_runs": all_terminal_runs,
         "runs": state.runs,
     });
     let replay_json = json!({
