@@ -2049,6 +2049,186 @@ pub fn evaluate_real_repo_acceptance(input: &RealRepoAcceptanceInput) -> RealRep
     }
 }
 
+/// Refusal-threshold sweep (`5-Q25`): evaluates `absolute_cosine.nomic` from `0.35` to `0.70` in
+/// steps of `0.05` on all 144 frozen v2 questions in scopes `(a)` (package + search and
+/// search-only) and `(b)` using cached query embeddings from a single embedding pass, WITHOUT
+/// modifying the production default in `crates/ikore-sky/src/search/params.rs`.
+pub fn run_refusal_curve(corpus: &Corpus, setup: EmbeddingSetup) -> Result<Value> {
+    const THRESHOLDS: &[f64] = &[0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70];
+    let mut mode = match SkySearch::prepare_frozen(corpus, setup)? {
+        SkyBuild::Ready(mode) => mode,
+        SkyBuild::Blocked(blocked) => {
+            return Err(format!("paired corpus blocked: {:?}", blocked.blocked_by).into());
+        }
+    };
+    let mut q_vecs: Vec<(QueryEmbeddings, f64)> = Vec::with_capacity(corpus.questions.len());
+    for q in &corpus.questions {
+        let req = SearchRequest {
+            queries: vec![SearchQuery::Project {
+                query: q.text.clone(),
+            }],
+        };
+        let t0 = Instant::now();
+        let vecs = embed_search_queries(&req, Some(mode.provider.as_mut()))
+            .map_err(|e| format!("{e:?}"))?;
+        let embed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+        if mode.strict_no_degradation
+            && vecs
+                .vectors()
+                .iter()
+                .any(|v| matches!(v, QueryVector::Unavailable))
+        {
+            return Err(format!("Ollama query embedding unavailable on {}", q.id).into());
+        }
+        q_vecs.push((vecs, embed_ms));
+    }
+
+    let base_cfg = default_search_config();
+    let weights = CalibratedWeights::default();
+    let summarize_scope = |rows: &[Value], empty_answerable: usize| -> Value {
+        let mut r5 = Vec::new();
+        let mut r10 = Vec::new();
+        let mut rall = Vec::new();
+        let mut mrr = Vec::new();
+        let mut ndcg10 = Vec::new();
+        let mut prec = Vec::new();
+        let mut tph = Vec::new();
+        let mut unans_refused = 0usize;
+        let mut unans_total = 0usize;
+        let mut unans_tokens = Vec::new();
+        let mut unans_max_sim = Vec::new();
+        for s in rows {
+            if let Some(v) = s["recall_5"].as_f64() {
+                r5.push(v);
+            }
+            if let Some(v) = s["recall_10"].as_f64() {
+                r10.push(v);
+            }
+            if let Some(v) = s["recall_all"].as_f64() {
+                rall.push(v);
+            }
+            if let Some(v) = s["mrr"].as_f64() {
+                mrr.push(v);
+            }
+            if let Some(v) = s["ndcg_10"].as_f64() {
+                ndcg10.push(v);
+            }
+            if let Some(v) = s["context_precision"].as_f64() {
+                prec.push(v);
+            }
+            if let Some(v) = s["tokens_per_hit"].as_f64() {
+                tph.push(v);
+            }
+            if let Some(refused) = s["correct_refusal"].as_bool() {
+                unans_total += 1;
+                if refused {
+                    unans_refused += 1;
+                }
+                if let Some(tok) = s["unanswered_tokens"].as_u64() {
+                    unans_tokens.push(tok as f64);
+                }
+                if let Some(sim) = s["max_delivered_similarity"].as_f64() {
+                    unans_max_sim.push(sim);
+                }
+            }
+        }
+        let refusal_rate = if unans_total == 0 {
+            0.0
+        } else {
+            unans_refused as f64 / unans_total as f64
+        };
+        json!({
+            "answerable": r10.len(),
+            "answerable_empty_deliveries": empty_answerable,
+            "recall_5": mean(&r5),
+            "recall_10": mean(&r10),
+            "recall_all": mean(&rall),
+            "mrr": mean(&mrr),
+            "ndcg_10": mean(&ndcg10),
+            "context_precision": mean(&prec),
+            "tokens_per_hit": mean(&tph),
+            "unanswered": unans_total,
+            "correct_refusal_count": unans_refused,
+            "correct_refusal_rate": refusal_rate,
+            "unanswered_mean_tokens": mean(&unans_tokens),
+            "unanswered_max_similarity_p50": percentile(&unans_max_sim, 50),
+            "unanswered_max_similarity_p95": percentile(&unans_max_sim, 95),
+        })
+    };
+
+    let mut points = Vec::with_capacity(THRESHOLDS.len());
+    for &threshold in THRESHOLDS {
+        let mut cfg = base_cfg.clone();
+        cfg.absolute_cosine_nomic = threshold;
+        mode.set_config(cfg);
+
+        let mut rows_a = Vec::with_capacity(corpus.questions.len());
+        let mut rows_a_so = Vec::with_capacity(corpus.questions.len());
+        let mut rows_b = Vec::with_capacity(corpus.questions.len());
+        let mut empty_a = 0usize;
+        let mut empty_a_so = 0usize;
+        let mut empty_b = 0usize;
+
+        for (idx, q) in corpus.questions.iter().enumerate() {
+            let (vecs, embed_ms) = &q_vecs[idx];
+            let is_ans = !q.required_facts.is_empty();
+            let w_a = weights.for_stage(&q.stage);
+            let res_a = mode.execute_with_vectors_and_weights(
+                q,
+                SkyScope::FeatureStage,
+                vecs,
+                *embed_ms,
+                Instant::now(),
+                mode.strict_no_degradation,
+                Some(w_a),
+            )?;
+            if is_ans && res_a.delivery.items.is_empty() {
+                empty_a += 1;
+            }
+            rows_a.push(score(q, &corpus.facts, &res_a.delivery));
+            if let Some(so) = &res_a.search_only {
+                if is_ans && so.items.is_empty() {
+                    empty_a_so += 1;
+                }
+                rows_a_so.push(score(q, &corpus.facts, so));
+            }
+            let res_b = mode.execute_with_vectors_and_weights(
+                q,
+                SkyScope::Project,
+                vecs,
+                *embed_ms,
+                Instant::now(),
+                mode.strict_no_degradation,
+                Some(weights.default.clone()),
+            )?;
+            if is_ans && res_b.delivery.items.is_empty() {
+                empty_b += 1;
+            }
+            rows_b.push(score(q, &corpus.facts, &res_b.delivery));
+        }
+
+        points.push(json!({
+            "absolute_cosine_nomic": threshold,
+            "is_production_default": (threshold - base_cfg.absolute_cosine_nomic).abs() < 1e-9,
+            "scope_a_pkg_plus_search": summarize_scope(&rows_a, empty_a),
+            "scope_a_search_only": summarize_scope(&rows_a_so, empty_a_so),
+            "scope_b_project": summarize_scope(&rows_b, empty_b),
+        }));
+    }
+
+    let pin = pinned_embedding_model();
+    Ok(json!({
+        "decision": "5-Q25",
+        "production_default_unchanged": base_cfg.absolute_cosine_nomic,
+        "model_ollama": pin.tag,
+        "model_digest": pin.manifest_sha256,
+        "questions_total": corpus.questions.len(),
+        "embeddings_cached_single_pass": true,
+        "thresholds": THRESHOLDS,
+        "curve": points,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

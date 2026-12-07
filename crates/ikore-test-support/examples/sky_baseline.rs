@@ -74,6 +74,11 @@ fn main() -> Result<()> {
             let raw_trials = Path::new("target/sky-layer5/calibration-trials.json");
             bench::layer5::run_calibration_and_lines(&corpus, setup, raw_trials, true)?
         }
+        // Refusal curve sweep for absolute_cosine.nomic without changing params.rs (5-Q25).
+        "sky-refusal-curve" => {
+            let setup = EmbeddingSetup::ollama_pinned()?;
+            bench::layer5::run_refusal_curve(&corpus, setup)?
+        }
         // Coordinate robustness mutations (5-Q9, C40).
         "sky-mutations" => bench::layer5::run_mutations(&corpus)?,
         // Real Ollama scale measurements N=100, 1000, 10000 + open rebuild timing (5-Q10, 5-Q12(5)).
@@ -91,6 +96,7 @@ fn main() -> Result<()> {
             | "sky-ablations-real"
             | "sky-degraded-bm25"
             | "sky-calibrate"
+            | "sky-refusal-curve"
             | "sky-mutations"
             | "sky-scale"
             | "sky-scale-100"
