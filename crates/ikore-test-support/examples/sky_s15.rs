@@ -476,7 +476,7 @@ fn run_s15(
 
     let mut children = Vec::with_capacity(15);
     let mut mid_done_files = Vec::with_capacity(15);
-    for w in 0..15usize {
+    for (w, worker_token) in worker_tokens.iter().enumerate().take(15) {
         let mid_done = barrier_dir.path().join(format!("mid_done_{w:02}.flag"));
         mid_done_files.push(mid_done.clone());
         let con_id = stable_id("con", &format!("features/district{w:05}.md"));
@@ -498,7 +498,7 @@ fn run_s15(
                 &ikore_mcp_bin.to_string_lossy(),
             ])
             .env(MCP_PIPE_ENV, &pipe_name)
-            .env(MCP_TOKEN_ENV, &worker_tokens[w])
+            .env(MCP_TOKEN_ENV, worker_token)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

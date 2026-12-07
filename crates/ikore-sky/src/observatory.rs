@@ -1205,7 +1205,7 @@ pub(crate) fn plan_star_mutation_batch_with_index(
                     &new_id,
                     &heading_path,
                     mutation,
-                    &known_index,
+                    known_index,
                     config,
                 )?;
                 working_doc =
@@ -1283,7 +1283,7 @@ pub(crate) fn plan_star_mutation_batch_with_index(
                         target_id,
                         &heading_path,
                         mutation,
-                        &known_index,
+                        known_index,
                         config,
                     )?;
                     let rendered_for_doc = apply_line_ending(&rendered, doc_eol);
@@ -1306,7 +1306,7 @@ pub(crate) fn plan_star_mutation_batch_with_index(
                         target_id,
                         &heading_path,
                         mutation,
-                        &known_index,
+                        known_index,
                         config,
                     )?;
                     let next = insert_callout_at_section(&without_old, insert_offset, &rendered);
@@ -5222,6 +5222,8 @@ fn write_synced_temp_file(
     Ok(tmp_path)
 }
 
+type StagedRecoverableOp = (PathBuf, Option<PathBuf>, Option<Vec<u8>>, Vec<u8>);
+
 /// Pre-staged, fsynced temp files and `Preparing` recovery journal built OUTSIDE `checkout_guard`
 /// so the guarded critical section only validates unchanged bytes and executes atomic renames
 /// (`E11`, `p95 <= 50 ms`). Uncommitted temp files are deleted on drop.
@@ -5230,7 +5232,7 @@ pub(crate) struct StagedRecoverableBatch {
     journal: RecoveryJournal,
     journal_tmp: Option<PathBuf>,
     journal_path: PathBuf,
-    ops: Vec<(PathBuf, Option<PathBuf>, Option<Vec<u8>>, Vec<u8>)>,
+    ops: Vec<StagedRecoverableOp>,
 }
 
 impl Drop for StagedRecoverableBatch {
@@ -5256,8 +5258,7 @@ pub(crate) fn stage_recoverable_writes_outside_guard(
     let recovery_dir = ensure_recovery_dir_and_gitignore(observatory_dir)?;
     let observatory_root_sha256 = canonical_path_sha256(observatory_dir)?;
 
-    let mut ops: Vec<(PathBuf, Option<PathBuf>, Option<Vec<u8>>, Vec<u8>)> =
-        Vec::with_capacity(writes.len());
+    let mut ops: Vec<StagedRecoverableOp> = Vec::with_capacity(writes.len());
     let mut operations: Vec<RecoveryFileOp> = Vec::with_capacity(writes.len());
     let mut seen_paths: HashSet<PathBuf> = HashSet::with_capacity(writes.len());
 
@@ -5890,7 +5891,7 @@ pub(crate) fn scan_constellation_for_human_edit_with_index(
         check_coordinate_sources: false,
         galaxy_root,
         frontmatter: &frontmatter,
-        known_index: &known_index,
+        known_index,
         config,
     };
 
@@ -6021,7 +6022,7 @@ pub(crate) fn scan_constellation_for_human_edit_with_index(
             if !extracted.is_empty() {
                 resolve_extracted_lines(
                     &extracted,
-                    &known_index,
+                    known_index,
                     &mut line_dedup,
                     &mut dummy_lines,
                     &mut section_errors,

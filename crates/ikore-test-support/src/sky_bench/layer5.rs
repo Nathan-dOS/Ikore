@@ -452,9 +452,10 @@ fn collect_co_changed_constellation_edges(
     Ok((pairs.into_iter().collect(), commit_count))
 }
 
-fn collect_brownfield_constellation_edges(
-    corpus: &Corpus,
-) -> Result<(Vec<(String, String)>, Vec<(String, String)>, Value)> {
+type DerivedEdgePair = (String, String);
+type BrownfieldConstellationEdges = (Vec<DerivedEdgePair>, Vec<DerivedEdgePair>, Value);
+
+fn collect_brownfield_constellation_edges(corpus: &Corpus) -> Result<BrownfieldConstellationEdges> {
     let workspace = tempfile::tempdir()?;
     vault::materialize(workspace.path())?;
     let data_dir = tempfile::tempdir()?;

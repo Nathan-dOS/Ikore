@@ -253,54 +253,47 @@ fn collect_run_telemetry_from_db(
             } else {
                 last_mcp_tool = None;
             }
-        } else if kind == "tool_result" {
-            if let Some(tool) = last_mcp_tool.take() {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&content) {
-                    if tool == "propose_stars" {
-                        let acc_len = parsed["accepted"].as_array().map_or(0, Vec::len);
-                        let rej_arr = parsed["rejected"].as_array();
-                        let rej_len = rej_arr.map_or(0, Vec::len);
-                        stars_accepted += acc_len;
-                        stars_refused += rej_len;
-                        stars_proposed += acc_len + rej_len;
-                        if let Some(rej) = rej_arr {
-                            for r in rej {
-                                if let Some(errs) = r["errors"].as_array() {
-                                    for e in errs {
-                                        let code =
-                                            e["code"].as_str().unwrap_or("unknown").to_owned();
-                                        *refusals_by_code.entry(code).or_insert(0) += 1;
-                                    }
-                                } else {
-                                    let code = r["code"]
-                                        .as_str()
-                                        .or_else(|| {
-                                            r.pointer("/error/code").and_then(Value::as_str)
-                                        })
-                                        .unwrap_or("unknown")
-                                        .to_owned();
-                                    *refusals_by_code.entry(code).or_insert(0) += 1;
-                                }
+        } else if kind == "tool_result"
+            && let Some(tool) = last_mcp_tool.take()
+            && let Ok(parsed) = serde_json::from_str::<Value>(&content)
+        {
+            if tool == "propose_stars" {
+                let acc_len = parsed["accepted"].as_array().map_or(0, Vec::len);
+                let rej_arr = parsed["rejected"].as_array();
+                let rej_len = rej_arr.map_or(0, Vec::len);
+                stars_accepted += acc_len;
+                stars_refused += rej_len;
+                stars_proposed += acc_len + rej_len;
+                if let Some(rej) = rej_arr {
+                    for r in rej {
+                        if let Some(errs) = r["errors"].as_array() {
+                            for e in errs {
+                                let code = e["code"].as_str().unwrap_or("unknown").to_owned();
+                                *refusals_by_code.entry(code).or_insert(0) += 1;
                             }
-                        }
-                        if let Some(err_code) =
-                            parsed.pointer("/error/code").and_then(Value::as_str)
-                        {
-                            *refusals_by_code.entry(err_code.to_owned()).or_insert(0) += 1;
-                        }
-                    } else if tool == "propose_constellation" {
-                        if parsed.get("error").is_none()
-                            && (parsed.get("constellation").is_some() || parsed.get("id").is_some())
-                        {
-                            constellations_accepted += 1;
-                        } else if let Some(err_code) =
-                            parsed.pointer("/error/code").and_then(Value::as_str)
-                        {
-                            *refusals_by_code
-                                .entry(format!("constellation:{err_code}"))
-                                .or_insert(0) += 1;
+                        } else {
+                            let code = r["code"]
+                                .as_str()
+                                .or_else(|| r.pointer("/error/code").and_then(Value::as_str))
+                                .unwrap_or("unknown")
+                                .to_owned();
+                            *refusals_by_code.entry(code).or_insert(0) += 1;
                         }
                     }
+                }
+                if let Some(err_code) = parsed.pointer("/error/code").and_then(Value::as_str) {
+                    *refusals_by_code.entry(err_code.to_owned()).or_insert(0) += 1;
+                }
+            } else if tool == "propose_constellation" {
+                if parsed.get("error").is_none()
+                    && (parsed.get("constellation").is_some() || parsed.get("id").is_some())
+                {
+                    constellations_accepted += 1;
+                } else if let Some(err_code) = parsed.pointer("/error/code").and_then(Value::as_str)
+                {
+                    *refusals_by_code
+                        .entry(format!("constellation:{err_code}"))
+                        .or_insert(0) += 1;
                 }
             }
         }
@@ -746,7 +739,7 @@ fn main() -> Result<()> {
         open_rebuild_ms.push(t0.elapsed().as_secs_f64() * 1_000.0);
         r0_gen = Some(g);
     }
-    let r0_gen = r0_gen.unwrap();
+    let r0_gen = r0_gen.ok_or("rebuild_index produced no generation")?;
     let r0_rows = read_generation_rows(&idx_handle, &r0_gen)
         .map_err(|e| format!("read_generation_rows R0: {e:?}"))?;
     let ss_r11_at_r0 = serde_json::to_value(&r0_rows.metrics)?;
@@ -812,20 +805,38 @@ fn main() -> Result<()> {
              WHERE r.project_id=?1
              ORDER BY r.rowid ASC",
         )?;
-        let prev_rows: Vec<(String, String, String, String, String, Option<String>, f64)> = stmt
+        struct PrevRunRow {
+            term_id: String,
+            prun_id: String,
+            step_id: String,
+            label: String,
+            status: String,
+            err: Option<String>,
+            dur_ms: f64,
+        }
+        let prev_rows: Vec<PrevRunRow> = stmt
             .query_map([&project_id], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
-                ))
+                Ok(PrevRunRow {
+                    term_id: r.get(0)?,
+                    prun_id: r.get(1)?,
+                    step_id: r.get(2)?,
+                    label: r.get(3)?,
+                    status: r.get(4)?,
+                    err: r.get(5)?,
+                    dur_ms: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        for (term_id, prun_id, step_id, label, status, err, dur_ms) in prev_rows {
+        for PrevRunRow {
+            term_id,
+            prun_id,
+            step_id,
+            label,
+            status,
+            err,
+            dur_ms,
+        } in prev_rows
+        {
             let (val, _) = collect_run_telemetry_from_db(
                 &db,
                 &project_id,
@@ -1156,18 +1167,18 @@ fn main() -> Result<()> {
         if star.state != StarState::Verified {
             continue;
         }
-        if let Some(primary) = star.coordinates.iter().find(|c| c.is_primary) {
-            if let (Some(path), Some(line)) = (primary.path.as_ref(), primary.line) {
-                r0_anchors.push((
-                    star.id.0.clone(),
-                    path.clone(),
-                    primary
-                        .resolved_symbol
-                        .clone()
-                        .or_else(|| primary.symbol.clone()),
-                    line,
-                ));
-            }
+        if let Some(primary) = star.coordinates.iter().find(|c| c.is_primary)
+            && let (Some(path), Some(line)) = (primary.path.as_ref(), primary.line)
+        {
+            r0_anchors.push((
+                star.id.0.clone(),
+                path.clone(),
+                primary
+                    .resolved_symbol
+                    .clone()
+                    .or_else(|| primary.symbol.clone()),
+                line,
+            ));
         }
     }
 

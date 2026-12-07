@@ -80,7 +80,7 @@ impl EmbeddingSetup {
         }
     }
 
-    /// The real production Ollama provider paired with the exact BERT WordPiece token counter
+    /// The real production Ollama provider paired with the exact BERT `WordPiece` token counter
     /// (`5-Q2`, `4-Q38`). Immediately verifies the local model manifest digest and fails fast on
     /// mismatch or unreachable Ollama so no degraded sample can enter paired measurements.
     pub fn ollama_pinned() -> Result<Self> {
