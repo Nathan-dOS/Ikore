@@ -472,6 +472,10 @@ pub(crate) fn constellation_relative_from_abs(
         || trimmed.starts_with(".sky/")
         || trimmed == ".sky"
         || trimmed.contains("/.sky/")
+        || trimmed
+            .rsplit('/')
+            .next()
+            .is_some_and(ikore_sky::observatory::is_sky_staging_temp_file_name)
         || !trimmed.ends_with(".md")
     {
         return None;
@@ -775,6 +779,13 @@ impl SkyApp {
             .trim_start_matches("./")
             .trim_start_matches("observatory/")
             .to_owned();
+        if norm
+            .rsplit('/')
+            .next()
+            .is_some_and(ikore_sky::observatory::is_sky_staging_temp_file_name)
+        {
+            return;
+        }
         let disk = workspace_root.join("observatory").join(&norm);
         if let Ok(bytes) = fs::read(&disk) {
             let hash = note_content_sha256(&bytes);
@@ -921,6 +932,13 @@ impl SkyApp {
             .trim_start_matches("./")
             .trim_start_matches("observatory/")
             .to_owned();
+        if norm
+            .rsplit('/')
+            .next()
+            .is_some_and(ikore_sky::observatory::is_sky_staging_temp_file_name)
+        {
+            return Vec::new();
+        }
         let runtime = Arc::clone(self.human_edit_watcher_runtime());
         let now_s = runtime.now_seconds();
         let ready = {
@@ -3966,6 +3984,117 @@ mod tests {
         assert!(
             !notice.notification.persistent_red_banner,
             "counter must reset to 0 when the Constellation file itself changed in the commit"
+        );
+    }
+
+    #[test]
+    fn open_project_cleans_orphaned_staging_temps_and_watcher_ignores_them_in_git_repo() {
+        use crate::sky_host::app::sky_app;
+        use crate::sky_host::human_edit_watcher::constellation_relative_from_abs;
+
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, branch, head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+
+        let obs = workspace.path().join("observatory");
+        let billing_dir = obs.join("billing");
+        let stars_dir = obs.join(".sky").join("stars");
+        let recovery_dir = obs.join(".sky").join("recovery");
+        fs::create_dir_all(&recovery_dir).unwrap();
+        fs::write(recovery_dir.join(".gitignore"), "*\n").unwrap();
+
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(workspace.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(
+            run_git(&["status", "--porcelain", "observatory/"]).trim(),
+            ""
+        );
+
+        // Plant orphaned pre-stage files left by a simulated hard crash (`5-Q24`).
+        let orphan_note_tmp = billing_dir.join(".sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0C");
+        let orphan_star_tmp = stars_dir.join(".sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0D");
+        let orphan_stage = recovery_dir.join(".sky-stage-01JDXK3M9Q7Z4V8B2N6C5T1R0E");
+        fs::write(&orphan_note_tmp, b"partial staged note").unwrap();
+        fs::write(&orphan_star_tmp, b"partial staged star meta").unwrap();
+        fs::write(&orphan_stage, b"{\"state\":\"preparing\"}").unwrap();
+
+        // Human-edit watcher filters must explicitly ignore these filenames without opening incidents.
+        assert!(constellation_relative_from_abs(workspace.path(), &orphan_note_tmp).is_none());
+        assert!(constellation_relative_from_abs(workspace.path(), &orphan_stage).is_none());
+        let app = sky_app(service.database_path());
+        app.attach_persistence(service.clone());
+        assert!(
+            app.record_observatory_file_change(
+                &project_id,
+                workspace.path(),
+                "billing/.sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0C",
+            )
+            .is_empty()
+        );
+        assert!(
+            app.record_observatory_file_change(
+                &project_id,
+                workspace.path(),
+                ".sky/recovery/.sky-stage-01JDXK3M9Q7Z4V8B2N6C5T1R0E",
+            )
+            .is_empty()
+        );
+
+        // Reopen the project (`open_project` runs step-1 startup recovery synchronously).
+        service
+            .open_project(crate::persistence_service::OpenProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+
+        assert!(
+            !orphan_note_tmp.exists(),
+            "orphan note temp must be deleted"
+        );
+        assert!(
+            !orphan_star_tmp.exists(),
+            "orphan star temp must be deleted"
+        );
+        assert!(
+            !orphan_stage.exists(),
+            "orphan staged journal must be deleted"
+        );
+        assert!(!workspace.path().join(".gitignore").exists());
+        assert!(!obs.join(".gitignore").exists());
+        assert_eq!(
+            run_git(&["status", "--porcelain", "observatory/"]).trim(),
+            "",
+            "git status --porcelain observatory/ must be clean after reopen"
+        );
+        let fresh = SkyApp::new_with(service.database_path(), None, false);
+        let loaded_store = fresh
+            .load_project_human_edit_store(&project_id, &branch, &head)
+            .unwrap();
+        assert!(
+            loaded_store
+                .active_incident_constellations(&project_id)
+                .is_empty(),
+            "orphaned staging temps must not create any human-edit incident"
+        );
+        assert!(
+            app.human_edit_notices(&project_id).is_empty(),
+            "orphaned staging temps must not emit human-edit notices"
         );
     }
 }

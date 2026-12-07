@@ -410,9 +410,82 @@ pub fn init_manifest(galaxy_root: &Path) -> Result<ObservatoryManifest, Observat
     init_manifest_unlocked(galaxy_root)
 }
 
+/// Returns `true` when `name` is an exact pre-staged target temp file `.sky-tmp-<canonical ULID>` (`5-Q24`).
+pub fn is_sky_tmp_file_name(name: &str) -> bool {
+    name.strip_prefix(".sky-tmp-")
+        .is_some_and(is_canonical_ulid)
+}
+
+/// Returns `true` when `name` is an exact pre-staged journal temp file `.sky-stage-<canonical ULID>` (`5-Q24`).
+pub fn is_sky_stage_file_name(name: &str) -> bool {
+    name.strip_prefix(".sky-stage-")
+        .is_some_and(is_canonical_ulid)
+}
+
+/// Returns `true` when `name` is any Sky staging temporary file (`.sky-tmp-<ULID>` or `.sky-stage-<ULID>`, `5-Q24`).
+pub fn is_sky_staging_temp_file_name(name: &str) -> bool {
+    is_sky_tmp_file_name(name) || is_sky_stage_file_name(name)
+}
+
+/// Deletes orphaned regular staging files on startup/open recovery without following symlinks or
+/// reparse points (`5-Q24`):
+/// - anywhere under `observatory_dir`: `.sky-tmp-<canonical ULID>`;
+/// - strictly inside `observatory_dir/.sky/recovery/`: `.sky-stage-<canonical ULID>`.
+///
+/// Only regular files are removed; non-matching names, directories, symlinks, and reparse points
+/// are never modified or traversed.
+fn cleanup_orphaned_staging_files(observatory_dir: &Path) -> Result<(), ObservatoryError> {
+    match fs::symlink_metadata(observatory_dir) {
+        Ok(meta) if !is_symlink_or_reparse_point(&meta) && meta.is_dir() => {}
+        Ok(_) | Err(_) => return Ok(()),
+    }
+    let recovery_dir = observatory_dir.join(".sky").join("recovery");
+    let mut stack = vec![observatory_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(observatory_io_error()),
+        };
+        let in_recovery = dir == recovery_dir;
+        for entry in entries {
+            let entry = entry.map_err(|_| observatory_io_error())?;
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(_) => return Err(observatory_io_error()),
+            };
+            if is_symlink_or_reparse_point(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let is_orphan =
+                is_sky_tmp_file_name(&name) || (in_recovery && is_sky_stage_file_name(&name));
+            if is_orphan {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(_) => return Err(observatory_io_error()),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Recovers any pending journaled publication in `observatory/.sky/recovery/`, authorizing
 /// out-of-Git `Revert` local preservation targets strictly inside the host-trusted
-/// `local_preservation_dir` (`OF-R11`, `HE-R11`, `4-Q18`, `4-Q22`, `4-Q23`).
+/// `local_preservation_dir` (`OF-R11`, `HE-R11`, `4-Q18`, `4-Q22`, `4-Q23`, `5-Q24`).
 pub fn recover_observatory_with_preservation_root(
     galaxy_root: &Path,
     local_preservation_dir: &Path,
@@ -423,12 +496,13 @@ pub fn recover_observatory_with_preservation_root(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     read_valid_manifest_only(galaxy_root)?;
     let observatory_dir = galaxy_root.join("observatory");
-    recover_pending_publications(&observatory_dir, Some(local_preservation_dir))
+    recover_pending_publications(&observatory_dir, Some(local_preservation_dir))?;
+    cleanup_orphaned_staging_files(&observatory_dir)
 }
 
 /// Recovers any pending journaled publication under an explicit `observatory_root` directory
 /// (such as `<checkout>/observatory` for a code project or `<data>/nebulas/<id>/observatory`
-/// for a Nebula, `4-Q83`).
+/// for a Nebula, `4-Q83`, `5-Q24`).
 ///
 /// A missing or empty Observatory directory succeeds cleanly. When a manifest exists with an
 /// unsupported version, pending journals are not replayed so the caller's format check (`BS-R12`)
@@ -448,20 +522,27 @@ pub fn recover_observatory_root_with_preservation_root(
         _ => return Err(unsupported_observatory_format_error()),
     }
     let manifest_path = observatory_root.join("sky.toml");
-    let manifest_ok = match fs::symlink_metadata(&manifest_path) {
+    let manifest_state = match fs::symlink_metadata(&manifest_path) {
         Ok(meta) if !is_symlink_or_reparse_point(&meta) && meta.is_file() => {
             let bytes = fs::read(&manifest_path).map_err(|_| observatory_io_error())?;
             let text =
                 std::str::from_utf8(&bytes).map_err(|_| unsupported_observatory_format_error())?;
-            parse_manifest_version_strict(text) == Some(SUPPORTED_OBSERVATORY_FORMAT_VERSION)
+            if parse_manifest_version_strict(text) == Some(SUPPORTED_OBSERVATORY_FORMAT_VERSION) {
+                Some(true)
+            } else {
+                Some(false)
+            }
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => false,
-        _ => false,
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        _ => Some(false),
     };
-    if !manifest_ok {
-        return Ok(());
+    match manifest_state {
+        Some(false) => return Ok(()),
+        None => return cleanup_orphaned_staging_files(observatory_root),
+        Some(true) => {}
     }
-    recover_pending_publications(observatory_root, Some(local_preservation_dir))
+    recover_pending_publications(observatory_root, Some(local_preservation_dir))?;
+    cleanup_orphaned_staging_files(observatory_root)
 }
 
 /// Loads all Constellations and `.sky/stars/` metadata from a checkout (`OF-R01`, `OF-R11`, `OF-R13`).
@@ -5045,8 +5126,13 @@ fn recover_pending_publications_inner(
         if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
             return Err(observatory_io_error());
         }
-        if name.starts_with(".sky-tmp-") {
+        if is_sky_tmp_file_name(&name) {
             let _ = fs::remove_file(&path);
+            continue;
+        }
+        if is_sky_stage_file_name(&name) {
+            // In-flight pre-staged journals are cleaned by startup/open recovery (`5-Q24`),
+            // never during a live `commit_staged_recoverable_writes` call.
             continue;
         }
         if name.ends_with(".json") {
@@ -8272,5 +8358,140 @@ Consequences.
         super::commit_staged_recoverable_writes(staged_ok).unwrap();
         assert_eq!(fs::read(obs.join(note_rel)).unwrap(), updated);
         assert!(list_recovery_journals(&obs).is_empty());
+    }
+
+    #[test]
+    fn open_recovery_removes_orphaned_staging_temp_files_without_touching_decoys_or_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let obs = root.join("observatory");
+        let features = obs.join("features");
+        let stars_dir = obs.join(".sky").join("stars");
+        let recovery_dir = obs.join(".sky").join("recovery");
+        fs::create_dir_all(&features).unwrap();
+        fs::create_dir_all(&stars_dir).unwrap();
+        fs::write(obs.join("sky.toml"), "format_version = 1\n").unwrap();
+        let note_rel = "features/orders.md";
+        let initial = b"---\nid: con_01JDXK3M9Q7Z4V8B2N6C5T1R0A\ntype: feature\ntitle: Orders\n---\n\n## Purpose\n\nInitial.\n";
+        fs::write(obs.join(note_rel), initial).unwrap();
+        let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        fs::write(
+            stars_dir.join(format!("{}.md", star_id.0)),
+            b"state: live\n",
+        )
+        .unwrap();
+
+        let git_run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git_run(&["init", "-b", "main"]);
+        git_run(&["config", "user.email", "test@example.com"]);
+        git_run(&["config", "user.name", "Test"]);
+        git_run(&["add", "observatory"]);
+        git_run(&["commit", "-m", "seed observatory"]);
+        assert!(
+            git_run(&["status", "--porcelain", "observatory/"])
+                .trim()
+                .is_empty()
+        );
+
+        // Pre-stage a real multi-file batch (Constellation note + `.sky/stars/` metadata +
+        // `.sky/recovery/.sky-stage-<ULID>`) and simulate a hard crash via `mem::forget` so `Drop`
+        // NEVER runs (`5-Q24`).
+        let staged = super::stage_recoverable_writes_outside_guard(
+            &obs,
+            super::RecoveryOperationKind::ObservatoryPublish,
+            &[
+                super::RecoverableWrite {
+                    target: super::RecoveryTarget::ConstellationNote {
+                        relative_path: note_rel.to_owned(),
+                    },
+                    expected_bytes: Some(initial.to_vec()),
+                    target_bytes: b"updated note".to_vec(),
+                },
+                super::RecoverableWrite {
+                    target: super::RecoveryTarget::StarMetadata {
+                        star_id: star_id.clone(),
+                    },
+                    expected_bytes: Some(b"state: live\n".to_vec()),
+                    target_bytes: b"state: tombstone\n".to_vec(),
+                },
+            ],
+        )
+        .unwrap();
+        std::mem::forget(staged);
+
+        // Confirm orphaned `.sky-tmp-<ULID>` files are visibly untracked before recovery.
+        let dirty = git_run(&["status", "--porcelain", "observatory/"]);
+        assert!(
+            dirty.contains(".sky-tmp-"),
+            "crashed pre-stage must leave untracked .sky-tmp-<ULID> before recovery: {dirty}"
+        );
+        let stage_before: Vec<_> = fs::read_dir(&recovery_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| super::is_sky_stage_file_name(&e.file_name().to_string_lossy()))
+            .collect();
+        assert_eq!(stage_before.len(), 1, "expected 1 staged journal file");
+
+        // Plant non-matching decoys outside Git tracking first to verify strict name/scope matching.
+        let decoy_bad_ulid = features.join(".sky-tmp-not-a-ulid");
+        let decoy_stage_outside = features.join(".sky-stage-01JDXK3M9Q7Z4V8B2N6C5T1R0Z");
+        let decoy_dir = features.join(".sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0Y");
+        fs::write(&decoy_bad_ulid, b"keep").unwrap();
+        fs::write(&decoy_stage_outside, b"keep").unwrap();
+        fs::create_dir(&decoy_dir).unwrap();
+
+        let preservation = tempfile::tempdir().unwrap();
+        super::recover_observatory_root_with_preservation_root(&obs, preservation.path()).unwrap();
+
+        // Decoys stay untouched; remove them before checking Git cleanliness.
+        assert!(
+            decoy_bad_ulid.is_file(),
+            "non-ULID .sky-tmp-* must not be deleted"
+        );
+        assert!(
+            decoy_stage_outside.is_file(),
+            ".sky-stage-<ULID> outside recovery/ must not be deleted"
+        );
+        assert!(
+            decoy_dir.is_dir(),
+            "directory named .sky-tmp-<ULID> must not be deleted"
+        );
+        fs::remove_file(&decoy_bad_ulid).unwrap();
+        fs::remove_file(&decoy_stage_outside).unwrap();
+        fs::remove_dir(&decoy_dir).unwrap();
+
+        // No `.sky-tmp-<ULID>` anywhere under observatory/, no `.sky-stage-<ULID>` in recovery/,
+        // no user `.gitignore` created at repo root or `observatory/.gitignore`, and Git status clean.
+        assert!(!root.join(".gitignore").exists());
+        assert!(!obs.join(".gitignore").exists());
+        let stage_after: Vec<_> = fs::read_dir(&recovery_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| super::is_sky_stage_file_name(&e.file_name().to_string_lossy()))
+            .collect();
+        assert!(
+            stage_after.is_empty(),
+            "orphaned .sky-stage-<ULID> must be removed"
+        );
+        assert_eq!(
+            git_run(&["status", "--porcelain", "observatory/"]).trim(),
+            "",
+            "git status --porcelain observatory/ must be empty after recovery"
+        );
+        assert_eq!(fs::read(obs.join(note_rel)).unwrap(), initial);
     }
 }
