@@ -1,0 +1,877 @@
+{
+    "label":  "scale-100",
+    "protocol":  "5-Q4",
+    "acceptance_rule":  "5-Q5",
+    "manifest_sha256":  "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+    "ikore_commit":  "bbf525ae6182c7e2798c35e918c838b7158fd18b",
+    "legacy_commit":  "68d00f5e416518f8a5542ce164a1f0d2383622ff",
+    "sky_config_path":  "default_provisional",
+    "scale_notes":  100,
+    "rounds":  5,
+    "warmup_questions":  3,
+    "measured_questions":  3,
+    "total_samples":  60,
+    "raw_jsonl":  "quality\\sky-layer5-2026-12-06-scale-100.jsonl",
+    "window_valid":  true,
+    "machine":  {
+                    "start_utc":  "2026-12-07T01:46:47.8832133Z",
+                    "end_utc":  "2026-12-07T01:49:00.7809603Z",
+                    "elapsed_seconds":  132.9,
+                    "ac_start":  true,
+                    "ac_end":  true,
+                    "ac_continuous":  true,
+                    "system_sleep_inhibited":  true,
+                    "sleep_resume_events":  [
+
+                                            ],
+                    "competing_processes":  [
+
+                                            ],
+                    "defender":  {
+                                     "real_time_protection_enabled":  true,
+                                     "on_access_protection_enabled":  true,
+                                     "behavior_monitor_enabled":  true,
+                                     "antivirus_enabled":  true,
+                                     "am_service_enabled":  true,
+                                     "tamper_protected":  true
+                                 },
+                    "cpu_name":  "Intel(R) Core(TM) Ultra 7 258V",
+                    "cpu_cores":  8,
+                    "cpu_logical":  8,
+                    "ram_gb":  31.48,
+                    "os_caption":  "Microsoft Windows 11 Home",
+                    "os_build":  "26300",
+                    "ollama_model":  "nomic-embed-text:137m-v1.5-fp16",
+                    "ollama_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f"
+                },
+    "servers":  {
+                    "sky":  {
+                                "index_ms":  64985.1599,
+                                "db_bytes":  3874816,
+                                "stars":  598,
+                                "peak_working_set_bytes":  23265280,
+                                "exit_code":  0
+                            },
+                    "legacy":  {
+                                   "index_ms":  93576.1424,
+                                   "db_bytes":  3858432,
+                                   "indexed_notes":  100,
+                                   "index_problem":  null,
+                                   "peak_working_set_bytes":  44306432,
+                                   "exit_code":  0
+                               }
+                },
+    "sky_cross_round_variation_count":  0,
+    "sky_cross_round_variations":  [
+
+                                   ],
+    "conditions":  {
+                       "legacy_shadow":  {
+                                             "samples":  15,
+                                             "by_strategy":  {
+                                                                 "yaml_graph":  1,
+                                                                 "yaml_graph_rag":  14
+                                                             },
+                                             "fallback_reasons":  {
+                                                                      "timeout":  1
+                                                                  },
+                                             "metrics":  {
+                                                             "recall_5":  {
+                                                                              "n":  15,
+                                                                              "mean":  1,
+                                                                              "p50":  1,
+                                                                              "p95":  1
+                                                                          },
+                                                             "recall_10":  {
+                                                                               "n":  15,
+                                                                               "mean":  1,
+                                                                               "p50":  1,
+                                                                               "p95":  1
+                                                                           },
+                                                             "recall_all":  {
+                                                                                "n":  15,
+                                                                                "mean":  1,
+                                                                                "p50":  1,
+                                                                                "p95":  1
+                                                                            },
+                                                             "mrr":  {
+                                                                         "n":  15,
+                                                                         "mean":  1,
+                                                                         "p50":  1,
+                                                                         "p95":  1
+                                                                     },
+                                                             "ndcg_10":  {
+                                                                             "n":  15,
+                                                                             "mean":  1,
+                                                                             "p50":  1,
+                                                                             "p95":  1
+                                                                         },
+                                                             "context_precision":  {
+                                                                                       "n":  15,
+                                                                                       "mean":  0.026981,
+                                                                                       "p50":  0.028088,
+                                                                                       "p95":  0.030726
+                                                                                   },
+                                                             "tokens":  {
+                                                                            "n":  15,
+                                                                            "mean":  820.333333,
+                                                                            "p50":  784,
+                                                                            "p95":  961
+                                                                        },
+                                                             "tokens_per_hit":  {
+                                                                                    "n":  15,
+                                                                                    "mean":  820.333333,
+                                                                                    "p50":  784,
+                                                                                    "p95":  961
+                                                                                },
+                                                             "file_hit":  {
+                                                                              "n":  0,
+                                                                              "mean":  null,
+                                                                              "p50":  null,
+                                                                              "p95":  null
+                                                                          },
+                                                             "line_hit":  {
+                                                                              "n":  0,
+                                                                              "mean":  null,
+                                                                              "p50":  null,
+                                                                              "p95":  null
+                                                                          },
+                                                             "correct_refusal":  {
+                                                                                     "n":  0,
+                                                                                     "mean":  null,
+                                                                                     "p50":  null,
+                                                                                     "p95":  null
+                                                                                 },
+                                                             "unanswered_tokens":  {
+                                                                                       "n":  0,
+                                                                                       "mean":  null,
+                                                                                       "p50":  null,
+                                                                                       "p95":  null
+                                                                                   },
+                                                             "max_delivered_similarity":  {
+                                                                                              "n":  0,
+                                                                                              "mean":  null,
+                                                                                              "p50":  null,
+                                                                                              "p95":  null
+                                                                                          },
+                                                             "in_process_latency_ms":  {
+                                                                                           "n":  15,
+                                                                                           "mean":  1423.6,
+                                                                                           "p50":  1371,
+                                                                                           "p95":  1584
+                                                                                       },
+                                                             "driver_latency_ms":  {
+                                                                                       "n":  15,
+                                                                                       "mean":  1427.817747,
+                                                                                       "p50":  1374.1878,
+                                                                                       "p95":  1587.379
+                                                                                   }
+                                                         },
+                                             "by_category":  {
+                                                                 "behavior":  {
+                                                                                  "samples":  15,
+                                                                                  "recall_10":  {
+                                                                                                    "n":  15,
+                                                                                                    "mean":  1,
+                                                                                                    "p50":  1,
+                                                                                                    "p95":  1
+                                                                                                },
+                                                                                  "recall_all":  {
+                                                                                                     "n":  15,
+                                                                                                     "mean":  1,
+                                                                                                     "p50":  1,
+                                                                                                     "p95":  1
+                                                                                                 },
+                                                                                  "context_precision":  {
+                                                                                                            "n":  15,
+                                                                                                            "mean":  0.026981,
+                                                                                                            "p50":  0.028088,
+                                                                                                            "p95":  0.030726
+                                                                                                        },
+                                                                                  "tokens_per_hit":  {
+                                                                                                         "n":  15,
+                                                                                                         "mean":  820.333333,
+                                                                                                         "p50":  784,
+                                                                                                         "p95":  961
+                                                                                                     },
+                                                                                  "file_hit":  {
+                                                                                                   "n":  0,
+                                                                                                   "mean":  null,
+                                                                                                   "p50":  null,
+                                                                                                   "p95":  null
+                                                                                               },
+                                                                                  "line_hit":  {
+                                                                                                   "n":  0,
+                                                                                                   "mean":  null,
+                                                                                                   "p50":  null,
+                                                                                                   "p95":  null
+                                                                                               },
+                                                                                  "correct_refusal":  {
+                                                                                                          "n":  0,
+                                                                                                          "mean":  null,
+                                                                                                          "p50":  null,
+                                                                                                          "p95":  null
+                                                                                                      },
+                                                                                  "unanswered_tokens":  {
+                                                                                                            "n":  0,
+                                                                                                            "mean":  null,
+                                                                                                            "p50":  null,
+                                                                                                            "p95":  null
+                                                                                                        },
+                                                                                  "in_process_latency_ms":  {
+                                                                                                                "n":  15,
+                                                                                                                "mean":  1423.6,
+                                                                                                                "p50":  1371,
+                                                                                                                "p95":  1584
+                                                                                                            }
+                                                                              }
+                                                             }
+                                         },
+                       "legacy_off":  {
+                                          "samples":  15,
+                                          "by_strategy":  {
+                                                              "yaml_graph_rag":  15
+                                                          },
+                                          "fallback_reasons":  {
+
+                                                               },
+                                          "metrics":  {
+                                                          "recall_5":  {
+                                                                           "n":  15,
+                                                                           "mean":  1,
+                                                                           "p50":  1,
+                                                                           "p95":  1
+                                                                       },
+                                                          "recall_10":  {
+                                                                            "n":  15,
+                                                                            "mean":  1,
+                                                                            "p50":  1,
+                                                                            "p95":  1
+                                                                        },
+                                                          "recall_all":  {
+                                                                             "n":  15,
+                                                                             "mean":  1,
+                                                                             "p50":  1,
+                                                                             "p95":  1
+                                                                         },
+                                                          "mrr":  {
+                                                                      "n":  15,
+                                                                      "mean":  1,
+                                                                      "p50":  1,
+                                                                      "p95":  1
+                                                                  },
+                                                          "ndcg_10":  {
+                                                                          "n":  15,
+                                                                          "mean":  1,
+                                                                          "p50":  1,
+                                                                          "p95":  1
+                                                                      },
+                                                          "context_precision":  {
+                                                                                    "n":  15,
+                                                                                    "mean":  0.026981,
+                                                                                    "p50":  0.028088,
+                                                                                    "p95":  0.030726
+                                                                                },
+                                                          "tokens":  {
+                                                                         "n":  15,
+                                                                         "mean":  820.333333,
+                                                                         "p50":  784,
+                                                                         "p95":  961
+                                                                     },
+                                                          "tokens_per_hit":  {
+                                                                                 "n":  15,
+                                                                                 "mean":  820.333333,
+                                                                                 "p50":  784,
+                                                                                 "p95":  961
+                                                                             },
+                                                          "file_hit":  {
+                                                                           "n":  0,
+                                                                           "mean":  null,
+                                                                           "p50":  null,
+                                                                           "p95":  null
+                                                                       },
+                                                          "line_hit":  {
+                                                                           "n":  0,
+                                                                           "mean":  null,
+                                                                           "p50":  null,
+                                                                           "p95":  null
+                                                                       },
+                                                          "correct_refusal":  {
+                                                                                  "n":  0,
+                                                                                  "mean":  null,
+                                                                                  "p50":  null,
+                                                                                  "p95":  null
+                                                                              },
+                                                          "unanswered_tokens":  {
+                                                                                    "n":  0,
+                                                                                    "mean":  null,
+                                                                                    "p50":  null,
+                                                                                    "p95":  null
+                                                                                },
+                                                          "max_delivered_similarity":  {
+                                                                                           "n":  0,
+                                                                                           "mean":  null,
+                                                                                           "p50":  null,
+                                                                                           "p95":  null
+                                                                                       },
+                                                          "in_process_latency_ms":  {
+                                                                                        "n":  15,
+                                                                                        "mean":  465.666667,
+                                                                                        "p50":  442,
+                                                                                        "p95":  627
+                                                                                    },
+                                                          "driver_latency_ms":  {
+                                                                                    "n":  15,
+                                                                                    "mean":  469.119027,
+                                                                                    "p50":  445.9394,
+                                                                                    "p95":  630.3346
+                                                                                }
+                                                      },
+                                          "by_category":  {
+                                                              "behavior":  {
+                                                                               "samples":  15,
+                                                                               "recall_10":  {
+                                                                                                 "n":  15,
+                                                                                                 "mean":  1,
+                                                                                                 "p50":  1,
+                                                                                                 "p95":  1
+                                                                                             },
+                                                                               "recall_all":  {
+                                                                                                  "n":  15,
+                                                                                                  "mean":  1,
+                                                                                                  "p50":  1,
+                                                                                                  "p95":  1
+                                                                                              },
+                                                                               "context_precision":  {
+                                                                                                         "n":  15,
+                                                                                                         "mean":  0.026981,
+                                                                                                         "p50":  0.028088,
+                                                                                                         "p95":  0.030726
+                                                                                                     },
+                                                                               "tokens_per_hit":  {
+                                                                                                      "n":  15,
+                                                                                                      "mean":  820.333333,
+                                                                                                      "p50":  784,
+                                                                                                      "p95":  961
+                                                                                                  },
+                                                                               "file_hit":  {
+                                                                                                "n":  0,
+                                                                                                "mean":  null,
+                                                                                                "p50":  null,
+                                                                                                "p95":  null
+                                                                                            },
+                                                                               "line_hit":  {
+                                                                                                "n":  0,
+                                                                                                "mean":  null,
+                                                                                                "p50":  null,
+                                                                                                "p95":  null
+                                                                                            },
+                                                                               "correct_refusal":  {
+                                                                                                       "n":  0,
+                                                                                                       "mean":  null,
+                                                                                                       "p50":  null,
+                                                                                                       "p95":  null
+                                                                                                   },
+                                                                               "unanswered_tokens":  {
+                                                                                                         "n":  0,
+                                                                                                         "mean":  null,
+                                                                                                         "p50":  null,
+                                                                                                         "p95":  null
+                                                                                                     },
+                                                                               "in_process_latency_ms":  {
+                                                                                                             "n":  15,
+                                                                                                             "mean":  465.666667,
+                                                                                                             "p50":  442,
+                                                                                                             "p95":  627
+                                                                                                         }
+                                                                           }
+                                                          }
+                                      },
+                       "sky_a":  {
+                                     "samples":  15,
+                                     "by_strategy":  {
+                                                         "routed+flat+bm25":  15
+                                                     },
+                                     "fallback_reasons":  {
+
+                                                          },
+                                     "metrics":  {
+                                                     "recall_5":  {
+                                                                      "n":  15,
+                                                                      "mean":  1,
+                                                                      "p50":  1,
+                                                                      "p95":  1
+                                                                  },
+                                                     "recall_10":  {
+                                                                       "n":  15,
+                                                                       "mean":  1,
+                                                                       "p50":  1,
+                                                                       "p95":  1
+                                                                   },
+                                                     "recall_all":  {
+                                                                        "n":  15,
+                                                                        "mean":  1,
+                                                                        "p50":  1,
+                                                                        "p95":  1
+                                                                    },
+                                                     "mrr":  {
+                                                                 "n":  15,
+                                                                 "mean":  1,
+                                                                 "p50":  1,
+                                                                 "p95":  1
+                                                             },
+                                                     "ndcg_10":  {
+                                                                     "n":  15,
+                                                                     "mean":  1,
+                                                                     "p50":  1,
+                                                                     "p95":  1
+                                                                 },
+                                                     "context_precision":  {
+                                                                               "n":  15,
+                                                                               "mean":  0.047517,
+                                                                               "p50":  0.047833,
+                                                                               "p95":  0.049217
+                                                                           },
+                                                     "tokens":  {
+                                                                    "n":  15,
+                                                                    "mean":  458.666667,
+                                                                    "p50":  447,
+                                                                    "p95":  484
+                                                                },
+                                                     "tokens_per_hit":  {
+                                                                            "n":  15,
+                                                                            "mean":  458.666667,
+                                                                            "p50":  447,
+                                                                            "p95":  484
+                                                                        },
+                                                     "file_hit":  {
+                                                                      "n":  0,
+                                                                      "mean":  null,
+                                                                      "p50":  null,
+                                                                      "p95":  null
+                                                                  },
+                                                     "line_hit":  {
+                                                                      "n":  0,
+                                                                      "mean":  null,
+                                                                      "p50":  null,
+                                                                      "p95":  null
+                                                                  },
+                                                     "correct_refusal":  {
+                                                                             "n":  0,
+                                                                             "mean":  null,
+                                                                             "p50":  null,
+                                                                             "p95":  null
+                                                                         },
+                                                     "unanswered_tokens":  {
+                                                                               "n":  0,
+                                                                               "mean":  null,
+                                                                               "p50":  null,
+                                                                               "p95":  null
+                                                                           },
+                                                     "max_delivered_similarity":  {
+                                                                                      "n":  0,
+                                                                                      "mean":  null,
+                                                                                      "p50":  null,
+                                                                                      "p95":  null
+                                                                                  },
+                                                     "in_process_latency_ms":  {
+                                                                                   "n":  15,
+                                                                                   "mean":  58.014433,
+                                                                                   "p50":  56.782,
+                                                                                   "p95":  73.6667
+                                                                               },
+                                                     "driver_latency_ms":  {
+                                                                               "n":  15,
+                                                                               "mean":  61.749127,
+                                                                               "p50":  60.3613,
+                                                                               "p95":  77.4887
+                                                                           }
+                                                 },
+                                     "by_category":  {
+                                                         "behavior":  {
+                                                                          "samples":  15,
+                                                                          "recall_10":  {
+                                                                                            "n":  15,
+                                                                                            "mean":  1,
+                                                                                            "p50":  1,
+                                                                                            "p95":  1
+                                                                                        },
+                                                                          "recall_all":  {
+                                                                                             "n":  15,
+                                                                                             "mean":  1,
+                                                                                             "p50":  1,
+                                                                                             "p95":  1
+                                                                                         },
+                                                                          "context_precision":  {
+                                                                                                    "n":  15,
+                                                                                                    "mean":  0.047517,
+                                                                                                    "p50":  0.047833,
+                                                                                                    "p95":  0.049217
+                                                                                                },
+                                                                          "tokens_per_hit":  {
+                                                                                                 "n":  15,
+                                                                                                 "mean":  458.666667,
+                                                                                                 "p50":  447,
+                                                                                                 "p95":  484
+                                                                                             },
+                                                                          "file_hit":  {
+                                                                                           "n":  0,
+                                                                                           "mean":  null,
+                                                                                           "p50":  null,
+                                                                                           "p95":  null
+                                                                                       },
+                                                                          "line_hit":  {
+                                                                                           "n":  0,
+                                                                                           "mean":  null,
+                                                                                           "p50":  null,
+                                                                                           "p95":  null
+                                                                                       },
+                                                                          "correct_refusal":  {
+                                                                                                  "n":  0,
+                                                                                                  "mean":  null,
+                                                                                                  "p50":  null,
+                                                                                                  "p95":  null
+                                                                                              },
+                                                                          "unanswered_tokens":  {
+                                                                                                    "n":  0,
+                                                                                                    "mean":  null,
+                                                                                                    "p50":  null,
+                                                                                                    "p95":  null
+                                                                                                },
+                                                                          "in_process_latency_ms":  {
+                                                                                                        "n":  15,
+                                                                                                        "mean":  58.014433,
+                                                                                                        "p50":  56.782,
+                                                                                                        "p95":  73.6667
+                                                                                                    }
+                                                                      }
+                                                     }
+                                 },
+                       "sky_a_search_only":  {
+                                                 "samples":  15,
+                                                 "by_strategy":  {
+                                                                     "routed+flat+bm25":  15
+                                                                 },
+                                                 "fallback_reasons":  {
+
+                                                                      },
+                                                 "metrics":  {
+                                                                 "recall_5":  {
+                                                                                  "n":  15,
+                                                                                  "mean":  1,
+                                                                                  "p50":  1,
+                                                                                  "p95":  1
+                                                                              },
+                                                                 "recall_10":  {
+                                                                                   "n":  15,
+                                                                                   "mean":  1,
+                                                                                   "p50":  1,
+                                                                                   "p95":  1
+                                                                               },
+                                                                 "recall_all":  {
+                                                                                    "n":  15,
+                                                                                    "mean":  1,
+                                                                                    "p50":  1,
+                                                                                    "p95":  1
+                                                                                },
+                                                                 "mrr":  {
+                                                                             "n":  15,
+                                                                             "mean":  1,
+                                                                             "p50":  1,
+                                                                             "p95":  1
+                                                                         },
+                                                                 "ndcg_10":  {
+                                                                                 "n":  15,
+                                                                                 "mean":  1,
+                                                                                 "p50":  1,
+                                                                                 "p95":  1
+                                                                             },
+                                                                 "context_precision":  {
+                                                                                           "n":  15,
+                                                                                           "mean":  0.048783,
+                                                                                           "p50":  0.049217,
+                                                                                           "p95":  0.0493
+                                                                                       },
+                                                                 "tokens":  {
+                                                                                "n":  15,
+                                                                                "mean":  446.333333,
+                                                                                "p50":  447,
+                                                                                "p95":  447
+                                                                            },
+                                                                 "tokens_per_hit":  {
+                                                                                        "n":  15,
+                                                                                        "mean":  446.333333,
+                                                                                        "p50":  447,
+                                                                                        "p95":  447
+                                                                                    },
+                                                                 "file_hit":  {
+                                                                                  "n":  0,
+                                                                                  "mean":  null,
+                                                                                  "p50":  null,
+                                                                                  "p95":  null
+                                                                              },
+                                                                 "line_hit":  {
+                                                                                  "n":  0,
+                                                                                  "mean":  null,
+                                                                                  "p50":  null,
+                                                                                  "p95":  null
+                                                                              },
+                                                                 "correct_refusal":  {
+                                                                                         "n":  0,
+                                                                                         "mean":  null,
+                                                                                         "p50":  null,
+                                                                                         "p95":  null
+                                                                                     },
+                                                                 "unanswered_tokens":  {
+                                                                                           "n":  0,
+                                                                                           "mean":  null,
+                                                                                           "p50":  null,
+                                                                                           "p95":  null
+                                                                                       },
+                                                                 "max_delivered_similarity":  {
+                                                                                                  "n":  0,
+                                                                                                  "mean":  null,
+                                                                                                  "p50":  null,
+                                                                                                  "p95":  null
+                                                                                              },
+                                                                 "in_process_latency_ms":  {
+                                                                                               "n":  15,
+                                                                                               "mean":  58.014433,
+                                                                                               "p50":  56.782,
+                                                                                               "p95":  73.6667
+                                                                                           },
+                                                                 "driver_latency_ms":  {
+                                                                                           "n":  15,
+                                                                                           "mean":  61.749127,
+                                                                                           "p50":  60.3613,
+                                                                                           "p95":  77.4887
+                                                                                       }
+                                                             },
+                                                 "by_category":  {
+                                                                     "behavior":  {
+                                                                                      "samples":  15,
+                                                                                      "recall_10":  {
+                                                                                                        "n":  15,
+                                                                                                        "mean":  1,
+                                                                                                        "p50":  1,
+                                                                                                        "p95":  1
+                                                                                                    },
+                                                                                      "recall_all":  {
+                                                                                                         "n":  15,
+                                                                                                         "mean":  1,
+                                                                                                         "p50":  1,
+                                                                                                         "p95":  1
+                                                                                                     },
+                                                                                      "context_precision":  {
+                                                                                                                "n":  15,
+                                                                                                                "mean":  0.048783,
+                                                                                                                "p50":  0.049217,
+                                                                                                                "p95":  0.0493
+                                                                                                            },
+                                                                                      "tokens_per_hit":  {
+                                                                                                             "n":  15,
+                                                                                                             "mean":  446.333333,
+                                                                                                             "p50":  447,
+                                                                                                             "p95":  447
+                                                                                                         },
+                                                                                      "file_hit":  {
+                                                                                                       "n":  0,
+                                                                                                       "mean":  null,
+                                                                                                       "p50":  null,
+                                                                                                       "p95":  null
+                                                                                                   },
+                                                                                      "line_hit":  {
+                                                                                                       "n":  0,
+                                                                                                       "mean":  null,
+                                                                                                       "p50":  null,
+                                                                                                       "p95":  null
+                                                                                                   },
+                                                                                      "correct_refusal":  {
+                                                                                                              "n":  0,
+                                                                                                              "mean":  null,
+                                                                                                              "p50":  null,
+                                                                                                              "p95":  null
+                                                                                                          },
+                                                                                      "unanswered_tokens":  {
+                                                                                                                "n":  0,
+                                                                                                                "mean":  null,
+                                                                                                                "p50":  null,
+                                                                                                                "p95":  null
+                                                                                                            },
+                                                                                      "in_process_latency_ms":  {
+                                                                                                                    "n":  15,
+                                                                                                                    "mean":  58.014433,
+                                                                                                                    "p50":  56.782,
+                                                                                                                    "p95":  73.6667
+                                                                                                                }
+                                                                                  }
+                                                                 }
+                                             },
+                       "sky_b":  {
+                                     "samples":  15,
+                                     "by_strategy":  {
+                                                         "routed+flat+bm25":  15
+                                                     },
+                                     "fallback_reasons":  {
+
+                                                          },
+                                     "metrics":  {
+                                                     "recall_5":  {
+                                                                      "n":  15,
+                                                                      "mean":  1,
+                                                                      "p50":  1,
+                                                                      "p95":  1
+                                                                  },
+                                                     "recall_10":  {
+                                                                       "n":  15,
+                                                                       "mean":  1,
+                                                                       "p50":  1,
+                                                                       "p95":  1
+                                                                   },
+                                                     "recall_all":  {
+                                                                        "n":  15,
+                                                                        "mean":  1,
+                                                                        "p50":  1,
+                                                                        "p95":  1
+                                                                    },
+                                                     "mrr":  {
+                                                                 "n":  15,
+                                                                 "mean":  1,
+                                                                 "p50":  1,
+                                                                 "p95":  1
+                                                             },
+                                                     "ndcg_10":  {
+                                                                     "n":  15,
+                                                                     "mean":  1,
+                                                                     "p50":  1,
+                                                                     "p95":  1
+                                                                 },
+                                                     "context_precision":  {
+                                                                               "n":  15,
+                                                                               "mean":  0.048748,
+                                                                               "p50":  0.049217,
+                                                                               "p95":  0.0493
+                                                                           },
+                                                     "tokens":  {
+                                                                    "n":  15,
+                                                                    "mean":  446.666667,
+                                                                    "p50":  447,
+                                                                    "p95":  447
+                                                                },
+                                                     "tokens_per_hit":  {
+                                                                            "n":  15,
+                                                                            "mean":  446.666667,
+                                                                            "p50":  447,
+                                                                            "p95":  447
+                                                                        },
+                                                     "file_hit":  {
+                                                                      "n":  0,
+                                                                      "mean":  null,
+                                                                      "p50":  null,
+                                                                      "p95":  null
+                                                                  },
+                                                     "line_hit":  {
+                                                                      "n":  0,
+                                                                      "mean":  null,
+                                                                      "p50":  null,
+                                                                      "p95":  null
+                                                                  },
+                                                     "correct_refusal":  {
+                                                                             "n":  0,
+                                                                             "mean":  null,
+                                                                             "p50":  null,
+                                                                             "p95":  null
+                                                                         },
+                                                     "unanswered_tokens":  {
+                                                                               "n":  0,
+                                                                               "mean":  null,
+                                                                               "p50":  null,
+                                                                               "p95":  null
+                                                                           },
+                                                     "max_delivered_similarity":  {
+                                                                                      "n":  0,
+                                                                                      "mean":  null,
+                                                                                      "p50":  null,
+                                                                                      "p95":  null
+                                                                                  },
+                                                     "in_process_latency_ms":  {
+                                                                                   "n":  15,
+                                                                                   "mean":  63.99482,
+                                                                                   "p50":  54.4696,
+                                                                                   "p95":  199.5424
+                                                                               },
+                                                     "driver_latency_ms":  {
+                                                                               "n":  15,
+                                                                               "mean":  66.100653,
+                                                                               "p50":  56.5109,
+                                                                               "p95":  201.7733
+                                                                           }
+                                                 },
+                                     "by_category":  {
+                                                         "behavior":  {
+                                                                          "samples":  15,
+                                                                          "recall_10":  {
+                                                                                            "n":  15,
+                                                                                            "mean":  1,
+                                                                                            "p50":  1,
+                                                                                            "p95":  1
+                                                                                        },
+                                                                          "recall_all":  {
+                                                                                             "n":  15,
+                                                                                             "mean":  1,
+                                                                                             "p50":  1,
+                                                                                             "p95":  1
+                                                                                         },
+                                                                          "context_precision":  {
+                                                                                                    "n":  15,
+                                                                                                    "mean":  0.048748,
+                                                                                                    "p50":  0.049217,
+                                                                                                    "p95":  0.0493
+                                                                                                },
+                                                                          "tokens_per_hit":  {
+                                                                                                 "n":  15,
+                                                                                                 "mean":  446.666667,
+                                                                                                 "p50":  447,
+                                                                                                 "p95":  447
+                                                                                             },
+                                                                          "file_hit":  {
+                                                                                           "n":  0,
+                                                                                           "mean":  null,
+                                                                                           "p50":  null,
+                                                                                           "p95":  null
+                                                                                       },
+                                                                          "line_hit":  {
+                                                                                           "n":  0,
+                                                                                           "mean":  null,
+                                                                                           "p50":  null,
+                                                                                           "p95":  null
+                                                                                       },
+                                                                          "correct_refusal":  {
+                                                                                                  "n":  0,
+                                                                                                  "mean":  null,
+                                                                                                  "p50":  null,
+                                                                                                  "p95":  null
+                                                                                              },
+                                                                          "unanswered_tokens":  {
+                                                                                                    "n":  0,
+                                                                                                    "mean":  null,
+                                                                                                    "p50":  null,
+                                                                                                    "p95":  null
+                                                                                                },
+                                                                          "in_process_latency_ms":  {
+                                                                                                        "n":  15,
+                                                                                                        "mean":  63.99482,
+                                                                                                        "p50":  54.4696,
+                                                                                                        "p95":  199.5424
+                                                                                                    }
+                                                                      }
+                                                     }
+                                 }
+                   },
+    "bootstrap_5_q5":  {
+
+                       },
+    "acceptance_5_q5":  {
+
+                        }
+}
