@@ -250,6 +250,42 @@ at `4e8b7ea` (`NEXTEST_TEST_THREADS=4`, proxy active without `NO_PROXY`):
 **0 failures**, and 2 `FLAKY` `cli_executor` tests (known *CLI version probe under
 load* category) that passed alone under `cargo nt --profile strict` (`2.293 s` and `2.378 s`).
 
+### Sky Layer 5 real validation, calibration and S15
+
+Layer 5 validates Sky in release mode against `sky-legacy-baseline` (on
+reproducible branch `bench/sky-legacy-paired`) using real local Ollama
+(`nomic-embed-text:137m-v1.5-fp16`, digest
+`0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`) and
+`WordPieceTokenCounter`. New opt-in benchmark harnesses (outside the default
+test tiers, gated behind `ikore-test-support --features sky-baseline`):
+
+- `scripts/sky-layer5-paired.ps1`: Latin-square paired driver interleaving
+  `legacy_shadow`, `legacy_off`, `sky_a` (feature/stage + `SS-R17` initial
+  package, with `sky_a_search_only` alongside), and `sky_b` (project scope)
+  over 5 seeded rounds with question-level 10,000-resample paired bootstrap
+  (`seed = 5`).
+- `scripts/sky-baseline.ps1` phases: `paired-corpus-diagnosis`,
+  `sky-ablations-real`, `sky-degraded-bm25`, `sky-calibrate`, `sky-mutations`,
+  `sky-scale`, `sky-scale-100`, `sky-scale-1000`, `sky-scale-10000`, `s15-5000`,
+  `s15-50000`, plus `sky-search`, `e7`, and `sqlite`.
+- `examples/sky_s15.rs`: full 15-process `cli_fixture` + 15-bridge `ikore-mcp`
+  concurrency workload over `SkyTransportHost` (`s15-synthetic` smoke,
+  `s15-5000`, `s15-50000` with HNSW).
+- `examples/sky_real_repo.rs`: opt-in real-repository qualification and
+  `R0 -> HEAD` Git replay driver (consumes real CLI quota).
+
+Forward-only migration `V86__sky_layer5_state.sql` (`5-Q12`, covered by
+`serial_upgrade::v85_to_v86_*`, latest migration = 86) persists durable
+`base_changed` pause requests and auto-revert red banners across restarts.
+Project-open Observatory rebuild runs asynchronously (`"Sky: indexing"` +
+degraded lexical search) after `open_rebuild` measured `p95 > 2 s` at
+`N = 1,000` (`4.40 s`) and `N = 10,000` (`26.10 s`). All search parameters in
+`crates/ikore-sky/src/search/params.rs` remain at their provisional values
+(0 changes accepted across 2-pass coordinate descent and HNSW `ef_search`
+verification), keeping `frozenBase` unchanged at
+`aa74df498a0a6fe67df91129745203e536c57003`. Full evidence and repeat commands
+are in [quality/sky-layer5-2026-12-06.md](../quality/sky-layer5-2026-12-06.md).
+
 ## MCP diagnostic confidentiality (REV-0002 C004)
 
 The MCP regression tests send JSON-RPC failures through anonymous pipes and the

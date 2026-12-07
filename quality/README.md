@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Sky Layer 5: paired Legacy vs Sky validation (`5-Q5` pass), calibration, experimental Lines, scale (`N=100..10,000` + HNSW), `S15` load (`5k`/`50k`), mutations, `e7`, paired pulsations, and real `ReservationSystem` qualification | [2026-12-06 Layer 5 validation report](sky-layer5-2026-12-06.md), [final paired data](sky-layer5-2026-12-06-paired-final.json), [calibration & Lines](sky-layer5-2026-12-06-calibration.json), [S15 5k](sky-layer5-2026-12-06-s15-5000.json) / [S15 50k](sky-layer5-2026-12-06-s15-50000.json), [real repo](sky-layer5-reservationsystem-2026-12-06.json) |
 | Sky Layer 2, corrected release baseline, legacy deadline diagnosis, off-default ablations, rank metrics caveat, rebalanced v2 questions and repeated SQLite journals | [2026-11-30 baseline & v2 report](sky-baseline-layer2-2026-11-30.md), [ablation & diagnosis data](sky-baseline-layer2-ablation-2026-11-30.json), [rebalanced v2 questions data](sky-baseline-layer2-questions-v2-2026-12-01.json) |
 | Architecture and design | [Overview](../docs/architecture.md), [design summaries](../docs/adr/README.md) |
 | Test commands and isolation | [Testing guide](../docs/testing.md) |

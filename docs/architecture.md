@@ -220,7 +220,17 @@ tools, CLI without MCP/resume, Path C or MCP), and Forge M6 pre-flight reads
 active Sky decisions through a host-internal API alongside `PROJECT_AGENT.md`.
 Legacy whole-note graph retrieval, per-note embedding indexing, context
 telemetry (`context_retrieval_*`, `contextUsage`), component-note enrichment and
-M5 whole-file reconciliation were retired in Sky slice 4i (`V85`). Learning runs
+M5 whole-file reconciliation were retired in Sky slice 4i (`V85`). Layer 5
+(`V86__sky_layer5_state.sql`) adds durable `base_changed` pause-request state,
+persisted auto-revert red banners until user dismissal, active human-edit
+incident carryover across `HEAD` changes for unchanged notes, asynchronous
+project-open Observatory rebuild (`"Sky: indexing"` with immediate degraded
+lexical search while indexing), $O(1)$ `KnownConstellationIndex` lookup during
+Observatory loads, pre-staged fsynced publication batches outside the `E11`
+`checkout_guard`, and explicit verbatim `fp` documentation in the `propose_stars`
+MCP schema. Calibration (`5-Q6`, `5-Q7`, `5-Q10`) confirmed all default search
+parameters in `ikore-sky::search::params` and the 4 base Line types (`contracts`,
+`tested-by`, `affects`, `link`) as final. Learning runs
 as an optional post-terminality background job storing an advisory report in
 SQLite without writing to the retired `knowledge/obsidian/` vault or blocking
 the next pulsation.
