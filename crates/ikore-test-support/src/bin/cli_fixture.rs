@@ -152,6 +152,10 @@ fn main() {
     if mode == "child" {
         heartbeat_loop(heartbeat.expect("child requires --heartbeat"));
     }
+    if mode == "sky-s15" {
+        run_sky_s15_worker(&args);
+        return;
+    }
 
     let mut stdin = String::new();
     std::io::stdin().read_to_string(&mut stdin).unwrap();
@@ -1255,4 +1259,308 @@ fn heartbeat_loop(path: PathBuf) -> ! {
         file.flush().unwrap();
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[cfg(windows)]
+fn sample_child_working_set(child: &std::process::Child) -> (u64, u64) {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        PageFaultCount: u32,
+        PeakWorkingSetSize: usize,
+        WorkingSetSize: usize,
+        QuotaPeakPagedPoolUsage: usize,
+        QuotaPagedPoolUsage: usize,
+        QuotaPeakNonPagedPoolUsage: usize,
+        QuotaNonPagedPoolUsage: usize,
+        PagefileUsage: usize,
+        PeakPagefileUsage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let mut counters = std::mem::MaybeUninit::<ProcessMemoryCounters>::zeroed();
+    let size = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+    // SAFETY: `child.as_raw_handle()` is a valid live process handle owned by `child`, and
+    // `counters` points to writable memory of exact size `size`.
+    let ok = unsafe {
+        (*counters.as_mut_ptr()).cb = size;
+        K32GetProcessMemoryInfo(child.as_raw_handle(), counters.as_mut_ptr(), size)
+    };
+    if ok != 0 {
+        // SAFETY: K32GetProcessMemoryInfo returned non-zero and populated all fields.
+        let pmc = unsafe { counters.assume_init() };
+        (pmc.WorkingSetSize as u64, pmc.PeakWorkingSetSize as u64)
+    } else {
+        (0, 0)
+    }
+}
+
+#[cfg(not(windows))]
+fn sample_child_working_set(_child: &std::process::Child) -> (u64, u64) {
+    (0, 0)
+}
+
+/// Executes one S15 worker (`5-Q11`, `2.7b`, `E12`): spawns its own dedicated `ikore-mcp` console
+/// bridge inheriting `IKORE_MCP_PIPE` and `IKORE_MCP_TOKEN`, runs the 60/20/20 operation script
+/// (`search` batch 1..3, `read_star`, `propose_stars`) across a midpoint host-commit barrier,
+/// measures bridge latencies, `sky_busy` refusals, token revocations, and bridge OS working set.
+fn run_sky_s15_worker(args: &[String]) {
+    use std::io::{BufRead, BufReader};
+    use std::time::Instant;
+
+    let mcp_binary = value_after(args, "--mcp-binary").expect("sky-s15 requires --mcp-binary");
+    let token = env::var("IKORE_MCP_TOKEN").expect("sky-s15 inherits IKORE_MCP_TOKEN");
+    assert!(
+        !args.iter().any(|a| a.contains(&token)),
+        "IKORE_MCP_TOKEN must never appear in argv"
+    );
+
+    let mut script_raw = String::new();
+    std::io::stdin().read_to_string(&mut script_raw).unwrap();
+    let script: serde_json::Value = serde_json::from_str(&script_raw).unwrap();
+    let worker_id = script["worker_id"].as_u64().unwrap_or(0);
+    let constellation_id = script["constellation_id"].as_str().unwrap().to_owned();
+    let star_ids: Vec<String> = script["star_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let queries: Vec<String> = script["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let rounds = script["rounds"].as_u64().unwrap_or(4) as usize;
+    let start_barrier = PathBuf::from(script["start_barrier_file"].as_str().unwrap());
+    let mid_done = PathBuf::from(script["mid_done_file"].as_str().unwrap());
+    let resume_after_commit = PathBuf::from(script["resume_after_commit_file"].as_str().unwrap());
+
+    let mut cmd = Command::new(mcp_binary);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW (`E12`)
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().expect("spawn ikore-mcp bridge");
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+
+    let mut rpc_id = 1u64;
+    let mut rpc = |method: &str, params: serde_json::Value| -> (f64, serde_json::Value) {
+        let id = rpc_id;
+        rpc_id += 1;
+        let frame = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let t0 = Instant::now();
+        writeln!(input, "{frame}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        let n = output.read_line(&mut line).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+        if n == 0 {
+            return (
+                elapsed_ms,
+                serde_json::json!({"error": {"code": -1, "message": "bridge_eof"}}),
+            );
+        }
+        let parsed = serde_json::from_str::<serde_json::Value>(&line)
+            .unwrap_or_else(|_| serde_json::json!({"error": {"code": -2, "message": "bad_json"}}));
+        (elapsed_ms, parsed)
+    };
+
+    let (_, init) = rpc(
+        "initialize",
+        serde_json::json!({"protocolVersion": "2025-11-25"}),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "ikore");
+    let (_, listed) = rpc("tools/list", serde_json::json!({}));
+    assert!(listed["result"]["tools"].is_array());
+
+    // Wait for synchronized 15-process launch barrier.
+    while !start_barrier.exists() {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let mut search_ms: Vec<f64> = Vec::new();
+    let mut read_ms: Vec<f64> = Vec::new();
+    let mut propose_ms: Vec<f64> = Vec::new();
+    let mut sky_busy_refusals = 0u64;
+    let mut token_revoked_errors = 0u64;
+    let mut other_errors: Vec<String> = Vec::new();
+    let mut bridge_ws_max = 0u64;
+    let mut bridge_peak_ws = 0u64;
+
+    let classify_reply =
+        |reply: &serde_json::Value, busy: &mut u64, revoked: &mut u64, others: &mut Vec<String>| {
+            if reply["result"]["isError"] == serde_json::Value::Bool(true) {
+                let text = reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if text.contains("sky_busy") {
+                    *busy += 1;
+                } else if text.contains("token_revoked")
+                    || text.contains("unauthorized")
+                    || text.contains("invalid_execution")
+                {
+                    *revoked += 1;
+                } else {
+                    others.push(text.chars().take(120).collect());
+                }
+            } else if reply.get("error").is_some() {
+                let msg = reply["error"].to_string();
+                if msg.contains("sky_busy") {
+                    *busy += 1;
+                } else if msg.contains("token_revoked") || msg.contains("unauthorized") {
+                    *revoked += 1;
+                } else {
+                    others.push(msg.chars().take(120).collect());
+                }
+            }
+        };
+
+    let midpoint = rounds / 2;
+    let mut op_seq = 0usize;
+    let mut proposal_idx = 0usize;
+    for round in 0..rounds {
+        if round == midpoint {
+            std::fs::write(&mid_done, b"ok").unwrap();
+            while !resume_after_commit.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // 60/20/20 operation script from s15-scenario.yaml:
+        // search (batch 1..3), read_star, search (batch 1..3), propose_stars, search (batch 1..3)
+        let batch_sizes = [
+            1 + (round + worker_id as usize) % 3,
+            1 + (round + worker_id as usize + 1) % 3,
+            1 + (round + worker_id as usize + 2) % 3,
+        ];
+        for (slot, op) in ["search", "read_star", "search", "propose_stars", "search"]
+            .iter()
+            .enumerate()
+        {
+            match *op {
+                "search" => {
+                    let bsize = match slot {
+                        0 => batch_sizes[0],
+                        2 => batch_sizes[1],
+                        _ => batch_sizes[2],
+                    };
+                    let mut qs = Vec::with_capacity(bsize);
+                    for j in 0..bsize {
+                        let q = &queries[(op_seq + j) % queries.len()];
+                        qs.push(serde_json::json!({"type": "project", "query": q}));
+                    }
+                    let (ms, reply) = rpc(
+                        "tools/call",
+                        serde_json::json!({
+                            "name": "search",
+                            "arguments": {"queries": qs}
+                        }),
+                    );
+                    search_ms.push(ms);
+                    classify_reply(
+                        &reply,
+                        &mut sky_busy_refusals,
+                        &mut token_revoked_errors,
+                        &mut other_errors,
+                    );
+                }
+                "read_star" => {
+                    let sid = &star_ids[op_seq % star_ids.len()];
+                    let (ms, reply) = rpc(
+                        "tools/call",
+                        serde_json::json!({
+                            "name": "read_star",
+                            "arguments": {"id": sid}
+                        }),
+                    );
+                    read_ms.push(ms);
+                    classify_reply(
+                        &reply,
+                        &mut sky_busy_refusals,
+                        &mut token_revoked_errors,
+                        &mut other_errors,
+                    );
+                }
+                "propose_stars" => {
+                    proposal_idx += 1;
+                    let key = format!("w{worker_id}-p{proposal_idx}");
+                    let (ms, reply) = rpc(
+                        "tools/call",
+                        serde_json::json!({
+                            "name": "propose_stars",
+                            "arguments": {
+                                "items": [{
+                                    "op": "upsert",
+                                    "key": key,
+                                    "constellation": constellation_id,
+                                    "heading": "Behavior",
+                                    "kind": "decision",
+                                    "text": format!("District batch worker {worker_id} verified checkpoint {proposal_idx} cleanly."),
+                                    "coordinates": null,
+                                    "also": [],
+                                    "lines": [],
+                                    "id": null,
+                                    "base": null
+                                }]
+                            }
+                        }),
+                    );
+                    propose_ms.push(ms);
+                    classify_reply(
+                        &reply,
+                        &mut sky_busy_refusals,
+                        &mut token_revoked_errors,
+                        &mut other_errors,
+                    );
+                }
+                _ => {}
+            }
+            let (ws, peak) = sample_child_working_set(&child);
+            bridge_ws_max = bridge_ws_max.max(ws);
+            bridge_peak_ws = bridge_peak_ws.max(peak);
+            op_seq += 1;
+        }
+    }
+
+    let (ws, peak) = sample_child_working_set(&child);
+    bridge_ws_max = bridge_ws_max.max(ws);
+    bridge_peak_ws = bridge_peak_ws.max(peak);
+    drop(input);
+    let status = child.wait().expect("wait for ikore-mcp bridge");
+
+    let summary = serde_json::json!({
+        "worker_id": worker_id,
+        "bridge_exit_ok": status.success(),
+        "bridge_working_set_bytes": bridge_ws_max,
+        "bridge_peak_working_set_bytes": bridge_peak_ws,
+        "search_ms": search_ms,
+        "read_star_ms": read_ms,
+        "propose_stars_ms": propose_ms,
+        "sky_busy_refusals": sky_busy_refusals,
+        "token_revoked_errors": token_revoked_errors,
+        "other_errors": other_errors,
+    });
+    println!("{summary}");
 }

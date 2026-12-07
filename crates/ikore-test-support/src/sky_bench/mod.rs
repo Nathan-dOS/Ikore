@@ -12,7 +12,8 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use vault::{
-    CoordinateStateBeforeAfter, PairedCorpus, PairedFactDiagnosis, materialize, tree_hashes,
+    CoordinateStateBeforeAfter, PairedCorpus, PairedFactDiagnosis, id as stable_id, materialize,
+    tree_hashes,
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub const MODEL: &str = "nomic-embed-text:137m-v1.5-fp16";

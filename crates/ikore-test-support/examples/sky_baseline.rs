@@ -19,6 +19,21 @@ fn main() -> Result<()> {
     if args.first().map(String::as_str) == Some("sky-serve") {
         return run_sky_serve(&args[1..]);
     }
+    if let [command, feature, out] = args.as_slice()
+        && command == "sky-pulsation-task"
+    {
+        let manifest = bench::manifest()?;
+        let corpus = Corpus::load()?;
+        let raw = bench::layer5::run_sky_pulsation_feature(&corpus, feature)?;
+        let output = serde_json::json!({
+            "phase": "sky-pulsation-task",
+            "feature": feature,
+            "manifest_sha256": manifest,
+            "results": raw
+        });
+        fs::write(Path::new(out), serde_json::to_vec_pretty(&output)?)?;
+        return Ok(());
+    }
     let [phase, out] = args.as_slice() else {
         return Err("expected a measurement and output file, sky-serve [--config <path>] [--scale <N>], generate <empty-directory>, or generate-scale <config.yaml> <empty-directory>".into());
     };

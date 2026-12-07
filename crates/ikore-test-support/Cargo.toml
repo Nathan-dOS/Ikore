@@ -16,6 +16,11 @@ test = false
 required-features = ["sky-baseline"]
 
 [[example]]
+name = "sky_s15"
+test = false
+required-features = ["sky-baseline"]
+
+[[example]]
 name = "pulsation_ui_fixture"
 test = true
 

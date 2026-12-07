@@ -1552,6 +1552,359 @@ pub fn run_mutations(corpus: &Corpus) -> Result<Value> {
     }))
 }
 
+#[derive(Deserialize)]
+struct PulsationTask {
+    feature: String,
+    description: String,
+    contract: String,
+    source: String,
+    test_name: String,
+}
+
+#[derive(Clone, Serialize)]
+struct PulsationTurn {
+    stage: String,
+    transport: &'static str,
+    input_tokens: usize,
+    output_tokens: usize,
+}
+
+/// Runs a single `pulsations.yaml` feature task end-to-end on the current Sky host (`5-Q15`, `2.5`)
+/// with `cli_fixture` bridge, real paired Observatory, and real Ollama embeddings, mirroring
+/// Legacy's `pulsation-task` runner for same-window paired comparison.
+pub fn run_sky_pulsation_feature(corpus: &Corpus, feature: &str) -> Result<Value> {
+    use crate::{ScriptedHttpServer, ScriptedResponse, pulsation_benchmark};
+    use ikore_core::persistence_service::{
+        ApplyHitlDecisionRequest, CancelPulsationJobsRequest, CreatePulsationRequest, HitlDecision,
+        RiskAcknowledgement,
+    };
+    use ikore_core::sky_host::app::sky_app;
+    use ikore_core::sky_host::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
+    use ikore_sky::index::{WordPieceTokenCounter, reconcile_pending_embeddings};
+    use std::sync::{Arc, Mutex};
+
+    let tasks: Vec<PulsationTask> = data("pulsations.yaml")?;
+    let task = tasks
+        .into_iter()
+        .find(|t| t.feature == feature)
+        .ok_or_else(|| format!("unknown pulsation feature: {feature}"))?;
+
+    let workspace = tempfile::tempdir()?;
+    vault::materialize_with_history(workspace.path(), false)?;
+    let paired = corpus.prepare_paired(workspace.path())?;
+    paired.corpus.render(workspace.path())?;
+
+    let data_dir = tempfile::tempdir()?;
+    let rt = tokio::runtime::Runtime::new()?;
+    let core = AppCore::initialize_with_dependencies(
+        AppPaths::from_data_dir(data_dir.path()),
+        rt.handle().clone(),
+        AppCoreDependencies {
+            credentials: Arc::new(crate::MemoryCredentialStore::default()),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("AppCore init failed: {e:?}"))?;
+    let service = core.persistence();
+    service
+        .update_preparation_settings(ikore_core::orchestration::PreparationSettings {
+            preparation_enabled: false,
+            learning_enabled: false,
+            ..Default::default()
+        })
+        .map_err(|e| format!("{e:?}"))?;
+
+    let ws_str = workspace.path().to_string_lossy().into_owned();
+    core.open_workspace(ikore_core::workspace_service::OpenWorkspaceRequest {
+        path: ws_str.clone(),
+    })
+    .map_err(|e| format!("open_workspace failed: {e:?}"))?;
+    let project = service
+        .ensure_project_for_workspace(
+            ikore_core::persistence_service::EnsureProjectForWorkspaceRequest {
+                workspace_path: ws_str,
+                preferred_name: Some(format!("Sky L5 pulse {}", task.feature)),
+            },
+        )
+        .map_err(|e| format!("{e:?}"))?
+        .project
+        .id;
+
+    // Wait for async project-open rebuild (`5-Q12` (5)) and reconcile real Ollama embeddings once
+    // before the pulsation runs so the initial feature package (`SS-R17`) and Sky search run on
+    // the real indexed Observatory.
+    let sky = sky_app(service.database_path());
+    sky.attach_persistence(service.clone());
+    let _ = sky.wait_for_project_indexing(&project, Duration::from_secs(30));
+    sky.ensure_project(&project, workspace.path())
+        .map_err(|e| format!("Sky ensure_project failed: {e:?}"))?;
+    {
+        let binding = sky
+            .transport()
+            .tools()
+            .binding(&project)
+            .map_err(|e| format!("Sky binding missing: {e:?}"))?;
+        let generation = binding.generation();
+        let mut provider =
+            OllamaEmbeddingProvider::new(OLLAMA_BASE_URL, pinned_embedding_model().tag)
+                .map_err(|e| format!("Ollama provider init failed: {e:?}"))?;
+        reconcile_pending_embeddings(
+            binding.handle(),
+            &generation,
+            &pinned_embedding_model(),
+            &mut WordPieceTokenCounter,
+            &mut provider,
+        )
+        .map_err(|e| format!("Sky embedding sync failed: {e:?}"))?;
+        sky.transport()
+            .tools()
+            .publish_generation(&project, &generation)
+            .map_err(|e| format!("Sky generation publish failed: {e:?}"))?;
+    }
+
+    let turns: Arc<Mutex<Vec<PulsationTurn>>> = Arc::new(Mutex::new(Vec::new()));
+    let observed = turns.clone();
+    let lane = task.feature.clone();
+    let source = fs::read_to_string(workspace.path().join(&task.source))?;
+    let (_, regression) = source
+        .rsplit_once("#[test]")
+        .ok_or("missing fixture regression")?;
+    if !regression.contains(&format!("fn {}()", task.test_name)) {
+        return Err("fixture test label is stale".into());
+    }
+    let mut regression_imports = format!("use parcel_clearinghouse::{lane}::*;\n");
+    for line in source.lines().filter(|l| l.starts_with("use crate::")) {
+        regression_imports.push_str(&line.replace("crate::", "parcel_clearinghouse::"));
+        regression_imports.push('\n');
+    }
+    let test_text = format!(
+        "{regression_imports}\n#[test]{}",
+        regression.replace("crate::", "parcel_clearinghouse::")
+    );
+    let contract = task.contract.clone();
+    let server = ScriptedHttpServer::respond_with(move |request| {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        let prompt = messages
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stage = prompt
+            .lines()
+            .find_map(|l| l.strip_prefix("- stage: "))
+            .unwrap_or("unknown");
+        let artifact = match stage {
+            "Code" => {
+                json!({"name":"Operator workflow","kind":"code","relativePath":format!("docs/{lane}-workflow.md"),"content":format!("# {lane} workflow\n\n{contract}\n")})
+            }
+            "Test" => {
+                json!({"name":"Workflow regression","kind":"test","relativePath":format!("tests/{lane}_workflow.rs"),"content":test_text})
+            }
+            "Contract" => {
+                json!({"name":"Workflow contract","kind":"contract","relativePath":null,"content":contract})
+            }
+            "Integrator" => {
+                json!({"name":"Integration report","kind":"integration_report","relativePath":null,"content":format!("Checked the {lane} guide against the workflow regression.")})
+            }
+            _ => {
+                json!({"name":"Parcel workflow","kind":"specification","relativePath":null,"content":contract})
+            }
+        };
+        let reply = json!({
+            "outputLanguage": "en",
+            "summary": "Parcel workflow review",
+            "statusUpdate": if matches!(stage, "Intake" | "Code") { "advance" } else { "checkpoint_ready" },
+            "notes": [],
+            "artifacts": if stage == "Intake" { vec![] } else { vec![artifact] }
+        });
+        let content = reply.to_string();
+        let input = body["bridge"]["stdin_chars"]
+            .as_u64()
+            .map_or(prompt.chars().count(), |n| n as usize)
+            .div_ceil(4);
+        let output = content.chars().count().div_ceil(4);
+        observed.lock().unwrap().push(PulsationTurn {
+            stage: stage.into(),
+            transport: if body["bridge"].is_object() {
+                "cli_fixture"
+            } else {
+                "loopback_api"
+            },
+            input_tokens: input,
+            output_tokens: output,
+        });
+        let model = body["model"].as_str().unwrap_or("gpt-4.1-mini");
+        ScriptedResponse::json(
+            200,
+            json!({
+                "model": model,
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": input, "completion_tokens": output}
+            })
+            .to_string(),
+        )
+    });
+
+    pulsation_benchmark::configure_loopback(service, &server);
+    pulsation_benchmark::force_api_direct(service, &project);
+    let db = Connection::open(service.database_path())?;
+    let fixture = std::env::current_exe()?
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("missing Cargo profile")?
+        .join(format!("cli_fixture{}", std::env::consts::EXE_SUFFIX));
+    if !fixture.is_file() {
+        return Err("build the cli_fixture binary in the same Cargo profile".into());
+    }
+    for role in ["backend_agent", "test_agent"] {
+        let args = json!([
+            "--mode",
+            "bridge",
+            "--bridge-url",
+            server.url("/v1/chat/completions"),
+            "--fixture-model",
+            "gpt-4.1-mini"
+        ]);
+        db.execute(
+            "UPDATE cli_agent_configs SET execution_mode='cli_process',backend='custom',model='gpt-4.1-mini',custom_executable=?3,custom_args_json=?4,custom_risk_ack=1,version=version+1 WHERE project_id=?1 AND agent_role=?2",
+            params![project, role, fixture.to_string_lossy(), args.to_string()],
+        )?;
+    }
+    core.terminals()
+        .repository()
+        .ensure_project_configs(&project, false)
+        .map_err(|e| format!("{e:?}"))?;
+
+    let start = Instant::now();
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: project.clone(),
+            feature_name: task.description.clone(),
+        })
+        .map_err(|e| format!("{e:?}"))?
+        .pulsation
+        .id;
+    let terminal = loop {
+        let (stage, status, checkpoint): (String, String, Option<String>) = db.query_row(
+            "SELECT stage,status,(SELECT kind FROM checkpoints WHERE pulsation_id=p.id AND status='waiting' ORDER BY created_at DESC LIMIT 1) FROM pulsations p WHERE id=?1",
+            [&pulse],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if status == "done" {
+            break "done".to_owned();
+        }
+        if checkpoint.as_deref() == Some("artifact_review") {
+            let review = service
+                .get_hitl_checkpoint(&pulse)
+                .map_err(|e| format!("{e:?}"))?;
+            service
+                .apply_hitl_decision_with_acknowledgements(
+                    ApplyHitlDecisionRequest {
+                        pulsation_id: pulse.clone(),
+                        checkpoint_id: review.checkpoint_id,
+                        expected_state_version: review.state_version,
+                        feedback: None,
+                        decision: HitlDecision::Approve,
+                    },
+                    None,
+                    Some(RiskAcknowledgement {
+                        reason: "Review of synthetic parcel workload.".into(),
+                    }),
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            continue;
+        }
+        if let Some(kind) = checkpoint {
+            break format!("{stage}/{kind}");
+        }
+        if status == "failed" || start.elapsed() > Duration::from_secs(180) {
+            break format!("{stage}/{status}");
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let stages: Vec<Value> = db
+        .prepare(
+            "SELECT kind, (julianday(finished_at)-julianday(started_at))*86400000
+             FROM jobs WHERE pulsation_id=?1 AND kind LIKE 'run_stage::%' ORDER BY created_at",
+        )?
+        .query_map([&pulse], |r| {
+            Ok(json!({"stage": r.get::<_, String>(0)?, "elapsed_ms": r.get::<_, Option<f64>>(1)?}))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let succeeded = terminal == "done";
+    if !succeeded {
+        let reason: Option<String> = db.query_row(
+            "SELECT group_concat(last_error) FROM jobs WHERE pulsation_id=?1",
+            [&pulse],
+            |r| r.get(0),
+        )?;
+        let _ = service.cancel_pulsation_jobs(CancelPulsationJobsRequest {
+            pulsation_id: pulse,
+        });
+        rt.block_on(core.shutdown());
+        return Err(format!("Sky fixture pulse stopped at {terminal}: {reason:?}").into());
+    }
+    let recorded = turns.lock().unwrap().clone();
+    if !recorded.iter().any(|turn| turn.transport == "cli_fixture") {
+        rt.block_on(core.shutdown());
+        return Err("completed Sky fixture task without invoking cli_fixture bridge".into());
+    }
+    let sky_search_queries: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sky_search_traces WHERE project_id=?1",
+            [&project],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let sky_tool_uses: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sky_tool_uses WHERE project_id=?1",
+            [&project],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let cli_runs: Vec<Value> = db
+        .prepare(
+            "SELECT agent_role,backend,status,error_code,exit_code,observed_model FROM terminal_runs
+             WHERE pulsation_id=?1 ORDER BY created_at",
+        )?
+        .query_map([&pulse], |r| {
+            Ok(json!({
+                "role": r.get::<_, String>(0)?,
+                "backend": r.get::<_, String>(1)?,
+                "status": r.get::<_, String>(2)?,
+                "error_code": r.get::<_, Option<String>>(3)?,
+                "exit_code": r.get::<_, Option<i32>>(4)?,
+                "observed_model": r.get::<_, Option<String>>(5)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let input_tokens: usize = recorded.iter().map(|t| t.input_tokens).sum();
+    let output_tokens: usize = recorded.iter().map(|t| t.output_tokens).sum();
+    let row = json!({
+        "system": "sky",
+        "feature": task.feature,
+        "project_id": project,
+        "task": task.description,
+        "success": succeeded,
+        "endpoint": terminal,
+        "elapsed_ms": elapsed_ms,
+        "turns_count": recorded.len(),
+        "sky_search_queries": sky_search_queries,
+        "sky_tool_uses": sky_tool_uses,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "stages": stages,
+        "turns": recorded,
+        "cli_runs": cli_runs,
+    });
+    rt.block_on(core.shutdown());
+    Ok(row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
