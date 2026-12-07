@@ -1,0 +1,203 @@
+{
+    "bridges_per_process":  1,
+    "corpus_stars":  50004,
+    "decision":  [
+                     "5-Q11",
+                     "E1",
+                     "E2",
+                     "E4",
+                     "E5",
+                     "E7",
+                     "E11",
+                     "E12",
+                     "2-Q3"
+                 ],
+    "hnsw_active":  true,
+    "manifest_sha256":  "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+    "metrics_2_7b":  {
+                         "1_propose_stars_bridge_ms":  {
+                                                           "p50":  26923.4165,
+                                                           "p95":  31928.627800000002,
+                                                           "samples":  60
+                                                       },
+                         "1_read_star_bridge_ms":  {
+                                                       "p50":  1.0038,
+                                                       "p95":  3.7234,
+                                                       "samples":  60
+                                                   },
+                         "1_search_bridge_ms":  {
+                                                    "p50":  15462.9998,
+                                                    "p95":  38468.8979,
+                                                    "p99":  48717.623400000004,
+                                                    "samples":  180
+                                                },
+                         "1_search_core_ms":  {
+                                                  "degraded_count":  0,
+                                                  "p50":  2863.282,
+                                                  "p95":  5432.376,
+                                                  "p99":  6345.543,
+                                                  "samples":  286,
+                                                  "strategies":  [
+                                                                     "bm25",
+                                                                     "hnsw",
+                                                                     "routed"
+                                                                 ]
+                                              },
+                         "2_pool_and_fd4":  {
+                                                "calls_served":  300,
+                                                "handshakes_accepted":  15,
+                                                "listener_max_connections":  32,
+                                                "listener_max_in_flight_per_connection":  4,
+                                                "queue_timeout_ms":  2000,
+                                                "search_max_concurrent":  4
+                                            },
+                         "3_sqlite_wal":  {
+                                              "busy_callbacks":  0,
+                                              "busy_timeout_expirations":  0,
+                                              "fts5_p50_ms":  0.2354,
+                                              "fts5_p95_ms":  0.9692999999999999,
+                                              "journal_mode":  "WAL",
+                                              "layer2_s15db_wal_lock_wait_ms":  0.0,
+                                              "layer2_s15db_wal_read_p95_ms":  0.548,
+                                              "lock_wait_ms":  0.0,
+                                              "read_p50_ms":  0.0665,
+                                              "read_p95_ms":  0.6272,
+                                              "read_p99_ms":  1.3893,
+                                              "read_samples":  51129,
+                                              "regressed_20pct_reopen_2_q3":  false,
+                                              "star_p50_ms":  0.050300000000000004,
+                                              "star_p95_ms":  0.1021,
+                                              "vector_p50_ms":  0.054599999999999996,
+                                              "vector_p95_ms":  0.1296
+                                          },
+                         "4_publication_guard_e11":  {
+                                                         "guard_samples":  20,
+                                                         "max_ms":  4.8683,
+                                                         "p50_ms":  2.7967,
+                                                         "p95_ms":  4.759399999999999,
+                                                         "pass":  true,
+                                                         "publications":  20,
+                                                         "target_p95_ms":  50.0
+                                                     },
+                         "5_ollama_reindex_e7":  {
+                                                     "e7_min_cosine":  0.9999999999999998,
+                                                     "e7_pass":  true,
+                                                     "e7_sample_size":  32,
+                                                     "embed_ms":  343413.62440000003,
+                                                     "ollama_batch_size":  16,
+                                                     "rebuild_ms":  96751.4973,
+                                                     "stars_reindexed":  2000
+                                                 },
+                         "6_memory_e1":  {
+                                             "bridge_max_peak_mb":  5.17578125,
+                                             "bridge_max_peak_working_set_bytes":  5427200,
+                                             "bridge_max_working_set_bytes":  5410816,
+                                             "bridge_peak_working_set_bytes":  [
+                                                                                   5369856,
+                                                                                   5382144,
+                                                                                   5378048,
+                                                                                   5373952,
+                                                                                   5382144,
+                                                                                   5386240,
+                                                                                   5373952,
+                                                                                   5378048,
+                                                                                   5386240,
+                                                                                   5382144,
+                                                                                   5373952,
+                                                                                   5373952,
+                                                                                   5427200,
+                                                                                   5369856,
+                                                                                   5373952
+                                                                               ],
+                                             "bridge_working_set_bytes":  [
+                                                                              5353472,
+                                                                              5365760,
+                                                                              5361664,
+                                                                              5357568,
+                                                                              5365760,
+                                                                              5369856,
+                                                                              5357568,
+                                                                              5361664,
+                                                                              5369856,
+                                                                              5365760,
+                                                                              5357568,
+                                                                              5357568,
+                                                                              5410816,
+                                                                              5353472,
+                                                                              5357568
+                                                                          ],
+                                             "host_peak_working_set_bytes":  877584384,
+                                             "host_ram_growth_during_round_bytes":  97247232,
+                                             "host_working_set_after_round_bytes":  415887360,
+                                             "host_working_set_before_round_bytes":  318640128,
+                                             "host_working_set_initial_bytes":  5971968,
+                                             "pass":  true,
+                                             "target_limit_bytes":  8388608
+                                         },
+                         "7_sky_busy_refusals_e4":  {
+                                                        "listener_observed":  0,
+                                                        "worker_observed":  39
+                                                    },
+                         "8_host_commit_token_revocation_e2":  {
+                                                                   "host_check_revoked":  0,
+                                                                   "midpoint_head_oid":  "8f90220eb2ab3ed312b6361eacfdaabb6a94a9fc",
+                                                                   "pass":  true,
+                                                                   "worker_observed_revoked":  0
+                                                               }
+                     },
+    "model":  "nomic-embed-text:137m-v1.5-fp16",
+    "model_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "phase":  "s15-50000",
+    "processes":  15,
+    "real_ollama":  true,
+    "round_elapsed_ms":  570339.0071,
+    "setup_embed_ms":  4437658.9336,
+    "setup_total_ms":  4454841.3965,
+    "targets_summary":  {
+                            "all_targets_pass":  true,
+                            "e11_publish_guard_p95_le_50ms":  true,
+                            "e1_bridge_ws_le_8mb":  true,
+                            "e2_zero_tokens_revoked":  true,
+                            "e7_batch_cosine_ge_09999":  true,
+                            "wal_no_20pct_regression":  true
+                        },
+    "worker_other_errors":  [
+
+                            ],
+    "machine_window":  {
+                           "phase":  "s15-50000",
+                           "cargo_profile":  "release",
+                           "ikore_commit":  "0607a256a6843c989478b4cc95e9b982e34be58d",
+                           "start_utc":  "2026-12-07T06:01:10.0772287Z",
+                           "end_utc":  "2026-12-07T07:28:42.6169498Z",
+                           "ac_start":  true,
+                           "ac_end":  true,
+                           "ac_continuous":  true,
+                           "system_sleep_inhibited":  true,
+                           "sleep_resume_events":  [
+
+                                                   ],
+                           "competing_processes":  [
+
+                                                   ],
+                           "defender":  {
+                                            "real_time_protection_enabled":  true,
+                                            "on_access_protection_enabled":  true,
+                                            "behavior_monitor_enabled":  true,
+                                            "antivirus_enabled":  true,
+                                            "am_service_enabled":  true,
+                                            "tamper_protected":  true
+                                        },
+                           "isolated_temp_root":  "%LOCALAPPDATA%\\Temp\\.tmp*",
+                           "ollama":  {
+                                          "model":  "nomic-embed-text:137m-v1.5-fp16",
+                                          "discarded":  true,
+                                          "dimensions":  768,
+                                          "warmup_keep_alive":  "10m",
+                                          "measured_keep_alive":  "Ollama server default (legacy omits keep_alive)",
+                                          "warmup_expires_at":  "2026-12-07T03:11:10.1626767-03:00"
+                                      },
+                           "peak_working_set_bytes":  877584384,
+                           "exit_code":  0
+                       }
+}
