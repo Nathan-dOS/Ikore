@@ -85,7 +85,7 @@ fn coordinate() -> Value {
             },
             "symbol": {
                 "type": ["string", "null"],
-                "description": "Stage-1 symbol locator (e.g. \"ClassName\" or \"ClassName.MethodName\"), or null for top-level/file-scope code.",
+                "description": "Stage-1 symbol locator (e.g. \"ClassName.method\", or for C# \"Namespace.Class\" / \"Namespace.Class.Method(ParamType)\"), or null for top-level/file-scope matching by fp.",
             },
             "fp": {
                 "type": "string",
