@@ -152,7 +152,15 @@ fn claude_cli_version() -> String {
 
 fn full_doc_grant() -> AgentSkyGrantV1 {
     AgentSkyGrantV1 {
-        search_types: AgentSkySearchType::ALL.to_vec(),
+        search_types: vec![
+            AgentSkySearchType::Project,
+            AgentSkySearchType::Kind,
+            AgentSkySearchType::Language,
+            AgentSkySearchType::Docs,
+            AgentSkySearchType::Symbol,
+            AgentSkySearchType::Path,
+            AgentSkySearchType::Recent,
+        ],
         read_star: true,
         propose_star_kinds: AgentSkyStarKind::ALL.to_vec(),
         delete_star_kinds: Vec::new(),
