@@ -1,0 +1,897 @@
+{
+  "acceptance_summary": {
+    "at_least_one_real_run_with_accepted_stars": true,
+    "pass": true,
+    "zero_residual_bridges": true,
+    "zero_token_exposure": true,
+    "zero_wrong_relocations_replay": true,
+    "replay_concrete_anchors_exercised": false,
+    "open_question": "5-Q19"
+  },
+  "branch": "main",
+  "claude_runs": {
+    "any_residual_bridge": false,
+    "any_token_exposed": false,
+    "budget_max": 6,
+    "final_r0_constellations": 22,
+    "final_r0_live_stars": 85,
+    "final_r0_quarantined_stars": 0,
+    "final_r0_verified_stars": 1,
+    "quota_stopped": false,
+    "runs": [
+      {
+        "capability_uses_allowed": {
+          "mcp:ikore/propose_constellation:ensure:component": 2,
+          "mcp:ikore/propose_constellation:inspect:component": 1,
+          "mcp:ikore/propose_stars:data-model": 2,
+          "mcp:ikore/search:path": 1,
+          "mcp:ikore/search:project": 1
+        },
+        "capability_uses_refused": {},
+        "cli_version": "2.1.325 (Claude Code)",
+        "constellations_accepted": 3,
+        "constellations_proposed": 3,
+        "duration_ms": 56656.019389629364,
+        "error": null,
+        "mcp_calls_by_tool": {
+          "propose_constellation": 3,
+          "propose_stars": 2,
+          "search": 2
+        },
+        "observatory_block_lines": [
+          "Observatory files are excluded from the CLI workspace snapshot."
+        ],
+        "pipeline_name": "Sky L5 run1-models-data · Sky L5 run1-models-data",
+        "pipeline_run_id": "a8418923-bc1b-446c-922b-01e77347d99a",
+        "quota_exhausted_signal": false,
+        "refusals_by_code": {
+          "missing_section": 17
+        },
+        "reported_model": "claude-haiku-5-5",
+        "residual_bridge_pids": [],
+        "stars_accepted": 17,
+        "stars_proposed": 34,
+        "stars_refused": 17,
+        "status": "done",
+        "step_id": "run1-models-data",
+        "terminal_run_id": "1c43d5da-9dd9-4639-8525-61125a7d6929",
+        "token_check_lines": [
+          "Sky MCP token check: argv=false; process_output=false."
+        ],
+        "token_exposed_in_argv_or_output": false,
+        "tokens": {
+          "cache_read_tokens": 186859,
+          "cache_write_tokens": 36698,
+          "input_tokens": 223573,
+          "output_tokens": 10074,
+          "total_tokens": 233647
+        },
+        "live_stars_after_run": 17,
+        "verified_stars_after_run": 0,
+        "quarantined_stars_after_run": 0
+      },
+      {
+        "capability_uses_allowed": {
+          "mcp:ikore/propose_constellation:ensure:component": 1,
+          "mcp:ikore/propose_constellation:ensure:contract": 1,
+          "mcp:ikore/propose_stars:behavior": 1,
+          "mcp:ikore/propose_stars:contract": 1,
+          "mcp:ikore/search:path": 1,
+          "mcp:ikore/search:project": 2
+        },
+        "capability_uses_refused": {},
+        "cli_version": "2.1.325 (Claude Code)",
+        "constellations_accepted": 2,
+        "constellations_proposed": 2,
+        "duration_ms": 37687.987089157104,
+        "error": null,
+        "mcp_calls_by_tool": {
+          "propose_constellation": 2,
+          "propose_stars": 1,
+          "search": 2
+        },
+        "observatory_block_lines": [
+          "Observatory files are excluded from the CLI workspace snapshot."
+        ],
+        "pipeline_name": "Sky L5 run2-repo-interfaces · Sky L5 run2-repo-interfaces",
+        "pipeline_run_id": "c436dc3f-8699-473f-a512-0bf7211dad18",
+        "quota_exhausted_signal": false,
+        "refusals_by_code": {},
+        "reported_model": "claude-haiku-5-5",
+        "residual_bridge_pids": [],
+        "stars_accepted": 14,
+        "stars_proposed": 14,
+        "stars_refused": 0,
+        "status": "done",
+        "step_id": "run2-repo-interfaces",
+        "terminal_run_id": "674f4208-1285-44c8-beb2-36a708586df2",
+        "token_check_lines": [
+          "Sky MCP token check: argv=false; process_output=false."
+        ],
+        "token_exposed_in_argv_or_output": false,
+        "tokens": {
+          "cache_read_tokens": 138267,
+          "cache_write_tokens": 26459,
+          "input_tokens": 164736,
+          "output_tokens": 7577,
+          "total_tokens": 172313
+        },
+        "live_stars_after_run": 31,
+        "verified_stars_after_run": 0,
+        "quarantined_stars_after_run": 0
+      },
+      {
+        "capability_uses_allowed": {
+          "mcp:ikore/propose_constellation:ensure:component": 2,
+          "mcp:ikore/propose_constellation:ensure:feature": 1,
+          "mcp:ikore/propose_stars:behavior": 2,
+          "mcp:ikore/propose_stars:contract": 1,
+          "mcp:ikore/propose_stars:decision": 2,
+          "mcp:ikore/propose_stars:flow": 1,
+          "mcp:ikore/propose_stars:gotcha": 1,
+          "mcp:ikore/propose_stars:invariant": 1,
+          "mcp:ikore/search:project": 1
+        },
+        "capability_uses_refused": {},
+        "cli_version": "2.1.325 (Claude Code)",
+        "constellations_accepted": 3,
+        "constellations_proposed": 3,
+        "duration_ms": 57999.00144338608,
+        "error": null,
+        "mcp_calls_by_tool": {
+          "propose_constellation": 3,
+          "propose_stars": 2,
+          "search": 1
+        },
+        "observatory_block_lines": [
+          "Observatory files are excluded from the CLI workspace snapshot."
+        ],
+        "pipeline_name": "Sky L5 run3-reserve-flow · Sky L5 run3-reserve-flow",
+        "pipeline_run_id": "f6be7305-3493-4590-b35d-53289ae6d8b3",
+        "quota_exhausted_signal": false,
+        "refusals_by_code": {
+          "english_required": 1,
+          "invalid_coordinates": 1
+        },
+        "reported_model": "claude-haiku-5-5",
+        "residual_bridge_pids": [],
+        "stars_accepted": 19,
+        "stars_proposed": 21,
+        "stars_refused": 2,
+        "status": "done",
+        "step_id": "run3-reserve-flow",
+        "terminal_run_id": "b07a6757-6a7e-48e4-b11b-4a9105c50bd0",
+        "token_check_lines": [
+          "Sky MCP token check: argv=false; process_output=false."
+        ],
+        "token_exposed_in_argv_or_output": false,
+        "tokens": {
+          "cache_read_tokens": 194872,
+          "cache_write_tokens": 31397,
+          "input_tokens": 226281,
+          "output_tokens": 11409,
+          "total_tokens": 237690
+        },
+        "live_stars_after_run": 50,
+        "verified_stars_after_run": 1,
+        "quarantined_stars_after_run": 0
+      },
+      {
+        "capability_uses_allowed": {
+          "mcp:ikore/propose_constellation:ensure:component": 3,
+          "mcp:ikore/propose_stars:behavior": 1,
+          "mcp:ikore/propose_stars:gotcha": 1,
+          "mcp:ikore/search:path": 1,
+          "mcp:ikore/search:project": 1,
+          "mcp:ikore/search:symbol": 1
+        },
+        "capability_uses_refused": {},
+        "cli_version": "2.1.325 (Claude Code)",
+        "constellations_accepted": 3,
+        "constellations_proposed": 3,
+        "duration_ms": 62339.99580144882,
+        "error": null,
+        "mcp_calls_by_tool": {
+          "propose_constellation": 3,
+          "propose_stars": 1,
+          "search": 3
+        },
+        "observatory_block_lines": [
+          "Observatory files are excluded from the CLI workspace snapshot."
+        ],
+        "pipeline_name": "Sky L5 run4-other-controllers · Sky L5 run4-other-controllers",
+        "pipeline_run_id": "2ddb6f90-ec03-4af7-88a6-710ccca54d0b",
+        "quota_exhausted_signal": false,
+        "refusals_by_code": {},
+        "reported_model": "claude-haiku-5-5",
+        "residual_bridge_pids": [],
+        "stars_accepted": 26,
+        "stars_proposed": 26,
+        "stars_refused": 0,
+        "status": "done",
+        "step_id": "run4-other-controllers",
+        "terminal_run_id": "b00884db-8e97-476c-b47c-80e1e1a57315",
+        "token_check_lines": [
+          "Sky MCP token check: argv=false; process_output=false."
+        ],
+        "token_exposed_in_argv_or_output": false,
+        "tokens": {
+          "cache_read_tokens": 222667,
+          "cache_write_tokens": 33295,
+          "input_tokens": 255976,
+          "output_tokens": 12651,
+          "total_tokens": 268627
+        },
+        "live_stars_after_run": 76,
+        "verified_stars_after_run": 1,
+        "quarantined_stars_after_run": 0
+      },
+      {
+        "capability_uses_allowed": {
+          "mcp:ikore/propose_constellation:ensure:component": 4,
+          "mcp:ikore/propose_stars:behavior": 1,
+          "mcp:ikore/propose_stars:config": 1,
+          "mcp:ikore/propose_stars:gotcha": 1,
+          "mcp:ikore/search:project": 1
+        },
+        "capability_uses_refused": {},
+        "cli_version": "2.1.325 (Claude Code)",
+        "constellations_accepted": 4,
+        "constellations_proposed": 4,
+        "duration_ms": 43512.01504468918,
+        "error": null,
+        "mcp_calls_by_tool": {
+          "propose_constellation": 4,
+          "propose_stars": 1,
+          "search": 1
+        },
+        "observatory_block_lines": [
+          "Observatory files are excluded from the CLI workspace snapshot."
+        ],
+        "pipeline_name": "Sky L5 run5-program-config · Sky L5 run5-program-config",
+        "pipeline_run_id": "3c0c613a-63ca-4e79-8a2f-1612195e2b7a",
+        "quota_exhausted_signal": false,
+        "refusals_by_code": {},
+        "reported_model": "claude-haiku-5-5",
+        "residual_bridge_pids": [],
+        "stars_accepted": 9,
+        "stars_proposed": 9,
+        "stars_refused": 0,
+        "status": "done",
+        "step_id": "run5-program-config",
+        "terminal_run_id": "9ca24f87-1964-40e6-9fdd-254718b898db",
+        "token_check_lines": [
+          "Sky MCP token check: argv=false; process_output=false."
+        ],
+        "token_exposed_in_argv_or_output": false,
+        "tokens": {
+          "cache_read_tokens": 142894,
+          "cache_write_tokens": 25218,
+          "input_tokens": 168122,
+          "output_tokens": 8517,
+          "total_tokens": 176639
+        },
+        "live_stars_after_run": 85,
+        "verified_stars_after_run": 1,
+        "quarantined_stars_after_run": 0
+      },
+      {
+        "capability_uses_allowed": {
+          "mcp:ikore/read_star": 3,
+          "mcp:ikore/search:docs": 1,
+          "mcp:ikore/search:path": 1,
+          "mcp:ikore/search:project": 2
+        },
+        "capability_uses_refused": {
+          "mcp:ikore/propose_stars:invalid_proposal": 1
+        },
+        "cli_version": "2.1.325 (Claude Code)",
+        "constellations_accepted": 0,
+        "constellations_proposed": 0,
+        "duration_ms": 146154.7151,
+        "error": "Sky L5 run6-pin-coordinates failed: the CLI was stopped after producing 36057 output tokens, past the 32000-token ceiling for this call",
+        "live_stars_after_run": 85,
+        "mcp_calls_by_tool": {
+          "propose_stars": 1,
+          "read_star": 3,
+          "search": 3
+        },
+        "observatory_block_lines": [
+          "Observatory files are excluded from the CLI workspace snapshot."
+        ],
+        "pipeline_name": "Sky L5 run6-pin-coordinates",
+        "pipeline_run_id": "9bd19622-35ae-408c-81a2-a28e2dfcfee2",
+        "quarantined_stars_after_run": 0,
+        "quota_exhausted_signal": false,
+        "refusals_by_code": {},
+        "reported_model": "claude-haiku-5-5",
+        "residual_bridge_pids": [],
+        "stars_accepted": 0,
+        "stars_proposed": 0,
+        "stars_refused": 0,
+        "status": "failed",
+        "step_id": "run6-pin-coordinates",
+        "terminal_run_id": "bce2d44c-5e99-465b-9877-cb536676a462",
+        "token_check_lines": [
+          "Sky MCP token check: argv=false; process_output=false."
+        ],
+        "token_exposed_in_argv_or_output": false,
+        "tokens": {
+          "cache_read_tokens": 274605,
+          "cache_write_tokens": 81521,
+          "input_tokens": 356140,
+          "output_tokens": 36057,
+          "total_tokens": 392197
+        },
+        "verified_stars_after_run": 1
+      }
+    ],
+    "runs_used": 6,
+    "total_stars_accepted": 85
+  },
+  "coverage": {
+    "with_migrations": {
+      "by_region": {
+        "Reservation": 0.0,
+        "Reservation/Controllers": 0.0,
+        "Reservation/Data": 0.0,
+        "Reservation/Interfaces": 0.0,
+        "Reservation/Models": 0.0,
+        "Reservation/Repository": 0.0,
+        "Reservation/Services": 0.0
+      },
+      "documented_lines": 0,
+      "documented_symbols": 0,
+      "exclude_migrations": false,
+      "overall_fraction": 0.0,
+      "overall_pct": 0.0,
+      "total_lines": 21710,
+      "total_symbols": 822,
+      "ui_label": "Sky: 0% charted"
+    },
+    "without_migrations": {
+      "by_region": {
+        "Reservation": 0.0,
+        "Reservation/Controllers": 0.0,
+        "Reservation/Data": 0.0,
+        "Reservation/Interfaces": 0.0,
+        "Reservation/Models": 0.0,
+        "Reservation/Repository": 0.0,
+        "Reservation/Services": 0.0
+      },
+      "documented_lines": 0,
+      "documented_symbols": 0,
+      "exclude_migrations": true,
+      "overall_fraction": 0.0,
+      "overall_pct": 0.0,
+      "total_lines": 9953,
+      "total_symbols": 749,
+      "ui_label": "Sky: 0% charted"
+    }
+  },
+  "csharp_profile_5_5_item4": {
+    "csproj_target_framework": "net8.0",
+    "detected_versions": [
+      "12"
+    ],
+    "eligible_cs_files": 94,
+    "extracted_symbols": 593,
+    "fallback_files": 0,
+    "fallback_rate": 0.0,
+    "in_supported_range": true
+  },
+  "decision": [
+    "5-Q13",
+    "5-Q12(5)",
+    "C40"
+  ],
+  "first_parent_total_commits": 8,
+  "frozen_questions_project_scope": {
+    "answerable": 16,
+    "file_hit_at_10": 0,
+    "file_hit_at_10_rate": 0.0,
+    "file_hit_at_5": 0,
+    "file_hit_at_5_rate": 0.0,
+    "latency_p50_ms": 68.5773,
+    "latency_p95_ms": 83.72290000000001,
+    "per_question": [
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Models/User.cs",
+        "expected_symbol": "User",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ01",
+        "latency_ms": 64.12710000000001,
+        "region": "Models/ and Data/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Models/Reserve.cs",
+        "expected_symbol": "Reserve",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ02",
+        "latency_ms": 64.1717,
+        "region": "Models/ and Data/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 11,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Data/ApplicationDBContext.cs",
+        "expected_symbol": "ApplicationDBContext.OnModelCreating",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ03",
+        "latency_ms": 69.2353,
+        "region": "Models/ and Data/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Repository/ReserveRepository.cs",
+        "expected_symbol": "ReserveRepository.GetReserveByRoomAndDateAsync",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ04",
+        "latency_ms": 73.8307,
+        "region": "Repository/ and Interfaces/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Repository/ReserveRepository.cs",
+        "expected_symbol": "ReserveRepository.ProcessExpiredReservations",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ05",
+        "latency_ms": 68.6054,
+        "region": "Repository/ and Interfaces/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 5,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Repository/EquipmentRepository.cs",
+        "expected_symbol": "EquipmentRepository.BuyingEquipments",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ06",
+        "latency_ms": 69.2096,
+        "region": "Repository/ and Interfaces/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 8,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Repository/UserManagmentRepository.cs",
+        "expected_symbol": "UserManagmentRepository.BanUser",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ07",
+        "latency_ms": 70.9323,
+        "region": "Repository/ and Interfaces/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Controllers/ReserveController.cs",
+        "expected_symbol": "ReserveController.Create",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ08",
+        "latency_ms": 63.857899999999994,
+        "region": "ReserveController and reservation flow",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Controllers/ReserveController.cs",
+        "expected_symbol": "ReserveController.Confirmation",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ09",
+        "latency_ms": 64.2396,
+        "region": "ReserveController and reservation flow",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Controllers/ReserveController.cs",
+        "expected_symbol": "ReserveController.Cancel",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ10",
+        "latency_ms": 56.4701,
+        "region": "ReserveController and reservation flow",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 10,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Services/ReserveServicesRepository.cs",
+        "expected_symbol": "ReserveServicesRepository.CalculatePriceByHours",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ11",
+        "latency_ms": 70.5206,
+        "region": "ReserveController and reservation flow",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Services/ReserveServicesRepository.cs",
+        "expected_symbol": "ReserveServicesRepository.IsReserveTimeOneHourAhead",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ12",
+        "latency_ms": 70.9215,
+        "region": "ReserveController and reservation flow",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 2,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Controllers/RoomController.cs",
+        "expected_symbol": "RoomController.Detail",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ13",
+        "latency_ms": 83.7595,
+        "region": "Other Controllers/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 3,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Controllers/AccountController.cs",
+        "expected_symbol": "AccountController.Register",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ14",
+        "latency_ms": 77.5886,
+        "region": "Other Controllers/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 12,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Controllers/ReportController.cs",
+        "expected_symbol": "ReportController.Index",
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ15",
+        "latency_ms": 62.2136,
+        "region": "Other Controllers/",
+        "symbol_hit_at_10": false,
+        "symbol_hit_at_5": false
+      },
+      {
+        "answerable": true,
+        "delivered_count": 7,
+        "delivered_paths": [],
+        "expected_path": "Reservation/Program.cs",
+        "expected_symbol": null,
+        "file_hit_at_10": false,
+        "file_hit_at_5": false,
+        "id": "RQ16",
+        "latency_ms": 83.72290000000001,
+        "region": "Program.cs and configuration",
+        "symbol_hit_at_10": null,
+        "symbol_hit_at_5": null
+      },
+      {
+        "answerable": false,
+        "delivered_count": 12,
+        "id": "RQ17",
+        "latency_ms": 67.1684,
+        "max_delivered_score": 0.6707941750325485,
+        "refused": false,
+        "region": "Unanswerable"
+      },
+      {
+        "answerable": false,
+        "delivered_count": 12,
+        "id": "RQ18",
+        "latency_ms": 67.6433,
+        "max_delivered_score": 0.6136379038591379,
+        "refused": false,
+        "region": "Unanswerable"
+      },
+      {
+        "answerable": false,
+        "delivered_count": 12,
+        "id": "RQ19",
+        "latency_ms": 62.6776,
+        "max_delivered_score": 0.6413924390947034,
+        "refused": false,
+        "region": "Unanswerable"
+      },
+      {
+        "answerable": false,
+        "delivered_count": 12,
+        "id": "RQ20",
+        "latency_ms": 68.5773,
+        "max_delivered_score": 0.6848806389689259,
+        "refused": false,
+        "region": "Unanswerable"
+      }
+    ],
+    "symbol_eligible": 15,
+    "symbol_hit_at_10": 0,
+    "symbol_hit_at_10_rate": 0.0,
+    "symbol_hit_at_5": 0,
+    "symbol_hit_at_5_rate": 0.0,
+    "total": 20,
+    "unanswerable": 4,
+    "unanswerable_max_delivered_scores": [
+      0.6707941750325485,
+      0.6136379038591379,
+      0.6413924390947034,
+      0.6848806389689259
+    ],
+    "unanswerable_refusal_rate": 0.0,
+    "unanswerable_refusals": 0
+  },
+  "git_replay_r0_to_head": {
+    "acceptance_zero_wrong_relocations_pass": true,
+    "commits_replayed": 4,
+    "r0_verified_anchors": 0,
+    "stage2_recoverable_stale_c40": 0,
+    "steps": [
+      {
+        "correct_relocations": 0,
+        "diff_paths": [
+          "README.md",
+          "Reservation/BD/Reservation.bd",
+          "Reservation/BD/Reservation.bd-shm",
+          "Reservation/BD/Reservation.bd-wal",
+          "Reservation/Services/BanCleanupService.cs",
+          "Reservation/Services/ReserveServicesRepository.cs",
+          "Reservation/Views/Report/Create.cshtml",
+          "Reservation/Views/Reserve/Confirmation.cshtml",
+          "Reservation/Views/UserManagment/BanUser.cshtml",
+          "image.png"
+        ],
+        "from_oid": "0718e85d04991b11900c82bdf907100190969664",
+        "justified_stale": 0,
+        "notable_events": [],
+        "notices": [
+          "Branch l5-replay updated externally."
+        ],
+        "stage2_recoverable_stale": 0,
+        "to_oid": "9da04811dda2b82ceb3f4ab3ab605bf7a7910205",
+        "unchanged_verified": 0,
+        "unjustified_stale": 0,
+        "wrong_relocations": 0
+      },
+      {
+        "correct_relocations": 0,
+        "diff_paths": [
+          "README.md"
+        ],
+        "from_oid": "9da04811dda2b82ceb3f4ab3ab605bf7a7910205",
+        "justified_stale": 0,
+        "notable_events": [],
+        "notices": [
+          "Branch l5-replay updated externally."
+        ],
+        "stage2_recoverable_stale": 0,
+        "to_oid": "ab5ce84f16a4454f2dc5b45acd2676cbe03fd08e",
+        "unchanged_verified": 0,
+        "unjustified_stale": 0,
+        "wrong_relocations": 0
+      },
+      {
+        "correct_relocations": 0,
+        "diff_paths": [
+          "README.md"
+        ],
+        "from_oid": "ab5ce84f16a4454f2dc5b45acd2676cbe03fd08e",
+        "justified_stale": 0,
+        "notable_events": [],
+        "notices": [
+          "Branch l5-replay updated externally."
+        ],
+        "stage2_recoverable_stale": 0,
+        "to_oid": "8be59a34e81bf07514661e13d5020e180c719a54",
+        "unchanged_verified": 0,
+        "unjustified_stale": 0,
+        "wrong_relocations": 0
+      },
+      {
+        "correct_relocations": 0,
+        "diff_paths": [
+          "README.md"
+        ],
+        "from_oid": "8be59a34e81bf07514661e13d5020e180c719a54",
+        "justified_stale": 0,
+        "notable_events": [],
+        "notices": [
+          "Branch l5-replay updated externally."
+        ],
+        "stage2_recoverable_stale": 0,
+        "to_oid": "ca797f23d6158550cb0a39a81a2ea2e279c63ade",
+        "unchanged_verified": 0,
+        "unjustified_stale": 0,
+        "wrong_relocations": 0
+      }
+    ],
+    "total_correct_relocations": 0,
+    "total_justified_stale": 0,
+    "total_unchanged_verified": 0,
+    "total_unjustified_stale": 0,
+    "total_wrong_relocations": 0,
+    "replay_vacuous_no_concrete_anchors": true,
+    "caveat": "5-Q19: 84/85 Stars from Runs 1-5 carried coordinates: pending because propose_stars MCP schema omitted fp format documentation (fixed in 1721d70 and 6e184ae); Run 6/6 attempted to pin concrete Coordinates in one pass and stopped at the 32,000 output-token ceiling after invalid_proposal."
+  },
+  "head_commit": "ca797f23d6158550cb0a39a81a2ea2e279c63ade",
+  "model_digest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+  "model_ollama": "nomic-embed-text:137m-v1.5-fp16",
+  "open_rebuild_5_q12_5": {
+    "exceeds_2s": false,
+    "p50_ms": 189.6671,
+    "p95_ms": 884.6271,
+    "samples_ms": [
+      884.6271,
+      204.481,
+      187.08859999999999,
+      181.4367,
+      189.6671
+    ]
+  },
+  "r0_commit": "0718e85d04991b11900c82bdf907100190969664",
+  "r0_position": 4,
+  "repository": "https://github.com/Nathan-dOS/ReservationSystem",
+  "scale_parameters_at_r0": {
+    "cluster_degree_threshold": 20,
+    "constellation_cap": 13,
+    "expansion_depth": 2,
+    "ordinary_seeds": 3,
+    "use_hnsw": false
+  },
+  "skeleton_of_r14_r16": [
+    {
+      "created": false,
+      "id": "con_01M97R19SPG9Y1RAPE0TDX9XW2",
+      "path": "components/index.md",
+      "region": null
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19SSQC30SVVCH9KEQXM1",
+      "path": "components/Reservation/index.md",
+      "region": "Reservation"
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19SW3R5YR93TFNG3X935",
+      "path": "components/Reservation/Models/index.md",
+      "region": "Reservation/Models"
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19SYTGDW426HBGM4DEEW",
+      "path": "components/Reservation/Data/index.md",
+      "region": "Reservation/Data"
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19T1T9K32C03Y8BV50VC",
+      "path": "components/Reservation/Repository/index.md",
+      "region": "Reservation/Repository"
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19T5X9JTWN8CYBYHSVJH",
+      "path": "components/Reservation/Interfaces/index.md",
+      "region": "Reservation/Interfaces"
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19T7KEJXNZNYHEJYB5AZ",
+      "path": "components/Reservation/Controllers/index.md",
+      "region": "Reservation/Controllers"
+    },
+    {
+      "created": false,
+      "id": "con_01M97R19TA4B3XX2BEWRX2MPY0",
+      "path": "components/Reservation/Services/index.md",
+      "region": "Reservation/Services"
+    }
+  ],
+  "ss_r11_at_r0": {
+    "constellations": 22,
+    "files_by_language": {
+      "csharp": 94,
+      "javascript": 15
+    },
+    "lines_by_language": {
+      "csharp": 14326,
+      "javascript": 31315
+    },
+    "max_degree": 0,
+    "mean_degree": 0.0,
+    "median_degree": 0,
+    "p95_degree": 0,
+    "public_symbols": 822,
+    "searchable_stars": 85,
+    "unique_lines": 0
+  },
+  "star_examples_text_only_max5": [
+    {
+      "star_id": "star_01M97R63EWJMPFTZ6WGE7AMFW4",
+      "kind": "decision",
+      "heading": "Stars",
+      "state": "verified",
+      "text": "The pending booking is carried between Create, Confirmation and Confirm in a serialized ReserveData cookie, not in the database. The Room is not serialized, so Confirmation reloads it by id from the room repository."
+    },
+    {
+      "star_id": "star_01M97R892J60EX32C1JTJCKVQ1",
+      "kind": "behavior",
+      "heading": "Stars",
+      "state": "pending",
+      "text": "AccountController.Login (POST) finds the user by email and checks the password with UserManager, then signs in with SignInManager and redirects to Home/Index. On a wrong email or password it sets a generic TempData error and returns the login view."
+    },
+    {
+      "star_id": "star_01M97R892J8HJJ27EAQ5TVATWG",
+      "kind": "behavior",
+      "heading": "Stars",
+      "state": "pending",
+      "text": "AccountController.Logout is a GET action that signs the current user out through SignInManager and redirects to Home/Index."
+    },
+    {
+      "star_id": "star_01M97R892JT0095NBV311NDJ29",
+      "kind": "behavior",
+      "heading": "Stars",
+      "state": "pending",
+      "text": "AccountController.Register (POST) rejects an email that already exists, creates a User from the form, and assigns the role named by UserType, creating that role if it is missing. It adds IsMedico and CRMNumber claims when a CRM number is given and IsAdvogado and OABNumber claims when an OAB number is given, then redirects to Room/Index."
+    },
+    {
+      "star_id": "star_01M97R892JMEASYR07TJ2PXWC1",
+      "kind": "gotcha",
+      "heading": "Stars",
+      "state": "pending",
+      "text": "AccountController.Register only checks the CreateAsync result before assigning the role, so claims are added and the user is redirected to Room/Index even when user creation failed. The role-existence check also runs before any success check."
+    }
+  ]
+}
