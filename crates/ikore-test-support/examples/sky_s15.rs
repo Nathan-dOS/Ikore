@@ -584,15 +584,18 @@ fn run_s15(
         Ok(())
     });
 
-    // Parallel thread 2: SQLite WAL contention probe (reads under concurrent writes, `2-Q3`).
+    // Parallel thread 2: SQLite WAL contention probe (same 3-way read mix as Layer 2 S15-db, `2-Q3`).
     let wal_index_path = sky_index_artifact_paths(&data_dir.path().join("sky"), &project_id)
         .map_err(|e| format!("sky index path: {e:?}"))?[0]
         .clone();
     let wal_stop = Arc::clone(&stop_parallel);
     let wal_busy_callbacks = Arc::new(AtomicU64::new(0));
+    let wal_lock_wait_us = Arc::new(AtomicU64::new(0));
     let wal_timeout_expirations = Arc::new(AtomicU64::new(0));
     let wal_busy_clone = Arc::clone(&wal_busy_callbacks);
+    let wal_wait_clone = Arc::clone(&wal_lock_wait_us);
     let wal_timeout_clone = Arc::clone(&wal_timeout_expirations);
+    let wal_star_ids = sample_star_ids.clone();
     let wal_read_ms: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
     let wal_read_clone = Arc::clone(&wal_read_ms);
     let wal_handle = thread::spawn(move || {
@@ -600,22 +603,47 @@ fn run_s15(
         if let Ok(mut conn) = Connection::open(&wal_index_path) {
             let _ = conn.busy_timeout(Duration::from_secs(5));
             let busy_counter = Arc::clone(&wal_busy_clone);
+            let wait_counter = Arc::clone(&wal_wait_clone);
             let _ = conn.busy_handler(Some(move |_tries| {
+                let b0 = Instant::now();
                 busy_counter.fetch_add(1, Ordering::Relaxed);
                 thread::sleep(Duration::from_millis(1));
+                wait_counter.fetch_add(b0.elapsed().as_micros() as u64, Ordering::Relaxed);
                 true
             }));
             let mut iterations = 0usize;
-            while !wal_stop.load(Ordering::Relaxed) && iterations < 1_000 {
+            while !wal_stop.load(Ordering::Relaxed) && iterations < 5_000 {
                 let t0 = Instant::now();
-                let res: std::result::Result<i64, _> = conn.query_row(
-                    "SELECT count(*) FROM stars_fts WHERE stars_fts MATCH 'outbound'",
-                    [],
-                    |r| r.get(0),
-                );
+                let res: rusqlite::Result<()> = match iterations % 3 {
+                    0 => conn
+                        .prepare_cached(
+                            "SELECT rowid FROM stars_fts WHERE stars_fts MATCH ?1 LIMIT 10",
+                        )
+                        .and_then(|mut s| {
+                            s.query_map(["outbound"], |r| r.get::<_, i64>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                                .map(|_| ())
+                        }),
+                    1 => {
+                        let id = &wal_star_ids[iterations % wal_star_ids.len()];
+                        conn.prepare_cached(
+                            "SELECT text FROM stars WHERE branch_ref='main' AND id=?1 AND to_generation IS NULL",
+                        )
+                        .and_then(|mut s| s.query_row([id], |r| r.get::<_, String>(0)))
+                        .map(|_| ())
+                    }
+                    _ => {
+                        let id = &wal_star_ids[iterations % wal_star_ids.len()];
+                        conn.prepare_cached(
+                            "SELECT vector FROM star_embeddings WHERE id=?1 LIMIT 1",
+                        )
+                        .and_then(|mut s| s.query_row([id], |r| r.get::<_, Vec<u8>>(0)))
+                        .map(|_| ())
+                    }
+                };
                 let ms = t0.elapsed().as_secs_f64() * 1_000.0;
                 match res {
-                    Ok(_) => local_ms.push(ms),
+                    Ok(()) => local_ms.push(ms),
                     Err(rusqlite::Error::SqliteFailure(err, _))
                         if err.code == rusqlite::ErrorCode::DatabaseBusy
                             || err.code == rusqlite::ErrorCode::DatabaseLocked =>
@@ -625,7 +653,7 @@ fn run_s15(
                     Err(_) => {}
                 }
                 iterations += 1;
-                thread::sleep(Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(2));
             }
         }
         *wal_read_clone.lock().unwrap_or_else(|e| e.into_inner()) = local_ms;
@@ -636,7 +664,7 @@ fn run_s15(
     fs::write(&start_barrier, b"go")?;
 
     // Wait until all 15 workers reach the midpoint (end of round 2 of 4).
-    let midpoint_deadline = Instant::now() + Duration::from_secs(300);
+    let midpoint_deadline = Instant::now() + Duration::from_secs(3600);
     loop {
         if mid_done_files.iter().all(|f| f.exists()) {
             break;
@@ -882,6 +910,7 @@ fn run_s15(
     let wal_p95 = percentile(&wal_samples, 95).unwrap_or(0.0);
     let wal_p99 = percentile(&wal_samples, 99).unwrap_or(0.0);
     let wal_busy = wal_busy_callbacks.load(Ordering::Relaxed);
+    let wal_lock_wait_ms = (wal_lock_wait_us.load(Ordering::Relaxed) as f64) / 1_000.0;
     let wal_timeouts = wal_timeout_expirations.load(Ordering::Relaxed);
 
     let reindex_val = reindex_metrics
@@ -896,7 +925,7 @@ fn run_s15(
     // Layer 2 S15-db WAL baseline reference (`2-Q3`).
     let l2_wal_read_p95_ms = if target_stars >= 50_000 { 0.548 } else { 0.216 };
     let wal_regressed_20pct =
-        wal_timeouts > 0 || (wal_p95 > l2_wal_read_p95_ms * 1.20 && wal_p95 > 1.0);
+        wal_timeouts > 0 || wal_busy > 0 || wal_p95 > l2_wal_read_p95_ms * 1.20;
 
     Ok(json!({
         "phase": phase,
@@ -952,6 +981,7 @@ fn run_s15(
                 "read_p95_ms": wal_p95,
                 "read_p99_ms": wal_p99,
                 "busy_callbacks": wal_busy,
+                "lock_wait_ms": wal_lock_wait_ms,
                 "busy_timeout_expirations": wal_timeouts,
                 "layer2_s15db_wal_read_p95_ms": l2_wal_read_p95_ms,
                 "layer2_s15db_wal_lock_wait_ms": 0.0,
