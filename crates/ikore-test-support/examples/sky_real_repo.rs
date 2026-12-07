@@ -42,13 +42,17 @@ use ikore_sky::index::{
     compute_scale_parameters, open_sky_index, pinned_embedding_model, read_generation_rows,
     read_quarantined_stars, rebuild_index, reconcile_pending_embeddings, verify_model_digest,
 };
-use ikore_sky::observatory::{StarId, bootstrap_brownfield_component, init_manifest};
+use ikore_sky::observatory::{StarId, StarKind, bootstrap_brownfield_component, init_manifest};
 use ikore_sky::search::{
     HostSearchContext, PublicSymbolSpan, SearchAblations, SearchBudget, SearchInputs, SearchQuery,
     SearchRequest, SearchSource, compute_sky_coverage, default_search_config, embed_search_queries,
     execute_search,
 };
-use ikore_test_support::sky_bench::{Result, metrics::percentile};
+use ikore_test_support::sky_bench::{
+    Result,
+    layer5::{RealRepoAcceptanceInput, evaluate_real_repo_acceptance},
+    metrics::percentile,
+};
 use ikore_test_support::{FixedEmbeddingGateway, MemoryCredentialStore};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -1384,7 +1388,34 @@ fn main() -> Result<()> {
         .iter()
         .map(|r| r["stars_accepted"].as_u64().unwrap_or(0) as usize)
         .sum();
-    let all_runs_accepted_at_least_one = total_accepted_stars > 0;
+    let accepted_code_stars: usize = final_r0_rows
+        .stars
+        .iter()
+        .filter(|s| !matches!(s.kind, StarKind::Decision | StarKind::Glossary))
+        .count();
+    let accepted_code_stars_concrete_verified: usize = final_r0_rows
+        .stars
+        .iter()
+        .filter(|s| !matches!(s.kind, StarKind::Decision | StarKind::Glossary))
+        .filter(|s| {
+            s.state == StarState::Verified
+                && s.coordinates.iter().any(|c| {
+                    c.is_primary && c.state == CoordinateState::Verified && c.path.is_some()
+                })
+        })
+        .count();
+    let acceptance = evaluate_real_repo_acceptance(&RealRepoAcceptanceInput {
+        runs_executed: total_runs_used,
+        total_accepted_stars,
+        accepted_code_stars,
+        accepted_code_stars_concrete_verified,
+        r0_verified_anchors: r0_anchors.len(),
+        commits_replayed: commits_to_replay.len(),
+        replay_aborted: false,
+        total_wrong_relocations,
+        any_token_exposed,
+        any_residual_bridge,
+    });
 
     let report = json!({
         "decision": ["5-Q13", "5-Q12(5)", "C40"],
@@ -1461,19 +1492,10 @@ fn main() -> Result<()> {
             "total_justified_stale": total_justified_stale,
             "total_unjustified_stale": total_unjustified_stale,
             "stage2_recoverable_stale_c40": stage2_recoverable_stale,
-            "acceptance_zero_wrong_relocations_pass": total_wrong_relocations == 0,
+            "acceptance_zero_wrong_relocations_status": acceptance.zero_wrong_relocations_replay,
             "steps": replay_steps,
         },
-        "acceptance_summary": {
-            "at_least_one_real_run_with_accepted_stars": all_runs_accepted_at_least_one,
-            "zero_token_exposure": !any_token_exposed,
-            "zero_residual_bridges": !any_residual_bridge,
-            "zero_wrong_relocations_replay": total_wrong_relocations == 0,
-            "pass": all_runs_accepted_at_least_one
-                && !any_token_exposed
-                && !any_residual_bridge
-                && total_wrong_relocations == 0,
-        },
+        "acceptance_summary": acceptance,
     });
 
     if let Some(parent) = output_path.parent() {

@@ -1906,6 +1906,149 @@ pub fn run_sky_pulsation_feature(corpus: &Corpus, feature: &str) -> Result<Value
     Ok(row)
 }
 
+/// Minimum `R0'` verified anchors required before real-repo replay acceptance counts (`5-Q22`, `5-Q23`).
+pub const MIN_REAL_REPO_REPLAY_ANCHORS: usize = 20;
+/// Minimum share of accepted code-anchored Stars that must carry concrete `verified` Coordinates (`5-Q23`).
+pub const MIN_REAL_REPO_VERIFIED_CODE_SHARE: f64 = 0.80;
+
+/// Three-valued acceptance verdict for real-repository qualification (`5-Q22`).
+/// A criterion without minimum sample is reported as `not_exercised`, never `pass`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriterionStatus {
+    Pass,
+    Fail,
+    NotExercised,
+}
+
+/// Raw counts fed into [`evaluate_real_repo_acceptance`] (`5-Q22`, `5-Q23`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RealRepoAcceptanceInput {
+    pub runs_executed: usize,
+    pub total_accepted_stars: usize,
+    pub accepted_code_stars: usize,
+    pub accepted_code_stars_concrete_verified: usize,
+    pub r0_verified_anchors: usize,
+    pub commits_replayed: usize,
+    pub replay_aborted: bool,
+    pub total_wrong_relocations: usize,
+    pub any_token_exposed: bool,
+    pub any_residual_bridge: bool,
+}
+
+/// Evaluated real-repository acceptance report with no vacuous passes (`5-Q22`, `5-Q23`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RealRepoAcceptanceReport {
+    pub min_replay_anchors: usize,
+    pub min_verified_code_share: f64,
+    pub verified_code_star_share: Option<f64>,
+    pub at_least_one_real_run_with_accepted_stars: CriterionStatus,
+    pub concrete_verified_coordinates_at_least_80_pct: CriterionStatus,
+    pub replay_min_20_verified_anchors: CriterionStatus,
+    pub zero_wrong_relocations_replay: CriterionStatus,
+    pub zero_token_exposure: CriterionStatus,
+    pub zero_residual_bridges: CriterionStatus,
+    pub overall_status: CriterionStatus,
+    pub pass: bool,
+}
+
+/// Evaluates `5-Q23` real-repository qualification criteria, classifying any criterion below its
+/// minimum sample size as [`CriterionStatus::NotExercised`] instead of vacuous pass (`5-Q22`).
+pub fn evaluate_real_repo_acceptance(input: &RealRepoAcceptanceInput) -> RealRepoAcceptanceReport {
+    let at_least_one_real_run_with_accepted_stars = if input.runs_executed == 0 {
+        CriterionStatus::NotExercised
+    } else if input.total_accepted_stars > 0 {
+        CriterionStatus::Pass
+    } else {
+        CriterionStatus::Fail
+    };
+
+    let (verified_code_star_share, concrete_verified_coordinates_at_least_80_pct) =
+        if input.accepted_code_stars == 0 {
+            (None, CriterionStatus::NotExercised)
+        } else {
+            let share = input.accepted_code_stars_concrete_verified as f64
+                / input.accepted_code_stars as f64;
+            let status = if input
+                .accepted_code_stars_concrete_verified
+                .saturating_mul(100)
+                >= input.accepted_code_stars.saturating_mul(80)
+            {
+                CriterionStatus::Pass
+            } else {
+                CriterionStatus::Fail
+            };
+            (Some(share), status)
+        };
+
+    let has_replay_sample =
+        input.r0_verified_anchors >= MIN_REAL_REPO_REPLAY_ANCHORS && input.commits_replayed > 0;
+
+    let replay_min_20_verified_anchors = if !has_replay_sample {
+        CriterionStatus::NotExercised
+    } else if input.replay_aborted {
+        CriterionStatus::Fail
+    } else {
+        CriterionStatus::Pass
+    };
+
+    let zero_wrong_relocations_replay = if input.total_wrong_relocations > 0 {
+        CriterionStatus::Fail
+    } else if !has_replay_sample {
+        CriterionStatus::NotExercised
+    } else if input.replay_aborted {
+        CriterionStatus::Fail
+    } else {
+        CriterionStatus::Pass
+    };
+
+    let zero_token_exposure = if input.runs_executed == 0 {
+        CriterionStatus::NotExercised
+    } else if input.any_token_exposed {
+        CriterionStatus::Fail
+    } else {
+        CriterionStatus::Pass
+    };
+
+    let zero_residual_bridges = if input.runs_executed == 0 {
+        CriterionStatus::NotExercised
+    } else if input.any_residual_bridge {
+        CriterionStatus::Fail
+    } else {
+        CriterionStatus::Pass
+    };
+
+    let all = [
+        at_least_one_real_run_with_accepted_stars,
+        concrete_verified_coordinates_at_least_80_pct,
+        replay_min_20_verified_anchors,
+        zero_wrong_relocations_replay,
+        zero_token_exposure,
+        zero_residual_bridges,
+    ];
+    let overall_status = if all.contains(&CriterionStatus::Fail) {
+        CriterionStatus::Fail
+    } else if all.contains(&CriterionStatus::NotExercised) {
+        CriterionStatus::NotExercised
+    } else {
+        CriterionStatus::Pass
+    };
+
+    RealRepoAcceptanceReport {
+        min_replay_anchors: MIN_REAL_REPO_REPLAY_ANCHORS,
+        min_verified_code_share: MIN_REAL_REPO_VERIFIED_CODE_SHARE,
+        verified_code_star_share,
+        at_least_one_real_run_with_accepted_stars,
+        concrete_verified_coordinates_at_least_80_pct,
+        replay_min_20_verified_anchors,
+        zero_wrong_relocations_replay,
+        zero_token_exposure,
+        zero_residual_bridges,
+        overall_status,
+        pass: overall_status == CriterionStatus::Pass,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2008,5 +2151,126 @@ mod tests {
             !co_edges.is_empty(),
             "expected co-changed constellation edges across {commits} commits"
         );
+    }
+
+    #[test]
+    fn real_repo_acceptance_marks_zero_and_undersampled_anchors_as_not_exercised() {
+        // Reproduce the historical 2026-12-06 defect: 85 accepted Stars, 0 verified anchors (`5-Q22`).
+        let zero_anchors = evaluate_real_repo_acceptance(&RealRepoAcceptanceInput {
+            runs_executed: 5,
+            total_accepted_stars: 85,
+            accepted_code_stars: 84,
+            accepted_code_stars_concrete_verified: 0,
+            r0_verified_anchors: 0,
+            commits_replayed: 4,
+            replay_aborted: false,
+            total_wrong_relocations: 0,
+            any_token_exposed: false,
+            any_residual_bridge: false,
+        });
+        assert!(!zero_anchors.pass);
+        assert_eq!(zero_anchors.overall_status, CriterionStatus::Fail);
+        assert_eq!(
+            zero_anchors.concrete_verified_coordinates_at_least_80_pct,
+            CriterionStatus::Fail
+        );
+        assert_eq!(
+            zero_anchors.replay_min_20_verified_anchors,
+            CriterionStatus::NotExercised
+        );
+        assert_eq!(
+            zero_anchors.zero_wrong_relocations_replay,
+            CriterionStatus::NotExercised
+        );
+
+        // Zero runs / zero stars / zero anchors -> overall `not_exercised`, never `pass`.
+        let empty = evaluate_real_repo_acceptance(&RealRepoAcceptanceInput {
+            runs_executed: 0,
+            total_accepted_stars: 0,
+            accepted_code_stars: 0,
+            accepted_code_stars_concrete_verified: 0,
+            r0_verified_anchors: 0,
+            commits_replayed: 0,
+            replay_aborted: false,
+            total_wrong_relocations: 0,
+            any_token_exposed: false,
+            any_residual_bridge: false,
+        });
+        assert!(!empty.pass);
+        assert_eq!(empty.overall_status, CriterionStatus::NotExercised);
+        assert_eq!(empty.verified_code_star_share, None);
+        assert_eq!(
+            empty.zero_wrong_relocations_replay,
+            CriterionStatus::NotExercised
+        );
+        assert_eq!(empty.zero_token_exposure, CriterionStatus::NotExercised);
+        assert_eq!(empty.zero_residual_bridges, CriterionStatus::NotExercised);
+
+        // 19 verified anchors (below the 20-anchor minimum) with 100% verified share -> `not_exercised`.
+        let below_min = evaluate_real_repo_acceptance(&RealRepoAcceptanceInput {
+            runs_executed: 2,
+            total_accepted_stars: 19,
+            accepted_code_stars: 19,
+            accepted_code_stars_concrete_verified: 19,
+            r0_verified_anchors: 19,
+            commits_replayed: 10,
+            replay_aborted: false,
+            total_wrong_relocations: 0,
+            any_token_exposed: false,
+            any_residual_bridge: false,
+        });
+        assert!(!below_min.pass);
+        assert_eq!(below_min.overall_status, CriterionStatus::NotExercised);
+        assert_eq!(
+            below_min.replay_min_20_verified_anchors,
+            CriterionStatus::NotExercised
+        );
+        assert_eq!(
+            below_min.zero_wrong_relocations_replay,
+            CriterionStatus::NotExercised
+        );
+
+        // Exact boundary: 20 verified anchors out of 25 code stars (80%) and 0 wrong relocations -> `pass`.
+        let passing = evaluate_real_repo_acceptance(&RealRepoAcceptanceInput {
+            runs_executed: 2,
+            total_accepted_stars: 26,
+            accepted_code_stars: 25,
+            accepted_code_stars_concrete_verified: 20,
+            r0_verified_anchors: 20,
+            commits_replayed: 38,
+            replay_aborted: false,
+            total_wrong_relocations: 0,
+            any_token_exposed: false,
+            any_residual_bridge: false,
+        });
+        assert!(passing.pass);
+        assert_eq!(passing.overall_status, CriterionStatus::Pass);
+        assert_eq!(passing.verified_code_star_share, Some(0.8));
+
+        // Even with < 20 anchors, an actual wrong relocation must report `fail`, never `not_exercised`.
+        let wrong_small = evaluate_real_repo_acceptance(&RealRepoAcceptanceInput {
+            runs_executed: 1,
+            total_accepted_stars: 5,
+            accepted_code_stars: 5,
+            accepted_code_stars_concrete_verified: 5,
+            r0_verified_anchors: 5,
+            commits_replayed: 3,
+            replay_aborted: false,
+            total_wrong_relocations: 1,
+            any_token_exposed: false,
+            any_residual_bridge: false,
+        });
+        assert!(!wrong_small.pass);
+        assert_eq!(wrong_small.overall_status, CriterionStatus::Fail);
+        assert_eq!(
+            wrong_small.zero_wrong_relocations_replay,
+            CriterionStatus::Fail
+        );
+
+        // Serialized JSON uses snake_case `not_exercised`.
+        let serialized = serde_json::to_value(&empty).unwrap();
+        assert_eq!(serialized["overall_status"], "not_exercised");
+        assert_eq!(serialized["zero_wrong_relocations_replay"], "not_exercised");
+        assert_eq!(serialized["pass"], false);
     }
 }
