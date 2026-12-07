@@ -597,9 +597,18 @@ fn run_s15(
     let wal_timeout_clone = Arc::clone(&wal_timeout_expirations);
     let wal_star_ids = sample_star_ids.clone();
     let wal_read_ms: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let wal_read_fts_ms: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let wal_read_star_ms: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let wal_read_vec_ms: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
     let wal_read_clone = Arc::clone(&wal_read_ms);
+    let wal_fts_clone = Arc::clone(&wal_read_fts_ms);
+    let wal_star_clone = Arc::clone(&wal_read_star_ms);
+    let wal_vec_clone = Arc::clone(&wal_read_vec_ms);
     let wal_handle = thread::spawn(move || {
         let mut local_ms = Vec::new();
+        let mut fts_ms = Vec::new();
+        let mut star_ms = Vec::new();
+        let mut vec_ms = Vec::new();
         if let Ok(mut conn) = Connection::open(&wal_index_path) {
             let _ = conn.busy_timeout(Duration::from_secs(5));
             let busy_counter = Arc::clone(&wal_busy_clone);
@@ -612,9 +621,10 @@ fn run_s15(
                 true
             }));
             let mut iterations = 0usize;
-            while !wal_stop.load(Ordering::Relaxed) && iterations < 5_000 {
+            while !wal_stop.load(Ordering::Relaxed) {
+                let kind = iterations % 3;
                 let t0 = Instant::now();
-                let res: rusqlite::Result<()> = match iterations % 3 {
+                let res: rusqlite::Result<()> = match kind {
                     0 => conn
                         .prepare_cached(
                             "SELECT rowid FROM stars_fts WHERE stars_fts MATCH ?1 LIMIT 10",
@@ -643,7 +653,14 @@ fn run_s15(
                 };
                 let ms = t0.elapsed().as_secs_f64() * 1_000.0;
                 match res {
-                    Ok(()) => local_ms.push(ms),
+                    Ok(()) => {
+                        local_ms.push(ms);
+                        match kind {
+                            0 => fts_ms.push(ms),
+                            1 => star_ms.push(ms),
+                            _ => vec_ms.push(ms),
+                        }
+                    }
                     Err(rusqlite::Error::SqliteFailure(err, _))
                         if err.code == rusqlite::ErrorCode::DatabaseBusy
                             || err.code == rusqlite::ErrorCode::DatabaseLocked =>
@@ -653,10 +670,13 @@ fn run_s15(
                     Err(_) => {}
                 }
                 iterations += 1;
-                thread::sleep(Duration::from_millis(2));
+                thread::sleep(Duration::from_millis(10));
             }
         }
         *wal_read_clone.lock().unwrap_or_else(|e| e.into_inner()) = local_ms;
+        *wal_fts_clone.lock().unwrap_or_else(|e| e.into_inner()) = fts_ms;
+        *wal_star_clone.lock().unwrap_or_else(|e| e.into_inner()) = star_ms;
+        *wal_vec_clone.lock().unwrap_or_else(|e| e.into_inner()) = vec_ms;
     });
 
     // Lift the synchronized launch barrier for all 15 workers!
@@ -906,6 +926,18 @@ fn run_s15(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let wal_fts_samples = wal_read_fts_ms
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let wal_star_samples = wal_read_star_ms
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let wal_vec_samples = wal_read_vec_ms
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let wal_p50 = percentile(&wal_samples, 50).unwrap_or(0.0);
     let wal_p95 = percentile(&wal_samples, 95).unwrap_or(0.0);
     let wal_p99 = percentile(&wal_samples, 99).unwrap_or(0.0);
@@ -980,6 +1012,12 @@ fn run_s15(
                 "read_p50_ms": wal_p50,
                 "read_p95_ms": wal_p95,
                 "read_p99_ms": wal_p99,
+                "fts5_p50_ms": percentile(&wal_fts_samples, 50).unwrap_or(0.0),
+                "fts5_p95_ms": percentile(&wal_fts_samples, 95).unwrap_or(0.0),
+                "star_p50_ms": percentile(&wal_star_samples, 50).unwrap_or(0.0),
+                "star_p95_ms": percentile(&wal_star_samples, 95).unwrap_or(0.0),
+                "vector_p50_ms": percentile(&wal_vec_samples, 50).unwrap_or(0.0),
+                "vector_p95_ms": percentile(&wal_vec_samples, 95).unwrap_or(0.0),
                 "busy_callbacks": wal_busy,
                 "lock_wait_ms": wal_lock_wait_ms,
                 "busy_timeout_expirations": wal_timeouts,
