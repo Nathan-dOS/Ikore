@@ -272,7 +272,36 @@ test tiers, gated behind `ikore-test-support --features sky-baseline`):
   concurrency workload over `SkyTransportHost` (`s15-synthetic` smoke,
   `s15-5000`, `s15-50000` with HNSW).
 - `examples/sky_real_repo.rs`: opt-in real-repository qualification and
-  `R0 -> HEAD` Git replay driver (consumes real CLI quota).
+  `R0' -> HEAD` Git replay driver (`5-Q22`, `5-Q23`; consumes real Claude Code
+  `haiku` quota). Below-minimum criteria report `not_exercised` rather than
+  `pass` (tested in `ikore-test-support` `sky_bench::layer5`).
+- `sky_baseline.exe sky-refusal-curve <out.json>`: opt-in single-pass cached
+  Ollama sweep of `absolute_cosine.nomic` (`0.35..=0.70`, step `0.05`) across
+  scopes `(a)` and `(b)` without modifying `params.rs` (`5-Q25`).
+
+To repeat the `5-Q23` real-repository qualification on a disposable clone
+(requires local Ollama with the pinned digest and authenticated `claude` CLI;
+never push from the disposable clone):
+
+```powershell
+git clone https://github.com/Nathan-dOS/ReservationSystem.git "$env:TEMP\ikore-l5c\ReservationSystem"
+cargo build --release --locked --workspace --features ikore-test-support/sky-baseline --bin ikore-mcp --example sky_real_repo
+# Required because bridge_binary() looks beside the executable (or parent for deps/, not examples/):
+Copy-Item -LiteralPath target\release\ikore-mcp.exe -Destination target\release\examples\ikore-mcp.exe -Force
+# Run 1-2 first (or --phase all for 3 runs), then --phase run3-and-finalize:
+.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json "$env:TEMP\ikore-l5c\runs12.json" --phase runs12
+.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json quality\sky-layer5-reservationsystem-correction-2026-12-07.json --phase run3-and-finalize
+# Re-run replay/coverage/questions deterministically with zero extra CLI calls:
+.\target\release\examples\sky_real_repo.exe "$env:TEMP\ikore-l5c\ReservationSystem" "$env:TEMP\ikore-l5c\data" quality\sky-layer5-reservationsystem-questions-2026-12-06.json quality\sky-layer5-reservationsystem-correction-2026-12-07.json --phase finalize-only
+```
+
+The 2026-12-07 Layer 5 correction also added default-suite regression tests for
+MCP Coordinate schema examples against real `F1`–`F5` validation and resolution
+plus `default_coordinates_config()` constants (`5-Q21`), startup recovery
+cleanup of orphaned `.sky-tmp-<ULID>` / `recovery/.sky-stage-<ULID>` staging
+files and human-edit watcher filtering in real Git repositories without editing
+user `.gitignore` (`5-Q24`), and under-sampled `not_exercised` acceptance
+verdicts (`5-Q22`).
 
 Forward-only migration `V86__sky_layer5_state.sql` (`5-Q12`, covered by
 `serial_upgrade::v85_to_v86_*`, latest migration = 86) persists durable
