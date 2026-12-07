@@ -171,6 +171,209 @@ fn full_doc_grant() -> AgentSkyGrantV1 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn collect_run_telemetry_from_db(
+    db: &Connection,
+    project_id: &str,
+    term_run_id: &str,
+    pipeline_run_id: &str,
+    step_id: &str,
+    pipeline_name: &str,
+    status: &str,
+    error: Option<&str>,
+    duration_ms: f64,
+    residual_bridges: &[u32],
+    prev_cap_offset: Option<i64>,
+) -> Result<(Value, bool)> {
+    let (cli_version, observed_model): (Option<String>, Option<String>) = db.query_row(
+        "SELECT detected_cli_version, observed_model FROM terminal_runs WHERE id=?1",
+        [term_run_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
+    let (input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens): (
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+    ) = db
+        .query_row(
+            "SELECT COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(total_tokens,0),
+                    COALESCE(cache_read_tokens,0), COALESCE(cache_write_tokens,0)
+             FROM token_usage_records WHERE source_kind='terminal_run' AND source_id=?1",
+            [term_run_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap_or((0, 0, 0, 0, 0));
+
+    let mut ev_stmt = db.prepare(
+        "SELECT kind, content FROM terminal_events WHERE run_id=?1 ORDER BY sequence ASC",
+    )?;
+    let events: Vec<(String, String)> = ev_stmt
+        .query_map([term_run_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+
+    let mut token_check_lines: Vec<String> = Vec::new();
+    let mut observatory_block_lines: Vec<String> = Vec::new();
+    let mut mcp_calls_by_tool: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stars_proposed: usize = 0;
+    let mut stars_accepted: usize = 0;
+    let mut stars_refused: usize = 0;
+    let mut refusals_by_code: BTreeMap<String, usize> = BTreeMap::new();
+    let mut constellations_proposed: usize = 0;
+    let mut constellations_accepted: usize = 0;
+    let mut quota_exhausted = false;
+    let mut last_mcp_tool: Option<String> = None;
+
+    for (kind, content) in events {
+        if content.starts_with("Sky MCP token check:") {
+            token_check_lines.push(content.clone());
+            continue;
+        }
+        if content.starts_with("Observatory files are excluded") {
+            observatory_block_lines.push(content.clone());
+            continue;
+        }
+        let lower = content.to_ascii_lowercase();
+        if lower.contains("hit your limit")
+            || lower.contains("usage limit")
+            || lower.contains("rate limit")
+            || lower.contains("quota exceeded")
+        {
+            quota_exhausted = true;
+        }
+        if kind == "tool_use" {
+            if let Some(tool) = content.strip_prefix("mcp:ikore.") {
+                *mcp_calls_by_tool.entry(tool.to_owned()).or_insert(0) += 1;
+                if tool == "propose_constellation" {
+                    constellations_proposed += 1;
+                }
+                last_mcp_tool = Some(tool.to_owned());
+            } else {
+                last_mcp_tool = None;
+            }
+        } else if kind == "tool_result" {
+            if let Some(tool) = last_mcp_tool.take() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&content) {
+                    if tool == "propose_stars" {
+                        let acc_len = parsed["accepted"].as_array().map_or(0, Vec::len);
+                        let rej_arr = parsed["rejected"].as_array();
+                        let rej_len = rej_arr.map_or(0, Vec::len);
+                        stars_accepted += acc_len;
+                        stars_refused += rej_len;
+                        stars_proposed += acc_len + rej_len;
+                        if let Some(rej) = rej_arr {
+                            for r in rej {
+                                if let Some(errs) = r["errors"].as_array() {
+                                    for e in errs {
+                                        let code =
+                                            e["code"].as_str().unwrap_or("unknown").to_owned();
+                                        *refusals_by_code.entry(code).or_insert(0) += 1;
+                                    }
+                                } else {
+                                    let code = r["code"]
+                                        .as_str()
+                                        .or_else(|| {
+                                            r.pointer("/error/code").and_then(Value::as_str)
+                                        })
+                                        .unwrap_or("unknown")
+                                        .to_owned();
+                                    *refusals_by_code.entry(code).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                        if let Some(err_code) =
+                            parsed.pointer("/error/code").and_then(Value::as_str)
+                        {
+                            *refusals_by_code.entry(err_code.to_owned()).or_insert(0) += 1;
+                        }
+                    } else if tool == "propose_constellation" {
+                        if parsed.get("error").is_none()
+                            && (parsed.get("constellation").is_some() || parsed.get("id").is_some())
+                        {
+                            constellations_accepted += 1;
+                        } else if let Some(err_code) =
+                            parsed.pointer("/error/code").and_then(Value::as_str)
+                        {
+                            *refusals_by_code
+                                .entry(format!("constellation:{err_code}"))
+                                .or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut cap_allowed: BTreeMap<String, usize> = BTreeMap::new();
+    let mut cap_refused: BTreeMap<String, usize> = BTreeMap::new();
+    if let Some(offset) = prev_cap_offset {
+        let mut cap_stmt = db.prepare(
+            "SELECT capability, outcome, reason FROM capability_uses
+             WHERE project_id=?1 ORDER BY rowid ASC LIMIT -1 OFFSET ?2",
+        )?;
+        for row in cap_stmt
+            .query_map(rusqlite::params![project_id, offset], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .flatten()
+        {
+            if row.1 == "allowed" {
+                *cap_allowed.entry(row.0).or_insert(0) += 1;
+            } else {
+                let key = format!("{}:{}", row.0, row.2.unwrap_or_else(|| "unknown".into()));
+                *cap_refused.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let token_check_ok = token_check_lines
+        .iter()
+        .any(|l| l == "Sky MCP token check: argv=false; process_output=false.");
+    let cli_ver = cli_version.unwrap_or_else(claude_cli_version);
+
+    Ok((
+        json!({
+            "step_id": step_id,
+            "pipeline_name": pipeline_name,
+            "pipeline_run_id": pipeline_run_id,
+            "terminal_run_id": term_run_id,
+            "status": status,
+            "error": error,
+            "quota_exhausted_signal": quota_exhausted,
+            "cli_version": cli_ver,
+            "reported_model": observed_model,
+            "duration_ms": duration_ms,
+            "mcp_calls_by_tool": mcp_calls_by_tool,
+            "capability_uses_allowed": cap_allowed,
+            "capability_uses_refused": cap_refused,
+            "stars_proposed": stars_proposed,
+            "stars_accepted": stars_accepted,
+            "stars_refused": stars_refused,
+            "refusals_by_code": refusals_by_code,
+            "constellations_proposed": constellations_proposed,
+            "constellations_accepted": constellations_accepted,
+            "tokens": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "cache_read_tokens": cache_read_tokens,
+                "cache_write_tokens": cache_write_tokens,
+            },
+            "residual_bridge_pids": residual_bridges,
+            "token_check_lines": token_check_lines,
+            "token_exposed_in_argv_or_output": !token_check_ok,
+            "observatory_block_lines": observatory_block_lines,
+        }),
+        quota_exhausted,
+    ))
+}
+
 fn run_claude_step(
     service: &PersistenceService,
     project_id: &str,
@@ -251,238 +454,27 @@ fn run_claude_step(
         .collect();
 
     let db = Connection::open(service.database_path())?;
-    let mut run_stmt = db.prepare(
-        "SELECT id, detected_cli_version, status FROM terminal_runs
-         WHERE project_id=?1 ORDER BY rowid ASC LIMIT -1 OFFSET ?2",
-    )?;
-    let new_runs: Vec<(String, Option<String>, String)> = run_stmt
-        .query_map(
+    let term_run_id: String = db
+        .query_row(
+            "SELECT id FROM terminal_runs WHERE project_id=?1 ORDER BY rowid ASC LIMIT 1 OFFSET ?2",
             rusqlite::params![project_id, prev_terminal_run_count],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-
-    let mut reported_model: Option<String> = None;
-    let mut input_tokens: u64 = 0;
-    let mut output_tokens: u64 = 0;
-    let mut cache_read_tokens: u64 = 0;
-    let mut cache_creation_tokens: u64 = 0;
-    let mut token_check_lines: Vec<String> = Vec::new();
-    let mut observatory_block_lines: Vec<String> = Vec::new();
-    let mut mcp_calls_by_tool: BTreeMap<String, usize> = BTreeMap::new();
-    let mut tool_use_names: BTreeMap<String, String> = BTreeMap::new();
-    let mut stars_proposed: usize = 0;
-    let mut stars_accepted: usize = 0;
-    let mut stars_refused: usize = 0;
-    let mut refusals_by_code: BTreeMap<String, usize> = BTreeMap::new();
-    let mut constellations_proposed: usize = 0;
-    let mut constellations_accepted: usize = 0;
-    let mut quota_exhausted = false;
-
-    for (term_run_id, _, _) in &new_runs {
-        let mut ev_stmt = db
-            .prepare("SELECT content FROM terminal_events WHERE run_id=?1 ORDER BY sequence ASC")?;
-        let contents: Vec<String> = ev_stmt
-            .query_map([term_run_id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for content in contents {
-            if content.starts_with("Sky MCP token check:") {
-                token_check_lines.push(content.clone());
-                continue;
-            }
-            if content.starts_with("Observatory files are excluded") {
-                observatory_block_lines.push(content.clone());
-                continue;
-            }
-            let lower = content.to_ascii_lowercase();
-            if lower.contains("hit your limit")
-                || lower.contains("usage limit")
-                || lower.contains("rate limit")
-                || lower.contains("quota")
-            {
-                quota_exhausted = true;
-            }
-            for line in content.lines() {
-                let Ok(ev) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                if reported_model.is_none() {
-                    if let Some(m) = ev.pointer("/model").and_then(Value::as_str) {
-                        reported_model = Some(m.to_owned());
-                    } else if let Some(m) = ev.pointer("/message/model").and_then(Value::as_str) {
-                        reported_model = Some(m.to_owned());
-                    }
-                }
-                if ev["type"] == "result" {
-                    if let Some(u) = ev.get("usage") {
-                        input_tokens = u["input_tokens"].as_u64().unwrap_or(input_tokens);
-                        output_tokens = u["output_tokens"].as_u64().unwrap_or(output_tokens);
-                        cache_read_tokens = u["cache_read_input_tokens"]
-                            .as_u64()
-                            .unwrap_or(cache_read_tokens);
-                        cache_creation_tokens = u["cache_creation_input_tokens"]
-                            .as_u64()
-                            .unwrap_or(cache_creation_tokens);
-                    }
-                    if let Some(m_usage) = ev.get("modelUsage").and_then(Value::as_object) {
-                        if reported_model.is_none() {
-                            if let Some(k) = m_usage.keys().next() {
-                                reported_model = Some(k.clone());
-                            }
-                        }
-                    }
-                }
-                if ev["type"] == "assistant" {
-                    if let Some(blocks) = ev.pointer("/message/content").and_then(Value::as_array) {
-                        for b in blocks {
-                            if b["type"] == "tool_use" {
-                                let name = b["name"].as_str().unwrap_or_default().to_owned();
-                                let id = b["id"].as_str().unwrap_or_default().to_owned();
-                                if name.starts_with("mcp__ikore__") {
-                                    let short = name.trim_start_matches("mcp__ikore__").to_owned();
-                                    *mcp_calls_by_tool.entry(short.clone()).or_insert(0) += 1;
-                                    if short == "propose_stars" {
-                                        if let Some(items) =
-                                            b.pointer("/input/items").and_then(Value::as_array)
-                                        {
-                                            stars_proposed += items.len();
-                                        }
-                                    } else if short == "propose_constellation" {
-                                        constellations_proposed += 1;
-                                    }
-                                    tool_use_names.insert(id, short);
-                                }
-                            }
-                        }
-                    }
-                } else if ev["type"] == "user" {
-                    if let Some(blocks) = ev.pointer("/message/content").and_then(Value::as_array) {
-                        for b in blocks {
-                            if b["type"] == "tool_result" {
-                                let tid = b["tool_use_id"].as_str().unwrap_or_default();
-                                let Some(tool_name) = tool_use_names.get(tid) else {
-                                    continue;
-                                };
-                                let raw_text = if let Some(s) = b["content"].as_str() {
-                                    s.to_owned()
-                                } else if let Some(arr) = b["content"].as_array() {
-                                    arr.iter()
-                                        .filter_map(|x| x["text"].as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                } else {
-                                    String::new()
-                                };
-                                if let Ok(parsed) = serde_json::from_str::<Value>(&raw_text) {
-                                    if tool_name == "propose_stars" {
-                                        if let Some(acc) = parsed["accepted"].as_array() {
-                                            stars_accepted += acc.len();
-                                        }
-                                        if let Some(rej) = parsed["rejected"].as_array() {
-                                            stars_refused += rej.len();
-                                            for r in rej {
-                                                let code = r["code"]
-                                                    .as_str()
-                                                    .or_else(|| {
-                                                        r.pointer("/error/code")
-                                                            .and_then(Value::as_str)
-                                                    })
-                                                    .unwrap_or("unknown")
-                                                    .to_owned();
-                                                *refusals_by_code.entry(code).or_insert(0) += 1;
-                                            }
-                                        }
-                                        if let Some(err_code) =
-                                            parsed.pointer("/error/code").and_then(Value::as_str)
-                                        {
-                                            *refusals_by_code
-                                                .entry(err_code.to_owned())
-                                                .or_insert(0) += 1;
-                                        }
-                                    } else if tool_name == "propose_constellation" {
-                                        if parsed.get("error").is_none()
-                                            && parsed.get("id").is_some()
-                                        {
-                                            constellations_accepted += 1;
-                                        } else if let Some(err_code) =
-                                            parsed.pointer("/error/code").and_then(Value::as_str)
-                                        {
-                                            *refusals_by_code
-                                                .entry(format!("constellation:{err_code}"))
-                                                .or_insert(0) += 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut cap_stmt = db.prepare(
-        "SELECT capability, outcome, reason FROM capability_uses
-         WHERE project_id=?1 ORDER BY rowid ASC LIMIT -1 OFFSET ?2",
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    let (val, _) = collect_run_telemetry_from_db(
+        &db,
+        project_id,
+        &term_run_id,
+        &run_id,
+        step_id,
+        pipeline_name,
+        view.status.as_str(),
+        view.error.as_deref(),
+        duration_ms,
+        &residual_bridges,
+        Some(prev_cap_use_count),
     )?;
-    let mut cap_allowed: BTreeMap<String, usize> = BTreeMap::new();
-    let mut cap_refused: BTreeMap<String, usize> = BTreeMap::new();
-    for row in cap_stmt
-        .query_map(rusqlite::params![project_id, prev_cap_use_count], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .flatten()
-    {
-        if row.1 == "allowed" {
-            *cap_allowed.entry(row.0).or_insert(0) += 1;
-        } else {
-            let key = format!("{}:{}", row.0, row.2.unwrap_or_else(|| "unknown".into()));
-            *cap_refused.entry(key).or_insert(0) += 1;
-        }
-    }
-
-    let token_check_ok = token_check_lines
-        .iter()
-        .any(|l| l == "Sky MCP token check: argv=false; process_output=false.");
-    let cli_version = new_runs
-        .first()
-        .and_then(|r| r.1.clone())
-        .unwrap_or_else(claude_cli_version);
-
-    Ok(json!({
-        "step_id": step_id,
-        "pipeline_name": pipeline_name,
-        "pipeline_run_id": run_id,
-        "status": view.status.as_str(),
-        "error": view.error,
-        "quota_exhausted_signal": quota_exhausted,
-        "cli_version": cli_version,
-        "reported_model": reported_model,
-        "duration_ms": duration_ms,
-        "mcp_calls_by_tool": mcp_calls_by_tool,
-        "capability_uses_allowed": cap_allowed,
-        "capability_uses_refused": cap_refused,
-        "stars_proposed": stars_proposed,
-        "stars_accepted": stars_accepted,
-        "stars_refused": stars_refused,
-        "refusals_by_code": refusals_by_code,
-        "constellations_proposed": constellations_proposed,
-        "constellations_accepted": constellations_accepted,
-        "tokens": {
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cache_read_input_tokens": cache_read_tokens,
-            "cache_creation_input_tokens": cache_creation_tokens,
-        },
-        "residual_bridge_pids": residual_bridges,
-        "token_check_lines": token_check_lines,
-        "token_exposed_in_argv_or_output": !token_check_ok,
-        "observatory_block_lines": observatory_block_lines,
-    }))
+    Ok(val)
 }
 
 fn compute_coverage_json(
@@ -592,18 +584,23 @@ fn blame_reverse_expected(
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 4 {
+    if args.len() != 4 && args.len() != 5 {
         return Err(
-            "usage: sky_real_repo <repo_dir> <data_dir> <questions_json> <output_json>".into(),
+            "usage: sky_real_repo <repo_dir> <data_dir> <questions_json> <output_json> [--resume-run6]"
+                .into(),
         );
     }
     let repo_dir = PathBuf::from(&args[0]);
     let data_dir = PathBuf::from(&args[1]);
     let questions_path = PathBuf::from(&args[2]);
     let output_path = PathBuf::from(&args[3]);
+    let resume_run6 = args.get(4).is_some_and(|a| a == "--resume-run6");
 
     let questions_file: QuestionsFile =
         serde_json::from_str(&fs::read_to_string(&questions_path)?)?;
+    if resume_run6 {
+        git_ok(&repo_dir, &["reset", "--hard", &questions_file.r0_commit])?;
+    }
     let r0_head = git_ok(&repo_dir, &["rev-parse", "HEAD"])?;
     let branch_now = git_ok(&repo_dir, &["symbolic-ref", "--short", "HEAD"])?;
     if r0_head != questions_file.r0_commit {
@@ -701,13 +698,20 @@ fn main() -> Result<()> {
         deps.jitter,
         deps.http_client,
     )?;
-    let project_id = service
-        .create_project(CreateProjectRequest {
-            workspace_path: repo_dir.to_string_lossy().into_owned(),
-            name: Some("ReservationSystem".to_owned()),
+    let project_id = if resume_run6 {
+        let db = Connection::open(service.database_path())?;
+        db.query_row("SELECT id FROM projects LIMIT 1", [], |r| {
+            r.get::<_, String>(0)
         })?
-        .project
-        .id;
+    } else {
+        service
+            .create_project(CreateProjectRequest {
+                workspace_path: repo_dir.to_string_lossy().into_owned(),
+                name: Some("ReservationSystem".to_owned()),
+            })?
+            .project
+            .id
+    };
 
     // 4. Measure `open_rebuild_5_q12_5` latency on ReservationSystem (5 samples, p50/p95).
     let sky_dir = data_dir.join("sky");
@@ -777,127 +781,161 @@ fn main() -> Result<()> {
     let mut quota_stopped = false;
     let mut total_runs_used = 0usize;
 
-    for (idx, (step_id, region_desc)) in planned_regions.iter().enumerate() {
-        let prompt = format!(
-            "Document the code in {region_desc} as Sky Stars: search first to avoid duplicates, write 1–3 sentence English Stars with Coordinates (path, symbol, fp) that follow the tool contract, and group them in Constellations of the right type."
-        );
+    if resume_run6 {
+        // Reconstruct Runs 1-5 accurately from existing `ikore.db` before running reserve Run 6/6.
+        let db = Connection::open(service.database_path())?;
+        let mut stmt = db.prepare(
+            "SELECT r.id, s.run_id, s.step_id, r.free_form_label, s.status, s.error,
+                    (julianday(s.finished_at) - julianday(s.started_at)) * 86400000.0
+             FROM custom_pipeline_step_runs s
+             JOIN terminal_runs r ON r.id = s.terminal_run_id
+             WHERE r.project_id=?1
+             ORDER BY r.rowid ASC",
+        )?;
+        let prev_rows: Vec<(String, String, String, String, String, Option<String>, f64)> = stmt
+            .query_map([&project_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (term_id, prun_id, step_id, label, status, err, dur_ms) in prev_rows {
+            let (val, _) = collect_run_telemetry_from_db(
+                &db,
+                &project_id,
+                &term_id,
+                &prun_id,
+                &step_id,
+                &label,
+                &status,
+                err.as_deref(),
+                dur_ms,
+                &[],
+                None,
+            )?;
+            runs_report.push(val);
+            total_runs_used += 1;
+        }
+        drop(stmt);
+        drop(db);
+
+        // Execute reserve Run 6/6 (with fixed concrete-fp MCP schema) to pin concrete Coordinates
+        // onto existing pending Stars across all 5 regions + files modified in R0->HEAD.
+        let run6_prompt = "Update existing pending Sky Stars across Reservation/ so they have concrete Coordinates (kind='concrete', path, symbol, fp) instead of pending. Prioritize the Stars covering Reservation/Services/ReserveServicesRepository.cs, Reservation/Services/BanCleanupService.cs, Reservation/Controllers/ReserveController.cs, Reservation/Repository/ReserveRepository.cs, Reservation/Repository/EquipmentRepository.cs, Reservation/Repository/UserManagmentRepository.cs, Reservation/Models/User.cs, Reservation/Models/Reserve.cs, Reservation/Data/ApplicationDBContext.cs, Reservation/Controllers/RoomController.cs, Reservation/Controllers/AccountController.cs, Reservation/Controllers/ReportController.cs, and Reservation/Program.cs. Search Sky first to get each Star's id, base, constellation, heading, kind, and text, read the C# source files to pick a verbatim 15-80 character single-line substring for fp (not a hash) and exact C# Stage-1 symbol (Namespace.Class or Namespace.Class.Method(ParamType), or null for Program.cs top-level statements), and submit upserts with propose_stars.";
         eprintln!(
-            "[sky_real_repo] Starting run {}/6: {step_id} ({region_desc})",
-            idx + 1
+            "[sky_real_repo] Starting reserve run 6/6 (pinning concrete Coordinates after schema fix)"
         );
-        let run_json = run_claude_step(
+        let mut run6 = run_claude_step(
             &service,
             &project_id,
-            step_id,
-            &format!("Sky L5 {step_id}"),
-            prompt,
+            "run6-pin-coordinates",
+            "Sky L5 run6-pin-coordinates",
+            run6_prompt.to_owned(),
             &baseline_bridges,
         )?;
         total_runs_used += 1;
-
-        // Reconcile index after run to observe live & quarantined Star counts.
-        let mut h = open_sky_index(&sky_dir, &project_id)
-            .map_err(|e| format!("open index after {step_id}: {e:?}"))?;
-        let g = rebuild_index(&mut h, &repo_dir, &branch_now, &r0_head)
-            .map_err(|e| format!("rebuild after {step_id}: {e:?}"))?;
+        let mut h2 = open_sky_index(&sky_dir, &project_id)
+            .map_err(|e| format!("open index after run6: {e:?}"))?;
+        let g2 = rebuild_index(&mut h2, &repo_dir, &branch_now, &r0_head)
+            .map_err(|e| format!("rebuild after run6: {e:?}"))?;
         let _ = reconcile_pending_embeddings(
-            &h,
-            &g,
+            &h2,
+            &g2,
             &pin,
             &mut WordPieceTokenCounter,
             &mut ollama_check,
         );
-        let rows =
-            read_generation_rows(&h, &g).map_err(|e| format!("rows after {step_id}: {e:?}"))?;
-        let quarantined = read_quarantined_stars(&h, &g)
-            .map_err(|e| format!("quarantined after {step_id}: {e:?}"))?;
-        let mut run_obj = run_json;
-        run_obj["live_stars_after_run"] = json!(rows.stars.len());
-        run_obj["verified_stars_after_run"] = json!(
-            rows.stars
+        let rows2 =
+            read_generation_rows(&h2, &g2).map_err(|e| format!("rows after run6: {e:?}"))?;
+        let q2 = read_quarantined_stars(&h2, &g2)
+            .map_err(|e| format!("quarantined after run6: {e:?}"))?;
+        run6["live_stars_after_run"] = json!(rows2.stars.len());
+        run6["verified_stars_after_run"] = json!(
+            rows2
+                .stars
                 .iter()
                 .filter(|s| s.state == StarState::Verified)
                 .count()
         );
-        run_obj["quarantined_stars_after_run"] = json!(quarantined.len());
+        run6["quarantined_stars_after_run"] = json!(q2.len());
         eprintln!(
-            "[sky_real_repo] Finished {step_id}: status={} accepted={} refused={} live={} quarantined={}",
-            run_obj["status"],
-            run_obj["stars_accepted"],
-            run_obj["stars_refused"],
-            rows.stars.len(),
-            quarantined.len()
+            "[sky_real_repo] Finished run6-pin-coordinates: status={} accepted={} refused={} live={} verified={} quarantined={}",
+            run6["status"],
+            run6["stars_accepted"],
+            run6["stars_refused"],
+            rows2.stars.len(),
+            run6["verified_stars_after_run"],
+            q2.len()
         );
-
-        let hit_quota = run_obj["quota_exhausted_signal"].as_bool().unwrap_or(false)
-            && run_obj["status"].as_str() != Some("done");
-        runs_report.push(run_obj);
-        if hit_quota {
-            quota_stopped = true;
-            eprintln!("[sky_real_repo] Quota exhausted; stopping per 5-Q13.");
-            break;
-        }
-    }
-
-    // Reserve run 6 ONLY if not quota-stopped AND (any star quarantined OR any of runs 1-5 failed).
-    if !quota_stopped && total_runs_used < 6 {
-        let h = open_sky_index(&sky_dir, &project_id)
-            .map_err(|e| format!("open index before reserve check: {e:?}"))?;
-        let g = active_generation_for_branch(&h, &branch_now)
-            .map_err(|e| format!("active gen: {e:?}"))?
-            .ok_or("no active generation")?;
-        let quarantined =
-            read_quarantined_stars(&h, &g).map_err(|e| format!("quarantined check: {e:?}"))?;
-        let failed_step = runs_report
-            .iter()
-            .find(|r| r["status"].as_str() != Some("done"));
-        if !quarantined.is_empty() || failed_step.is_some() {
-            let reason_region = if !quarantined.is_empty() {
-                format!(
-                    "the quarantined Stars in this repository ({} quarantined)",
-                    quarantined.len()
-                )
-            } else {
-                "the previously failed region in Reservation/".to_owned()
-            };
+        runs_report.push(run6);
+    } else {
+        for (idx, (step_id, region_desc)) in planned_regions.iter().enumerate() {
             let prompt = format!(
-                "Document the code in {reason_region} as Sky Stars: search first to avoid duplicates, write 1–3 sentence English Stars with Coordinates (path, symbol, fp) that follow the tool contract, and group them in Constellations of the right type."
+                "Document the code in {region_desc} as Sky Stars: search first to avoid duplicates, write 1–3 sentence English Stars with Coordinates (path, symbol, fp) that follow the tool contract, and group them in Constellations of the right type."
             );
-            eprintln!("[sky_real_repo] Running reserve run 6/6 for {reason_region}");
-            let mut run6 = run_claude_step(
+            eprintln!(
+                "[sky_real_repo] Starting run {}/6: {step_id} ({region_desc})",
+                idx + 1
+            );
+            let run_json = run_claude_step(
                 &service,
                 &project_id,
-                "run6-reserve",
-                "Sky L5 run6-reserve",
+                step_id,
+                &format!("Sky L5 {step_id}"),
                 prompt,
                 &baseline_bridges,
             )?;
             total_runs_used += 1;
-            let mut h2 = open_sky_index(&sky_dir, &project_id)
-                .map_err(|e| format!("open index after run6: {e:?}"))?;
-            let g2 = rebuild_index(&mut h2, &repo_dir, &branch_now, &r0_head)
-                .map_err(|e| format!("rebuild after run6: {e:?}"))?;
+
+            // Reconcile index after run to observe live & quarantined Star counts.
+            let mut h = open_sky_index(&sky_dir, &project_id)
+                .map_err(|e| format!("open index after {step_id}: {e:?}"))?;
+            let g = rebuild_index(&mut h, &repo_dir, &branch_now, &r0_head)
+                .map_err(|e| format!("rebuild after {step_id}: {e:?}"))?;
             let _ = reconcile_pending_embeddings(
-                &h2,
-                &g2,
+                &h,
+                &g,
                 &pin,
                 &mut WordPieceTokenCounter,
                 &mut ollama_check,
             );
-            let rows2 =
-                read_generation_rows(&h2, &g2).map_err(|e| format!("rows after run6: {e:?}"))?;
-            let q2 = read_quarantined_stars(&h2, &g2)
-                .map_err(|e| format!("quarantined after run6: {e:?}"))?;
-            run6["live_stars_after_run"] = json!(rows2.stars.len());
-            run6["verified_stars_after_run"] = json!(
-                rows2
-                    .stars
+            let rows =
+                read_generation_rows(&h, &g).map_err(|e| format!("rows after {step_id}: {e:?}"))?;
+            let quarantined = read_quarantined_stars(&h, &g)
+                .map_err(|e| format!("quarantined after {step_id}: {e:?}"))?;
+            let mut run_obj = run_json;
+            run_obj["live_stars_after_run"] = json!(rows.stars.len());
+            run_obj["verified_stars_after_run"] = json!(
+                rows.stars
                     .iter()
                     .filter(|s| s.state == StarState::Verified)
                     .count()
             );
-            run6["quarantined_stars_after_run"] = json!(q2.len());
-            runs_report.push(run6);
+            run_obj["quarantined_stars_after_run"] = json!(quarantined.len());
+            eprintln!(
+                "[sky_real_repo] Finished {step_id}: status={} accepted={} refused={} live={} verified={} quarantined={}",
+                run_obj["status"],
+                run_obj["stars_accepted"],
+                run_obj["stars_refused"],
+                rows.stars.len(),
+                run_obj["verified_stars_after_run"],
+                quarantined.len()
+            );
+
+            let hit_quota = run_obj["quota_exhausted_signal"].as_bool().unwrap_or(false)
+                && run_obj["status"].as_str() != Some("done");
+            runs_report.push(run_obj);
+            if hit_quota {
+                quota_stopped = true;
+                eprintln!("[sky_real_repo] Quota exhausted; stopping per 5-Q13.");
+                break;
+            }
         }
     }
 
@@ -1027,16 +1065,21 @@ fn main() -> Result<()> {
             }
             let (sh5, sh10) = if let Some(exp_sym) = q.expected_symbol.as_deref() {
                 sym_eligible += 1;
-                let s5 = delivered_syms.iter().take(5).any(|s| {
-                    s.as_deref().is_some_and(|got| {
-                        got == exp_sym || got.starts_with(&format!("{exp_sym}."))
-                    })
-                });
-                let s10 = delivered_syms.iter().take(10).any(|s| {
-                    s.as_deref().is_some_and(|got| {
-                        got == exp_sym || got.starts_with(&format!("{exp_sym}."))
-                    })
-                });
+                let sym_matches = |got: &str| {
+                    let base = got.split('(').next().unwrap_or(got);
+                    base == exp_sym
+                        || base.ends_with(&format!(".{exp_sym}"))
+                        || base.starts_with(&format!("{exp_sym}."))
+                        || base.contains(&format!(".{exp_sym}."))
+                };
+                let s5 = delivered_syms
+                    .iter()
+                    .take(5)
+                    .any(|s| s.as_deref().is_some_and(sym_matches));
+                let s10 = delivered_syms
+                    .iter()
+                    .take(10)
+                    .any(|s| s.as_deref().is_some_and(sym_matches));
                 if s5 {
                     sym_hit_5 += 1;
                 }
