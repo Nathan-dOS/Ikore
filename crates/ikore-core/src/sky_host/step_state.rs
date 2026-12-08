@@ -44,21 +44,153 @@ pub fn save_paused_step(
     transaction: &Transaction<'_>,
     snapshot: &StepStateSnapshot,
 ) -> Result<(), PersistenceServiceError> {
+    save_paused_step_with_reason(transaction, snapshot, None)
+}
+
+/// Saves the state of a pausing step with an optional durable `pause_reason` (`V86`, `5-Q12`, `FD2`).
+pub fn save_paused_step_with_reason(
+    transaction: &Transaction<'_>,
+    snapshot: &StepStateSnapshot,
+    pause_reason: Option<&str>,
+) -> Result<(), PersistenceServiceError> {
     transaction.execute(
-        "INSERT INTO sky_step_state(execution_id, project_id, state_json, paused_at)
-         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        "INSERT INTO sky_step_state(execution_id, project_id, state_json, paused_at, pause_reason)
+         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)
          ON CONFLICT(execution_id) DO UPDATE SET
              project_id = excluded.project_id,
              state_json = excluded.state_json,
-             paused_at = excluded.paused_at",
+             paused_at = excluded.paused_at,
+             pause_reason = COALESCE(excluded.pause_reason, sky_step_state.pause_reason)",
         params![
             snapshot.execution_id.0,
             snapshot.project_id,
             encode(
                 snapshot,
                 step_debits(transaction, &snapshot.execution_id, &snapshot.project_id)?
-            )?
+            )?,
+            pause_reason
         ],
+    )?;
+    Ok(())
+}
+
+/// Returns the durable `pause_reason` recorded alongside a paused Sky step, if any (`V86`, `5-Q12`).
+pub fn load_paused_step_reason(
+    connection: &Connection,
+    execution: &ExecutionId,
+) -> Result<Option<String>, PersistenceServiceError> {
+    Ok(connection
+        .query_row(
+            "SELECT pause_reason FROM sky_step_state WHERE execution_id = ?1",
+            [&execution.0],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Target kind for durable `base_changed` pause requests (`V86`, `5-Q12`).
+pub const BASE_CHANGED_TARGET_JOB: &str = "job";
+/// Target kind for durable `base_changed` pause requests on custom pipeline runs (`V86`, `5-Q12`).
+pub const BASE_CHANGED_TARGET_PIPELINE_RUN: &str = "pipeline_run";
+
+/// Persists a pending `base_changed` pause request before cancellation finishes parking (`V86`, `5-Q12`).
+pub fn record_pending_base_changed_pause(
+    transaction: &Transaction<'_>,
+    target_kind: &str,
+    target_id: &str,
+    project_id: &str,
+    reason: &str,
+    diagnostic: &str,
+) -> Result<(), PersistenceServiceError> {
+    transaction.execute(
+        "INSERT INTO sky_pending_base_changed_pauses(
+             target_kind, target_id, project_id, reason, diagnostic, requested_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         ON CONFLICT(target_kind, target_id) DO UPDATE SET
+             project_id = excluded.project_id,
+             reason = excluded.reason,
+             diagnostic = excluded.diagnostic,
+             requested_at = excluded.requested_at",
+        params![target_kind, target_id, project_id, reason, diagnostic],
+    )?;
+    Ok(())
+}
+
+/// Returns whether a durable `base_changed` pause request is recorded for `(target_kind, target_id)` (`V86`, `5-Q12`).
+pub fn has_pending_base_changed_pause(
+    connection: &Connection,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<bool, PersistenceServiceError> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM sky_pending_base_changed_pauses
+              WHERE target_kind = ?1 AND target_id = ?2
+         )",
+        params![target_kind, target_id],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+/// Reads and deletes a durable `base_changed` pause request for `(target_kind, target_id)` (`V86`, `5-Q12`).
+pub fn take_pending_base_changed_pause(
+    connection: &Connection,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<Option<String>, PersistenceServiceError> {
+    let diagnostic: Option<String> = connection
+        .query_row(
+            "SELECT diagnostic FROM sky_pending_base_changed_pauses
+              WHERE target_kind = ?1 AND target_id = ?2",
+            params![target_kind, target_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if diagnostic.is_some() {
+        connection.execute(
+            "DELETE FROM sky_pending_base_changed_pauses
+              WHERE target_kind = ?1 AND target_id = ?2",
+            params![target_kind, target_id],
+        )?;
+    }
+    Ok(diagnostic)
+}
+
+/// Loads all pending `base_changed` pause requests for `target_kind` (`V86`, `5-Q12`).
+pub fn load_all_pending_base_changed_pauses(
+    connection: &Connection,
+    target_kind: &str,
+) -> Result<Vec<(String, String, String)>, PersistenceServiceError> {
+    let mut stmt = connection.prepare(
+        "SELECT target_id, reason, diagnostic
+           FROM sky_pending_base_changed_pauses
+          WHERE target_kind = ?1
+          ORDER BY requested_at ASC, target_id ASC",
+    )?;
+    let rows = stmt
+        .query_map([target_kind], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Deletes a durable `base_changed` pause request after crash recovery consumes it (`V86`, `5-Q12`).
+pub fn delete_pending_base_changed_pause(
+    connection: &Connection,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<(), PersistenceServiceError> {
+    connection.execute(
+        "DELETE FROM sky_pending_base_changed_pauses
+          WHERE target_kind = ?1 AND target_id = ?2",
+        params![target_kind, target_id],
     )?;
     Ok(())
 }

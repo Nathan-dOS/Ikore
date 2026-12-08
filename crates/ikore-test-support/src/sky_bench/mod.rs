@@ -1,5 +1,6 @@
 //! Frozen parcel clearinghouse corpus and measurement-only adapters.
 pub mod experiments;
+pub mod layer5;
 pub mod metrics;
 pub mod scale;
 pub mod search;
@@ -10,7 +11,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-pub use vault::{materialize, tree_hashes};
+pub use vault::{
+    CoordinateStateBeforeAfter, PairedCorpus, PairedFactDiagnosis, id as stable_id, materialize,
+    tree_hashes,
+};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub const MODEL: &str = "nomic-embed-text:137m-v1.5-fp16";
 pub fn fixtures() -> PathBuf {

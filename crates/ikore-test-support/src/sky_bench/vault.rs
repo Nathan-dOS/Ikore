@@ -1,11 +1,17 @@
-use super::{Corpus, Fact, Result, fixtures, hash};
+use super::{Corpus, Fact, Question, Result, fixtures, hash};
+use ikore_sky::coordinates::{
+    CoordinateErrorCode, CoordinateSpec, CoordinateState, CoordinatesEventSink,
+    default_coordinates_config, extract_symbols, resolve_coordinate, validate_coordinate_f1_f5,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
-use std::{collections::BTreeSet, process::Command};
 use walkdir::WalkDir;
 
 pub fn files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -390,5 +396,312 @@ impl Corpus {
             return Err("orphan star metadata".into());
         }
         Ok(())
+    }
+
+    /// Applies the Layer 5 paired-corpus normalization rules (`5-Q1`) in memory without modifying
+    /// any file under `fixtures/sky-bench/`.
+    ///
+    /// Rules are applied strictly in order:
+    /// - `(i)` `stage1_locator_normalization`: converts corpus symbols that omit Stage-1 Rust
+    ///   module qualifiers or TypeScript parameter-type lists into the contract Stage-1 locator
+    ///   whenever Sky resolves the same line cleanly and strict `F1`–`F5` passes.
+    /// - `(ii)` `nearest_valid_line_fp`: on legitimate `F4` (`fp_secret`) refusals, picks the
+    ///   nearest source line in the same symbol scope (or file when `symbol` is `None`) that
+    ///   passes strict `F1`–`F5`, breaking ties toward the smaller line number.
+    /// - Facts that remain unindexable are excluded along with questions requiring them.
+    pub fn prepare_paired(&self, root: &Path) -> Result<PairedCorpus> {
+        struct NullSink;
+        impl CoordinatesEventSink for NullSink {
+            fn emit_user_alert(&mut self, _: &str) {}
+            fn emit_star_quarantined(&mut self, _: &ikore_sky::observatory::StarId, _: &str) {}
+        }
+
+        let cfg = default_coordinates_config();
+        let mut already_valid_facts = 0usize;
+        let mut diagnosis = Vec::new();
+        let mut paired_facts = Vec::with_capacity(self.facts.len());
+        let mut excluded_facts = Vec::new();
+        let mut excluded_set = BTreeSet::new();
+
+        for fact in &self.facts {
+            let Some(code) = &fact.code else {
+                already_valid_facts += 1;
+                paired_facts.push(fact.clone());
+                continue;
+            };
+            let spec = CoordinateSpec::Concrete {
+                path: code.path.clone(),
+                symbol: code.symbol.clone(),
+                fp: code.fp.clone(),
+            };
+            let Err(err) = validate_coordinate_f1_f5(root, &spec, &cfg) else {
+                already_valid_facts += 1;
+                paired_facts.push(fact.clone());
+                continue;
+            };
+            let raw_error = serde_json::to_value(err.code)?
+                .as_str()
+                .unwrap_or("unknown")
+                .to_owned();
+            let orig_line = code.lines[0];
+
+            // Rule (i): corpus notation outside Stage-1 locator form.
+            if err.code == CoordinateErrorCode::SymbolNotFound
+                && let Some(declared) = code.symbol.as_deref()
+                && let Ok(resolved) = resolve_coordinate(root, &spec, &cfg)
+                && resolved.state == CoordinateState::Verified
+                && resolved.line == Some(orig_line as u32)
+                && let Some(stage1) = resolved.resolved_symbol
+            {
+                let rust_unqualified = code.path.ends_with(".rs")
+                    && !declared.contains("::")
+                    && stage1.ends_with(&format!("::{declared}"));
+                let ts_missing_signature = (code.path.ends_with(".ts")
+                    || code.path.ends_with(".tsx"))
+                    && !declared.contains('(')
+                    && stage1.starts_with(&format!("{declared}("));
+
+                if rust_unqualified || ts_missing_signature {
+                    let candidate = CoordinateSpec::Concrete {
+                        path: code.path.clone(),
+                        symbol: Some(stage1.clone()),
+                        fp: code.fp.clone(),
+                    };
+                    if validate_coordinate_f1_f5(root, &candidate, &cfg).is_ok() {
+                        let detail = if rust_unqualified {
+                            "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).".to_owned()
+                        } else {
+                            "TypeScript function symbol in frozen corpus omits the Stage-1 parameter-type signature (CO-R05).".to_owned()
+                        };
+                        let mut updated = fact.clone();
+                        if let Some(updated_code) = &mut updated.code {
+                            updated_code.symbol = Some(stage1.clone());
+                        }
+                        paired_facts.push(updated);
+                        diagnosis.push(PairedFactDiagnosis {
+                            fact_id: fact.id.clone(),
+                            kind: fact.kind.clone(),
+                            path: code.path.clone(),
+                            raw_error,
+                            cause: "(i)",
+                            rule: "stage1_locator_normalization",
+                            detail,
+                            before: CoordinateStateBeforeAfter {
+                                symbol: code.symbol.clone(),
+                                line: Some(orig_line),
+                            },
+                            after: CoordinateStateBeforeAfter {
+                                symbol: Some(stage1),
+                                line: Some(orig_line),
+                            },
+                            verified_after: true,
+                        });
+                        continue;
+                    }
+                }
+            }
+
+            // Rule (ii): legitimate Sky F4 refusal -> nearest valid line in scope (tie -> smaller line).
+            if err.code == CoordinateErrorCode::FpSecret {
+                let source = fs::read_to_string(root.join(&code.path))?;
+                let lines: Vec<&str> = source.lines().collect();
+                let range = if let Some(sym) = code.symbol.as_deref() {
+                    let mut sink = NullSink;
+                    extract_symbols(root, &code.path, &source, &cfg, &mut sink)
+                        .ok()
+                        .and_then(|(syms, _)| {
+                            let mut matches = syms.into_iter().filter(|s| s.locator == sym);
+                            let first = matches.next()?;
+                            if matches.next().is_some() {
+                                return None;
+                            }
+                            Some((
+                                first.start_line as usize,
+                                (first.end_line as usize).min(lines.len()),
+                            ))
+                        })
+                } else if !lines.is_empty() {
+                    Some((1usize, lines.len()))
+                } else {
+                    None
+                };
+
+                if let Some((start_line, end_line)) = range
+                    && start_line >= 1
+                    && start_line <= end_line
+                {
+                    let mut candidate_lines: Vec<usize> = (start_line..=end_line).collect();
+                    candidate_lines.sort_by_key(|&line| (line.abs_diff(orig_line), line));
+                    let mut repaired = None;
+                    for cand_line in candidate_lines {
+                        let cand_fp = lines[cand_line - 1].trim();
+                        if cand_fp.is_empty() {
+                            continue;
+                        }
+                        let cand_spec = CoordinateSpec::Concrete {
+                            path: code.path.clone(),
+                            symbol: code.symbol.clone(),
+                            fp: cand_fp.to_owned(),
+                        };
+                        if let Ok(res) = validate_coordinate_f1_f5(root, &cand_spec, &cfg)
+                            && res.line == Some(cand_line as u32)
+                        {
+                            repaired = Some((cand_line, cand_fp.to_owned()));
+                            break;
+                        }
+                    }
+                    if let Some((chosen_line, chosen_fp)) = repaired {
+                        let mut updated = fact.clone();
+                        if let Some(updated_code) = &mut updated.code {
+                            updated_code.fp = chosen_fp;
+                            updated_code.lines = [chosen_line, chosen_line];
+                        }
+                        paired_facts.push(updated);
+                        diagnosis.push(PairedFactDiagnosis {
+                            fact_id: fact.id.clone(),
+                            kind: fact.kind.clone(),
+                            path: code.path.clone(),
+                            raw_error,
+                            cause: "(ii)",
+                            rule: "nearest_valid_line_fp",
+                            detail: "Legitimate Sky F4 refusal on original source line; selected nearest valid line in scope (tie -> smaller line).".to_owned(),
+                            before: CoordinateStateBeforeAfter {
+                                symbol: code.symbol.clone(),
+                                line: Some(orig_line),
+                            },
+                            after: CoordinateStateBeforeAfter {
+                                symbol: code.symbol.clone(),
+                                line: Some(chosen_line),
+                            },
+                            verified_after: true,
+                        });
+                        continue;
+                    }
+                }
+            }
+
+            // Fallback: exclude unindexable fact from both systems.
+            excluded_set.insert(fact.id.clone());
+            excluded_facts.push(fact.id.clone());
+            diagnosis.push(PairedFactDiagnosis {
+                fact_id: fact.id.clone(),
+                kind: fact.kind.clone(),
+                path: code.path.clone(),
+                raw_error,
+                cause: "(ii)",
+                rule: "excluded_unindexable",
+                detail:
+                    "No valid Coordinate exists under F1-F5 rules; excluded from paired corpus."
+                        .to_owned(),
+                before: CoordinateStateBeforeAfter {
+                    symbol: code.symbol.clone(),
+                    line: Some(orig_line),
+                },
+                after: CoordinateStateBeforeAfter {
+                    symbol: None,
+                    line: None,
+                },
+                verified_after: false,
+            });
+        }
+
+        if !excluded_set.is_empty() {
+            for fact in &mut paired_facts {
+                fact.relations
+                    .retain(|rel| !excluded_set.contains(&rel.target));
+                fact.confusable_with
+                    .retain(|other| !excluded_set.contains(other));
+            }
+        }
+
+        let mut paired_questions: Vec<Question> = Vec::with_capacity(self.questions.len());
+        let mut excluded_questions = Vec::new();
+        for question in &self.questions {
+            if question
+                .required_facts
+                .iter()
+                .any(|fact_id| excluded_set.contains(fact_id))
+            {
+                excluded_questions.push(question.id.clone());
+            } else {
+                paired_questions.push(question.clone());
+            }
+        }
+
+        Ok(PairedCorpus {
+            corpus: Corpus {
+                facts: paired_facts,
+                questions: paired_questions,
+            },
+            total_facts: self.facts.len(),
+            already_valid_facts,
+            diagnosis,
+            excluded_facts,
+            excluded_questions,
+        })
+    }
+}
+
+/// Sanitized before/after Coordinate summary (never includes fingerprint or source text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CoordinateStateBeforeAfter {
+    pub symbol: Option<String>,
+    pub line: Option<usize>,
+}
+
+/// Sanitized diagnosis entry for one fact normalized or excluded under `5-Q1`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PairedFactDiagnosis {
+    pub fact_id: String,
+    pub kind: String,
+    pub path: String,
+    pub raw_error: String,
+    pub cause: &'static str,
+    pub rule: &'static str,
+    pub detail: String,
+    pub before: CoordinateStateBeforeAfter,
+    pub after: CoordinateStateBeforeAfter,
+    pub verified_after: bool,
+}
+
+/// Result of preparing a paired Observatory corpus under `5-Q1` without modifying frozen fixtures.
+pub struct PairedCorpus {
+    pub corpus: Corpus,
+    pub total_facts: usize,
+    pub already_valid_facts: usize,
+    pub diagnosis: Vec<PairedFactDiagnosis>,
+    pub excluded_facts: Vec<String>,
+    pub excluded_questions: Vec<String>,
+}
+
+impl PairedCorpus {
+    /// Produces the sanitized `quality/sky-layer5-paired-corpus-<date>.json` payload (never
+    /// includes `fp` or source code snippets).
+    pub fn diagnosis_value(&self, manifest_sha256: &str) -> Value {
+        let mut by_cause: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &self.diagnosis {
+            *by_cause.entry(entry.cause).or_default() += 1;
+            *by_rule.entry(entry.rule).or_default() += 1;
+        }
+        json!({
+            "decision": "5-Q1",
+            "manifest_sha256": manifest_sha256,
+            "total_facts": self.total_facts,
+            "indexed_facts": self.corpus.facts.len(),
+            "already_valid_facts": self.already_valid_facts,
+            "normalized_facts": self.diagnosis.iter().filter(|d| d.verified_after).count(),
+            "excluded_facts": self.excluded_facts,
+            "total_questions": self.corpus.questions.len() + self.excluded_questions.len(),
+            "active_questions": self.corpus.questions.len(),
+            "excluded_questions": self.excluded_questions,
+            "summary_by_cause": {
+                "(i)_corpus_format_outside_contract": by_cause.get("(i)").copied().unwrap_or(0),
+                "(ii)_legitimate_sky_refusal": by_cause.get("(ii)").copied().unwrap_or(0),
+                "(iii)_sky_defect": by_cause.get("(iii)").copied().unwrap_or(0),
+            },
+            "summary_by_rule": by_rule,
+            "entries": self.diagnosis,
+        })
     }
 }

@@ -122,6 +122,7 @@ struct Env<'a> {
     context: &'a HostSearchContext,
     config: &'a SearchConfig,
     ablations: SearchAblations,
+    line_weights_override: Option<LineWeightTable>,
     prepared: Vec<Prepared<'a>>,
     multi_source: bool,
 }
@@ -172,6 +173,15 @@ fn context_unavailable() -> ToolErrorEnvelope {
 /// (`feature` without a feature, `stage` without a role), when a source's index predates a
 /// table or column the search needs, or when no source is given.
 pub fn execute_search(inputs: &SearchInputs<'_>) -> Result<SearchOutcome, ToolErrorEnvelope> {
+    execute_search_with_weights(inputs, None)
+}
+
+/// Runs the scoped search over `inputs.sources` with an optional static [`LineWeightTable`]
+/// override (used by Layer 5 Line weight calibration without mutating global defaults).
+pub fn execute_search_with_weights(
+    inputs: &SearchInputs<'_>,
+    line_weights_override: Option<LineWeightTable>,
+) -> Result<SearchOutcome, ToolErrorEnvelope> {
     let invalid = || tool_error(ToolErrorCode::InvalidQuery, "Invalid search query.");
     let queries = &inputs.request.queries;
     if queries.is_empty() || inputs.query_vectors.vectors().len() != queries.len() {
@@ -213,6 +223,7 @@ pub fn execute_search(inputs: &SearchInputs<'_>) -> Result<SearchOutcome, ToolEr
         context: inputs.context,
         config: inputs.config,
         ablations: inputs.ablations,
+        line_weights_override,
         multi_source: prepared.len() > 1,
         prepared,
     };
@@ -270,6 +281,7 @@ pub fn project_star_hit(
         context,
         config,
         ablations: SearchAblations::default(),
+        line_weights_override: None,
         multi_source: false,
         prepared: vec![prepared],
     };
@@ -300,6 +312,7 @@ pub fn project_initial_feature_stars(
         context,
         config,
         ablations: SearchAblations::default(),
+        line_weights_override: None,
         multi_source: false,
         prepared: vec![prepared],
     };
@@ -436,6 +449,9 @@ fn usable_vector(env: &Env<'_>, participants: &[usize], vector: &QueryVector) ->
 }
 
 fn weights_for(env: &Env<'_>, query_type: SearchQueryType) -> LineWeightTable {
+    if let Some(override_weights) = &env.line_weights_override {
+        return override_weights.clone();
+    }
     if query_type == SearchQueryType::Stage && env.ablations.stage_weights {
         line_weights_for_stage(env.context.active_stage_role.as_deref())
     } else {

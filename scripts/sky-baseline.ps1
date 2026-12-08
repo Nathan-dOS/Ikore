@@ -1,11 +1,17 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('sky-search','e7','sqlite')][string]$Phase,
+    [Parameter(Mandatory=$true)][ValidateSet(
+        'sky-search','e7','sqlite',
+        'paired-corpus-diagnosis','sky-ablations-real','sky-degraded-bm25',
+        'sky-calibrate','sky-mutations','sky-scale','sky-scale-100','sky-scale-1000','sky-scale-10000',
+        's15-5000','s15-50000'
+    )][string]$Phase,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [ValidateSet('debug','release')][string]$Profile = 'release'
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
-$binary = Join-Path $repository "target\$Profile\examples\sky_baseline.exe"
+$binaryName = if ($Phase -like 's15-*') { 'sky_s15.exe' } else { 'sky_baseline.exe' }
+$binary = Join-Path $repository "target\$Profile\examples\$binaryName"
 $directory = [IO.Directory]::CreateDirectory($OutputDirectory)
 $outputFile = Join-Path $directory.FullName "$Phase.json"
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -102,7 +108,7 @@ try {
         if ($competition.Count) { throw "Wait for competing build or test processes: $competition" }
         $begin = Get-Date
         $warmup = $null
-        if ($Phase -match '^(retrieval|scale-|pulsations|live|e7)') {
+        if ($Phase -match '^(retrieval|scale-|sky-scale|sky-ablations-real|sky-calibrate|s15-|pulsations|live|e7)') {
             $model = 'nomic-embed-text:137m-v1.5-fp16'
             $request = @{ model=$model; input='search_query: parcel clearinghouse warmup'; keep_alive='10m'; truncate=$false }
             $response = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:11434/api/embed' -ContentType 'application/json' -Body ($request | ConvertTo-Json) -TimeoutSec 120

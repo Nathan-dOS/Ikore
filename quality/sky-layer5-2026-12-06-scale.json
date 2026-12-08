@@ -1,0 +1,236 @@
+{
+    "phase":  "sky-scale",
+    "decision":  [
+                     "5-Q10",
+                     "5-Q12(5)"
+                 ],
+    "manifest_sha256":  "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+    "model":  "nomic-embed-text:137m-v1.5-fp16",
+    "model_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "legacy_n10000_historical_layer2":  {
+                                            "source":  "Documentos/04-Qualidade-e-Testes/25-Linha-de-Base-Sky-Camada-2-2026-11-30.md (historical, 5-Q10)",
+                                            "index_s":  6574.5,
+                                            "shadow_p50_s":  241
+                                        },
+    "scales":  [
+                   {
+                       "db_bytes":  3874816,
+                       "hnsw_vs_exact":  null,
+                       "index_ms":  52130.3545,
+                       "model_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+                       "notes":  100,
+                       "open_rebuild_5_q12_5":  {
+                                                    "exceeds_2s_threshold":  false,
+                                                    "p50_ms":  217.3949,
+                                                    "p95_ms":  765.4433,
+                                                    "samples_ms":  [
+                                                                       765.4433,
+                                                                       203.0132,
+                                                                       205.03969999999998,
+                                                                       217.3949,
+                                                                       220.8259
+                                                                   ]
+                                                },
+                       "scope_a":  {
+                                       "context_precision_mean":  0.047517326850249474,
+                                       "p50_ms":  67.2527,
+                                       "p95_ms":  131.4407,
+                                       "recall_10_mean":  1.0,
+                                       "samples":  15,
+                                       "strategies":  [
+                                                          "routed+flat+bm25"
+                                                      ]
+                                   },
+                       "scope_b":  {
+                                       "context_precision_mean":  0.048747572918732586,
+                                       "p50_ms":  74.759,
+                                       "p95_ms":  94.44279999999999,
+                                       "recall_10_mean":  1.0,
+                                       "samples":  15,
+                                       "strategies":  [
+                                                          "routed+flat+bm25"
+                                                      ]
+                                   },
+                       "stars":  598,
+                       "peak_working_set_bytes":  24797184,
+                       "machine":  {
+                                       "ikore_commit":  "bbf525ae6182c7e2798c35e918c838b7158fd18b",
+                                       "cargo_profile":  "release",
+                                       "start_utc":  "2026-12-06T23:52:17.3583947Z",
+                                       "end_utc":  "2026-12-06T23:53:16.4324604Z",
+                                       "ac_continuous":  true,
+                                       "sleep_resume_events":  [
+
+                                                               ],
+                                       "competing_processes":  [
+
+                                                               ],
+                                       "defender":  {
+                                                        "real_time_protection_enabled":  true,
+                                                        "on_access_protection_enabled":  true,
+                                                        "behavior_monitor_enabled":  true,
+                                                        "antivirus_enabled":  true,
+                                                        "am_service_enabled":  true,
+                                                        "tamper_protected":  true
+                                                    }
+                                   }
+                   },
+                   {
+                       "db_bytes":  37494784,
+                       "hnsw_vs_exact":  null,
+                       "index_ms":  527980.7594,
+                       "model_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+                       "notes":  1000,
+                       "open_rebuild_5_q12_5":  {
+                                                    "exceeds_2s_threshold":  true,
+                                                    "p50_ms":  2152.1382,
+                                                    "p95_ms":  4401.3964000000005,
+                                                    "samples_ms":  [
+                                                                       4401.3964000000005,
+                                                                       1977.0400000000002,
+                                                                       2108.9828,
+                                                                       2700.9561,
+                                                                       2152.1382
+                                                                   ]
+                                                },
+                       "scope_a":  {
+                                       "context_precision_mean":  0.04642842187122634,
+                                       "p50_ms":  157.2152,
+                                       "p95_ms":  167.7535,
+                                       "recall_10_mean":  1.0,
+                                       "samples":  15,
+                                       "strategies":  [
+                                                          "routed+flat+bm25"
+                                                      ]
+                                   },
+                       "scope_b":  {
+                                       "context_precision_mean":  0.04889131344891552,
+                                       "p50_ms":  153.6687,
+                                       "p95_ms":  164.8594,
+                                       "recall_10_mean":  1.0,
+                                       "samples":  15,
+                                       "strategies":  [
+                                                          "routed+flat+bm25"
+                                                      ]
+                                   },
+                       "stars":  5998,
+                       "peak_working_set_bytes":  80297984,
+                       "machine":  {
+                                       "ikore_commit":  "bbf525ae6182c7e2798c35e918c838b7158fd18b",
+                                       "cargo_profile":  "release",
+                                       "start_utc":  "2026-12-06T23:53:18.5383830Z",
+                                       "end_utc":  "2026-12-07T00:02:51.3271892Z",
+                                       "ac_continuous":  true,
+                                       "sleep_resume_events":  [
+
+                                                               ],
+                                       "competing_processes":  [
+
+                                                               ],
+                                       "defender":  {
+                                                        "real_time_protection_enabled":  true,
+                                                        "on_access_protection_enabled":  true,
+                                                        "behavior_monitor_enabled":  true,
+                                                        "antivirus_enabled":  true,
+                                                        "am_service_enabled":  true,
+                                                        "tamper_protected":  true
+                                                    }
+                                   }
+                   },
+                   {
+                       "db_bytes":  373698560,
+                       "hnsw_vs_exact":  {
+                                             "default":  {
+                                                             "ef_search":  256,
+                                                             "exact_in_memory_p50_ms":  967.6084000000001,
+                                                             "exact_in_memory_p95_ms":  994.5735999999999,
+                                                             "exact_strategies":  [
+                                                                                      "routed+flat+bm25"
+                                                                                  ],
+                                                             "hnsw_in_memory_p50_ms":  951.2334,
+                                                             "hnsw_in_memory_p95_ms":  995.9118,
+                                                             "hnsw_strategies":  [
+                                                                                     "routed+hnsw+bm25"
+                                                                                 ],
+                                                             "mean_overlap":  0.9404761904761907,
+                                                             "min_overlap":  0.8333333333333334,
+                                                             "queries":  21
+                                                         },
+                                             "ef_search_512":  {
+                                                                   "ef_search":  512,
+                                                                   "exact_in_memory_p50_ms":  983.4126,
+                                                                   "exact_in_memory_p95_ms":  1030.621,
+                                                                   "exact_strategies":  [
+                                                                                            "routed+flat+bm25"
+                                                                                        ],
+                                                                   "hnsw_in_memory_p50_ms":  930.9513000000001,
+                                                                   "hnsw_in_memory_p95_ms":  1003.3327999999999,
+                                                                   "hnsw_strategies":  [
+                                                                                           "routed+hnsw+bm25"
+                                                                                       ],
+                                                                   "mean_overlap":  0.9404761904761907,
+                                                                   "min_overlap":  0.8333333333333334,
+                                                                   "queries":  21
+                                                               }
+                                         },
+                       "index_ms":  5356987.5336,
+                       "model_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+                       "notes":  10000,
+                       "open_rebuild_5_q12_5":  {
+                                                    "exceeds_2s_threshold":  true,
+                                                    "p50_ms":  23467.2285,
+                                                    "p95_ms":  26098.565300000002,
+                                                    "samples_ms":  [
+                                                                       21027.2855,
+                                                                       22942.0684,
+                                                                       24460.3973,
+                                                                       26098.565300000002,
+                                                                       23467.2285
+                                                                   ]
+                                                },
+                       "scope_a":  {
+                                       "context_precision_mean":  0.04601348392404381,
+                                       "p50_ms":  1008.5215000000001,
+                                       "p95_ms":  1041.415,
+                                       "recall_10_mean":  1.0,
+                                       "samples":  15,
+                                       "strategies":  [
+                                                          "routed+hnsw+bm25"
+                                                      ]
+                                   },
+                       "scope_b":  {
+                                       "context_precision_mean":  0.04910189711950514,
+                                       "p50_ms":  1012.2888999999999,
+                                       "p95_ms":  1029.3027,
+                                       "recall_10_mean":  1.0,
+                                       "samples":  15,
+                                       "strategies":  [
+                                                          "routed+hnsw+bm25"
+                                                      ]
+                                   },
+                       "stars":  59998,
+                       "peak_working_set_bytes":  572342272,
+                       "machine":  {
+                                       "ikore_commit":  "bbf525ae6182c7e2798c35e918c838b7158fd18b",
+                                       "cargo_profile":  "release",
+                                       "start_utc":  "2026-12-07T00:03:33.9623879Z",
+                                       "end_utc":  "2026-12-07T01:45:54.0242760Z",
+                                       "ac_continuous":  true,
+                                       "sleep_resume_events":  [
+
+                                                               ],
+                                       "competing_processes":  [
+
+                                                               ],
+                                       "defender":  {
+                                                        "real_time_protection_enabled":  true,
+                                                        "on_access_protection_enabled":  true,
+                                                        "behavior_monitor_enabled":  true,
+                                                        "antivirus_enabled":  true,
+                                                        "am_service_enabled":  true,
+                                                        "tamper_protected":  true
+                                                    }
+                                   }
+                   }
+               ]
+}

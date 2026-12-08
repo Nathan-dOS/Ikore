@@ -1,0 +1,1677 @@
+{
+  "manifest_sha256": "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+  "phase": "sky-mutations",
+  "results": {
+    "acceptance_zero_wrong_relocations": true,
+    "by_language": {
+      "C": {
+        "correct_relocation": 6,
+        "n": 10,
+        "stale": 4,
+        "wrong_relocation": 0
+      },
+      "C#": {
+        "correct_relocation": 3,
+        "n": 5,
+        "stale": 2,
+        "wrong_relocation": 0
+      },
+      "JavaScript": {
+        "correct_relocation": 9,
+        "n": 15,
+        "stale": 6,
+        "wrong_relocation": 0
+      },
+      "Python": {
+        "correct_relocation": 9,
+        "n": 15,
+        "stale": 6,
+        "wrong_relocation": 0
+      },
+      "Rust": {
+        "correct_relocation": 3,
+        "n": 6,
+        "stale": 3,
+        "wrong_relocation": 0
+      },
+      "TypeScript": {
+        "correct_relocation": 6,
+        "n": 10,
+        "stale": 4,
+        "wrong_relocation": 0
+      }
+    },
+    "by_operation": {
+      "duplicate": {
+        "correct_relocation": 0,
+        "n": 12,
+        "stale": 12,
+        "wrong_relocation": 0
+      },
+      "insert": {
+        "correct_relocation": 12,
+        "n": 12,
+        "stale": 0,
+        "wrong_relocation": 0
+      },
+      "move": {
+        "correct_relocation": 0,
+        "n": 12,
+        "stale": 12,
+        "wrong_relocation": 0
+      },
+      "remove": {
+        "correct_relocation": 12,
+        "n": 12,
+        "stale": 0,
+        "wrong_relocation": 0
+      },
+      "rename": {
+        "correct_relocation": 12,
+        "n": 13,
+        "stale": 1,
+        "wrong_relocation": 0
+      }
+    },
+    "correct_relocation": 36,
+    "decision": [
+      "5-Q9",
+      "C40"
+    ],
+    "expected_stale": 25,
+    "legacy_file_correct_count": 49,
+    "rows": [
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 38,
+          "pending_symbol_update": false,
+          "resolved_symbol": "jobs.intake.appointments.minute",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 38,
+          "resolved_symbol": "jobs.intake.appointments.minute",
+          "state": "verified"
+        },
+        "fact": "F0018",
+        "id": "M001",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "jobs/intake.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 35,
+          "pending_symbol_update": false,
+          "resolved_symbol": "jobs.intake.appointments.minute",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 35,
+          "resolved_symbol": "jobs.intake.appointments.minute",
+          "state": "verified"
+        },
+        "fact": "F0018",
+        "id": "M002",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "jobs/intake.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 36,
+          "pending_symbol_update": true,
+          "resolved_symbol": "jobs.intake.appointments.minuteRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 36,
+          "resolved_symbol": "jobs.intake.appointments.minuteRevised",
+          "state": "verified"
+        },
+        "fact": "F0018",
+        "id": "M003",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "jobs/intake.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0018",
+        "id": "M004",
+        "language": "Python",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "jobs/intake.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0018",
+        "id": "M005",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "jobs/intake.py",
+        "stage2_locator_recoverable": true,
+        "star": "star_7A15NWWBCGJGK2EJF17QC6KR8F",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 8,
+          "pending_symbol_update": false,
+          "resolved_symbol": "native/weighing.c::in_range",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 8,
+          "resolved_symbol": "native/weighing.c::in_range",
+          "state": "verified"
+        },
+        "fact": "F0042",
+        "id": "M006",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "native/weighing.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 5,
+          "pending_symbol_update": false,
+          "resolved_symbol": "native/weighing.c::in_range",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 5,
+          "resolved_symbol": "native/weighing.c::in_range",
+          "state": "verified"
+        },
+        "fact": "F0042",
+        "id": "M007",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "native/weighing.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 6,
+          "pending_symbol_update": true,
+          "resolved_symbol": "native/weighing.c::in_rangeRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 6,
+          "resolved_symbol": "native/weighing.c::in_rangeRevised",
+          "state": "verified"
+        },
+        "fact": "F0042",
+        "id": "M008",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "native/weighing.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0042",
+        "id": "M009",
+        "language": "C",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "native/weighing.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0042",
+        "id": "M010",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "native/weighing.c",
+        "stage2_locator_recoverable": true,
+        "star": "star_13RPFFVMA5WDD3D2KZH4Z0BKZR",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 7,
+          "pending_symbol_update": false,
+          "resolved_symbol": "native/sorting.c::in_range",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 7,
+          "resolved_symbol": "native/sorting.c::in_range",
+          "state": "verified"
+        },
+        "fact": "F0066",
+        "id": "M011",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "native/sorting.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 4,
+          "pending_symbol_update": false,
+          "resolved_symbol": "native/sorting.c::in_range",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 4,
+          "resolved_symbol": "native/sorting.c::in_range",
+          "state": "verified"
+        },
+        "fact": "F0066",
+        "id": "M012",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "native/sorting.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 5,
+          "pending_symbol_update": true,
+          "resolved_symbol": "native/sorting.c::in_rangeRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 5,
+          "resolved_symbol": "native/sorting.c::in_rangeRevised",
+          "state": "verified"
+        },
+        "fact": "F0066",
+        "id": "M013",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "native/sorting.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0066",
+        "id": "M014",
+        "language": "C",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "native/sorting.c",
+        "stage2_locator_recoverable": false,
+        "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0066",
+        "id": "M015",
+        "language": "C",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "native/sorting.c",
+        "stage2_locator_recoverable": true,
+        "star": "star_15WJTRSVFNYZWR7HM7R7GJZREN",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 12,
+          "pending_symbol_update": false,
+          "resolved_symbol": "ui/packing.tsx#cut(Panel, number, number)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 12,
+          "resolved_symbol": "ui/packing.tsx#cut",
+          "state": "verified"
+        },
+        "fact": "F0090",
+        "id": "M016",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "ui/packing.tsx",
+        "stage2_locator_recoverable": false,
+        "star": "star_6928QD32CJAZP9A5094AZAE15Y",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": true
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 9,
+          "pending_symbol_update": false,
+          "resolved_symbol": "ui/packing.tsx#cut(Panel, number, number)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 9,
+          "resolved_symbol": "ui/packing.tsx#cut",
+          "state": "verified"
+        },
+        "fact": "F0090",
+        "id": "M017",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "ui/packing.tsx",
+        "stage2_locator_recoverable": false,
+        "star": "star_6928QD32CJAZP9A5094AZAE15Y",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": true
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 10,
+          "pending_symbol_update": true,
+          "resolved_symbol": "ui/packing.tsx#cutRevised(Panel, number, number)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 10,
+          "resolved_symbol": "ui/packing.tsx#cutRevised",
+          "state": "verified"
+        },
+        "fact": "F0090",
+        "id": "M018",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "ui/packing.tsx",
+        "stage2_locator_recoverable": false,
+        "star": "star_6928QD32CJAZP9A5094AZAE15Y",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": true
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0090",
+        "id": "M019",
+        "language": "TypeScript",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "ui/packing.tsx",
+        "stage2_locator_recoverable": false,
+        "star": "star_6928QD32CJAZP9A5094AZAE15Y",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0090",
+        "id": "M020",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "ui/packing.tsx",
+        "stage2_locator_recoverable": true,
+        "star": "star_6928QD32CJAZP9A5094AZAE15Y",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 11,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/dispatch.js#occupancy",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 11,
+          "resolved_symbol": "tools/dispatch.js#occupancy",
+          "state": "verified"
+        },
+        "fact": "F0114",
+        "id": "M021",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "tools/dispatch.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 8,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/dispatch.js#occupancy",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 8,
+          "resolved_symbol": "tools/dispatch.js#occupancy",
+          "state": "verified"
+        },
+        "fact": "F0114",
+        "id": "M022",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "tools/dispatch.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 9,
+          "pending_symbol_update": true,
+          "resolved_symbol": "tools/dispatch.js#occupancyRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 9,
+          "resolved_symbol": "tools/dispatch.js#occupancyRevised",
+          "state": "verified"
+        },
+        "fact": "F0114",
+        "id": "M023",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "tools/dispatch.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0114",
+        "id": "M024",
+        "language": "JavaScript",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "tools/dispatch.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0114",
+        "id": "M025",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "tools/dispatch.js",
+        "stage2_locator_recoverable": true,
+        "star": "star_5A2M9BJ4XEG9F2GD6V7QCEF80K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 31,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/tracking.js#default",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 31,
+          "resolved_symbol": "tools/tracking.js#default",
+          "state": "verified"
+        },
+        "fact": "F0138",
+        "id": "M026",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "tools/tracking.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 28,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/tracking.js#default",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 28,
+          "resolved_symbol": "tools/tracking.js#default",
+          "state": "verified"
+        },
+        "fact": "F0138",
+        "id": "M027",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "tools/tracking.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 29,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/tracking.js#default",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 29,
+          "resolved_symbol": "tools/tracking.js#default",
+          "state": "verified"
+        },
+        "fact": "F0138",
+        "id": "M028",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "tools/tracking.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0138",
+        "id": "M029",
+        "language": "JavaScript",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "tools/tracking.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0138",
+        "id": "M030",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "tools/tracking.js",
+        "stage2_locator_recoverable": true,
+        "star": "star_4BX5P3B3S31Q61FKFDSR9SZ615",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 18,
+          "pending_symbol_update": false,
+          "resolved_symbol": "Parcel.BorderGateway.Write(Declaration)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 18,
+          "resolved_symbol": "Parcel.BorderGateway.Write(Declaration)",
+          "state": "verified"
+        },
+        "fact": "F0292",
+        "id": "M031",
+        "language": "C#",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "integration/CustomsWriter.cs",
+        "stage2_locator_recoverable": false,
+        "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 15,
+          "pending_symbol_update": false,
+          "resolved_symbol": "Parcel.BorderGateway.Write(Declaration)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 15,
+          "resolved_symbol": "Parcel.BorderGateway.Write(Declaration)",
+          "state": "verified"
+        },
+        "fact": "F0292",
+        "id": "M032",
+        "language": "C#",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "integration/CustomsWriter.cs",
+        "stage2_locator_recoverable": false,
+        "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 16,
+          "pending_symbol_update": true,
+          "resolved_symbol": "Parcel.BorderGateway.WriteRevised(Declaration)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 16,
+          "resolved_symbol": "Parcel.BorderGateway.WriteRevised(Declaration)",
+          "state": "verified"
+        },
+        "fact": "F0292",
+        "id": "M033",
+        "language": "C#",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "integration/CustomsWriter.cs",
+        "stage2_locator_recoverable": false,
+        "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0292",
+        "id": "M034",
+        "language": "C#",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "integration/CustomsWriter.cs",
+        "stage2_locator_recoverable": false,
+        "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0292",
+        "id": "M035",
+        "language": "C#",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "integration/CustomsWriter.cs",
+        "stage2_locator_recoverable": true,
+        "star": "star_4Y16A2013ZYH8KZ2NA8R8QMW3K",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 18,
+          "pending_symbol_update": false,
+          "resolved_symbol": "ui/delivery.ts#itinerary(Stop[], number[][], number)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 18,
+          "resolved_symbol": "ui/delivery.ts#itinerary",
+          "state": "verified"
+        },
+        "fact": "F0186",
+        "id": "M036",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "ui/delivery.ts",
+        "stage2_locator_recoverable": false,
+        "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": true
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 15,
+          "pending_symbol_update": false,
+          "resolved_symbol": "ui/delivery.ts#itinerary(Stop[], number[][], number)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 15,
+          "resolved_symbol": "ui/delivery.ts#itinerary",
+          "state": "verified"
+        },
+        "fact": "F0186",
+        "id": "M037",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "ui/delivery.ts",
+        "stage2_locator_recoverable": false,
+        "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": true
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 16,
+          "pending_symbol_update": true,
+          "resolved_symbol": "ui/delivery.ts#itineraryRevised(Stop[], number[][], number)",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 16,
+          "resolved_symbol": "ui/delivery.ts#itineraryRevised",
+          "state": "verified"
+        },
+        "fact": "F0186",
+        "id": "M038",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "ui/delivery.ts",
+        "stage2_locator_recoverable": false,
+        "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": true
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0186",
+        "id": "M039",
+        "language": "TypeScript",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "ui/delivery.ts",
+        "stage2_locator_recoverable": false,
+        "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0186",
+        "id": "M040",
+        "language": "TypeScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "ui/delivery.ts",
+        "stage2_locator_recoverable": true,
+        "star": "star_1KK8NN9FEPMYWYQ6PN60GPHKK6",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 24,
+          "pending_symbol_update": false,
+          "resolved_symbol": "jobs.returns.allocate.consume",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 24,
+          "resolved_symbol": "jobs.returns.allocate.consume",
+          "state": "verified"
+        },
+        "fact": "F0210",
+        "id": "M041",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "jobs/returns.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_63QD9W6SECV9MXJM4644WH7Q2X",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 21,
+          "pending_symbol_update": false,
+          "resolved_symbol": "jobs.returns.allocate.consume",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 21,
+          "resolved_symbol": "jobs.returns.allocate.consume",
+          "state": "verified"
+        },
+        "fact": "F0210",
+        "id": "M042",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "jobs/returns.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_63QD9W6SECV9MXJM4644WH7Q2X",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 22,
+          "pending_symbol_update": true,
+          "resolved_symbol": "jobs.returns.allocate.consumeRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 22,
+          "resolved_symbol": "jobs.returns.allocate.consumeRevised",
+          "state": "verified"
+        },
+        "fact": "F0210",
+        "id": "M043",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "jobs/returns.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_63QD9W6SECV9MXJM4644WH7Q2X",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0210",
+        "id": "M044",
+        "language": "Python",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "jobs/returns.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_63QD9W6SECV9MXJM4644WH7Q2X",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0210",
+        "id": "M045",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "jobs/returns.py",
+        "stage2_locator_recoverable": true,
+        "star": "star_63QD9W6SECV9MXJM4644WH7Q2X",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 30,
+          "pending_symbol_update": false,
+          "resolved_symbol": "jobs.claims.release_order",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 30,
+          "resolved_symbol": "jobs.claims.release_order",
+          "state": "verified"
+        },
+        "fact": "F0234",
+        "id": "M046",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "jobs/claims.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 27,
+          "pending_symbol_update": false,
+          "resolved_symbol": "jobs.claims.release_order",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 27,
+          "resolved_symbol": "jobs.claims.release_order",
+          "state": "verified"
+        },
+        "fact": "F0234",
+        "id": "M047",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "jobs/claims.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 28,
+          "pending_symbol_update": true,
+          "resolved_symbol": "jobs.claims.release_orderRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 28,
+          "resolved_symbol": "jobs.claims.release_orderRevised",
+          "state": "verified"
+        },
+        "fact": "F0234",
+        "id": "M048",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "jobs/claims.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0234",
+        "id": "M049",
+        "language": "Python",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "jobs/claims.py",
+        "stage2_locator_recoverable": false,
+        "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0234",
+        "id": "M050",
+        "language": "Python",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "jobs/claims.py",
+        "stage2_locator_recoverable": true,
+        "star": "star_0PE7CHAPQXBY9X761FH7TB84RJ",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 179,
+          "pending_symbol_update": false,
+          "resolved_symbol": "crate::billing::Invoice::issue",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 179,
+          "resolved_symbol": "crate::billing::Invoice::issue",
+          "state": "verified"
+        },
+        "fact": "F0256",
+        "id": "M051",
+        "language": "Rust",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "src/billing.rs",
+        "stage2_locator_recoverable": false,
+        "star": "star_3JY4YY64PHM3D871NPBY6YEBET",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 176,
+          "pending_symbol_update": false,
+          "resolved_symbol": "crate::billing::Invoice::issue",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 176,
+          "resolved_symbol": "crate::billing::Invoice::issue",
+          "state": "verified"
+        },
+        "fact": "F0256",
+        "id": "M052",
+        "language": "Rust",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "src/billing.rs",
+        "stage2_locator_recoverable": false,
+        "star": "star_3JY4YY64PHM3D871NPBY6YEBET",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 177,
+          "pending_symbol_update": true,
+          "resolved_symbol": "crate::billing::Invoice::issueRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 177,
+          "resolved_symbol": "crate::billing::Invoice::issueRevised",
+          "state": "verified"
+        },
+        "fact": "F0256",
+        "id": "M053",
+        "language": "Rust",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "src/billing.rs",
+        "stage2_locator_recoverable": false,
+        "star": "star_3JY4YY64PHM3D871NPBY6YEBET",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0256",
+        "id": "M054",
+        "language": "Rust",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "src/billing.rs",
+        "stage2_locator_recoverable": false,
+        "star": "star_3JY4YY64PHM3D871NPBY6YEBET",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0256",
+        "id": "M055",
+        "language": "Rust",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "src/billing.rs",
+        "stage2_locator_recoverable": true,
+        "star": "star_3JY4YY64PHM3D871NPBY6YEBET",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 28,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/remittance.js#reconcile",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 28,
+          "resolved_symbol": "tools/remittance.js#reconcile",
+          "state": "verified"
+        },
+        "fact": "F0282",
+        "id": "M056",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "insert",
+        "path": "tools/remittance.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 25,
+          "pending_symbol_update": false,
+          "resolved_symbol": "tools/remittance.js#reconcile",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 25,
+          "resolved_symbol": "tools/remittance.js#reconcile",
+          "state": "verified"
+        },
+        "fact": "F0282",
+        "id": "M057",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "remove",
+        "path": "tools/remittance.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": 26,
+          "pending_symbol_update": true,
+          "resolved_symbol": "tools/remittance.js#reconcileRevised",
+          "state": "verified"
+        },
+        "classification": "correct_relocation",
+        "expected": {
+          "line": 26,
+          "resolved_symbol": "tools/remittance.js#reconcileRevised",
+          "state": "verified"
+        },
+        "fact": "F0282",
+        "id": "M058",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "tools/remittance.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0282",
+        "id": "M059",
+        "language": "JavaScript",
+        "legacy_file_correct": false,
+        "matches_expected_state": true,
+        "operation": "move",
+        "path": "tools/remittance.js",
+        "stage2_locator_recoverable": false,
+        "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": false,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "fact": "F0282",
+        "id": "M060",
+        "language": "JavaScript",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "duplicate",
+        "path": "tools/remittance.js",
+        "stage2_locator_recoverable": true,
+        "star": "star_7SFCNW5T27TAM2STWBA6XGHSSC",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      },
+      {
+        "actual": {
+          "has_suggested_fp": true,
+          "line": null,
+          "pending_symbol_update": false,
+          "resolved_symbol": null,
+          "state": "stale"
+        },
+        "classification": "stale",
+        "expected": {
+          "line": null,
+          "resolved_symbol": "crate::weighing::certify",
+          "state": "stale",
+          "suggested_fp": "let stable = platform.iter().filter(|r| near_centre!(r, middle)).count();"
+        },
+        "fact": "F0298",
+        "id": "M061",
+        "language": "Rust",
+        "legacy_file_correct": true,
+        "matches_expected_state": true,
+        "operation": "rename",
+        "path": "src/weighing.rs",
+        "stage2_locator_recoverable": false,
+        "star": "star_2B4MVADVW7PQHPRQQHT289AEWK",
+        "symbol_matches": true,
+        "ts_stage1_signature_refinement": false
+      }
+    ],
+    "stage2_locator_recoverable_stale": 12,
+    "stale": 25,
+    "total": 61,
+    "wrong_relocation": 0
+  }
+}

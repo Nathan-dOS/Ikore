@@ -12,18 +12,19 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::{
-    ConstellationId, ConstellationType, EnsureConstellationInput, ObservatoryError,
-    ObservatoryErrorCode, ParsedFrontmatter, RecoverableWrite, RecoveryOperationKind,
-    RecoveryTarget, ReplaceSectionProseInput, SectionRevisionBase, StarId, StarKind,
-    StarMetadataRecord, StarMutationIdentities, StarPublishMutation, StarRevisionBase,
-    check_no_secrets, collect_constellation_markdown_paths, collect_other_constellation_star_ids,
-    compute_section_base, default_observatory_config, detect_secret_spans,
-    ensure_no_symlinks_under_observatory, ensure_sky_stars_dir_safe, execute_recoverable_writes,
-    init_manifest_unlocked, load_star_metadata_records, locate_section_intro_span,
-    observatory_error, observatory_io_error, parse_constellation_frontmatter,
-    plan_section_prose_text, plan_star_mutation_batch, plan_star_tombstone_text,
-    read_valid_manifest_only, render_constellation_skeleton, render_star_metadata_file,
-    required_sections_for_type, scan_star_callout_spans, validate_constellation_relative_path,
+    ConstellationId, ConstellationType, EnsureConstellationInput, KnownConstellationIndex,
+    ObservatoryError, ObservatoryErrorCode, ParsedFrontmatter, RecoverableWrite,
+    RecoveryOperationKind, RecoveryTarget, ReplaceSectionProseInput, SectionRevisionBase,
+    StagedRecoverableBatch, StarId, StarKind, StarMetadataRecord, StarMutationIdentities,
+    StarPublishMutation, StarRevisionBase, check_no_secrets, collect_constellation_markdown_paths,
+    commit_staged_recoverable_writes, compute_section_base, default_observatory_config,
+    detect_secret_spans, ensure_no_symlinks_under_observatory, ensure_sky_stars_dir_safe,
+    execute_recoverable_writes, init_manifest_unlocked, load_star_metadata_records,
+    locate_section_intro_span, observatory_error, observatory_io_error,
+    parse_constellation_frontmatter, plan_section_prose_text, plan_star_mutation_batch_with_index,
+    plan_star_tombstone_text, read_valid_manifest_only, render_constellation_skeleton,
+    render_star_metadata_file, required_sections_for_type, scan_star_callout_spans,
+    stage_recoverable_writes_outside_guard, validate_constellation_relative_path,
     validate_english_prose, validate_region_path,
 };
 
@@ -67,6 +68,7 @@ pub struct ObservatoryView {
     retired: HashSet<StarId>,
     metadata: HashMap<StarId, StarMetadataRecord>,
     notes: Vec<NoteSummary>,
+    star_ids_by_path: HashMap<String, Vec<StarId>>,
 }
 
 fn invalid_constellation() -> ObservatoryError {
@@ -93,6 +95,7 @@ impl ObservatoryView {
             retired: HashSet::new(),
             metadata: HashMap::new(),
             notes: Vec::new(),
+            star_ids_by_path: HashMap::new(),
         };
         if !observatory_dir.is_dir() {
             return Ok(view);
@@ -118,6 +121,12 @@ impl ObservatoryView {
                 continue;
             };
             if let Ok((front, _)) = parse_constellation_frontmatter(&text) {
+                if let Ok(spans) = scan_star_callout_spans(&text, &front.id) {
+                    view.star_ids_by_path.insert(
+                        path.clone(),
+                        spans.into_iter().map(|span| span.star_id).collect(),
+                    );
+                }
                 view.notes.push(NoteSummary {
                     id: front.id,
                     relative_path: path.clone(),
@@ -269,7 +278,6 @@ pub fn plan_star_mutations(
 ) -> Result<PlannedStars, ObservatoryError> {
     check_no_secrets(text)?;
     let (frontmatter, _): (ParsedFrontmatter, String) = parse_constellation_frontmatter(text)?;
-    let observatory_dir = view.galaxy_root.join("observatory");
     let mut known = view.known.clone();
     for path in extra_known
         .iter()
@@ -280,10 +288,20 @@ pub fn plan_star_mutations(
         }
     }
     known.sort();
-    let on_disk: Vec<String> = view.known.clone();
-    let other_active =
-        collect_other_constellation_star_ids(&observatory_dir, relative_path, &on_disk)?;
-    let plan = plan_star_mutation_batch(
+    let mut other_active: HashSet<StarId> = HashSet::new();
+    for (path, ids) in &view.star_ids_by_path {
+        if path != relative_path {
+            other_active.extend(ids.iter().cloned());
+        }
+    }
+    let mut ids_by_path: HashMap<String, ConstellationId> =
+        HashMap::with_capacity(view.notes.len() + 1);
+    for note in &view.notes {
+        ids_by_path.insert(note.relative_path.clone(), note.id.clone());
+    }
+    ids_by_path.insert(relative_path.to_owned(), frontmatter.id.clone());
+    let known_index = KnownConstellationIndex::from_known_and_ids(&known, &ids_by_path);
+    let plan = plan_star_mutation_batch_with_index(
         &view.galaxy_root,
         relative_path,
         text,
@@ -295,7 +313,7 @@ pub fn plan_star_mutations(
             other_active: &other_active,
             existing_metadata: &view.metadata,
         },
-        &known,
+        &known_index,
         &default_observatory_config(),
     )?;
     Ok(PlannedStars {
@@ -390,6 +408,70 @@ pub fn notes_unchanged(galaxy_root: &Path, writes: &[NoteWrite]) -> Result<bool,
         }
     }
     Ok(true)
+}
+
+/// Pre-stages fsynced note/metadata temp files and `Preparing` recovery journal OUTSIDE
+/// `checkout_guard` (`E11`, `p95 <= 50 ms`).
+pub(crate) fn stage_stage_writes_outside_guard(
+    galaxy_root: &Path,
+    notes: &[NoteWrite],
+    metadata: &[(StarId, Vec<u8>)],
+) -> Result<Option<StagedRecoverableBatch>, ObservatoryError> {
+    if notes.is_empty() && metadata.is_empty() {
+        return Ok(None);
+    }
+    let observatory_dir = galaxy_root.join("observatory");
+    if !observatory_dir.join("sky.toml").is_file() {
+        // Defer manifest creation to the guarded commit path on first Observatory bootstrap.
+        return Ok(None);
+    }
+    let mut writes = Vec::with_capacity(notes.len() + metadata.len());
+    for note in notes {
+        ensure_no_symlinks_under_observatory(&observatory_dir, &note.relative_path)?;
+        if let Some(parent) = observatory_dir.join(&note.relative_path).parent() {
+            fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+        }
+        writes.push(RecoverableWrite {
+            target: RecoveryTarget::ConstellationNote {
+                relative_path: note.relative_path.clone(),
+            },
+            expected_bytes: note.expected.clone(),
+            target_bytes: note.bytes.clone(),
+        });
+    }
+    if !metadata.is_empty() {
+        fs::create_dir_all(observatory_dir.join(".sky").join("stars"))
+            .map_err(|_| observatory_io_error())?;
+    }
+    for (star_id, bytes) in metadata {
+        writes.push(RecoverableWrite {
+            target: RecoveryTarget::StarMetadata {
+                star_id: star_id.clone(),
+            },
+            expected_bytes: None,
+            target_bytes: bytes.clone(),
+        });
+    }
+    stage_recoverable_writes_outside_guard(
+        &observatory_dir,
+        RecoveryOperationKind::ObservatoryPublish,
+        &writes,
+    )
+    .map(Some)
+}
+
+/// Commits either a pre-staged batch (atomic renames only inside the guard, `E11`) or falls back
+/// to [`commit_stage_writes`] during first-time Observatory bootstrap when `sky.toml` did not exist.
+pub(crate) fn commit_staged_or_bootstrap_writes(
+    galaxy_root: &Path,
+    notes: &[NoteWrite],
+    metadata: &[(StarId, Vec<u8>)],
+    staged: Option<StagedRecoverableBatch>,
+) -> Result<(), ObservatoryError> {
+    match staged {
+        Some(batch) => commit_staged_recoverable_writes(batch),
+        None => commit_stage_writes(galaxy_root, notes, metadata),
+    }
 }
 
 /// Writes notes and Star metadata through the recovery journal (`E11`, `1b-Q3`). Call inside

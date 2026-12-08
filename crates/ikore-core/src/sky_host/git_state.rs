@@ -246,6 +246,20 @@ pub fn load_human_edit_state(
     checkout_key: &str,
     head_oid: &str,
 ) -> Result<HumanEditStore, PersistenceServiceError> {
+    Ok(
+        load_human_edit_state_if_present(db, project_id, checkout_key, head_oid)?
+            .unwrap_or_else(HumanEditStore::new),
+    )
+}
+
+/// Loads `HumanEditStore` for `(project_id, checkout_key, head_oid)` when a row exists, returning
+/// `None` if no state has been saved for that checkout yet (`5-Q12` (4)).
+pub fn load_human_edit_state_if_present(
+    db: &Connection,
+    project_id: &str,
+    checkout_key: &str,
+    head_oid: &str,
+) -> Result<Option<HumanEditStore>, PersistenceServiceError> {
     let json: Option<String> = db
         .query_row(
             "SELECT state_json
@@ -256,11 +270,50 @@ pub fn load_human_edit_state(
         )
         .optional()?;
     let Some(raw) = json else {
-        return Ok(HumanEditStore::new());
+        return Ok(None);
     };
     let snapshot: HumanEditStateSnapshot = serde_json::from_str(&raw)
         .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?;
-    Ok(HumanEditStore::from_snapshot(snapshot))
+    Ok(Some(HumanEditStore::from_snapshot(snapshot)))
+}
+
+/// Loads the most recently updated `HumanEditStore` for `(project_id, checkout_key)` from a
+/// previous `HEAD` (excluding `exclude_head_oid` and the Nebula marker) so active human-edit
+/// incidents on unchanged Constellations can migrate across `HEAD` changes (`5-Q12` (4)).
+pub fn load_latest_human_edit_state_for_branch(
+    db: &Connection,
+    project_id: &str,
+    checkout_key: &str,
+    exclude_head_oid: &str,
+) -> Result<Option<(String, HumanEditStore)>, PersistenceServiceError> {
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT head_oid, state_json
+             FROM sky_human_edit_state
+             WHERE project_id = ?1
+               AND checkout_key = ?2
+               AND head_oid != ?3
+               AND head_oid != ?4
+             ORDER BY updated_at DESC, rowid DESC
+             LIMIT 1",
+            params![
+                project_id,
+                checkout_key,
+                exclude_head_oid,
+                NEBULA_HEAD_OID_MARKER
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((prev_head_oid, raw)) = row else {
+        return Ok(None);
+    };
+    let snapshot: HumanEditStateSnapshot = serde_json::from_str(&raw)
+        .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?;
+    Ok(Some((
+        prev_head_oid,
+        HumanEditStore::from_snapshot(snapshot),
+    )))
 }
 
 /// Deletes stale human-edit states for non-current HEADs older than `oldest_retained_generation_created_at` (`4-Q80`).
@@ -367,6 +420,112 @@ pub fn load_dismissed_sky_git_imports(
         }
     }
     Ok(seqs)
+}
+
+/// Persists an auto-revert persistent red banner in `sky_persistent_red_banners` (`V86`, `5-Q12` (3)).
+///
+/// Only persistent red banners are stored durably across restarts; all other human-edit notices
+/// remain in memory only (`4-Q115`, `5-Q12`). Returns the durable `banner_id`.
+#[allow(clippy::too_many_arguments)]
+pub fn save_persistent_red_banner(
+    db: &Connection,
+    project_id: &str,
+    notification: &ikore_sky::human_edits::HumanEditNotification,
+    incident_revision_hash: &str,
+    primary_star_id: Option<&ikore_sky::observatory::StarId>,
+    primary_error_code: Option<ikore_sky::human_edits::HumanEditErrorCode>,
+    recorded_at_ms: u64,
+) -> Result<u64, PersistenceServiceError> {
+    let notification_json = serde_json::to_string(notification)
+        .map_err(|error| PersistenceServiceError::Runtime(error.to_string()))?;
+    let recorded = i64::try_from(recorded_at_ms).unwrap_or(i64::MAX);
+    db.execute(
+        "INSERT INTO sky_persistent_red_banners(
+             project_id, constellation_path, notification_json, incident_revision_hash,
+             primary_star_id, primary_error_code, recorded_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            project_id,
+            notification.constellation_path,
+            notification_json,
+            incident_revision_hash,
+            primary_star_id.map(|s| s.0.as_str()),
+            primary_error_code.map(ikore_sky::human_edits::HumanEditErrorCode::as_str),
+            recorded,
+        ],
+    )?;
+    Ok(u64::try_from(db.last_insert_rowid()).unwrap_or(1))
+}
+
+/// Persisted row returned from `sky_persistent_red_banners` (`V86`, `5-Q12` (3)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedRedBannerRow {
+    pub banner_id: u64,
+    pub project_id: String,
+    pub notification: ikore_sky::human_edits::HumanEditNotification,
+    pub incident_revision_hash: String,
+    pub primary_star_id: Option<ikore_sky::observatory::StarId>,
+    pub primary_error_code: Option<String>,
+    pub recorded_at_ms: u64,
+}
+
+/// Loads all undismissed persistent red banners for `project_id` in insertion order (`V86`, `5-Q12` (3)).
+pub fn load_persistent_red_banners(
+    db: &Connection,
+    project_id: &str,
+) -> Result<Vec<PersistedRedBannerRow>, PersistenceServiceError> {
+    let mut stmt = db.prepare(
+        "SELECT banner_id, project_id, notification_json, incident_revision_hash,
+                primary_star_id, primary_error_code, recorded_at_ms
+           FROM sky_persistent_red_banners
+          WHERE project_id = ?1
+          ORDER BY banner_id ASC",
+    )?;
+    let rows = stmt.query_map([project_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, i64>(6)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, pid, json, rev_hash, star_id, error_code, recorded) = row?;
+        let Ok(notification) =
+            serde_json::from_str::<ikore_sky::human_edits::HumanEditNotification>(&json)
+        else {
+            continue;
+        };
+        out.push(PersistedRedBannerRow {
+            banner_id: u64::try_from(id).unwrap_or(0),
+            project_id: pid,
+            notification,
+            incident_revision_hash: rev_hash,
+            primary_star_id: star_id.map(ikore_sky::observatory::StarId),
+            primary_error_code: error_code,
+            recorded_at_ms: u64::try_from(recorded).unwrap_or(0),
+        });
+    }
+    Ok(out)
+}
+
+/// Deletes a persisted red banner after the user explicitly dismisses it (`V86`, `5-Q12` (3)).
+pub fn delete_persistent_red_banner(
+    db: &Connection,
+    project_id: &str,
+    banner_id: u64,
+) -> Result<bool, PersistenceServiceError> {
+    let id = i64::try_from(banner_id).unwrap_or(i64::MAX);
+    let deleted = db.execute(
+        "DELETE FROM sky_persistent_red_banners
+          WHERE project_id = ?1 AND banner_id = ?2",
+        params![project_id, id],
+    )?;
+    Ok(deleted > 0)
 }
 
 impl SkyApp {

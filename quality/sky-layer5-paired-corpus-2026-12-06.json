@@ -1,0 +1,1161 @@
+{
+  "manifest_sha256": "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+  "phase": "paired-corpus-diagnosis",
+  "results": {
+    "active_questions": 144,
+    "already_valid_facts": 235,
+    "decision": "5-Q1",
+    "entries": [
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::intake_rules::reservation_expiry_opened_minute_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "reservation_expiry_opened_minute_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0003",
+        "kind": "test",
+        "path": "tests/intake_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 139,
+          "symbol": "crate::tests::intake_rules::label_rolls_shipments_above_maximum"
+        },
+        "before": {
+          "line": 139,
+          "symbol": "label_rolls_shipments_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0006",
+        "kind": "test",
+        "path": "tests/intake_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 283,
+          "symbol": "crate::tests::intake_rules::counter_staff_walk_ins_above_maximum"
+        },
+        "before": {
+          "line": 283,
+          "symbol": "counter_staff_walk_ins_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0009",
+        "kind": "test",
+        "path": "tests/intake_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 380,
+          "symbol": "crate::tests::intake_rules::open_places_bay_quota_above_maximum"
+        },
+        "before": {
+          "line": 380,
+          "symbol": "open_places_bay_quota_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0012",
+        "kind": "test",
+        "path": "tests/intake_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 518,
+          "symbol": "crate::tests::intake_rules::receipt_sequence_business_day_above_maximum"
+        },
+        "before": {
+          "line": 518,
+          "symbol": "receipt_sequence_business_day_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0015",
+        "kind": "test",
+        "path": "tests/intake_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::weighing_rules::net_mass_gross_grams_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "net_mass_gross_grams_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0027",
+        "kind": "test",
+        "path": "tests/weighing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 133,
+          "symbol": "crate::tests::weighing_rules::dimensional_mass_length_cm_above_maximum"
+        },
+        "before": {
+          "line": 133,
+          "symbol": "dimensional_mass_length_cm_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0030",
+        "kind": "test",
+        "path": "tests/weighing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 277,
+          "symbol": "crate::tests::weighing_rules::scale_ticks_raw_grams_above_maximum"
+        },
+        "before": {
+          "line": 277,
+          "symbol": "scale_ticks_raw_grams_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0033",
+        "kind": "test",
+        "path": "tests/weighing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 370,
+          "symbol": "crate::tests::weighing_rules::drift_band_last_check_above_maximum"
+        },
+        "before": {
+          "line": 370,
+          "symbol": "drift_band_last_check_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0036",
+        "kind": "test",
+        "path": "tests/weighing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 463,
+          "symbol": "crate::tests::weighing_rules::sample_quorum_requested_above_maximum"
+        },
+        "before": {
+          "line": 463,
+          "symbol": "sample_quorum_requested_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0039",
+        "kind": "test",
+        "path": "tests/weighing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::sorting_rules::belt_distance_motor_ticks_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "belt_distance_motor_ticks_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0051",
+        "kind": "test",
+        "path": "tests/sorting_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 136,
+          "symbol": "crate::tests::sorting_rules::chute_index_aisle_above_maximum"
+        },
+        "before": {
+          "line": 136,
+          "symbol": "chute_index_aisle_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0054",
+        "kind": "test",
+        "path": "tests/sorting_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 265,
+          "symbol": "crate::tests::sorting_rules::sweep_count_pending_bins_above_maximum"
+        },
+        "before": {
+          "line": 265,
+          "symbol": "sweep_count_pending_bins_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0057",
+        "kind": "test",
+        "path": "tests/sorting_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 358,
+          "symbol": "crate::tests::sorting_rules::jam_limit_belt_speed_above_maximum"
+        },
+        "before": {
+          "line": 358,
+          "symbol": "jam_limit_belt_speed_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0060",
+        "kind": "test",
+        "path": "tests/sorting_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 451,
+          "symbol": "crate::tests::sorting_rules::reject_share_diverted_above_maximum"
+        },
+        "before": {
+          "line": 451,
+          "symbol": "reject_share_diverted_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0063",
+        "kind": "test",
+        "path": "tests/sorting_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::packing_rules::insert_length_inside_mm_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "insert_length_inside_mm_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0075",
+        "kind": "test",
+        "path": "tests/packing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 136,
+          "symbol": "crate::tests::packing_rules::tape_budget_seam_mm_above_maximum"
+        },
+        "before": {
+          "line": 136,
+          "symbol": "tape_budget_seam_mm_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0078",
+        "kind": "test",
+        "path": "tests/packing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 271,
+          "symbol": "crate::tests::packing_rules::sheet_count_surface_cm2_above_maximum"
+        },
+        "before": {
+          "line": 271,
+          "symbol": "sheet_count_surface_cm2_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0081",
+        "kind": "test",
+        "path": "tests/packing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 368,
+          "symbol": "crate::tests::packing_rules::stack_height_layers_above_maximum"
+        },
+        "before": {
+          "line": 368,
+          "symbol": "stack_height_layers_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0084",
+        "kind": "test",
+        "path": "tests/packing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 512,
+          "symbol": "crate::tests::packing_rules::void_volume_box_litres_above_maximum"
+        },
+        "before": {
+          "line": 512,
+          "symbol": "void_volume_box_litres_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0087",
+        "kind": "test",
+        "path": "tests/packing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 10,
+          "symbol": "ui/packing.tsx#cut(Panel, number, number)"
+        },
+        "before": {
+          "line": 10,
+          "symbol": "ui/packing.tsx#cut"
+        },
+        "cause": "(i)",
+        "detail": "TypeScript function symbol in frozen corpus omits the Stage-1 parameter-type signature (CO-R05).",
+        "fact_id": "F0090",
+        "kind": "behavior",
+        "path": "ui/packing.tsx",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::dispatch_rules::gate_closes_departure_minute_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "gate_closes_departure_minute_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0099",
+        "kind": "test",
+        "path": "tests/dispatch_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 135,
+          "symbol": "crate::tests::dispatch_rules::trailer_loads_pallets_above_maximum"
+        },
+        "before": {
+          "line": 135,
+          "symbol": "trailer_loads_pallets_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0102",
+        "kind": "test",
+        "path": "tests/dispatch_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 228,
+          "symbol": "crate::tests::dispatch_rules::axle_margin_limit_kg_above_maximum"
+        },
+        "before": {
+          "line": 228,
+          "symbol": "axle_margin_limit_kg_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0105",
+        "kind": "test",
+        "path": "tests/dispatch_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 321,
+          "symbol": "crate::tests::dispatch_rules::dock_rotation_previous_dock_above_maximum"
+        },
+        "before": {
+          "line": 321,
+          "symbol": "dock_rotation_previous_dock_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0108",
+        "kind": "test",
+        "path": "tests/dispatch_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 418,
+          "symbol": "crate::tests::dispatch_rules::linehaul_minutes_route_km_above_maximum"
+        },
+        "before": {
+          "line": 418,
+          "symbol": "linehaul_minutes_route_km_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0111",
+        "kind": "test",
+        "path": "tests/dispatch_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::tracking_rules::epoch_bucket_unix_seconds_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "epoch_bucket_unix_seconds_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0123",
+        "kind": "test",
+        "path": "tests/tracking_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 135,
+          "symbol": "crate::tests::tracking_rules::gap_seconds_new_tick_above_maximum"
+        },
+        "before": {
+          "line": 135,
+          "symbol": "gap_seconds_new_tick_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0126",
+        "kind": "test",
+        "path": "tests/tracking_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 228,
+          "symbol": "crate::tests::tracking_rules::watermark_newest_minute_above_maximum"
+        },
+        "before": {
+          "line": 228,
+          "symbol": "watermark_newest_minute_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0129",
+        "kind": "test",
+        "path": "tests/tracking_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 321,
+          "symbol": "crate::tests::tracking_rules::sequence_page_ordinal_above_maximum"
+        },
+        "before": {
+          "line": 321,
+          "symbol": "sequence_page_ordinal_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0132",
+        "kind": "test",
+        "path": "tests/tracking_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 414,
+          "symbol": "crate::tests::tracking_rules::retention_slots_days_kept_above_maximum"
+        },
+        "before": {
+          "line": 414,
+          "symbol": "retention_slots_days_kept_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0135",
+        "kind": "test",
+        "path": "tests/tracking_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 46,
+          "symbol": "crate::tests::customs_rules::assess_duty_declared_cents_above_maximum"
+        },
+        "before": {
+          "line": 46,
+          "symbol": "assess_duty_declared_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0147",
+        "kind": "test",
+        "path": "tests/customs_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 190,
+          "symbol": "crate::tests::customs_rules::form_pages_line_items_above_maximum"
+        },
+        "before": {
+          "line": 190,
+          "symbol": "form_pages_line_items_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0150",
+        "kind": "test",
+        "path": "tests/customs_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 283,
+          "symbol": "crate::tests::customs_rules::bond_margin_guarantee_above_maximum"
+        },
+        "before": {
+          "line": 283,
+          "symbol": "bond_margin_guarantee_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0153",
+        "kind": "test",
+        "path": "tests/customs_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 376,
+          "symbol": "crate::tests::customs_rules::sample_stride_entries_above_maximum"
+        },
+        "before": {
+          "line": 376,
+          "symbol": "sample_stride_entries_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0156",
+        "kind": "test",
+        "path": "tests/customs_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 469,
+          "symbol": "crate::tests::customs_rules::hold_deadline_filed_hour_above_maximum"
+        },
+        "before": {
+          "line": 469,
+          "symbol": "hold_deadline_filed_hour_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0159",
+        "kind": "test",
+        "path": "tests/customs_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 39,
+          "symbol": null
+        },
+        "before": {
+          "line": 38,
+          "symbol": null
+        },
+        "cause": "(ii)",
+        "detail": "Legitimate Sky F4 refusal on original source line; selected nearest valid line in scope (tie -> smaller line).",
+        "fact_id": "F0162",
+        "kind": "behavior",
+        "path": "integration/Customs.cs",
+        "raw_error": "fp_secret",
+        "rule": "nearest_valid_line_fp",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 46,
+          "symbol": "crate::tests::delivery_rules::arrival_window_slot_start_above_maximum"
+        },
+        "before": {
+          "line": 46,
+          "symbol": "arrival_window_slot_start_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0171",
+        "kind": "test",
+        "path": "tests/delivery_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 191,
+          "symbol": "crate::tests::delivery_rules::locker_pin_route_id_above_maximum"
+        },
+        "before": {
+          "line": 191,
+          "symbol": "locker_pin_route_id_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0174",
+        "kind": "test",
+        "path": "tests/delivery_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 320,
+          "symbol": "crate::tests::delivery_rules::retry_delay_failures_above_maximum"
+        },
+        "before": {
+          "line": 320,
+          "symbol": "retry_delay_failures_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0177",
+        "kind": "test",
+        "path": "tests/delivery_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 413,
+          "symbol": "crate::tests::delivery_rules::proof_expiry_signed_day_above_maximum"
+        },
+        "before": {
+          "line": 413,
+          "symbol": "proof_expiry_signed_day_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0180",
+        "kind": "test",
+        "path": "tests/delivery_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 506,
+          "symbol": "crate::tests::delivery_rules::walk_distance_outward_m_above_maximum"
+        },
+        "before": {
+          "line": 506,
+          "symbol": "walk_distance_outward_m_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0183",
+        "kind": "test",
+        "path": "tests/delivery_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 16,
+          "symbol": "ui/delivery.ts#itinerary(Stop[], number[][], number)"
+        },
+        "before": {
+          "line": 16,
+          "symbol": "ui/delivery.ts#itinerary"
+        },
+        "cause": "(i)",
+        "detail": "TypeScript function symbol in frozen corpus omits the Stage-1 parameter-type signature (CO-R05).",
+        "fact_id": "F0186",
+        "kind": "behavior",
+        "path": "ui/delivery.ts",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::returns_rules::refund_window_sale_day_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "refund_window_sale_day_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0195",
+        "kind": "test",
+        "path": "tests/returns_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 135,
+          "symbol": "crate::tests::returns_rules::restock_fee_paid_cents_above_maximum"
+        },
+        "before": {
+          "line": 135,
+          "symbol": "restock_fee_paid_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0198",
+        "kind": "test",
+        "path": "tests/returns_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 232,
+          "symbol": "crate::tests::returns_rules::usable_stock_received_units_above_maximum"
+        },
+        "before": {
+          "line": 232,
+          "symbol": "usable_stock_received_units_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0201",
+        "kind": "test",
+        "path": "tests/returns_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 376,
+          "symbol": "crate::tests::returns_rules::pickup_cycles_reverse_bags_above_maximum"
+        },
+        "before": {
+          "line": 376,
+          "symbol": "pickup_cycles_reverse_bags_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0204",
+        "kind": "test",
+        "path": "tests/returns_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 473,
+          "symbol": "crate::tests::returns_rules::credit_ceiling_paid_amount_above_maximum"
+        },
+        "before": {
+          "line": 473,
+          "symbol": "credit_ceiling_paid_amount_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0207",
+        "kind": "test",
+        "path": "tests/returns_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 46,
+          "symbol": "crate::tests::claims_rules::insured_award_evidence_cents_above_maximum"
+        },
+        "before": {
+          "line": 46,
+          "symbol": "insured_award_evidence_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0219",
+        "kind": "test",
+        "path": "tests/claims_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 190,
+          "symbol": "crate::tests::claims_rules::evidence_deadline_incident_hour_above_maximum"
+        },
+        "before": {
+          "line": 190,
+          "symbol": "evidence_deadline_incident_hour_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0222",
+        "kind": "test",
+        "path": "tests/claims_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 283,
+          "symbol": "crate::tests::claims_rules::salvage_credit_gross_award_above_maximum"
+        },
+        "before": {
+          "line": 283,
+          "symbol": "salvage_credit_gross_award_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0225",
+        "kind": "test",
+        "path": "tests/claims_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 373,
+          "symbol": "crate::tests::claims_rules::photo_quota_faces_above_maximum"
+        },
+        "before": {
+          "line": 373,
+          "symbol": "photo_quota_faces_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0228",
+        "kind": "test",
+        "path": "tests/claims_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 467,
+          "symbol": "crate::tests::claims_rules::review_priority_severity_above_maximum"
+        },
+        "before": {
+          "line": 467,
+          "symbol": "review_priority_severity_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0231",
+        "kind": "test",
+        "path": "tests/claims_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::billing_rules::billable_units_mass_grams_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "billable_units_mass_grams_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0243",
+        "kind": "test",
+        "path": "tests/billing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 135,
+          "symbol": "crate::tests::billing_rules::fuel_charge_freight_cents_above_maximum"
+        },
+        "before": {
+          "line": 135,
+          "symbol": "fuel_charge_freight_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0246",
+        "kind": "test",
+        "path": "tests/billing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 223,
+          "symbol": "crate::tests::billing_rules::tax_base_line_cents_above_maximum"
+        },
+        "before": {
+          "line": 223,
+          "symbol": "tax_base_line_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0249",
+        "kind": "test",
+        "path": "tests/billing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 352,
+          "symbol": "crate::tests::billing_rules::invoice_due_posted_day_above_maximum"
+        },
+        "before": {
+          "line": 352,
+          "symbol": "invoice_due_posted_day_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0252",
+        "kind": "test",
+        "path": "tests/billing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 442,
+          "symbol": "crate::tests::billing_rules::arrears_due_cents_above_maximum"
+        },
+        "before": {
+          "line": 442,
+          "symbol": "arrears_due_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0255",
+        "kind": "test",
+        "path": "tests/billing_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 42,
+          "symbol": "crate::tests::remittance_rules::payout_amount_cleared_cents_above_maximum"
+        },
+        "before": {
+          "line": 42,
+          "symbol": "payout_amount_cleared_cents_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0267",
+        "kind": "test",
+        "path": "tests/remittance_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 135,
+          "symbol": "crate::tests::remittance_rules::bank_cutoff_utc_minute_above_maximum"
+        },
+        "before": {
+          "line": 135,
+          "symbol": "bank_cutoff_utc_minute_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0270",
+        "kind": "test",
+        "path": "tests/remittance_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 228,
+          "symbol": "crate::tests::remittance_rules::wire_bundles_transfers_above_maximum"
+        },
+        "before": {
+          "line": 228,
+          "symbol": "wire_bundles_transfers_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0273",
+        "kind": "test",
+        "path": "tests/remittance_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 321,
+          "symbol": "crate::tests::remittance_rules::reserve_delta_target_reserve_above_maximum"
+        },
+        "before": {
+          "line": 321,
+          "symbol": "reserve_delta_target_reserve_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0276",
+        "kind": "test",
+        "path": "tests/remittance_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      },
+      {
+        "after": {
+          "line": 418,
+          "symbol": "crate::tests::remittance_rules::reconcile_net_credits_above_maximum"
+        },
+        "before": {
+          "line": 418,
+          "symbol": "reconcile_net_credits_above_maximum"
+        },
+        "cause": "(i)",
+        "detail": "Rust test function symbol in frozen corpus omits the Stage-1 crate:: module qualifier (CO-R02/CO-R04).",
+        "fact_id": "F0279",
+        "kind": "test",
+        "path": "tests/remittance_rules.rs",
+        "raw_error": "symbol_not_found",
+        "rule": "stage1_locator_normalization",
+        "verified_after": true
+      }
+    ],
+    "excluded_facts": [],
+    "excluded_questions": [],
+    "indexed_facts": 298,
+    "manifest_sha256": "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+    "normalized_facts": 63,
+    "summary_by_cause": {
+      "(i)_corpus_format_outside_contract": 62,
+      "(ii)_legitimate_sky_refusal": 1,
+      "(iii)_sky_defect": 0
+    },
+    "summary_by_rule": {
+      "nearest_valid_line_fp": 1,
+      "stage1_locator_normalization": 62
+    },
+    "total_facts": 298,
+    "total_questions": 144
+  }
+}

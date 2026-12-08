@@ -937,6 +937,7 @@ impl AppCore {
             self.terminals.cancel_all();
             let _ = self.terminals.wait_for_idle(Duration::from_secs(30)).await;
         }
+        let _ = crate::sky_host::app::close_sky_app(self.persistence.database_path());
     }
 }
 

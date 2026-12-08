@@ -11,6 +11,7 @@ pub use recovery_review::{
     resolve_blocked_recovery_journal,
 };
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
@@ -409,9 +410,82 @@ pub fn init_manifest(galaxy_root: &Path) -> Result<ObservatoryManifest, Observat
     init_manifest_unlocked(galaxy_root)
 }
 
+/// Returns `true` when `name` is an exact pre-staged target temp file `.sky-tmp-<canonical ULID>` (`5-Q24`).
+pub fn is_sky_tmp_file_name(name: &str) -> bool {
+    name.strip_prefix(".sky-tmp-")
+        .is_some_and(is_canonical_ulid)
+}
+
+/// Returns `true` when `name` is an exact pre-staged journal temp file `.sky-stage-<canonical ULID>` (`5-Q24`).
+pub fn is_sky_stage_file_name(name: &str) -> bool {
+    name.strip_prefix(".sky-stage-")
+        .is_some_and(is_canonical_ulid)
+}
+
+/// Returns `true` when `name` is any Sky staging temporary file (`.sky-tmp-<ULID>` or `.sky-stage-<ULID>`, `5-Q24`).
+pub fn is_sky_staging_temp_file_name(name: &str) -> bool {
+    is_sky_tmp_file_name(name) || is_sky_stage_file_name(name)
+}
+
+/// Deletes orphaned regular staging files on startup/open recovery without following symlinks or
+/// reparse points (`5-Q24`):
+/// - anywhere under `observatory_dir`: `.sky-tmp-<canonical ULID>`;
+/// - strictly inside `observatory_dir/.sky/recovery/`: `.sky-stage-<canonical ULID>`.
+///
+/// Only regular files are removed; non-matching names, directories, symlinks, and reparse points
+/// are never modified or traversed.
+fn cleanup_orphaned_staging_files(observatory_dir: &Path) -> Result<(), ObservatoryError> {
+    match fs::symlink_metadata(observatory_dir) {
+        Ok(meta) if !is_symlink_or_reparse_point(&meta) && meta.is_dir() => {}
+        Ok(_) | Err(_) => return Ok(()),
+    }
+    let recovery_dir = observatory_dir.join(".sky").join("recovery");
+    let mut stack = vec![observatory_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(observatory_io_error()),
+        };
+        let in_recovery = dir == recovery_dir;
+        for entry in entries {
+            let entry = entry.map_err(|_| observatory_io_error())?;
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == ErrorKind::NotFound => continue,
+                Err(_) => return Err(observatory_io_error()),
+            };
+            if is_symlink_or_reparse_point(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let is_orphan =
+                is_sky_tmp_file_name(&name) || (in_recovery && is_sky_stage_file_name(&name));
+            if is_orphan {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(_) => return Err(observatory_io_error()),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Recovers any pending journaled publication in `observatory/.sky/recovery/`, authorizing
 /// out-of-Git `Revert` local preservation targets strictly inside the host-trusted
-/// `local_preservation_dir` (`OF-R11`, `HE-R11`, `4-Q18`, `4-Q22`, `4-Q23`).
+/// `local_preservation_dir` (`OF-R11`, `HE-R11`, `4-Q18`, `4-Q22`, `4-Q23`, `5-Q24`).
 pub fn recover_observatory_with_preservation_root(
     galaxy_root: &Path,
     local_preservation_dir: &Path,
@@ -422,12 +496,13 @@ pub fn recover_observatory_with_preservation_root(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     read_valid_manifest_only(galaxy_root)?;
     let observatory_dir = galaxy_root.join("observatory");
-    recover_pending_publications(&observatory_dir, Some(local_preservation_dir))
+    recover_pending_publications(&observatory_dir, Some(local_preservation_dir))?;
+    cleanup_orphaned_staging_files(&observatory_dir)
 }
 
 /// Recovers any pending journaled publication under an explicit `observatory_root` directory
 /// (such as `<checkout>/observatory` for a code project or `<data>/nebulas/<id>/observatory`
-/// for a Nebula, `4-Q83`).
+/// for a Nebula, `4-Q83`, `5-Q24`).
 ///
 /// A missing or empty Observatory directory succeeds cleanly. When a manifest exists with an
 /// unsupported version, pending journals are not replayed so the caller's format check (`BS-R12`)
@@ -447,20 +522,27 @@ pub fn recover_observatory_root_with_preservation_root(
         _ => return Err(unsupported_observatory_format_error()),
     }
     let manifest_path = observatory_root.join("sky.toml");
-    let manifest_ok = match fs::symlink_metadata(&manifest_path) {
+    let manifest_state = match fs::symlink_metadata(&manifest_path) {
         Ok(meta) if !is_symlink_or_reparse_point(&meta) && meta.is_file() => {
             let bytes = fs::read(&manifest_path).map_err(|_| observatory_io_error())?;
             let text =
                 std::str::from_utf8(&bytes).map_err(|_| unsupported_observatory_format_error())?;
-            parse_manifest_version_strict(text) == Some(SUPPORTED_OBSERVATORY_FORMAT_VERSION)
+            if parse_manifest_version_strict(text) == Some(SUPPORTED_OBSERVATORY_FORMAT_VERSION) {
+                Some(true)
+            } else {
+                Some(false)
+            }
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => false,
-        _ => false,
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        _ => Some(false),
     };
-    if !manifest_ok {
-        return Ok(());
+    match manifest_state {
+        Some(false) => return Ok(()),
+        None => return cleanup_orphaned_staging_files(observatory_root),
+        Some(true) => {}
     }
-    recover_pending_publications(observatory_root, Some(local_preservation_dir))
+    recover_pending_publications(observatory_root, Some(local_preservation_dir))?;
+    cleanup_orphaned_staging_files(observatory_root)
 }
 
 /// Loads all Constellations and `.sky/stars/` metadata from a checkout (`OF-R01`, `OF-R11`, `OF-R13`).
@@ -560,16 +642,21 @@ pub(crate) fn load_observatory_snapshot_with_markdown(
         raw_constellations.push((rel_path.clone(), text.to_owned()));
     }
 
+    let known_index = KnownConstellationIndex::from_loaded(
+        raw_constellations
+            .iter()
+            .map(|(rel, md)| (rel.as_str(), Some(md.as_str()))),
+    );
     let mut constellations = Vec::with_capacity(raw_constellations.len());
     let mut seen_constellation_ids: HashSet<ConstellationId> = HashSet::new();
     let mut seen_star_ids: HashSet<StarId> = HashSet::new();
 
     for (rel_path, markdown) in &raw_constellations {
-        let parsed = parse_and_validate_constellation(
+        let parsed = parse_and_validate_constellation_with_index(
             galaxy_root,
             rel_path,
             markdown,
-            &discovered_rel_paths,
+            &known_index,
             &config,
         )
         .map_err(|errs| {
@@ -624,6 +711,23 @@ pub fn parse_and_validate_constellation(
     known_constellations: &[String],
     config: &ObservatoryConfig,
 ) -> Result<Constellation, Vec<ObservatoryError>> {
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    parse_and_validate_constellation_with_index(
+        galaxy_root,
+        relative_path,
+        markdown,
+        &known_index,
+        config,
+    )
+}
+
+fn parse_and_validate_constellation_with_index(
+    galaxy_root: &Path,
+    relative_path: &str,
+    markdown: &str,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<Constellation, Vec<ObservatoryError>> {
     if let Err(err) = validate_constellation_relative_path(relative_path) {
         return Err(vec![err]);
     }
@@ -632,13 +736,12 @@ pub fn parse_and_validate_constellation(
         Err(err) => return Err(vec![err]),
     };
 
-    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
     validate_constellation_body(
         galaxy_root,
         relative_path,
         frontmatter,
         body,
-        &known_index,
+        known_index,
         config,
     )
 }
@@ -653,10 +756,7 @@ pub(crate) fn parse_constellation_against_index_paths(
     validate_constellation_relative_path(relative_path).map_err(|error| vec![error])?;
     let (frontmatter, body) =
         parse_constellation_frontmatter(markdown).map_err(|error| vec![error])?;
-    let index = KnownConstellationIndex {
-        paths: paths.keys().cloned().collect(),
-        ids_by_path: paths.clone(),
-    };
+    let index = KnownConstellationIndex::from_ids(paths);
     validate_constellation_body(
         galaxy_root,
         relative_path,
@@ -1110,6 +1210,31 @@ pub(crate) fn plan_star_mutation_batch(
     config: &ObservatoryConfig,
 ) -> Result<StarMutationPlan, ObservatoryError> {
     let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    plan_star_mutation_batch_with_index(
+        galaxy_root,
+        constellation_path,
+        raw_text,
+        frontmatter,
+        mutations,
+        reserved,
+        identities,
+        &known_index,
+        config,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_star_mutation_batch_with_index(
+    galaxy_root: &Path,
+    constellation_path: &str,
+    raw_text: &str,
+    frontmatter: &ParsedFrontmatter,
+    mutations: &[StarPublishMutation],
+    reserved: &[Option<StarId>],
+    identities: &StarMutationIdentities<'_>,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<StarMutationPlan, ObservatoryError> {
     let mut working_doc = raw_text.to_owned();
     let doc_eol = detect_line_ending(raw_text);
     let mut published_stars: Vec<(StarId, StarRevisionBase)> = Vec::new();
@@ -1161,7 +1286,7 @@ pub(crate) fn plan_star_mutation_batch(
                     &new_id,
                     &heading_path,
                     mutation,
-                    &known_index,
+                    known_index,
                     config,
                 )?;
                 working_doc =
@@ -1239,7 +1364,7 @@ pub(crate) fn plan_star_mutation_batch(
                         target_id,
                         &heading_path,
                         mutation,
-                        &known_index,
+                        known_index,
                         config,
                     )?;
                     let rendered_for_doc = apply_line_ending(&rendered, doc_eol);
@@ -1262,7 +1387,7 @@ pub(crate) fn plan_star_mutation_batch(
                         target_id,
                         &heading_path,
                         mutation,
-                        &known_index,
+                        known_index,
                         config,
                     )?;
                     let next = insert_callout_at_section(&without_old, insert_offset, &rendered);
@@ -1306,11 +1431,11 @@ pub(crate) fn plan_star_mutation_batch(
     }
 
     if !published_stars.is_empty() {
-        parse_and_validate_constellation(
+        parse_and_validate_constellation_with_index(
             galaxy_root,
             constellation_path,
             &working_doc,
-            known_constellations,
+            known_index,
             config,
         )
         .map_err(|errs| {
@@ -2801,12 +2926,110 @@ pub(crate) fn read_valid_manifest_only(
     parse_manifest_strict(text).ok_or_else(unsupported_observatory_format_error)
 }
 
-struct KnownConstellationIndex {
-    paths: Vec<String>,
+pub(crate) struct KnownConstellationIndex {
     ids_by_path: HashMap<String, ConstellationId>,
+    /// Normalized path (with and without `.md`) -> `Some(unique_path)` or `None` if ambiguous.
+    by_path_key: HashMap<String, Option<String>>,
+    /// File name and stem -> `Some(unique_path)` or `None` if ambiguous.
+    by_name_key: HashMap<String, Option<String>>,
 }
 
 impl KnownConstellationIndex {
+    fn from_parts(unique: Vec<String>, ids_by_path: HashMap<String, ConstellationId>) -> Self {
+        let mut by_path_key: HashMap<String, Option<String>> =
+            HashMap::with_capacity(unique.len() * 2);
+        let mut by_name_key: HashMap<String, Option<String>> =
+            HashMap::with_capacity(unique.len() * 2);
+        let insert_unique =
+            |map: &mut HashMap<String, Option<String>>, key: String, path: &str| match map
+                .entry(key)
+            {
+                Entry::Vacant(slot) => {
+                    slot.insert(Some(path.to_owned()));
+                }
+                Entry::Occupied(mut slot) => {
+                    if slot.get().as_deref() != Some(path) {
+                        *slot.get_mut() = None;
+                    }
+                }
+            };
+        for path in &unique {
+            insert_unique(&mut by_path_key, path.clone(), path);
+            if let Some(without_ext) = path.strip_suffix(".md") {
+                insert_unique(&mut by_path_key, without_ext.to_owned(), path);
+            }
+            let file_name = path.rsplit('/').next().unwrap_or(path.as_str());
+            insert_unique(&mut by_name_key, file_name.to_owned(), path);
+            if let Some(stem) = file_name.strip_suffix(".md") {
+                insert_unique(&mut by_name_key, stem.to_owned(), path);
+            }
+        }
+        Self {
+            ids_by_path,
+            by_path_key,
+            by_name_key,
+        }
+    }
+
+    pub(crate) fn from_known_and_ids(
+        known_paths: &[String],
+        ids: &HashMap<String, ConstellationId>,
+    ) -> Self {
+        let mut unique: Vec<String> = Vec::with_capacity(known_paths.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(known_paths.len());
+        for raw in known_paths {
+            let norm = raw.replace('\\', "/");
+            if seen.insert(norm.clone()) {
+                unique.push(norm);
+            }
+        }
+        let mut ids_by_path: HashMap<String, ConstellationId> = HashMap::with_capacity(ids.len());
+        for (raw, id) in ids {
+            let norm = raw.replace('\\', "/");
+            if seen.insert(norm.clone()) {
+                unique.push(norm.clone());
+            }
+            ids_by_path.insert(norm, id.clone());
+        }
+        Self::from_parts(unique, ids_by_path)
+    }
+
+    fn from_ids(paths: &HashMap<String, ConstellationId>) -> Self {
+        let mut unique: Vec<String> = Vec::with_capacity(paths.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(paths.len());
+        let mut ids_by_path: HashMap<String, ConstellationId> = HashMap::with_capacity(paths.len());
+        for (raw, id) in paths {
+            let norm = raw.replace('\\', "/");
+            if seen.insert(norm.clone()) {
+                unique.push(norm.clone());
+            }
+            ids_by_path.insert(norm, id.clone());
+        }
+        Self::from_parts(unique, ids_by_path)
+    }
+
+    pub(crate) fn from_loaded<'a, I>(loaded: I) -> Self
+    where
+        I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    {
+        let mut unique: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut ids_by_path: HashMap<String, ConstellationId> = HashMap::new();
+        for (raw, markdown) in loaded {
+            let norm = raw.replace('\\', "/");
+            if seen.insert(norm.clone()) {
+                unique.push(norm.clone());
+            }
+            if let Some(text) = markdown
+                && validate_constellation_relative_path(&norm).is_ok()
+                && let Ok((fm, _)) = parse_constellation_frontmatter(text)
+            {
+                ids_by_path.insert(norm, fm.id);
+            }
+        }
+        Self::from_parts(unique, ids_by_path)
+    }
+
     fn new(galaxy_root: &Path, known_constellations: &[String]) -> Self {
         let mut unique: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -2835,10 +3058,7 @@ impl KnownConstellationIndex {
             }
         }
 
-        Self {
-            paths: unique,
-            ids_by_path,
-        }
+        Self::from_parts(unique, ids_by_path)
     }
 
     fn resolve(&self, target_raw: &str) -> Option<(String, Option<ConstellationId>)> {
@@ -2846,28 +3066,13 @@ impl KnownConstellationIndex {
         if target.is_empty() {
             return None;
         }
-        let matches: Vec<&String> = if target.contains('/') {
-            self.paths
-                .iter()
-                .filter(|k| k.as_str() == target || k.strip_suffix(".md") == Some(target.as_str()))
-                .collect()
+        let resolved = if target.contains('/') {
+            self.by_path_key.get(&target)?.as_ref()?
         } else {
-            self.paths
-                .iter()
-                .filter(|k| {
-                    let file_name = k.rsplit('/').next().unwrap_or(k.as_str());
-                    let stem = file_name.strip_suffix(".md").unwrap_or(file_name);
-                    file_name == target || stem == target
-                })
-                .collect()
+            self.by_name_key.get(&target)?.as_ref()?
         };
-
-        if matches.len() != 1 {
-            return None;
-        }
-        let resolved = matches[0].clone();
-        let id = self.ids_by_path.get(&resolved).cloned();
-        Some((resolved, id))
+        let id = self.ids_by_path.get(resolved).cloned();
+        Some((resolved.clone(), id))
     }
 }
 
@@ -4921,8 +5126,13 @@ fn recover_pending_publications_inner(
         if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
             return Err(observatory_io_error());
         }
-        if name.starts_with(".sky-tmp-") {
+        if is_sky_tmp_file_name(&name) {
             let _ = fs::remove_file(&path);
+            continue;
+        }
+        if is_sky_stage_file_name(&name) {
+            // In-flight pre-staged journals are cleaned by startup/open recovery (`5-Q24`),
+            // never during a live `commit_staged_recoverable_writes` call.
             continue;
         }
         if name.ends_with(".json") {
@@ -5073,6 +5283,197 @@ fn recover_pending_publications_inner(
 
 /// Executes a multi-file publication unit backed by a durable undo-safe recovery journal in
 /// `observatory/.sky/recovery/` (`OF-R11`, `4-Q15`, `4-Q18`, `4-Q22`, `4-Q23`, `HE-R10`, `HE-R11`).
+fn write_synced_temp_file(
+    parent: &Path,
+    prefix: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, ObservatoryError> {
+    fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+    let tmp_name = format!("{prefix}{}", generate_canonical_ulid());
+    let tmp_path = parent.join(tmp_name);
+    let write_res = (|| -> Result<(), ObservatoryError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|_| observatory_io_error())?;
+        file.write_all(bytes).map_err(|_| observatory_io_error())?;
+        file.sync_all().map_err(|_| observatory_io_error())?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(tmp_path)
+}
+
+type StagedRecoverableOp = (PathBuf, Option<PathBuf>, Option<Vec<u8>>, Vec<u8>);
+
+/// Pre-staged, fsynced temp files and `Preparing` recovery journal built OUTSIDE `checkout_guard`
+/// so the guarded critical section only validates unchanged bytes and executes atomic renames
+/// (`E11`, `p95 <= 50 ms`). Uncommitted temp files are deleted on drop.
+pub(crate) struct StagedRecoverableBatch {
+    observatory_dir: PathBuf,
+    journal: RecoveryJournal,
+    journal_tmp: Option<PathBuf>,
+    journal_path: PathBuf,
+    ops: Vec<StagedRecoverableOp>,
+}
+
+impl Drop for StagedRecoverableBatch {
+    fn drop(&mut self) {
+        if let Some(path) = self.journal_tmp.take() {
+            let _ = fs::remove_file(path);
+        }
+        for (_, tmp_opt, _, _) in &mut self.ops {
+            if let Some(path) = tmp_opt.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Writes and fsyncs all temp target files and the staged `Preparing` journal OUTSIDE
+/// `checkout_guard` (`E11`). Never modifies any live Observatory file.
+pub(crate) fn stage_recoverable_writes_outside_guard(
+    observatory_dir: &Path,
+    operation_kind: RecoveryOperationKind,
+    writes: &[RecoverableWrite],
+) -> Result<StagedRecoverableBatch, ObservatoryError> {
+    let recovery_dir = ensure_recovery_dir_and_gitignore(observatory_dir)?;
+    let observatory_root_sha256 = canonical_path_sha256(observatory_dir)?;
+
+    let mut ops: Vec<StagedRecoverableOp> = Vec::with_capacity(writes.len());
+    let mut operations: Vec<RecoveryFileOp> = Vec::with_capacity(writes.len());
+    let mut seen_paths: HashSet<PathBuf> = HashSet::with_capacity(writes.len());
+
+    let stage_result = (|| -> Result<(RecoveryJournal, PathBuf, PathBuf), ObservatoryError> {
+        for write in writes {
+            let path =
+                resolve_recovery_target(observatory_dir, operation_kind, &write.target, None)?;
+            if !seen_paths.insert(path.clone()) {
+                return Err(observatory_io_error());
+            }
+            let prev = match &write.expected_bytes {
+                Some(expected) => Some(expected.clone()),
+                None => read_optional_file_bytes(&path)?,
+            };
+            if let Some(ref prev_bytes) = prev {
+                check_bytes_no_secrets(prev_bytes)?;
+            }
+            check_bytes_no_secrets(&write.target_bytes)?;
+
+            let parent = path.parent().ok_or_else(observatory_io_error)?;
+            let tmp_path = write_synced_temp_file(parent, ".sky-tmp-", &write.target_bytes)?;
+            operations.push(RecoveryFileOp {
+                target: write.target.clone(),
+                original_bytes_hex: prev.as_deref().map(ikore_text_policy::lower_hex),
+                target_bytes_hex: ikore_text_policy::lower_hex(&write.target_bytes),
+            });
+            ops.push((path, Some(tmp_path), prev, write.target_bytes.clone()));
+        }
+
+        let tx_id = format!("tx_{}", generate_canonical_ulid());
+        let journal = RecoveryJournal {
+            format_version: RECOVERY_JOURNAL_FORMAT_VERSION,
+            tx_id: tx_id.clone(),
+            observatory_root_sha256,
+            operation_kind,
+            phase: RecoveryPhase::Preparing,
+            operations,
+        };
+        let journal_path = recovery_dir.join(format!("{tx_id}.json"));
+        let preparing_bytes = serde_json::to_vec(&journal).map_err(|_| observatory_io_error())?;
+        let journal_tmp = write_synced_temp_file(&recovery_dir, ".sky-stage-", &preparing_bytes)?;
+
+        Ok((journal, journal_tmp, journal_path))
+    })();
+
+    match stage_result {
+        Ok((journal, journal_tmp, journal_path)) => Ok(StagedRecoverableBatch {
+            observatory_dir: observatory_dir.to_path_buf(),
+            journal,
+            journal_tmp: Some(journal_tmp),
+            journal_path,
+            ops,
+        }),
+        Err(err) => {
+            for (_, tmp_opt, _, _) in &mut ops {
+                if let Some(path) = tmp_opt.take() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Commits a pre-staged batch inside `checkout_guard` (`E11`): checks unchanged target bytes,
+/// atomically publishes the already-fsynced `Preparing` journal, renames every already-fsynced
+/// target temp file into place, and deletes the journal as the atomic commit point.
+pub(crate) fn commit_staged_recoverable_writes(
+    mut batch: StagedRecoverableBatch,
+) -> Result<(), ObservatoryError> {
+    if batch.ops.is_empty() {
+        return Ok(());
+    }
+
+    recover_pending_publications(&batch.observatory_dir, None)?;
+
+    // Verify every target still holds the exact bytes recorded in the journal before publishing it.
+    for (path, _, prev_opt, _) in &batch.ops {
+        let current = read_optional_file_bytes(path)?;
+        if current.as_deref() != prev_opt.as_deref() {
+            return Err(observatory_io_error());
+        }
+    }
+
+    let journal_tmp = batch.journal_tmp.take().ok_or_else(observatory_io_error)?;
+    if fs::rename(&journal_tmp, &batch.journal_path).is_err() {
+        let _ = fs::remove_file(&journal_tmp);
+        return Err(observatory_io_error());
+    }
+
+    let resolved_ops: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)> = batch
+        .ops
+        .iter()
+        .map(|(p, _, prev, target)| (p.clone(), prev.clone(), target.clone()))
+        .collect();
+
+    for idx in 0..batch.ops.len() {
+        let target_path = batch.ops[idx].0.clone();
+        let tmp_path = batch.ops[idx].1.take().ok_or_else(observatory_io_error)?;
+        let rename_res = fs::rename(&tmp_path, &target_path).map_err(|_| {
+            let _ = fs::remove_file(&tmp_path);
+            observatory_io_error()
+        });
+        if let Err(err) = rename_res {
+            abort_and_rollback_transaction(
+                &batch.journal_path,
+                &mut batch.journal,
+                &resolved_ops,
+                idx,
+                None,
+            );
+            return Err(err);
+        }
+    }
+
+    if let Err(err) = fs::remove_file(&batch.journal_path).map_err(|_| observatory_io_error()) {
+        abort_and_rollback_transaction(
+            &batch.journal_path,
+            &mut batch.journal,
+            &resolved_ops,
+            resolved_ops.len(),
+            None,
+        );
+        return Err(err);
+    }
+
+    Ok(())
+}
+
 pub(crate) fn execute_recoverable_writes(
     observatory_dir: &Path,
     operation_kind: RecoveryOperationKind,
@@ -5521,9 +5922,18 @@ pub(crate) fn scan_constellation_for_human_edit(
     known_constellations: &[String],
     config: &ObservatoryConfig,
 ) -> Result<ConstellationHumanEditScan, ObservatoryError> {
+    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
+    scan_constellation_for_human_edit_with_index(galaxy_root, markdown, &known_index, config)
+}
+
+pub(crate) fn scan_constellation_for_human_edit_with_index(
+    galaxy_root: &Path,
+    markdown: &str,
+    known_index: &KnownConstellationIndex,
+    config: &ObservatoryConfig,
+) -> Result<ConstellationHumanEditScan, ObservatoryError> {
     let (frontmatter, body) = parse_constellation_frontmatter(markdown)?;
     let body_offset = body_start_offset(markdown)?;
-    let known_index = KnownConstellationIndex::new(galaxy_root, known_constellations);
 
     let mut structural_errors: Vec<ObservatoryError> = Vec::new();
     let mut section_errors: Vec<ObservatoryError> = Vec::new();
@@ -5567,7 +5977,7 @@ pub(crate) fn scan_constellation_for_human_edit(
         check_coordinate_sources: false,
         galaxy_root,
         frontmatter: &frontmatter,
-        known_index: &known_index,
+        known_index,
         config,
     };
 
@@ -5698,7 +6108,7 @@ pub(crate) fn scan_constellation_for_human_edit(
             if !extracted.is_empty() {
                 resolve_extracted_lines(
                     &extracted,
-                    &known_index,
+                    known_index,
                     &mut line_dedup,
                     &mut dummy_lines,
                     &mut section_errors,
@@ -7851,5 +8261,237 @@ Consequences.
             snap.constellations[0].stars[0].text,
             "Recovered shipping rule."
         );
+    }
+
+    #[test]
+    fn known_constellation_index_resolves_unique_and_rejects_ambiguous_targets_in_o1() {
+        let id_a = ConstellationId("con_01J0000000000000000000000A".into());
+        let id_b = ConstellationId("con_01J0000000000000000000000B".into());
+        let id_c = ConstellationId("con_01J0000000000000000000000C".into());
+        let mut ids = std::collections::HashMap::new();
+        ids.insert("features/shared.md".to_owned(), id_a.clone());
+        ids.insert("domain/shared.md".to_owned(), id_b.clone());
+        ids.insert("features/unique.md".to_owned(), id_c.clone());
+        let index = super::KnownConstellationIndex::from_ids(&ids);
+
+        assert_eq!(
+            index.resolve("unique"),
+            Some(("features/unique.md".to_owned(), Some(id_c.clone())))
+        );
+        assert_eq!(
+            index.resolve("unique.md"),
+            Some(("features/unique.md".to_owned(), Some(id_c.clone())))
+        );
+        assert_eq!(
+            index.resolve("features/unique"),
+            Some(("features/unique.md".to_owned(), Some(id_c)))
+        );
+        // Ambiguous stem/file across directories resolves only with path qualification.
+        assert_eq!(index.resolve("shared"), None);
+        assert_eq!(index.resolve("shared.md"), None);
+        assert_eq!(
+            index.resolve("features/shared"),
+            Some(("features/shared.md".to_owned(), Some(id_a)))
+        );
+        assert_eq!(
+            index.resolve("domain/shared.md"),
+            Some(("domain/shared.md".to_owned(), Some(id_b)))
+        );
+        assert_eq!(index.resolve("missing"), None);
+    }
+
+    #[test]
+    fn staged_recoverable_writes_commit_cleanly_and_clean_up_temp_files_on_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let obs = dir.path().join("observatory");
+        fs::create_dir_all(obs.join("features")).unwrap();
+        fs::write(obs.join("sky.toml"), "format_version = 1\n").unwrap();
+        let note_rel = "features/alpha.md";
+        let initial = b"---\ntype: feature\nid: con_01J0000000000000000000000A\ntitle: Alpha\n---\n\n## Purpose\n\nInitial.\n";
+        let updated = b"---\ntype: feature\nid: con_01J0000000000000000000000A\ntitle: Alpha\n---\n\n## Purpose\n\nUpdated.\n";
+        fs::write(obs.join(note_rel), initial).unwrap();
+
+        let write = super::RecoverableWrite {
+            target: super::RecoveryTarget::ConstellationNote {
+                relative_path: note_rel.to_owned(),
+            },
+            expected_bytes: Some(initial.to_vec()),
+            target_bytes: updated.to_vec(),
+        };
+
+        // 1. Conflict path: external edit happens between staging and commit -> refuses and
+        // deletes all staged `.sky-tmp-*` files on drop without touching the live file.
+        let staged_conflict = super::stage_recoverable_writes_outside_guard(
+            &obs,
+            super::RecoveryOperationKind::ObservatoryPublish,
+            std::slice::from_ref(&write),
+        )
+        .unwrap();
+        let concurrent = b"---\ntype: feature\nid: con_01J0000000000000000000000A\ntitle: Alpha\n---\n\n## Purpose\n\nConcurrent.\n";
+        fs::write(obs.join(note_rel), concurrent).unwrap();
+        assert!(super::commit_staged_recoverable_writes(staged_conflict).is_err());
+        assert_eq!(fs::read(obs.join(note_rel)).unwrap(), concurrent);
+        let leaked_tmps: Vec<_> = fs::read_dir(obs.join("features"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".sky-tmp-"))
+            .collect();
+        assert!(
+            leaked_tmps.is_empty(),
+            "staged temp files must be cleaned on conflict"
+        );
+
+        // 2. Clean commit path: succeeds and leaves zero temp files or pending journals.
+        let write_ok = super::RecoverableWrite {
+            target: super::RecoveryTarget::ConstellationNote {
+                relative_path: note_rel.to_owned(),
+            },
+            expected_bytes: Some(concurrent.to_vec()),
+            target_bytes: updated.to_vec(),
+        };
+        let staged_ok = super::stage_recoverable_writes_outside_guard(
+            &obs,
+            super::RecoveryOperationKind::ObservatoryPublish,
+            &[write_ok],
+        )
+        .unwrap();
+        super::commit_staged_recoverable_writes(staged_ok).unwrap();
+        assert_eq!(fs::read(obs.join(note_rel)).unwrap(), updated);
+        assert!(list_recovery_journals(&obs).is_empty());
+    }
+
+    #[test]
+    fn open_recovery_removes_orphaned_staging_temp_files_without_touching_decoys_or_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let obs = root.join("observatory");
+        let features = obs.join("features");
+        let stars_dir = obs.join(".sky").join("stars");
+        let recovery_dir = obs.join(".sky").join("recovery");
+        fs::create_dir_all(&features).unwrap();
+        fs::create_dir_all(&stars_dir).unwrap();
+        fs::write(obs.join("sky.toml"), "format_version = 1\n").unwrap();
+        let note_rel = "features/orders.md";
+        let initial = b"---\nid: con_01JDXK3M9Q7Z4V8B2N6C5T1R0A\ntype: feature\ntitle: Orders\n---\n\n## Purpose\n\nInitial.\n";
+        fs::write(obs.join(note_rel), initial).unwrap();
+        let star_id = StarId("star_01JDXK3M9Q7Z4V8B2N6C5T1R0B".to_owned());
+        fs::write(
+            stars_dir.join(format!("{}.md", star_id.0)),
+            b"state: live\n",
+        )
+        .unwrap();
+
+        let git_run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git_run(&["init", "-b", "main"]);
+        git_run(&["config", "user.email", "test@example.com"]);
+        git_run(&["config", "user.name", "Test"]);
+        git_run(&["add", "observatory"]);
+        git_run(&["commit", "-m", "seed observatory"]);
+        assert!(
+            git_run(&["status", "--porcelain", "observatory/"])
+                .trim()
+                .is_empty()
+        );
+
+        // Pre-stage a real multi-file batch (Constellation note + `.sky/stars/` metadata +
+        // `.sky/recovery/.sky-stage-<ULID>`) and simulate a hard crash via `mem::forget` so `Drop`
+        // NEVER runs (`5-Q24`).
+        let staged = super::stage_recoverable_writes_outside_guard(
+            &obs,
+            super::RecoveryOperationKind::ObservatoryPublish,
+            &[
+                super::RecoverableWrite {
+                    target: super::RecoveryTarget::ConstellationNote {
+                        relative_path: note_rel.to_owned(),
+                    },
+                    expected_bytes: Some(initial.to_vec()),
+                    target_bytes: b"updated note".to_vec(),
+                },
+                super::RecoverableWrite {
+                    target: super::RecoveryTarget::StarMetadata {
+                        star_id: star_id.clone(),
+                    },
+                    expected_bytes: Some(b"state: live\n".to_vec()),
+                    target_bytes: b"state: tombstone\n".to_vec(),
+                },
+            ],
+        )
+        .unwrap();
+        std::mem::forget(staged);
+
+        // Confirm orphaned `.sky-tmp-<ULID>` files are visibly untracked before recovery.
+        let dirty = git_run(&["status", "--porcelain", "observatory/"]);
+        assert!(
+            dirty.contains(".sky-tmp-"),
+            "crashed pre-stage must leave untracked .sky-tmp-<ULID> before recovery: {dirty}"
+        );
+        let stage_before: Vec<_> = fs::read_dir(&recovery_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| super::is_sky_stage_file_name(&e.file_name().to_string_lossy()))
+            .collect();
+        assert_eq!(stage_before.len(), 1, "expected 1 staged journal file");
+
+        // Plant non-matching decoys outside Git tracking first to verify strict name/scope matching.
+        let decoy_bad_ulid = features.join(".sky-tmp-not-a-ulid");
+        let decoy_stage_outside = features.join(".sky-stage-01JDXK3M9Q7Z4V8B2N6C5T1R0Z");
+        let decoy_dir = features.join(".sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0Y");
+        fs::write(&decoy_bad_ulid, b"keep").unwrap();
+        fs::write(&decoy_stage_outside, b"keep").unwrap();
+        fs::create_dir(&decoy_dir).unwrap();
+
+        let preservation = tempfile::tempdir().unwrap();
+        super::recover_observatory_root_with_preservation_root(&obs, preservation.path()).unwrap();
+
+        // Decoys stay untouched; remove them before checking Git cleanliness.
+        assert!(
+            decoy_bad_ulid.is_file(),
+            "non-ULID .sky-tmp-* must not be deleted"
+        );
+        assert!(
+            decoy_stage_outside.is_file(),
+            ".sky-stage-<ULID> outside recovery/ must not be deleted"
+        );
+        assert!(
+            decoy_dir.is_dir(),
+            "directory named .sky-tmp-<ULID> must not be deleted"
+        );
+        fs::remove_file(&decoy_bad_ulid).unwrap();
+        fs::remove_file(&decoy_stage_outside).unwrap();
+        fs::remove_dir(&decoy_dir).unwrap();
+
+        // No `.sky-tmp-<ULID>` anywhere under observatory/, no `.sky-stage-<ULID>` in recovery/,
+        // no user `.gitignore` created at repo root or `observatory/.gitignore`, and Git status clean.
+        assert!(!root.join(".gitignore").exists());
+        assert!(!obs.join(".gitignore").exists());
+        let stage_after: Vec<_> = fs::read_dir(&recovery_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| super::is_sky_stage_file_name(&e.file_name().to_string_lossy()))
+            .collect();
+        assert!(
+            stage_after.is_empty(),
+            "orphaned .sky-stage-<ULID> must be removed"
+        );
+        assert_eq!(
+            git_run(&["status", "--porcelain", "observatory/"]).trim(),
+            "",
+            "git status --porcelain observatory/ must be empty after recovery"
+        );
+        assert_eq!(fs::read(obs.join(note_rel)).unwrap(), initial);
     }
 }

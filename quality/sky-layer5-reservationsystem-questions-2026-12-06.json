@@ -1,0 +1,172 @@
+{
+  "decision": "5-Q13",
+  "repository": "https://github.com/Nathan-dOS/ReservationSystem",
+  "branch": "main",
+  "first_parent_total_commits": 8,
+  "r0_position": 4,
+  "r0_commit": "0718e85d04991b11900c82bdf907100190969664",
+  "head_commit": "ca797f23d6158550cb0a39a81a2ea2e279c63ade",
+  "frozen_before_any_star": true,
+  "questions": [
+    {
+      "id": "RQ01",
+      "region": "Models/ and Data/",
+      "answerable": true,
+      "question": "Which fields on the User entity carry a composite unique index in EF Core, and how does User store temporary ban information?",
+      "expected_path": "Reservation/Models/User.cs",
+      "expected_symbol": "User"
+    },
+    {
+      "id": "RQ02",
+      "region": "Models/ and Data/",
+      "answerable": true,
+      "question": "What foreign keys, schedule fields, status enum, and equipment associations are defined on the Reserve model?",
+      "expected_path": "Reservation/Models/Reserve.cs",
+      "expected_symbol": "Reserve"
+    },
+    {
+      "id": "RQ03",
+      "region": "Models/ and Data/",
+      "answerable": true,
+      "question": "Which entity relationships and foreign keys are configured in ApplicationDBContext.OnModelCreating?",
+      "expected_path": "Reservation/Data/ApplicationDBContext.cs",
+      "expected_symbol": "ApplicationDBContext.OnModelCreating"
+    },
+    {
+      "id": "RQ04",
+      "region": "Repository/ and Interfaces/",
+      "answerable": true,
+      "question": "How does ReserveRepository.GetReserveByRoomAndDateAsync detect overlapping time slots for a room on a given date?",
+      "expected_path": "Reservation/Repository/ReserveRepository.cs",
+      "expected_symbol": "ReserveRepository.GetReserveByRoomAndDateAsync"
+    },
+    {
+      "id": "RQ05",
+      "region": "Repository/ and Interfaces/",
+      "answerable": true,
+      "question": "How does ReserveRepository.ProcessExpiredReservations restore equipment inventory for past unprocessed reservations?",
+      "expected_path": "Reservation/Repository/ReserveRepository.cs",
+      "expected_symbol": "ReserveRepository.ProcessExpiredReservations"
+    },
+    {
+      "id": "RQ06",
+      "region": "Repository/ and Interfaces/",
+      "answerable": true,
+      "question": "How does EquipmentRepository.BuyingEquipments validate available stock and deduct requested equipment quantities?",
+      "expected_path": "Reservation/Repository/EquipmentRepository.cs",
+      "expected_symbol": "EquipmentRepository.BuyingEquipments"
+    },
+    {
+      "id": "RQ07",
+      "region": "Repository/ and Interfaces/",
+      "answerable": true,
+      "question": "How does UserManagmentRepository.BanUser persist a user's ban reason and expiration timestamp?",
+      "expected_path": "Reservation/Repository/UserManagmentRepository.cs",
+      "expected_symbol": "UserManagmentRepository.BanUser"
+    },
+    {
+      "id": "RQ08",
+      "region": "ReserveController and reservation flow",
+      "answerable": true,
+      "question": "What validation sequence does ReserveController.Create run before serializing the pending reservation into the ReserveData cookie?",
+      "expected_path": "Reservation/Controllers/ReserveController.cs",
+      "expected_symbol": "ReserveController.Create"
+    },
+    {
+      "id": "RQ09",
+      "region": "ReserveController and reservation flow",
+      "answerable": true,
+      "question": "How does ReserveController.Confirmation restore the pending reservation from the ReserveData cookie and reload missing room details?",
+      "expected_path": "Reservation/Controllers/ReserveController.cs",
+      "expected_symbol": "ReserveController.Confirmation"
+    },
+    {
+      "id": "RQ10",
+      "region": "ReserveController and reservation flow",
+      "answerable": true,
+      "question": "What happens when a user cancels an existing reservation in ReserveController.Cancel?",
+      "expected_path": "Reservation/Controllers/ReserveController.cs",
+      "expected_symbol": "ReserveController.Cancel"
+    },
+    {
+      "id": "RQ11",
+      "region": "ReserveController and reservation flow",
+      "answerable": true,
+      "question": "What duration discount tiers does ReserveServicesRepository.CalculatePriceByHours apply when pricing a room booking?",
+      "expected_path": "Reservation/Services/ReserveServicesRepository.cs",
+      "expected_symbol": "ReserveServicesRepository.CalculatePriceByHours"
+    },
+    {
+      "id": "RQ12",
+      "region": "ReserveController and reservation flow",
+      "answerable": true,
+      "question": "How does ReserveServicesRepository.IsReserveTimeOneHourAhead enforce the one-hour advance booking requirement?",
+      "expected_path": "Reservation/Services/ReserveServicesRepository.cs",
+      "expected_symbol": "ReserveServicesRepository.IsReserveTimeOneHourAhead"
+    },
+    {
+      "id": "RQ13",
+      "region": "Other Controllers/",
+      "answerable": true,
+      "question": "Which professional claims (OABNumber and CRMNumber) does RoomController.Detail require before granting access to LawOffice or MedicalOffice rooms?",
+      "expected_path": "Reservation/Controllers/RoomController.cs",
+      "expected_symbol": "RoomController.Detail"
+    },
+    {
+      "id": "RQ14",
+      "region": "Other Controllers/",
+      "answerable": true,
+      "question": "How does AccountController.Register assign user roles and attach IsMedico/CRMNumber or IsAdvogado/OABNumber claims?",
+      "expected_path": "Reservation/Controllers/AccountController.cs",
+      "expected_symbol": "AccountController.Register"
+    },
+    {
+      "id": "RQ15",
+      "region": "Other Controllers/",
+      "answerable": true,
+      "question": "How does ReportController.Index restrict which incident reports are visible to general versus admin roles?",
+      "expected_path": "Reservation/Controllers/ReportController.cs",
+      "expected_symbol": "ReportController.Index"
+    },
+    {
+      "id": "RQ16",
+      "region": "Program.cs and configuration",
+      "answerable": true,
+      "question": "Which SQLite DbContext, Identity options, scoped repositories, cookie authentication, and BanCleanupService hosted service are configured in Program.cs?",
+      "expected_path": "Reservation/Program.cs",
+      "expected_symbol": null
+    },
+    {
+      "id": "RQ17",
+      "region": "Unanswerable",
+      "answerable": false,
+      "question": "How does the application process Stripe credit-card webhook payments and issue automated refunds when a reservation is cancelled?",
+      "expected_path": null,
+      "expected_symbol": null
+    },
+    {
+      "id": "RQ18",
+      "region": "Unanswerable",
+      "answerable": false,
+      "question": "Which SMTP or SendGrid email templates are sent to confirm a room booking or remind users before their reservation starts?",
+      "expected_path": null,
+      "expected_symbol": null
+    },
+    {
+      "id": "RQ19",
+      "region": "Unanswerable",
+      "answerable": false,
+      "question": "How are JWT bearer access tokens issued, signed, and refreshed for mobile REST API clients?",
+      "expected_path": null,
+      "expected_symbol": null
+    },
+    {
+      "id": "RQ20",
+      "region": "Unanswerable",
+      "answerable": false,
+      "question": "How does the system synchronize room reservations with Google Calendar or export iCalendar .ics feeds?",
+      "expected_path": null,
+      "expected_symbol": null
+    }
+  ]
+}

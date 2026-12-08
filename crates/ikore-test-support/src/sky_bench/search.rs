@@ -17,19 +17,26 @@
 
 use super::metrics::{Delivery, Item, Mode, RetrievalSystem, Snippet, score, summarize};
 use super::{Corpus, Question, Result, vault};
+use ikore_core::sky_host::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
 use ikore_sky::coordinates::{
     CoordinateErrorCode, CoordinateSpec, default_coordinates_config, validate_coordinate_f1_f5,
 };
 use ikore_sky::index::{
-    DocumentTokenCounter, EmbeddingProvider, open_sky_index, pinned_embedding_model, rebuild_index,
-    reconcile_pending_embeddings,
+    DocumentTokenCounter, EmbeddingProvider, GenerationIdentity, SkyIndexHandle,
+    WordPieceTokenCounter, feature_star_ids_in_document_order, open_sky_index,
+    pinned_embedding_model, rebuild_index, reconcile_pending_embeddings, sky_index_artifact_paths,
+    verify_model_digest,
 };
+use ikore_sky::observatory::{ConstellationId, StarId};
 use ikore_sky::search::{
-    HashingEmbeddingProvider, HostSearchContext, SearchAblations, SearchBudget, SearchConfig,
-    SearchInputs, SearchQuery, SearchRequest, SearchSource, WordTokenCounter,
-    default_search_config, embed_search_queries, execute_search,
+    HashingEmbeddingProvider, HostSearchContext, LineWeightTable, QueryEmbeddings, QueryVector,
+    SearchAblations, SearchBudget, SearchConfig, SearchInputs, SearchQuery, SearchRequest,
+    SearchSource, StarHit, WordTokenCounter, build_initial_feature_package, default_search_config,
+    embed_search_queries, execute_search_with_weights, project_initial_feature_stars,
 };
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{BufRead, Write};
 use std::time::Instant;
 use tempfile::TempDir;
 
@@ -48,6 +55,7 @@ fn describe<E: std::fmt::Debug>(error: E) -> String {
 pub struct EmbeddingSetup {
     provider: Box<dyn EmbeddingProvider>,
     counter: Box<dyn DocumentTokenCounter>,
+    strict_no_degradation: bool,
 }
 
 impl EmbeddingSetup {
@@ -56,6 +64,7 @@ impl EmbeddingSetup {
         Self {
             provider: Box::new(HashingEmbeddingProvider::new()),
             counter: Box::new(WordTokenCounter),
+            strict_no_degradation: false,
         }
     }
 
@@ -64,8 +73,58 @@ impl EmbeddingSetup {
         provider: Box<dyn EmbeddingProvider>,
         counter: Box<dyn DocumentTokenCounter>,
     ) -> Self {
-        Self { provider, counter }
+        Self {
+            provider,
+            counter,
+            strict_no_degradation: false,
+        }
     }
+
+    /// The real production Ollama provider paired with the exact BERT `WordPiece` token counter
+    /// (`5-Q2`, `4-Q38`). Immediately verifies the local model manifest digest and fails fast on
+    /// mismatch or unreachable Ollama so no degraded sample can enter paired measurements.
+    pub fn ollama_pinned() -> Result<Self> {
+        let pin = pinned_embedding_model();
+        let mut provider = OllamaEmbeddingProvider::new(OLLAMA_BASE_URL, &pin.tag)?;
+        let digest = provider.check_model_digest().map_err(describe)?;
+        verify_model_digest(&pin, &digest).map_err(describe)?;
+        Ok(Self {
+            provider: Box::new(provider),
+            counter: Box::new(WordPieceTokenCounter),
+            strict_no_degradation: true,
+        })
+    }
+
+    /// Enables strict mode where any embedding unavailability or digest mismatch aborts instead of
+    /// degrading to BM25 (`5-Q2`).
+    pub fn with_strict_no_degradation(mut self, strict: bool) -> Self {
+        self.strict_no_degradation = strict;
+        self
+    }
+}
+
+/// Evaluation scope for Sky retrieval (`2-Q6`, `5-Q2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkyScope {
+    /// Scope `(a)`: `stage` search with active feature Constellation pinned + stage role weights +
+    /// `SS-R17` initial feature package (main comparison: package + search deduplicated union,
+    /// package first; search-only reported alongside).
+    FeatureStage,
+    /// Scope `(b)`: `project` search with question text only, no feature pin or package.
+    Project,
+}
+
+/// Output of one scoped Sky retrieval call (`5-Q2`).
+#[derive(Debug)]
+pub struct ScopedSkyDelivery {
+    pub delivery: Delivery,
+    pub search_only: Option<Delivery>,
+    pub facts_in_order: Vec<String>,
+    pub search_only_facts_in_order: Option<Vec<String>>,
+    pub package_star_count: usize,
+    pub search_star_count: usize,
+    pub embed_ms: f64,
+    pub degraded: Option<String>,
 }
 
 /// Why the comparison cannot run: one entry per fact Sky refuses, or one for the index as a whole.
@@ -165,12 +224,74 @@ pub fn variants() -> Vec<(&'static str, SearchAblations)> {
 
 /// The Sky search over a corpus fully held by the index, behind an injectable embedding provider.
 pub struct SkySearch {
-    _root: TempDir,
-    _data: TempDir,
-    source: SearchSource,
-    config: SearchConfig,
-    ablations: SearchAblations,
-    provider: Box<dyn EmbeddingProvider>,
+    pub(super) _root: TempDir,
+    pub(super) _data: TempDir,
+    pub(super) handle: SkyIndexHandle,
+    pub(super) generation: GenerationIdentity,
+    pub(super) source: SearchSource,
+    pub(super) star_to_fact: BTreeMap<StarId, String>,
+    pub(super) constellation_ids: HashSet<ConstellationId>,
+    pub(super) config: SearchConfig,
+    pub(super) ablations: SearchAblations,
+    pub(super) provider: Box<dyn EmbeddingProvider>,
+    pub(super) strict_no_degradation: bool,
+    pub(super) index_ms: f64,
+    pub(super) db_bytes: u64,
+    pub(super) model_digest: String,
+}
+
+/// Formats one delivered Star hit with its resolved Coordinates and without `fp` or code (`C6`, `5-Q2`).
+fn format_delivered_star(hit: &StarHit) -> String {
+    let mut out = format!(
+        "[{:?}] {} ({}): {}",
+        hit.kind, hit.constellation, hit.heading, hit.text
+    );
+    for coord in hit.coordinates.iter().chain(&hit.also) {
+        out.push_str("\ncoordinates: ");
+        out.push_str(&coord.path);
+        if let Some(symbol) = &coord.symbol {
+            out.push_str(" · symbol: ");
+            out.push_str(symbol);
+        }
+        if let Some(line) = coord.line {
+            out.push_str(&format!(" · line: {line}"));
+        }
+        out.push_str(&format!(" · state: {:?}", coord.state));
+    }
+    out
+}
+
+fn star_hit_to_item(hit: &StarHit) -> Item {
+    let located = hit.coordinates.iter().chain(&hit.also);
+    Item {
+        path: hit.constellation.clone(),
+        text: format_delivered_star(hit),
+        // The search delivers a path and a line, never code, so the snippet text is empty.
+        snippets: located
+            .filter_map(|coordinate| {
+                let line = usize::try_from(coordinate.line?).ok()?;
+                Some(Snippet {
+                    path: coordinate.path.clone(),
+                    start: line,
+                    end: line,
+                    text: String::new(),
+                })
+            })
+            .collect(),
+        similarity: hit.similarity,
+    }
+}
+
+fn sqlite_bytes(data_dir: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(paths) = sky_index_artifact_paths(data_dir, PROJECT_ID) {
+        for path in paths {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
 }
 
 /// Stable code of a Coordinate error that stops the index from holding a fact.
@@ -205,8 +326,18 @@ fn blocking_facts(corpus: &Corpus, root: &std::path::Path) -> Vec<Blocker> {
 }
 
 impl SkySearch {
-    /// Prepares the mode over the frozen corpus, with the frozen mock repository as its code.
+    /// Prepares the mode over the frozen corpus using the `5-Q1` paired normalization rules, with
+    /// the frozen mock repository as its code. The frozen fixture files are never modified.
     pub fn prepare_frozen(corpus: &Corpus, setup: EmbeddingSetup) -> Result<SkyBuild> {
+        let root = tempfile::tempdir()?;
+        vault::materialize_with_history(root.path(), false)?;
+        let paired = corpus.prepare_paired(root.path())?;
+        Self::prepare_in(root, &paired.corpus, setup)
+    }
+
+    /// Prepares the mode over the raw (unpaired) frozen corpus without applying `5-Q1` rules,
+    /// preserving the `4-Q48` blocked-path check for unmodified corpora.
+    pub fn prepare_frozen_raw(corpus: &Corpus, setup: EmbeddingSetup) -> Result<SkyBuild> {
         let root = tempfile::tempdir()?;
         vault::materialize_with_history(root.path(), false)?;
         Self::prepare_in(root, corpus, setup)
@@ -227,7 +358,14 @@ impl SkySearch {
         let EmbeddingSetup {
             mut provider,
             mut counter,
+            strict_no_degradation,
         } = setup;
+        let model_digest = provider.check_model_digest().map_err(describe)?;
+        let pin = pinned_embedding_model();
+        if strict_no_degradation {
+            verify_model_digest(&pin, &model_digest).map_err(describe)?;
+        }
+        let started = Instant::now();
         let data = tempfile::tempdir()?;
         let mut handle = open_sky_index(data.path(), PROJECT_ID).map_err(describe)?;
         let generation = match rebuild_index(&mut handle, root.path(), BRANCH, HEAD) {
@@ -246,11 +384,13 @@ impl SkySearch {
         reconcile_pending_embeddings(
             &handle,
             &generation,
-            &pinned_embedding_model(),
+            &pin,
             counter.as_mut(),
             provider.as_mut(),
         )
         .map_err(describe)?;
+        let index_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let db_bytes = sqlite_bytes(data.path());
         let source = SearchSource::load(
             &handle,
             &generation,
@@ -259,18 +399,541 @@ impl SkySearch {
             Vec::new(),
         )
         .map_err(describe)?;
+        let star_to_fact = corpus
+            .facts
+            .iter()
+            .map(|fact| (StarId(vault::id("star", &fact.id)), fact.id.clone()))
+            .collect();
+        let constellation_ids = corpus
+            .facts
+            .iter()
+            .map(|fact| ConstellationId(vault::id("con", &fact.constellation.path)))
+            .collect();
         Ok(SkyBuild::Ready(Box::new(Self {
             _root: root,
             _data: data,
+            handle,
+            generation,
             source,
+            star_to_fact,
+            constellation_ids,
             config: default_search_config(),
             ablations: SearchAblations::default(),
             provider,
+            strict_no_degradation,
+            index_ms,
+            db_bytes,
+            model_digest,
         })))
     }
 
     pub fn set_ablations(&mut self, ablations: SearchAblations) {
         self.ablations = ablations;
+    }
+
+    pub fn set_config(&mut self, config: SearchConfig) {
+        self.config = config;
+    }
+
+    pub fn config(&self) -> &SearchConfig {
+        &self.config
+    }
+
+    pub fn index_ms(&self) -> f64 {
+        self.index_ms
+    }
+
+    pub fn db_bytes(&self) -> u64 {
+        self.db_bytes
+    }
+
+    pub fn model_digest(&self) -> &str {
+        &self.model_digest
+    }
+
+    pub fn star_count(&self) -> usize {
+        self.star_to_fact.len()
+    }
+
+    fn build_context_and_request(
+        &self,
+        question: &Question,
+        scope: SkyScope,
+    ) -> (HostSearchContext, SearchRequest) {
+        match scope {
+            SkyScope::FeatureStage => {
+                let feature_path = format!("features/{}.md", question.feature);
+                let feature_id = ConstellationId(vault::id("con", &feature_path));
+                let has_feature = self.constellation_ids.contains(&feature_id);
+                let context = HostSearchContext {
+                    project_id: PROJECT_ID.to_owned(),
+                    branch_ref: BRANCH.to_owned(),
+                    head_oid: HEAD.to_owned(),
+                    execution_id: question.id.clone(),
+                    active_feature_constellation: has_feature.then_some(feature_id),
+                    required_context_paths: Vec::new(),
+                    active_stage_role: Some(question.stage.clone()),
+                    stage_allowed_kinds: None,
+                };
+                let request = SearchRequest {
+                    queries: vec![SearchQuery::Stage {
+                        query: question.text.clone(),
+                    }],
+                };
+                (context, request)
+            }
+            SkyScope::Project => {
+                let context = HostSearchContext {
+                    project_id: PROJECT_ID.to_owned(),
+                    branch_ref: BRANCH.to_owned(),
+                    head_oid: HEAD.to_owned(),
+                    execution_id: question.id.clone(),
+                    active_feature_constellation: None,
+                    required_context_paths: Vec::new(),
+                    active_stage_role: None,
+                    stage_allowed_kinds: None,
+                };
+                let request = SearchRequest {
+                    queries: vec![SearchQuery::Project {
+                        query: question.text.clone(),
+                    }],
+                };
+                (context, request)
+            }
+        }
+    }
+
+    pub(super) fn execute_with_vectors(
+        &self,
+        question: &Question,
+        scope: SkyScope,
+        vectors: &QueryEmbeddings,
+        embed_ms: f64,
+        started: Instant,
+        enforce_strict: bool,
+    ) -> Result<ScopedSkyDelivery> {
+        self.execute_with_vectors_and_weights(
+            question,
+            scope,
+            vectors,
+            embed_ms,
+            started,
+            enforce_strict,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_with_vectors_and_weights(
+        &self,
+        question: &Question,
+        scope: SkyScope,
+        vectors: &QueryEmbeddings,
+        embed_ms: f64,
+        started: Instant,
+        enforce_strict: bool,
+        line_weights_override: Option<LineWeightTable>,
+    ) -> Result<ScopedSkyDelivery> {
+        let (context, request) = self.build_context_and_request(question, scope);
+        let package_stars: Vec<StarHit> = if scope == SkyScope::FeatureStage
+            && let Some(feature_id) = context.active_feature_constellation.as_ref()
+        {
+            let ids = feature_star_ids_in_document_order(
+                &self.handle,
+                &self.generation,
+                feature_id,
+                self.config.initial_feature_stars,
+            )
+            .map_err(describe)?;
+            let projected =
+                project_initial_feature_stars(&context, &self.config, &self.source, &ids);
+            let pkg = build_initial_feature_package(
+                &context,
+                &projected,
+                &SearchBudget { used: 0, limit: 1 },
+                &self.config,
+            );
+            pkg.stars
+        } else {
+            Vec::new()
+        };
+
+        let outcome = execute_search_with_weights(
+            &SearchInputs {
+                context: &context,
+                request: &request,
+                config: &self.config,
+                ablations: self.ablations,
+                sources: std::slice::from_ref(&self.source),
+                query_vectors: vectors,
+                budget: SearchBudget { used: 1, limit: 1 },
+            },
+            line_weights_override,
+        )
+        .map_err(describe)?;
+
+        if enforce_strict && outcome.response.degraded.is_some() {
+            return Err(format!(
+                "Sky degraded to BM25 on {} under strict real measurement (5-Q2)",
+                question.id
+            )
+            .into());
+        }
+
+        let group = outcome.response.results.first().ok_or("empty response")?;
+        let trace = outcome.traces.first().ok_or("missing trace")?;
+        let search_stars = &group.stars;
+        let latency_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let strategy = trace.strategies.join("+");
+        let degraded = outcome
+            .response
+            .degraded
+            .map(|reason| serde_json::to_value(reason).unwrap_or(Value::Null))
+            .and_then(|v| v.as_str().map(str::to_owned));
+
+        let map_facts = |stars: &[StarHit]| -> Vec<String> {
+            stars
+                .iter()
+                .filter_map(|hit| self.star_to_fact.get(&hit.id).cloned())
+                .collect()
+        };
+
+        let search_items: Vec<Item> = search_stars.iter().map(star_hit_to_item).collect();
+        let search_facts = map_facts(search_stars);
+        let base_trace = json!({
+            "search_trace": serde_json::to_value(trace)?,
+            "embed_ms": embed_ms,
+            "package_star_count": package_stars.len(),
+            "search_star_count": search_stars.len(),
+            "degraded": degraded,
+        });
+
+        match scope {
+            SkyScope::FeatureStage => {
+                // 5-Q2 main comparison: deduplicated union, initial feature package first.
+                let mut seen: HashSet<&StarId> = HashSet::new();
+                let mut merged: Vec<&StarHit> =
+                    Vec::with_capacity(package_stars.len() + search_stars.len());
+                for star in &package_stars {
+                    if seen.insert(&star.id) {
+                        merged.push(star);
+                    }
+                }
+                for star in search_stars {
+                    if seen.insert(&star.id) {
+                        merged.push(star);
+                    }
+                }
+                let merged_items: Vec<Item> = merged.iter().map(|s| star_hit_to_item(s)).collect();
+                let merged_facts: Vec<String> = merged
+                    .iter()
+                    .filter_map(|hit| self.star_to_fact.get(&hit.id).cloned())
+                    .collect();
+                let delivery = Delivery {
+                    items: merged_items,
+                    latency_ms,
+                    strategy: strategy.clone(),
+                    trace: base_trace.clone(),
+                };
+                let search_only = Delivery {
+                    items: search_items,
+                    latency_ms,
+                    strategy,
+                    trace: base_trace,
+                };
+                Ok(ScopedSkyDelivery {
+                    delivery,
+                    search_only: Some(search_only),
+                    facts_in_order: merged_facts,
+                    search_only_facts_in_order: Some(search_facts),
+                    package_star_count: package_stars.len(),
+                    search_star_count: search_stars.len(),
+                    embed_ms,
+                    degraded,
+                })
+            }
+            SkyScope::Project => Ok(ScopedSkyDelivery {
+                delivery: Delivery {
+                    items: search_items,
+                    latency_ms,
+                    strategy,
+                    trace: base_trace,
+                },
+                search_only: None,
+                facts_in_order: search_facts,
+                search_only_facts_in_order: None,
+                package_star_count: 0,
+                search_star_count: search_stars.len(),
+                embed_ms,
+                degraded,
+            }),
+        }
+    }
+
+    /// Runs one scoped Sky retrieval with live query embedding (`5-Q2`).
+    pub fn retrieve_scoped(
+        &mut self,
+        question: &Question,
+        scope: SkyScope,
+    ) -> Result<ScopedSkyDelivery> {
+        let started = Instant::now();
+        let (_, request) = self.build_context_and_request(question, scope);
+        let embed_started = Instant::now();
+        let vectors =
+            embed_search_queries(&request, Some(self.provider.as_mut())).map_err(describe)?;
+        let embed_ms = embed_started.elapsed().as_secs_f64() * 1_000.0;
+        if self.strict_no_degradation
+            && vectors
+                .vectors()
+                .iter()
+                .any(|v| matches!(v, QueryVector::Unavailable))
+        {
+            return Err(format!(
+                "Ollama query embedding unavailable on {} under strict real measurement (5-Q2)",
+                question.id
+            )
+            .into());
+        }
+        self.execute_with_vectors(
+            question,
+            scope,
+            &vectors,
+            embed_ms,
+            started,
+            self.strict_no_degradation,
+        )
+    }
+
+    /// Runs one degraded lexical BM25 retrieval (`5-Q2` separate record).
+    pub fn retrieve_degraded_bm25(
+        &mut self,
+        question: &Question,
+        scope: SkyScope,
+    ) -> Result<ScopedSkyDelivery> {
+        let started = Instant::now();
+        let (_, request) = self.build_context_and_request(question, scope);
+        let vectors = QueryEmbeddings::unavailable(&request);
+        self.execute_with_vectors(question, scope, &vectors, 0.0, started, false)
+    }
+
+    /// Serves one-question-at-a-time JSONL requests over `reader`/`writer` (`5-Q2`, `5-Q4`).
+    pub fn serve_jsonl(
+        &mut self,
+        corpus: &Corpus,
+        mut reader: impl BufRead,
+        mut writer: impl Write,
+    ) -> Result<()> {
+        let by_id: BTreeMap<&str, &Question> = corpus
+            .questions
+            .iter()
+            .map(|q| (q.id.as_str(), q))
+            .collect();
+        let ready = json!({
+            "ready": true,
+            "index_ms": self.index_ms,
+            "db_bytes": self.db_bytes,
+            "stars": self.star_to_fact.len(),
+            "questions": corpus.questions.len(),
+            "model_digest": self.model_digest,
+        });
+        writeln!(writer, "{ready}")?;
+        writer.flush()?;
+
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let req: Value = serde_json::from_str(trimmed)?;
+            if req.get("command").and_then(Value::as_str) == Some("quit") {
+                break;
+            }
+            let qid = req
+                .get("question")
+                .and_then(Value::as_str)
+                .ok_or("missing question")?;
+            let condition = req
+                .get("condition")
+                .and_then(Value::as_str)
+                .ok_or("missing condition")?;
+            let scope = match condition {
+                "sky_a" => SkyScope::FeatureStage,
+                "sky_b" => SkyScope::Project,
+                other => return Err(format!("unknown Sky condition: {other}").into()),
+            };
+            let question = *by_id
+                .get(qid)
+                .ok_or_else(|| format!("unknown question id: {qid}"))?;
+            let result = self.retrieve_scoped(question, scope)?;
+            let metrics_val = score(question, &corpus.facts, &result.delivery);
+            let search_only_val = result.search_only.as_ref().map(|d| {
+                json!({
+                    "metrics": score(question, &corpus.facts, d),
+                    "facts_in_order": result.search_only_facts_in_order,
+                    "star_count": result.search_star_count,
+                })
+            });
+            let reply = json!({
+                "question": question.id,
+                "condition": condition,
+                "category": question.category,
+                "feature": question.feature,
+                "stage": question.stage,
+                "names_feature": question.names_feature,
+                "strategy": result.delivery.strategy,
+                "in_process_latency_ms": result.delivery.latency_ms,
+                "embed_ms": result.embed_ms,
+                "package_star_count": result.package_star_count,
+                "search_star_count": result.search_star_count,
+                "degraded": result.degraded,
+                "facts_in_order": result.facts_in_order,
+                "metrics": metrics_val,
+                "search_only": search_only_val,
+            });
+            writeln!(writer, "{reply}")?;
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Runs all 8 `4-Q45` ablation variants over `corpus` with precomputed query embeddings,
+    /// reporting scope `(a)` (`package + search` and `search_only`) and scope `(b)` separately.
+    pub fn run_ablations(&mut self, corpus: &Corpus) -> Result<Value> {
+        let mut query_vecs: Vec<(QueryEmbeddings, f64)> =
+            Vec::with_capacity(corpus.questions.len());
+        for question in &corpus.questions {
+            let req = SearchRequest {
+                queries: vec![SearchQuery::Project {
+                    query: question.text.clone(),
+                }],
+            };
+            let t0 = Instant::now();
+            let vecs =
+                embed_search_queries(&req, Some(self.provider.as_mut())).map_err(describe)?;
+            let embed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+            if self.strict_no_degradation
+                && vecs
+                    .vectors()
+                    .iter()
+                    .any(|v| matches!(v, QueryVector::Unavailable))
+            {
+                return Err(format!(
+                    "Ollama query embedding unavailable on {} during ablations",
+                    question.id
+                )
+                .into());
+            }
+            query_vecs.push((vecs, embed_ms));
+        }
+
+        let saved_ablations = self.ablations;
+        let mut variants_out = Vec::new();
+        for (name, ablations) in variants() {
+            self.set_ablations(ablations);
+            let mut rows_a = Vec::with_capacity(corpus.questions.len());
+            let mut rows_a_search = Vec::with_capacity(corpus.questions.len());
+            let mut rows_b = Vec::with_capacity(corpus.questions.len());
+            for (question, (vecs, embed_ms)) in corpus.questions.iter().zip(&query_vecs) {
+                let res_a = self.execute_with_vectors(
+                    question,
+                    SkyScope::FeatureStage,
+                    vecs,
+                    *embed_ms,
+                    Instant::now(),
+                    self.strict_no_degradation,
+                )?;
+                rows_a.push(json!({
+                    "id": question.id,
+                    "category": question.category,
+                    "strategy": res_a.delivery.strategy,
+                    "metrics": score(question, &corpus.facts, &res_a.delivery),
+                }));
+                if let Some(so) = &res_a.search_only {
+                    rows_a_search.push(json!({
+                        "id": question.id,
+                        "category": question.category,
+                        "strategy": so.strategy,
+                        "metrics": score(question, &corpus.facts, so),
+                    }));
+                }
+                let res_b = self.execute_with_vectors(
+                    question,
+                    SkyScope::Project,
+                    vecs,
+                    *embed_ms,
+                    Instant::now(),
+                    self.strict_no_degradation,
+                )?;
+                rows_b.push(json!({
+                    "id": question.id,
+                    "category": question.category,
+                    "strategy": res_b.delivery.strategy,
+                    "metrics": score(question, &corpus.facts, &res_b.delivery),
+                }));
+            }
+            variants_out.push(json!({
+                "variant": name,
+                "ablations": serde_json::to_value(ablations)?,
+                "scope_a_package_plus_search": summarize(&rows_a),
+                "scope_a_search_only": summarize(&rows_a_search),
+                "scope_b_project": summarize(&rows_b),
+            }));
+        }
+        self.set_ablations(saved_ablations);
+        Ok(json!({
+            "mode": "sky-ablations-real",
+            "status": "ready",
+            "model_digest": self.model_digest,
+            "questions": corpus.questions.len(),
+            "variants": variants_out,
+        }))
+    }
+
+    /// Runs degraded BM25 mode once over `corpus` for separate reporting (`5-Q2`).
+    pub fn run_degraded_bm25(&mut self, corpus: &Corpus) -> Result<Value> {
+        let mut rows_a = Vec::with_capacity(corpus.questions.len());
+        let mut rows_a_search = Vec::with_capacity(corpus.questions.len());
+        let mut rows_b = Vec::with_capacity(corpus.questions.len());
+        for question in &corpus.questions {
+            let res_a = self.retrieve_degraded_bm25(question, SkyScope::FeatureStage)?;
+            rows_a.push(json!({
+                "id": question.id,
+                "category": question.category,
+                "strategy": res_a.delivery.strategy,
+                "degraded": res_a.degraded,
+                "metrics": score(question, &corpus.facts, &res_a.delivery),
+            }));
+            if let Some(so) = &res_a.search_only {
+                rows_a_search.push(json!({
+                    "id": question.id,
+                    "category": question.category,
+                    "strategy": so.strategy,
+                    "degraded": res_a.degraded,
+                    "metrics": score(question, &corpus.facts, so),
+                }));
+            }
+            let res_b = self.retrieve_degraded_bm25(question, SkyScope::Project)?;
+            rows_b.push(json!({
+                "id": question.id,
+                "category": question.category,
+                "strategy": res_b.delivery.strategy,
+                "degraded": res_b.degraded,
+                "metrics": score(question, &corpus.facts, &res_b.delivery),
+            }));
+        }
+        Ok(json!({
+            "mode": "sky-degraded-bm25",
+            "status": "ready",
+            "questions": corpus.questions.len(),
+            "scope_a_package_plus_search": { "summary": summarize(&rows_a), "rows": rows_a },
+            "scope_a_search_only": { "summary": summarize(&rows_a_search), "rows": rows_a_search },
+            "scope_b_project": { "summary": summarize(&rows_b), "rows": rows_b },
+        }))
     }
 
     /// Runs every variant over every `stride`-th question and scores it with the shared metrics.
@@ -307,66 +970,8 @@ impl SkySearch {
 
 impl RetrievalSystem for SkySearch {
     fn retrieve(&mut self, question: &Question, _mode: Mode) -> Result<Delivery> {
-        let started = Instant::now();
-        let request = SearchRequest {
-            queries: vec![SearchQuery::Project {
-                query: question.text.clone(),
-            }],
-        };
-        let vectors =
-            embed_search_queries(&request, Some(self.provider.as_mut())).map_err(describe)?;
-        let context = HostSearchContext {
-            project_id: PROJECT_ID.to_owned(),
-            branch_ref: BRANCH.to_owned(),
-            head_oid: HEAD.to_owned(),
-            execution_id: question.id.clone(),
-            active_feature_constellation: None,
-            required_context_paths: Vec::new(),
-            active_stage_role: None,
-            stage_allowed_kinds: None,
-        };
-        let outcome = execute_search(&SearchInputs {
-            context: &context,
-            request: &request,
-            config: &self.config,
-            ablations: self.ablations,
-            sources: std::slice::from_ref(&self.source),
-            query_vectors: &vectors,
-            budget: SearchBudget { used: 1, limit: 1 },
-        })
-        .map_err(describe)?;
-        let group = outcome.response.results.first().ok_or("empty response")?;
-        let trace = outcome.traces.first().ok_or("missing trace")?;
-        let items = group
-            .stars
-            .iter()
-            .map(|hit| {
-                let located = hit.coordinates.iter().chain(&hit.also);
-                Item {
-                    path: hit.constellation.clone(),
-                    text: hit.text.clone(),
-                    // The search delivers a path and a line, never code, so the snippet text is empty.
-                    snippets: located
-                        .filter_map(|coordinate| {
-                            let line = usize::try_from(coordinate.line?).ok()?;
-                            Some(Snippet {
-                                path: coordinate.path.clone(),
-                                start: line,
-                                end: line,
-                                text: String::new(),
-                            })
-                        })
-                        .collect(),
-                    similarity: hit.similarity,
-                }
-            })
-            .collect();
-        Ok(Delivery {
-            items,
-            latency_ms: started.elapsed().as_secs_f64() * 1_000.0,
-            strategy: trace.strategies.join("+"),
-            trace: serde_json::to_value(trace)?,
-        })
+        let scoped = self.retrieve_scoped(question, SkyScope::Project)?;
+        Ok(scoped.delivery)
     }
 }
 
@@ -628,7 +1233,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frozen_corpus_is_blocked_by_its_refused_fact_and_stays_untouched() {
+    fn the_raw_frozen_corpus_is_blocked_and_the_paired_corpus_indexes_cleanly() {
         let corpus = Corpus::load().expect("frozen corpus");
         let before = serde_json::to_string(&corpus.facts).expect("facts");
         let refused_fp = corpus
@@ -638,14 +1243,31 @@ mod tests {
             .and_then(|fact| fact.code.as_ref())
             .map(|code| code.fp.clone())
             .expect("the refused fact");
-        let result = run_deterministic(&corpus, 1).expect("the phase reports the block");
-        assert_eq!(result["status"], "blocked");
+
+        // Raw (unpaired) corpus still triggers the 4-Q48 blocked path without leaking `fp`.
+        let raw_build = SkySearch::prepare_frozen_raw(&corpus, EmbeddingSetup::deterministic())
+            .expect("raw prepare");
+        let SkyBuild::Blocked(blocked) = raw_build else {
+            panic!("raw frozen corpus must remain blocked on F0162");
+        };
+        let raw_value = blocked.to_value();
+        assert_eq!(raw_value["status"], "blocked");
         assert_eq!(
-            result["blocked_by"],
+            raw_value["blocked_by"],
             json!([{"fact": "F0162", "code": "fp_secret"}])
         );
-        assert!(result.get("variants").is_none(), "no comparative table");
-        assert!(!result.to_string().contains(&refused_fp));
+        assert!(raw_value.get("variants").is_none(), "no comparative table");
+        assert!(!raw_value.to_string().contains(&refused_fp));
+
+        // Paired corpus (5-Q1 rules) indexes all 298 facts cleanly with status=ready.
+        let paired_build = SkySearch::prepare_frozen(&corpus, EmbeddingSetup::deterministic())
+            .expect("paired prepare");
+        let SkyBuild::Ready(mut mode) = paired_build else {
+            panic!("paired frozen corpus must index cleanly without blocked status");
+        };
+        let result = mode.run(&corpus, 12).expect("paired deterministic run");
+        assert_eq!(result["status"], "ready");
+        assert_eq!(result["questions"], 12);
         assert_eq!(serde_json::to_string(&corpus.facts).expect("facts"), before);
         super::super::manifest().expect("the frozen data and its manifest are unchanged");
     }
@@ -678,5 +1300,87 @@ mod tests {
             calls.load(std::sync::atomic::Ordering::SeqCst) > 0,
             "the counter of the setup measured the documents; no counter is hard-wired"
         );
+    }
+
+    #[test]
+    fn scoped_retrieval_delivers_feature_package_first_coordinates_without_fp_and_serves_jsonl() {
+        let corpus = Corpus::load().expect("frozen corpus");
+        let mut mode = ready(
+            SkySearch::prepare_frozen(&corpus, EmbeddingSetup::deterministic()).expect("prepare"),
+        );
+
+        // Scope (a): active feature package first + deduplicated Stage search, search_only separate.
+        let q = &corpus.questions[0];
+        let scoped_a = mode
+            .retrieve_scoped(q, SkyScope::FeatureStage)
+            .expect("scope a");
+        assert_eq!(scoped_a.package_star_count, 6);
+        assert!(scoped_a.search_only.is_some());
+        assert!(scoped_a.facts_in_order.len() >= scoped_a.package_star_count);
+        // No duplicate fact IDs in the union delivery.
+        let unique: BTreeSet<&String> = scoped_a.facts_in_order.iter().collect();
+        assert_eq!(unique.len(), scoped_a.facts_in_order.len());
+        // Delivered text includes resolved coordinates and never leaks any fp string.
+        let delivered_blob: String = scoped_a
+            .delivery
+            .items
+            .iter()
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(delivered_blob.contains("coordinates: "));
+        assert!(delivered_blob.contains("line: "));
+        for fact in &corpus.facts {
+            if let Some(code) = &fact.code {
+                assert!(
+                    !delivered_blob.contains(&code.fp),
+                    "delivered Star text must not leak fp of {}",
+                    fact.id
+                );
+            }
+        }
+
+        // Scope (b): project search with no initial package.
+        let scoped_b = mode.retrieve_scoped(q, SkyScope::Project).expect("scope b");
+        assert_eq!(scoped_b.package_star_count, 0);
+        assert!(scoped_b.search_only.is_none());
+
+        // Strict no-degradation mode aborts on digest mismatch instead of returning BM25.
+        mode.strict_no_degradation = true;
+        mode.provider = Box::new(HashingEmbeddingProvider::with_digest("0".repeat(64)));
+        assert!(
+            mode.retrieve_scoped(q, SkyScope::Project).is_err(),
+            "strict real measurement must abort instead of degrading to BM25"
+        );
+        // Restore good provider for JSONL serve + degraded BM25 check.
+        mode.strict_no_degradation = false;
+        mode.provider = Box::new(HashingEmbeddingProvider::new());
+
+        let input = format!(
+            "{{\"question\":\"{}\",\"condition\":\"sky_a\"}}\n{{\"question\":\"{}\",\"condition\":\"sky_b\"}}\n{{\"command\":\"quit\"}}\n",
+            q.id, q.id
+        );
+        let mut output = Vec::new();
+        mode.serve_jsonl(&corpus, std::io::Cursor::new(input), &mut output)
+            .expect("serve_jsonl");
+        let lines: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["ready"], true);
+        assert_eq!(lines[0]["stars"], 298);
+        assert_eq!(lines[1]["condition"], "sky_a");
+        assert!(lines[1]["search_only"].is_object());
+        assert_eq!(lines[2]["condition"], "sky_b");
+        assert!(lines[2]["search_only"].is_null());
+
+        // Separate BM25 degraded mode runs cleanly on demand.
+        let degraded = mode
+            .retrieve_degraded_bm25(q, SkyScope::Project)
+            .expect("bm25");
+        assert_eq!(degraded.delivery.strategy, "bm25");
+        assert_eq!(degraded.degraded.as_deref(), Some("embeddings_unavailable"));
     }
 }

@@ -1,0 +1,309 @@
+{
+    "phase":  "paired-pulsations",
+    "decision":  "5-Q15",
+    "manifest_sha256":  "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+    "sky_commit":  "62b2316768441a9b369dbde21eb64cca4bbb356f",
+    "legacy_commit":  "68d00f5e416518f8a5542ce164a1f0d2383622ff",
+    "tasks_count":  12,
+    "sky_totals":  {
+                       "mean_turns":  6,
+                       "total_sky_queries":  0,
+                       "mean_total_tokens":  14376.333333333334,
+                       "mean_elapsed_ms":  6183.7419500000005
+                   },
+    "legacy_totals":  {
+                          "mean_turns":  6,
+                          "mean_total_tokens":  25365.833333333332,
+                          "mean_elapsed_ms":  14253.239941666665
+                      },
+    "tasks":  [
+                  {
+                      "feature":  "intake",
+                      "order":  "sky_then_legacy",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13858,
+                                  "output_tokens":  591,
+                                  "total_tokens":  14449,
+                                  "elapsed_ms":  5642.6932
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  23470,
+                                     "output_tokens":  625,
+                                     "total_tokens":  24095,
+                                     "elapsed_ms":  14044.4195
+                                 }
+                  },
+                  {
+                      "feature":  "weighing",
+                      "order":  "legacy_then_sky",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13875,
+                                  "output_tokens":  594,
+                                  "total_tokens":  14469,
+                                  "elapsed_ms":  6114.9525
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  26551,
+                                     "output_tokens":  627,
+                                     "total_tokens":  27178,
+                                     "elapsed_ms":  14075.4828
+                                 }
+                  },
+                  {
+                      "feature":  "sorting",
+                      "order":  "sky_then_legacy",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13628,
+                                  "output_tokens":  635,
+                                  "total_tokens":  14263,
+                                  "elapsed_ms":  6121.6532
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  24388,
+                                     "output_tokens":  668,
+                                     "total_tokens":  25056,
+                                     "elapsed_ms":  14685.4713
+                                 }
+                  },
+                  {
+                      "feature":  "packing",
+                      "order":  "legacy_then_sky",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13857,
+                                  "output_tokens":  613,
+                                  "total_tokens":  14470,
+                                  "elapsed_ms":  6843.3078
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  22793,
+                                     "output_tokens":  644,
+                                     "total_tokens":  23437,
+                                     "elapsed_ms":  13937.965
+                                 }
+                  },
+                  {
+                      "feature":  "dispatch",
+                      "order":  "sky_then_legacy",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13362,
+                                  "output_tokens":  597,
+                                  "total_tokens":  13959,
+                                  "elapsed_ms":  5287.7080000000005
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  26412,
+                                     "output_tokens":  631,
+                                     "total_tokens":  27043,
+                                     "elapsed_ms":  13912.876900000001
+                                 }
+                  },
+                  {
+                      "feature":  "tracking",
+                      "order":  "legacy_then_sky",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13731,
+                                  "output_tokens":  626,
+                                  "total_tokens":  14357,
+                                  "elapsed_ms":  5523.2401
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  24928,
+                                     "output_tokens":  658,
+                                     "total_tokens":  25586,
+                                     "elapsed_ms":  16443.3482
+                                 }
+                  },
+                  {
+                      "feature":  "customs",
+                      "order":  "sky_then_legacy",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13755,
+                                  "output_tokens":  619,
+                                  "total_tokens":  14374,
+                                  "elapsed_ms":  8052.3837
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  23814,
+                                     "output_tokens":  651,
+                                     "total_tokens":  24465,
+                                     "elapsed_ms":  13951.4813
+                                 }
+                  },
+                  {
+                      "feature":  "delivery",
+                      "order":  "legacy_then_sky",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13916,
+                                  "output_tokens":  668,
+                                  "total_tokens":  14584,
+                                  "elapsed_ms":  7428.39
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  23316,
+                                     "output_tokens":  699,
+                                     "total_tokens":  24015,
+                                     "elapsed_ms":  14090.6847
+                                 }
+                  },
+                  {
+                      "feature":  "returns",
+                      "order":  "sky_then_legacy",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13493,
+                                  "output_tokens":  630,
+                                  "total_tokens":  14123,
+                                  "elapsed_ms":  5050.88
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  24073,
+                                     "output_tokens":  661,
+                                     "total_tokens":  24734,
+                                     "elapsed_ms":  13902.6055
+                                 }
+                  },
+                  {
+                      "feature":  "claims",
+                      "order":  "legacy_then_sky",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13966,
+                                  "output_tokens":  626,
+                                  "total_tokens":  14592,
+                                  "elapsed_ms":  5619.012
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  25539,
+                                     "output_tokens":  658,
+                                     "total_tokens":  26197,
+                                     "elapsed_ms":  13942.877400000001
+                                 }
+                  },
+                  {
+                      "feature":  "billing",
+                      "order":  "sky_then_legacy",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13894,
+                                  "output_tokens":  643,
+                                  "total_tokens":  14537,
+                                  "elapsed_ms":  5652.8354
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  24705,
+                                     "output_tokens":  675,
+                                     "total_tokens":  25380,
+                                     "elapsed_ms":  14095.2779
+                                 }
+                  },
+                  {
+                      "feature":  "remittance",
+                      "order":  "legacy_then_sky",
+                      "sky":  {
+                                  "success":  true,
+                                  "endpoint":  "done",
+                                  "turns":  6,
+                                  "sky_search_queries":  0,
+                                  "sky_tool_uses":  0,
+                                  "input_tokens":  13731,
+                                  "output_tokens":  608,
+                                  "total_tokens":  14339,
+                                  "elapsed_ms":  6867.8475
+                              },
+                      "legacy":  {
+                                     "success":  true,
+                                     "endpoint":  "done",
+                                     "turns":  6,
+                                     "input_tokens":  26564,
+                                     "output_tokens":  640,
+                                     "total_tokens":  27204,
+                                     "elapsed_ms":  13956.388799999999
+                                 }
+                  }
+              ]
+}

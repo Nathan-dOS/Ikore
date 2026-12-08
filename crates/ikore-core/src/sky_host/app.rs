@@ -9,7 +9,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::persistence_service::{PersistenceService, PersistenceServiceError};
 use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkySearchType};
@@ -23,13 +24,16 @@ use ikore_sky::index::{
 };
 use ikore_sky::observatory::{BootstrapFeatureInput, bootstrap_feature_constellation};
 use ikore_sky::search::{
-    HostSearchContext, InitialFeaturePackage, build_initial_feature_package,
-    project_initial_feature_stars,
+    DegradedReason, HostSearchContext, InitialFeaturePackage, QueryEmbeddings, QueryResultGroup,
+    SearchAblations, SearchBudget, SearchInputs, SearchRequest, SearchResponse,
+    build_initial_feature_package, execute_search, project_initial_feature_stars,
+    search_degraded_lexical,
 };
 use ikore_sky::tools::{
-    ExecutionId, ExecutorSkyPolicy, SkyCapability, SkyToolHost, StagePublicationReport,
-    StepRegistration, TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode, ToolErrorEnvelope,
-    default_companion_sky_policy, dispatch_api_tool_call, publish_prepared_stage,
+    ExecutionId, ExecutorSkyPolicy, SearchToolRequest, SkyCapability, SkyToolHost,
+    StagePublicationReport, StepRegistration, TOOL_READ_STAR, TOOL_SEARCH, ToolErrorCode,
+    ToolErrorEnvelope, default_companion_sky_policy, dispatch_api_tool_call,
+    publish_prepared_stage,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -49,6 +53,12 @@ pub struct SkyApp {
     transport: Arc<SkyTransportHost>,
     writer: Arc<SkyAuditWriter>,
     attached: Mutex<BTreeSet<String>>,
+    /// Per-project mutex serializing index rebuild/attach operations so rebuilding one project
+    /// never stalls another (`5-Q12` (5)).
+    attach_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Projects whose asynchronous project-open rebuild is currently running (`5-Q12` (5)).
+    indexing_projects: Mutex<BTreeSet<String>>,
+    indexing_done: Condvar,
     branch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Per-project mutex serializing every load -> seed -> mutate -> save of `HumanEditStore` (`4-Q109`).
     human_edit_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -145,6 +155,13 @@ pub(crate) fn existing_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
         .unwrap_or_else(PoisonError::into_inner)
         .get(db_path)
         .cloned()
+}
+
+pub(crate) fn close_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
+    sky_apps()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(db_path)
 }
 
 impl PersistenceService {
@@ -320,6 +337,9 @@ impl SkyApp {
             transport: SkyTransportHost::new(Arc::new(tools)),
             writer,
             attached: Mutex::new(BTreeSet::new()),
+            attach_locks: Mutex::new(HashMap::new()),
+            indexing_projects: Mutex::new(BTreeSet::new()),
+            indexing_done: Condvar::new(),
             branch_locks: Mutex::new(HashMap::new()),
             human_edit_locks: Mutex::new(HashMap::new()),
             revisions: Mutex::new(HashMap::new()),
@@ -384,6 +404,181 @@ impl SkyApp {
         let entry = map.entry(project_id.to_owned()).or_insert(0);
         *entry = entry.wrapping_add(1);
         *entry
+    }
+
+    /// Exclusive per-project guard serializing index rebuild/attach (`5-Q12` (5)).
+    fn project_attach_lock(&self, project_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .attach_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            locks
+                .entry(project_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// True while an asynchronous project-open Observatory rebuild is in progress (`5-Q12` (5)).
+    pub fn is_project_indexing(&self, project_id: &str) -> bool {
+        self.indexing_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(project_id)
+    }
+
+    /// Marks or clears `project_id`'s asynchronous project-open indexing state and bumps the
+    /// project's UI revision counter so polling reflects `"Sky: indexing"` immediately (`5-Q12` (5)).
+    pub fn set_project_indexing(&self, project_id: &str, indexing: bool) -> bool {
+        let changed = {
+            let mut set = self
+                .indexing_projects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if indexing {
+                set.insert(project_id.to_owned())
+            } else {
+                let removed = set.remove(project_id);
+                self.indexing_done.notify_all();
+                removed
+            }
+        };
+        if changed {
+            self.bump_project_revision(project_id);
+        }
+        changed
+    }
+
+    /// Waits up to `timeout` for any in-flight asynchronous project-open rebuild on `project_id`
+    /// to finish. Returns `true` when idle, `false` on timeout.
+    pub fn wait_for_project_indexing(&self, project_id: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut set = self
+            .indexing_projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while set.contains(project_id) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = self
+                .indexing_done
+                .wait_timeout(set, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            set = guard;
+            if result.timed_out() && set.contains(project_id) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Attaches an already-persisted SQLite active generation (if present on disk) without
+    /// rebuilding, so degraded lexical search can answer immediately while an asynchronous
+    /// project-open rebuild runs (`5-Q12` (5)).
+    fn attach_existing_generation_if_present(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+    ) -> bool {
+        let Ok([sqlite_path, ..]) = sky_index_artifact_paths(&self.index_dir, project_id) else {
+            return false;
+        };
+        if !sqlite_path.is_file() {
+            return false;
+        }
+        let Ok(canonical_root) = workspace_root.canonicalize() else {
+            return false;
+        };
+        let Ok(handle) = open_sky_index(&self.index_dir, project_id) else {
+            return false;
+        };
+        let Some(generation) = handle.active_generation.clone() else {
+            return false;
+        };
+        self.transport
+            .tools()
+            .attach_generation(
+                project_id,
+                canonical_root,
+                handle,
+                &generation,
+                recent_pulsations(&self.db_path, project_id),
+            )
+            .is_ok()
+    }
+
+    /// Activates Sky on project open (`4-Q83`, `4-Q112`, `5-Q12` (5)).
+    ///
+    /// When the workspace has an `observatory/` directory, the Observatory rebuild runs
+    /// asynchronously on a background worker while `"Sky: indexing"` is exposed to the UI and
+    /// Companion searches fall back immediately to degraded lexical mode. Workspaces without an
+    /// `observatory/` directory complete synchronously in sub-millisecond time without showing
+    /// `"Sky: indexing"`.
+    pub fn activate_project_on_open(self: &Arc<Self>, project_id: &str, workspace_root: &Path) {
+        // 4-Q83: run the 5-step crash/event recovery order synchronously BEFORE any async rebuild
+        // or generation pruning can run.
+        if let Err(error) = self.open_project_sky(project_id, workspace_root) {
+            eprintln!("Sky project open recovery failed: {}", error.message);
+        }
+        // Start lightweight HEAD and human-edit watchers synchronously on open (`4-Q94`, `4-Q97`)
+        // so project open immediately observes Git and Observatory changes and background rebuild
+        // completion can never resurrect a watcher stopped by `stop_head_watcher` / archive.
+        if let Err(error) = self.start_head_watcher(project_id, workspace_root) {
+            eprintln!("Sky Git HEAD watcher failed to start: {}", error.message);
+        }
+        self.start_human_edit_watcher(project_id, workspace_root);
+        if !workspace_root.join("observatory").is_dir() {
+            self.bump_project_revision(project_id);
+            return;
+        }
+
+        if !self.set_project_indexing(project_id, true) {
+            // An async open-rebuild is already running for this project.
+            return;
+        }
+        let _ = self.attach_existing_generation_if_present(project_id, workspace_root);
+
+        let app = Arc::clone(self);
+        let project = project_id.to_owned();
+        let workspace = workspace_root.to_path_buf();
+        let spawn = std::thread::Builder::new()
+            .name(format!("sky-open-rebuild-{project}"))
+            .spawn(move || {
+                struct IndexingResetGuard {
+                    app: Arc<SkyApp>,
+                    project: String,
+                }
+                impl Drop for IndexingResetGuard {
+                    fn drop(&mut self) {
+                        self.app.set_project_indexing(&self.project, false);
+                    }
+                }
+                let _reset = IndexingResetGuard {
+                    app: Arc::clone(&app),
+                    project: project.clone(),
+                };
+                if workspace.join("observatory").is_dir()
+                    && app.ensure_project(&project, &workspace).is_err()
+                {
+                    let (branch_ref, head_oid, _) =
+                        super::human_edit_watcher::current_checkout_identity(&app, &workspace);
+                    app.rebuild_index_after_human_edit(
+                        &project,
+                        &workspace,
+                        &branch_ref,
+                        &head_oid,
+                        "",
+                    );
+                }
+                app.bump_project_revision(&project);
+            });
+        if spawn.is_err() {
+            self.set_project_indexing(project_id, false);
+        }
     }
 
     /// Exclusive per-project guard serializing branch switches and HEAD reconciliation (`BS-R04`).
@@ -842,8 +1037,14 @@ impl SkyApp {
         workspace_root: &Path,
         cause: Option<SkyEventCause>,
     ) -> Result<(), ToolErrorEnvelope> {
-        let mut attached = self.attached.lock().unwrap_or_else(PoisonError::into_inner);
-        if cause.is_none() && attached.contains(project_id) {
+        let project_lock = self.project_attach_lock(project_id);
+        let _project_guard = project_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let already_attached = self
+            .attached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(project_id);
+        if cause.is_none() && already_attached {
             return Ok(());
         }
         let workspace_root = workspace_root
@@ -863,7 +1064,7 @@ impl SkyApp {
             rebuild_index_with_cause(&mut handle, &workspace_root, &branch, &head, &cause)
                 .map_err(index_failure)?;
         self.write_generation_events(&handle, &generation)?;
-        if !attached.contains(project_id) {
+        if !already_attached {
             // No in-process search can hold a generation before this project's first attachment.
             prune_retired_generations(&mut handle, &branch, 2, &[]).map_err(index_failure)?;
         }
@@ -874,7 +1075,10 @@ impl SkyApp {
             &generation,
             recent_pulsations(&self.db_path, project_id),
         )?;
-        attached.insert(project_id.to_owned());
+        self.attached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(project_id.to_owned());
         if !self.background_embeddings {
             return Ok(());
         }
@@ -1023,6 +1227,9 @@ impl SkyApp {
         if !self.companion_enabled(project_id) {
             return Err(ToolErrorEnvelope::of(ToolErrorCode::ToolNotGranted));
         }
+        if self.is_project_indexing(project_id) {
+            return self.run_companion_tool_while_indexing(project_id, message_id, tool, arguments);
+        }
         self.ensure_project(project_id, workspace_root)?;
         let defaults = default_companion_sky_policy();
         let mut capabilities: Vec<SkyCapability> = defaults
@@ -1065,6 +1272,104 @@ impl SkyApp {
             _ => return Err(ToolErrorEnvelope::of(ToolErrorCode::ToolNotGranted)),
         };
         dispatch_api_tool_call(tools, &context, &policy, call_id, name, arguments)
+    }
+
+    /// Serves a Companion Sky search in immediate degraded lexical mode while an asynchronous
+    /// project-open rebuild is running (`5-Q12` (5), `SS-R13`).
+    fn run_companion_tool_while_indexing(
+        &self,
+        project_id: &str,
+        message_id: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<Value, ToolErrorEnvelope> {
+        let tools = self.transport.tools();
+        match tool {
+            COMPANION_SKY_SEARCH => {
+                let req: SearchToolRequest = serde_json::from_value(arguments.clone())
+                    .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::InvalidQuery))?;
+                let request = SearchRequest {
+                    queries: req.queries,
+                };
+                let defaults = default_companion_sky_policy();
+                let binding = tools.binding(project_id).ok();
+                let (branch_ref, head_oid, sources) = match binding {
+                    Some(b) => {
+                        let generation = b.generation();
+                        (generation.branch_ref, generation.head_oid, vec![b.source()])
+                    }
+                    None => ("HEAD".to_owned(), "unknown".to_owned(), Vec::new()),
+                };
+                let context = HostSearchContext {
+                    project_id: project_id.to_owned(),
+                    branch_ref,
+                    head_oid,
+                    execution_id: format!("companion:{message_id}"),
+                    active_feature_constellation: None,
+                    required_context_paths: Vec::new(),
+                    active_stage_role: None,
+                    stage_allowed_kinds: None,
+                };
+                let budget = SearchBudget {
+                    used: request.queries.len() as u32,
+                    limit: defaults.query_limit_per_message,
+                };
+                let response = if sources.is_empty() {
+                    let mut groups = Vec::with_capacity(request.queries.len());
+                    let mut degraded = None;
+                    let mut warning = None;
+                    for (idx, query) in request.queries.iter().enumerate() {
+                        let single =
+                            search_degraded_lexical(query, &context, tools.search_config());
+                        if let Some(mut g) = single.results.into_iter().next() {
+                            g.query_index = idx;
+                            groups.push(g);
+                        } else {
+                            groups.push(QueryResultGroup {
+                                query_index: idx,
+                                coverage: None,
+                                coverage_by_region: std::collections::BTreeMap::new(),
+                                below_threshold: 0,
+                                truncated: false,
+                                stars: Vec::new(),
+                                shared_star_ids: Vec::new(),
+                            });
+                        }
+                        if single.degraded.is_some() {
+                            degraded = single.degraded;
+                            warning = single.warning;
+                        }
+                    }
+                    SearchResponse {
+                        results: groups,
+                        budget,
+                        degraded: degraded.or(Some(DegradedReason::EmbeddingsUnavailable)),
+                        warning: warning.or_else(|| {
+                            Some(
+                                "Semantic search is unavailable. Showing lexical results."
+                                    .to_owned(),
+                            )
+                        }),
+                    }
+                } else {
+                    let vectors = QueryEmbeddings::unavailable(&request);
+                    execute_search(&SearchInputs {
+                        context: &context,
+                        request: &request,
+                        config: tools.search_config(),
+                        ablations: SearchAblations::default(),
+                        sources: &sources,
+                        query_vectors: &vectors,
+                        budget,
+                    })?
+                    .response
+                };
+                serde_json::to_value(response)
+                    .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))
+            }
+            COMPANION_SKY_READ_STAR => Err(ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable)),
+            _ => Err(ToolErrorEnvelope::of(ToolErrorCode::ToolNotGranted)),
+        }
     }
 }
 
@@ -1146,9 +1451,45 @@ impl SkyApp {
         transaction: &rusqlite::Transaction<'_>,
         execution: &ExecutionId,
     ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
+        self.pause_step_with_reason(transaction, execution, None)
+    }
+
+    /// Saves a pausing step with an optional durable `pause_reason` and revokes its token (`V86`, `5-Q12`).
+    pub fn pause_step_with_reason(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        execution: &ExecutionId,
+        pause_reason: Option<&str>,
+    ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
         match self.transport.pause_step(execution) {
             Some(snapshot) => {
-                super::step_state::save_paused_step(transaction, &snapshot)?;
+                super::step_state::save_paused_step_with_reason(
+                    transaction,
+                    &snapshot,
+                    pause_reason,
+                )?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Snapshots an active in-memory Sky step into `sky_step_state` with `pause_reason` without
+    /// revoking its token yet, so a crash between a `base_changed` pause request and parking still
+    /// preserves step state (`V86`, `5-Q12`, `FD2`).
+    pub fn snapshot_step_for_pause_with_reason(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        execution: &ExecutionId,
+        pause_reason: &str,
+    ) -> Result<bool, crate::persistence_service::PersistenceServiceError> {
+        match self.transport.tools().states().snapshot(execution) {
+            Some(snapshot) => {
+                super::step_state::save_paused_step_with_reason(
+                    transaction,
+                    &snapshot,
+                    Some(pause_reason),
+                )?;
                 Ok(true)
             }
             None => Ok(false),

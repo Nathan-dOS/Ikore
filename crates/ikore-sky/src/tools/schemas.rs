@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::coordinates::{CoordinatesConfig, default_coordinates_config};
 use crate::observatory::StarKind;
 use crate::search::SearchQueryType;
 
@@ -33,8 +34,12 @@ fn search_branch(kind: SearchQueryType) -> (Value, Value) {
         example.insert(name.to_owned(), value);
     };
     match kind {
-        SearchQueryType::Symbol => field("symbol", string(), json!("orders::total")),
-        SearchQueryType::Path => field("path", string(), json!("src/orders.rs")),
+        SearchQueryType::Symbol => field(
+            "symbol",
+            string(),
+            json!("crate::billing::order::Order::total"),
+        ),
+        SearchQueryType::Path => field("path", string(), json!("src/billing/order.rs")),
         _ => {
             field("query", string(), json!("shipping in the order total"));
             match kind {
@@ -73,48 +78,127 @@ fn search_branch(kind: SearchQueryType) -> (Value, Value) {
     )
 }
 
-fn coordinate() -> Value {
+fn fp_description(cfg: &CoordinatesConfig) -> String {
+    format!(
+        "Verbatim single-line UTF-8 substring copied directly from the target source line before LF/CRLF (not a hash; case- and whitespace-sensitive, F1). Shape (F2): {}-{} scalar characters, with at least one identifier of {} or more chars (letter or '_' followed by letters, digits, or '_'), not punctuation-only or a trivial keyword terminator (end, return, pass, break, continue). Uniqueness (F3): must occur exactly once in the declared symbol scope (or in the file when symbol is null). Safety (F4, checked on both fp and the full physical source line): no secrets, no string literal longer than {} chars, no consecutive digit run longer than {} digits, and no credentialed URL. Forbidden files (F5): rejects .env*, *.pem, *.key, secrets.*, sensitive paths, symlinks, and observatory/.",
+        cfg.fp_min_chars,
+        cfg.fp_max_chars,
+        cfg.fp_min_identifier_chars,
+        cfg.fp_max_string_chars,
+        cfg.fp_max_digit_run,
+    )
+}
+
+fn symbol_description() -> &'static str {
+    "Stage-1 symbol locator or null (when null, fp must be unique in the file). Formats (CO-R02/04/05): Rust crate::<mod>::<Type>::<member> (e.g. crate::billing::order::Order::total, <Order as Display>::fmt, crate::log_event!, #[test] fn via module path); TS/JS <path>#<Symbol> (e.g. src/order.ts#Order.add(number), src/order.js#total, src/order.ts#default, tests describe(\"Order\") > it(\"adds shipping\")); Python <pkg>.<mod>.<Class>.<method> without src/ (main <mod>:main, constant <mod>.MAX_TOTAL, def test_*); C <path>::<name> (e.g. src/order.c::total, include/order.h::MAX_RETRIES); C# <Namespace>.<Type>.<Member> with parameter types on methods (e.g. Billing.Order.Add(int, string), Billing.Order.Reset(), properties Billing.Order.Total, events Billing.Order.Changed, indexers Billing.Order.this[], [Fact]/[Test] via path); Config JSON/YAML/TOML <path>::<key.path> (e.g. appsettings.json::Logging.LogLevel, settings.toml::[\"a.b\"])."
+}
+
+fn coordinate(cfg: &CoordinatesConfig) -> Value {
     json!({"oneOf": [
         object(&["kind"], json!({"kind": {"const": "pending"}})),
         object(&["kind", "path", "fp"], json!({
-            "kind": {"const": "concrete"}, "path": string(), "fp": string(),
-            "symbol": {"type": ["string", "null"]},
+            "kind": {"const": "concrete"},
+            "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Repository-relative POSIX path to the source file (e.g. \"src/billing/order.rs\" or \"src/Billing/Order.cs\"). Rejects observatory/ and forbidden files (F5).",
+            },
+            "symbol": {
+                "type": ["string", "null"],
+                "description": symbol_description(),
+            },
+            "fp": {
+                "type": "string",
+                "minLength": 1,
+                "description": fp_description(cfg),
+            },
         })),
     ]})
 }
 
-fn star_branch(capability: &SkyCapability) -> Option<(Value, Value)> {
+fn rust_example_item(kind: &StarKind) -> Value {
+    json!({
+        "op": "upsert", "key": "shipping-total", "constellation": "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
+        "heading": "Stars", "kind": kind, "text": "Shipping is added to the order total.",
+        "coordinates": {
+            "kind": "concrete",
+            "path": "src/billing/order.rs",
+            "symbol": "crate::billing::order::Order::total",
+            "fp": "self.subtotal + self.shipping_fee",
+        },
+        "also": [], "lines": [],
+    })
+}
+
+fn csharp_example_item(kind: &StarKind) -> Value {
+    json!({
+        "op": "upsert", "key": "order-add-csharp", "constellation": "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
+        "heading": "Stars", "kind": kind, "text": "Adding an item increases the order subtotal.",
+        "coordinates": {
+            "kind": "concrete",
+            "path": "src/Billing/Order.cs",
+            "symbol": "Billing.Order.Add(int, string)",
+            "fp": "return subtotal + amount;",
+        },
+        "also": [], "lines": [],
+    })
+}
+
+fn config_example_item(kind: &StarKind) -> Value {
+    json!({
+        "op": "upsert", "key": "log-level-config", "constellation": "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
+        "heading": "Stars", "kind": kind, "text": "Default application logging level is configured in appsettings.",
+        "coordinates": {
+            "kind": "concrete",
+            "path": "appsettings.json",
+            "symbol": "appsettings.json::Logging.LogLevel",
+            "fp": "\"LogLevel\": {",
+        },
+        "also": [], "lines": [],
+    })
+}
+
+fn star_branch(capability: &SkyCapability, cfg: &CoordinatesConfig) -> Option<(Value, Value)> {
     match capability {
-        SkyCapability::ProposeStarsUpsert(kind) => Some((
-            object(
-                &[
-                    "op",
-                    "key",
-                    "constellation",
-                    "heading",
-                    "kind",
-                    "text",
-                    "also",
-                    "lines",
-                ],
-                json!({
-                    "op": {"const": "upsert"}, "key": string(), "constellation": string(),
-                    "heading": string(), "kind": {"const": kind}, "text": string(),
-                    "coordinates": {"oneOf": [coordinate(), {"type": "null"}]},
-                    "also": {"type": "array", "items": coordinate()},
-                    "lines": {"type": "array", "items": object(&["type", "target"], json!({
-                        "type": {"enum": ["contracts", "tested-by", "affects", "link"]},
-                        "target": string(),
-                    }))},
-                    "id": {"type": ["string", "null"]}, "base": {"type": ["string", "null"]},
+        SkyCapability::ProposeStarsUpsert(kind) => {
+            let example = match kind {
+                StarKind::Decision | StarKind::Glossary => json!({
+                    "op": "upsert", "key": "billing-currency", "constellation": "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
+                    "heading": "Stars", "kind": kind, "text": "Billing amounts are stored in integer cents.",
+                    "coordinates": null,
+                    "also": [], "lines": [],
                 }),
-            ),
-            json!({
-                "op": "upsert", "key": "shipping-total", "constellation": "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A",
-                "heading": "Stars", "kind": kind, "text": "Shipping is added to the order total.",
-                "coordinates": {"kind": "pending"}, "also": [], "lines": [],
-            }),
-        )),
+                StarKind::Config => config_example_item(kind),
+                StarKind::Contract | StarKind::DataModel => csharp_example_item(kind),
+                _ => rust_example_item(kind),
+            };
+            Some((
+                object(
+                    &[
+                        "op",
+                        "key",
+                        "constellation",
+                        "heading",
+                        "kind",
+                        "text",
+                        "also",
+                        "lines",
+                    ],
+                    json!({
+                        "op": {"const": "upsert"}, "key": string(), "constellation": string(),
+                        "heading": string(), "kind": {"const": kind}, "text": string(),
+                        "coordinates": {"oneOf": [coordinate(cfg), {"type": "null"}]},
+                        "also": {"type": "array", "items": coordinate(cfg)},
+                        "lines": {"type": "array", "items": object(&["type", "target"], json!({
+                            "type": {"enum": ["contracts", "tested-by", "affects", "link"]},
+                            "target": string(),
+                        }))},
+                        "id": {"type": ["string", "null"]}, "base": {"type": ["string", "null"]},
+                    }),
+                ),
+                example,
+            ))
+        }
         _ => None,
     }
 }
@@ -196,12 +280,18 @@ fn append_examples(description: &str, examples: &[Value]) -> String {
 
 fn granted_targets(name: &str, policy: &ExecutorSkyPolicy) -> String {
     let mut deletes = Vec::new();
+    let mut ensures = Vec::new();
     let mut reads = Vec::new();
     let mut prose = Vec::new();
     for capability in &policy.capabilities {
         match capability {
             SkyCapability::ProposeStarsDelete(kind) if name == TOOL_PROPOSE_STARS => {
                 deletes.push(json!(kind));
+            }
+            SkyCapability::ProposeConstellationEnsure(kind)
+                if name == TOOL_PROPOSE_CONSTELLATION =>
+            {
+                ensures.push(json!(kind));
             }
             SkyCapability::ProposeConstellationInspect(kind)
                 if name == TOOL_PROPOSE_CONSTELLATION =>
@@ -219,6 +309,7 @@ fn granted_targets(name: &str, policy: &ExecutorSkyPolicy) -> String {
     let mut description = String::new();
     for (operation, targets) in [
         ("delete", deletes),
+        ("ensure", ensures),
         ("inspect", reads),
         ("set_prose", prose),
     ] {
@@ -246,7 +337,7 @@ pub(super) fn descriptor(name: &str, policy: &ExecutorSkyPolicy) -> Value {
                 })
                 .unzip();
             (
-                "Search the project's Sky. Each query costs one unit of search budget. Results omit source code.",
+                "Search the project's Sky. Each query costs one unit of search budget. Results omit source code.".to_owned(),
                 object(
                     &["queries"],
                     json!({
@@ -261,12 +352,17 @@ pub(super) fn descriptor(name: &str, policy: &ExecutorSkyPolicy) -> Value {
             )
         }
         TOOL_READ_STAR => (
-            "Read one Star of this project by ID.",
+            "Read one Star of this project by ID.".to_owned(),
             object(&["id"], json!({"id": string()})),
             vec![json!({"id": "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B"})],
         ),
         TOOL_PROPOSE_STARS => {
-            let mut branches: Vec<_> = policy.capabilities.iter().filter_map(star_branch).collect();
+            let cfg = default_coordinates_config();
+            let mut branches: Vec<_> = policy
+                .capabilities
+                .iter()
+                .filter_map(|cap| star_branch(cap, &cfg))
+                .collect();
             if policy
                 .capabilities
                 .iter()
@@ -274,9 +370,40 @@ pub(super) fn descriptor(name: &str, policy: &ExecutorSkyPolicy) -> Value {
             {
                 branches.push(star_delete_branch());
             }
-            let (variants, examples): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
+            let (variants, mut examples): (Vec<_>, Vec<_>) = branches.into_iter().unzip();
+            let has_rust = examples.iter().any(|ex| {
+                ex.pointer("/coordinates/path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.ends_with(".rs"))
+            });
+            let has_csharp = examples.iter().any(|ex| {
+                ex.pointer("/coordinates/path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.ends_with(".cs"))
+            });
+            if let Some(code_kind) = policy.capabilities.iter().find_map(|cap| match cap {
+                SkyCapability::ProposeStarsUpsert(kind)
+                    if !matches!(
+                        kind,
+                        StarKind::Decision | StarKind::Glossary | StarKind::Config
+                    ) =>
+                {
+                    Some(kind)
+                }
+                _ => None,
+            }) {
+                if !has_rust {
+                    examples.push(rust_example_item(code_kind));
+                }
+                if !has_csharp {
+                    examples.push(csharp_example_item(code_kind));
+                }
+            }
             (
-                "Propose Stars for host publication after step approval. Delete permission depends on the stored Star kind.",
+                format!(
+                    "Propose Stars for host publication after step approval. For code-anchored Stars, pass concrete coordinates with a verbatim single-line {}-{} character substring copied directly from the target source line in fp (not a hash; identifier >= {} chars, F1-F5), unique within the symbol scope (or file when symbol is null). Use pending only when the code does not exist yet. Delete permission depends on the stored Star kind.",
+                    cfg.fp_min_chars, cfg.fp_max_chars, cfg.fp_min_identifier_chars,
+                ),
                 object(
                     &["items"],
                     json!({"items": {"type": "array", "minItems": 1, "items": {"oneOf": variants}}}),
@@ -291,7 +418,7 @@ pub(super) fn descriptor(name: &str, policy: &ExecutorSkyPolicy) -> Value {
             let (variants, examples): (Vec<_>, Vec<_>) =
                 structure_branches(policy).into_iter().unzip();
             (
-                "Prepare or inspect a Constellation. For inspect and set_prose, permission depends on the stored Constellation type.",
+                "Prepare or inspect a Constellation. For inspect and set_prose, permission depends on the stored Constellation type.".to_owned(),
                 json!({"type": "object", "oneOf": variants}),
                 examples,
             )

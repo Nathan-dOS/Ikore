@@ -25,8 +25,9 @@ use crate::coordinates::{
 };
 use crate::index::{build_constellation_embedding_input_from_markdown, pinned_embedding_model};
 use crate::observatory::agent_stage::{
-    NoteWrite, ObservatoryView, commit_stage_writes, notes_unchanged, plan_new_constellation,
-    plan_section_prose, plan_star_deletion, plan_star_mutations,
+    NoteWrite, ObservatoryView, commit_staged_or_bootstrap_writes, notes_unchanged,
+    plan_new_constellation, plan_section_prose, plan_star_deletion, plan_star_mutations,
+    stage_stage_writes_outside_guard,
 };
 use crate::observatory::{
     EnsureConstellationInput, OBSERVATORY_DIR, ReplaceSectionProseInput, StarId, checkout_guard,
@@ -475,6 +476,10 @@ pub fn publish_prepared_stage(
             let text = String::from_utf8_lossy(&write.bytes);
             embedding_inputs(&text, &project)?;
         }
+        // E11: pre-stage fsynced temp files and Preparing journal OUTSIDE checkout_guard so the
+        // guarded section only verifies unchanged bytes and performs atomic renames (p95 <= 50 ms).
+        let staged = stage_stage_writes_outside_guard(&checkout_root, &plan.writes, &plan.metadata)
+            .map_err(|failure| observatory_tool_error(&failure))?;
         let guard = checkout_guard(&checkout_root);
         let locked = guard
             .lock()
@@ -490,7 +495,12 @@ pub fn publish_prepared_stage(
                     .join("sky.toml")
                     .exists();
                 probe.record(PublicationPhaseEvent::Rename);
-                let committed = commit_stage_writes(&checkout_root, &plan.writes, &plan.metadata);
+                let committed = commit_staged_or_bootstrap_writes(
+                    &checkout_root,
+                    &plan.writes,
+                    &plan.metadata,
+                    staged,
+                );
                 probe.record(PublicationPhaseEvent::GuardRelease);
                 drop(locked);
                 committed.map_err(|failure| observatory_tool_error(&failure))?;

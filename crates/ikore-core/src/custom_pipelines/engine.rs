@@ -278,11 +278,63 @@ impl PersistenceService {
 
     /// A closed app left no process: its places are free again, a running
     /// step is `interrupted` and its run offers `Resume`.
-    pub(super) fn recover_automation_lane(&self) -> Result<(), PersistenceServiceError> {
+    pub(crate) fn recover_automation_lane(&self) -> Result<(), PersistenceServiceError> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now();
         tx.execute("DELETE FROM automation_slots", [])?;
+        // 5-Q12 (1): recover any running custom pipeline runs that had a durable `base_changed`
+        // pause request persisted before a crash as `base_changed` interruptions with paused Sky
+        // step state rather than ordinary app-close interruptions (`V86`, `FD2`).
+        let sky = crate::sky_host::app::existing_sky_app(self.database_path());
+        for (run_id, _reason, diagnostic) in
+            crate::sky_host::step_state::load_all_pending_base_changed_pauses(
+                &tx,
+                crate::sky_host::step_state::BASE_CHANGED_TARGET_PIPELINE_RUN,
+            )?
+        {
+            let run_status: Option<String> = tx
+                .query_row(
+                    "SELECT status FROM custom_pipeline_runs WHERE id = ?1",
+                    [&run_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if run_status.as_deref() == Some("running") {
+                let running_steps: Vec<(u32, u32)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT step_index, attempt FROM custom_pipeline_step_runs
+                          WHERE run_id = ?1 AND status = 'running'",
+                    )?;
+                    stmt.query_map([&run_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                for (step_index, attempt) in running_steps {
+                    if let Some(app) = &sky {
+                        let sky_key =
+                            crate::sky_host::agent_session::custom_step_key(&run_id, step_index);
+                        app.pause_step_with_reason(&tx, &sky_key, Some("base_changed"))?;
+                    }
+                    tx.execute(
+                        "UPDATE custom_pipeline_step_runs
+                            SET status='interrupted', error=?4, finished_at=?5
+                          WHERE run_id=?1 AND step_index=?2 AND attempt=?3 AND status='running'",
+                        params![run_id, step_index, attempt, diagnostic, now],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE custom_pipeline_runs
+                        SET status='interrupted', error=?2, updated_at=?3, finished_at=NULL
+                      WHERE id=?1 AND status='running'",
+                    params![run_id, diagnostic, now],
+                )?;
+            }
+            crate::sky_host::step_state::delete_pending_base_changed_pause(
+                &tx,
+                crate::sky_host::step_state::BASE_CHANGED_TARGET_PIPELINE_RUN,
+                &run_id,
+            )?;
+        }
         tx.execute(
             "UPDATE custom_pipeline_step_runs
                 SET status=CASE WHEN (SELECT r.status FROM custom_pipeline_runs r WHERE r.id=run_id)='running'
@@ -1203,7 +1255,8 @@ impl PersistenceService {
             && matches!(&result.outcome, Err(StepFailure::Cancelled));
         if let Some(app) = &sky {
             if interrupted {
-                app.pause_step(&tx, &sky_key)?;
+                let pause_reason = base_changed_error.map(|_| "base_changed");
+                app.pause_step_with_reason(&tx, &sky_key, pause_reason)?;
             } else {
                 app.end_pipeline_step(&tx, &sky_key)?;
             }

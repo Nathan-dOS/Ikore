@@ -4991,7 +4991,7 @@ fn v84_to_v85_retires_legacy_knowledge_tables_and_settings_preserving_live_rows(
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, 85);
+    assert!(version >= 85);
     assert_eq!(version, latest_migration_version());
 
     for table in DROPPED_BY_V85 {
@@ -5063,6 +5063,159 @@ fn v84_to_v85_retires_legacy_knowledge_tables_and_settings_preserving_live_rows(
         retired_role_run,
         ("documentation_reconciler".into(), "reconciliation".into())
     );
+
+    let fk_errors: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(fk_errors, 0);
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+
+    let fresh_root = tempfile::tempdir().unwrap();
+    PersistenceService::initialize(fresh_root.path()).unwrap();
+    let fresh_db = Connection::open(fresh_root.path().join("ikore.db")).unwrap();
+    let schema_objects = |c: &Connection| -> Vec<(String, String, String, Option<String>)> {
+        c.prepare(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    assert_eq!(schema_objects(&conn), schema_objects(&fresh_db));
+}
+
+#[test]
+fn v85_to_v86_adds_sky_layer5_state_preserving_populated_v85_rows() {
+    let root = tempfile::tempdir().expect("database root");
+    let db_path = root.path().join("ikore.db");
+    let mut db = Connection::open(&db_path).expect("open fixture");
+    cli_migrations::migrations::runner()
+        .set_target(refinery::Target::Version(85))
+        .run(&mut db)
+        .expect("migrate fixture to V85");
+    db.pragma_update(None, "foreign_keys", "ON")
+        .expect("enable foreign keys");
+    for (id, name, path) in [
+        ("proj-a", "Project A", "C:/v85-a"),
+        ("proj-b", "Project B", "C:/v85-b"),
+    ] {
+        db.execute(
+            "INSERT INTO projects(id,name,workspace_path,created_at,updated_at)
+             VALUES(?1,?2,?3,'2026-12-06T00:00:00Z','2026-12-06T00:00:00Z')",
+            [id, name, path],
+        )
+        .expect("seed v85 project");
+    }
+    db.execute(
+        "INSERT INTO sky_step_state(execution_id,project_id,state_json,paused_at)
+         VALUES('step-v85','proj-a','{\"execution_id\":\"step-v85\"}','2026-12-06T00:00:00Z')",
+        [],
+    )
+    .expect("seed v85 step state");
+    db.execute(
+        "INSERT INTO sky_ui_flags(project_id,flag) VALUES('proj-a','human_edit_orientation_card')",
+        [],
+    )
+    .expect("seed v85 ui flag");
+    drop(db);
+
+    PersistenceService::initialize(root.path()).expect("upgrade V85 database to latest");
+    let conn = Connection::open(&db_path).expect("open upgraded database");
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .expect("enable foreign keys");
+    let version: i64 = conn
+        .query_row(
+            "SELECT max(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema version");
+    assert_eq!(version, latest_migration_version());
+    assert!(version >= 86);
+
+    // Populated V85 rows survive untouched, with new pause_reason defaulting to NULL.
+    let existing_reason: Option<String> = conn
+        .query_row(
+            "SELECT pause_reason FROM sky_step_state WHERE execution_id = 'step-v85'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(existing_reason, None);
+    let flag_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sky_ui_flags WHERE project_id = 'proj-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(flag_count, 1);
+
+    // New V86 tables enforce PK, CHECK constraints, and project CASCADE deletion.
+    conn.execute(
+        "INSERT INTO sky_pending_base_changed_pauses(target_kind,target_id,project_id,reason,diagnostic)
+         VALUES('job','job-1','proj-a','base_changed','base_changed: moved'),
+               ('pipeline_run','run-1','proj-b','base_changed','base_changed: moved')",
+        [],
+    )
+    .expect("insert pending base_changed pauses");
+    assert!(
+        conn.execute(
+            "INSERT INTO sky_pending_base_changed_pauses(target_kind,target_id,project_id,reason,diagnostic)
+             VALUES('invalid','x','proj-a','base_changed','bad')",
+            [],
+        )
+        .is_err(),
+        "CHECK constraint must reject unknown target_kind"
+    );
+    conn.execute(
+        "INSERT INTO sky_persistent_red_banners(
+             project_id,constellation_path,notification_json,incident_revision_hash,recorded_at_ms
+         ) VALUES(
+             'proj-a','billing/order.md','{\"constellation_path\":\"billing/order.md\"}','hash-a',1000
+         ), (
+             'proj-b','billing/order.md','{\"constellation_path\":\"billing/order.md\"}','hash-b',2000
+         )",
+        [],
+    )
+    .expect("insert persistent red banners");
+    assert!(
+        conn.execute(
+            "INSERT INTO sky_persistent_red_banners(
+                 project_id,constellation_path,notification_json,incident_revision_hash,recorded_at_ms
+             ) VALUES('proj-a','billing/order.md','not-json','hash-a',1000)",
+            [],
+        )
+        .is_err(),
+        "CHECK(json_valid) must reject invalid notification_json"
+    );
+
+    // Deleting proj-a cascades to its V86 rows without touching proj-b.
+    conn.execute("DELETE FROM projects WHERE id = 'proj-a'", [])
+        .expect("delete proj-a");
+    let remaining_pauses: Vec<String> = conn
+        .prepare("SELECT project_id FROM sky_pending_base_changed_pauses")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(remaining_pauses, vec!["proj-b".to_owned()]);
+    let remaining_banners: Vec<String> = conn
+        .prepare("SELECT project_id FROM sky_persistent_red_banners")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(remaining_banners, vec!["proj-b".to_owned()]);
 
     let fk_errors: i64 = conn
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {

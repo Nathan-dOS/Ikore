@@ -1,0 +1,203 @@
+{
+    "bridges_per_process":  1,
+    "corpus_stars":  5004,
+    "decision":  [
+                     "5-Q11",
+                     "E1",
+                     "E2",
+                     "E4",
+                     "E5",
+                     "E7",
+                     "E11",
+                     "E12",
+                     "2-Q3"
+                 ],
+    "hnsw_active":  false,
+    "manifest_sha256":  "7ccba89affa6cf5a5e8d3c7e6985c88e710c0b2c413a37b15bb5b0c2682f35ca",
+    "metrics_2_7b":  {
+                         "1_propose_stars_bridge_ms":  {
+                                                           "p50":  1485.1605000000002,
+                                                           "p95":  1626.7004,
+                                                           "samples":  60
+                                                       },
+                         "1_read_star_bridge_ms":  {
+                                                       "p50":  0.434,
+                                                       "p95":  0.6545,
+                                                       "samples":  60
+                                                   },
+                         "1_search_bridge_ms":  {
+                                                    "p50":  16228.517100000001,
+                                                    "p95":  43463.2052,
+                                                    "p99":  47092.1091,
+                                                    "samples":  180
+                                                },
+                         "1_search_core_ms":  {
+                                                  "degraded_count":  0,
+                                                  "p50":  111.88,
+                                                  "p95":  165.423,
+                                                  "p99":  220.906,
+                                                  "samples":  360,
+                                                  "strategies":  [
+                                                                     "bm25",
+                                                                     "flat",
+                                                                     "routed"
+                                                                 ]
+                                              },
+                         "2_pool_and_fd4":  {
+                                                "calls_served":  300,
+                                                "handshakes_accepted":  15,
+                                                "listener_max_connections":  32,
+                                                "listener_max_in_flight_per_connection":  4,
+                                                "queue_timeout_ms":  2000,
+                                                "search_max_concurrent":  4
+                                            },
+                         "3_sqlite_wal":  {
+                                              "busy_callbacks":  0,
+                                              "busy_timeout_expirations":  0,
+                                              "fts5_p50_ms":  0.2344,
+                                              "fts5_p95_ms":  0.5225,
+                                              "journal_mode":  "WAL",
+                                              "layer2_s15db_wal_lock_wait_ms":  0.0,
+                                              "layer2_s15db_wal_read_p95_ms":  0.216,
+                                              "lock_wait_ms":  0.0,
+                                              "read_p50_ms":  0.0813,
+                                              "read_p95_ms":  0.328,
+                                              "read_p99_ms":  0.8739,
+                                              "read_samples":  22555,
+                                              "regressed_20pct_reopen_2_q3":  true,
+                                              "star_p50_ms":  0.0652,
+                                              "star_p95_ms":  0.11230000000000001,
+                                              "vector_p50_ms":  0.06899999999999999,
+                                              "vector_p95_ms":  0.1226
+                                          },
+                         "4_publication_guard_e11":  {
+                                                         "guard_samples":  20,
+                                                         "max_ms":  9.283100000000001,
+                                                         "p50_ms":  3.8446000000000002,
+                                                         "p95_ms":  7.4957,
+                                                         "pass":  true,
+                                                         "publications":  20,
+                                                         "target_p95_ms":  50.0
+                                                     },
+                         "5_ollama_reindex_e7":  {
+                                                     "e7_min_cosine":  0.9999999999999998,
+                                                     "e7_pass":  true,
+                                                     "e7_sample_size":  32,
+                                                     "embed_ms":  227434.576,
+                                                     "ollama_batch_size":  16,
+                                                     "rebuild_ms":  3973.2191000000003,
+                                                     "stars_reindexed":  2000
+                                                 },
+                         "6_memory_e1":  {
+                                             "bridge_max_peak_mb":  5.0546875,
+                                             "bridge_max_peak_working_set_bytes":  5300224,
+                                             "bridge_max_working_set_bytes":  5300224,
+                                             "bridge_peak_working_set_bytes":  [
+                                                                                   5267456,
+                                                                                   5279744,
+                                                                                   5279744,
+                                                                                   5263360,
+                                                                                   5275648,
+                                                                                   5271552,
+                                                                                   5271552,
+                                                                                   5263360,
+                                                                                   5275648,
+                                                                                   5267456,
+                                                                                   5271552,
+                                                                                   5275648,
+                                                                                   5287936,
+                                                                                   5275648,
+                                                                                   5300224
+                                                                               ],
+                                             "bridge_working_set_bytes":  [
+                                                                              5267456,
+                                                                              5279744,
+                                                                              5279744,
+                                                                              5263360,
+                                                                              5275648,
+                                                                              5271552,
+                                                                              5271552,
+                                                                              5263360,
+                                                                              5275648,
+                                                                              5267456,
+                                                                              5271552,
+                                                                              5275648,
+                                                                              5287936,
+                                                                              5275648,
+                                                                              5300224
+                                                                          ],
+                                             "host_peak_working_set_bytes":  98050048,
+                                             "host_ram_growth_during_round_bytes":  22646784,
+                                             "host_working_set_after_round_bytes":  68575232,
+                                             "host_working_set_before_round_bytes":  45928448,
+                                             "host_working_set_initial_bytes":  5984256,
+                                             "pass":  true,
+                                             "target_limit_bytes":  8388608
+                                         },
+                         "7_sky_busy_refusals_e4":  {
+                                                        "listener_observed":  0,
+                                                        "worker_observed":  0
+                                                    },
+                         "8_host_commit_token_revocation_e2":  {
+                                                                   "host_check_revoked":  0,
+                                                                   "midpoint_head_oid":  "32495f8add5dae7f2ab53de7d5907da8c1b52757",
+                                                                   "pass":  true,
+                                                                   "worker_observed_revoked":  0
+                                                               }
+                     },
+    "model":  "nomic-embed-text:137m-v1.5-fp16",
+    "model_digest":  "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "phase":  "s15-5000",
+    "processes":  15,
+    "real_ollama":  true,
+    "round_elapsed_ms":  241779.9779,
+    "setup_embed_ms":  424077.65160000004,
+    "setup_total_ms":  426534.7515,
+    "targets_summary":  {
+                            "all_targets_pass":  false,
+                            "e11_publish_guard_p95_le_50ms":  true,
+                            "e1_bridge_ws_le_8mb":  true,
+                            "e2_zero_tokens_revoked":  true,
+                            "e7_batch_cosine_ge_09999":  true,
+                            "wal_no_20pct_regression":  false
+                        },
+    "worker_other_errors":  [
+
+                            ],
+    "machine_window":  {
+                           "phase":  "s15-5000",
+                           "cargo_profile":  "release",
+                           "ikore_commit":  "f4dba3f08d776382266a572a2d5433e23b313b63",
+                           "start_utc":  "2026-12-07T05:49:00.5156006Z",
+                           "end_utc":  "2026-12-07T06:00:20.1029369Z",
+                           "ac_start":  true,
+                           "ac_end":  true,
+                           "ac_continuous":  true,
+                           "system_sleep_inhibited":  true,
+                           "sleep_resume_events":  [
+
+                                                   ],
+                           "competing_processes":  [
+
+                                                   ],
+                           "defender":  {
+                                            "real_time_protection_enabled":  true,
+                                            "on_access_protection_enabled":  true,
+                                            "behavior_monitor_enabled":  true,
+                                            "antivirus_enabled":  true,
+                                            "am_service_enabled":  true,
+                                            "tamper_protected":  true
+                                        },
+                           "isolated_temp_root":  "%LOCALAPPDATA%\\Temp\\.tmp*",
+                           "ollama":  {
+                                          "model":  "nomic-embed-text:137m-v1.5-fp16",
+                                          "discarded":  true,
+                                          "dimensions":  768,
+                                          "warmup_keep_alive":  "10m",
+                                          "measured_keep_alive":  "Ollama server default (legacy omits keep_alive)",
+                                          "warmup_expires_at":  "2026-12-07T02:59:00.6096944-03:00"
+                                      },
+                           "peak_working_set_bytes":  98050048,
+                           "exit_code":  0
+                       }
+}

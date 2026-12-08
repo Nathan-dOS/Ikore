@@ -15,7 +15,7 @@
 //! - Rebuilds the project's index isolating broken Stars as `quarantined` while keeping valid
 //!   siblings searchable, and queues plain-English notifications per project.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -47,12 +47,17 @@ use rusqlite::Connection;
 
 use super::app::{SkyApp, existing_sky_app};
 use super::git_state::{
-    SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD, claim_sky_ui_flag_once, load_unbound_publication_receipts,
+    NEBULA_HEAD_OID_MARKER, SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD, claim_sky_ui_flag_once,
+    delete_persistent_red_banner, load_human_edit_state_if_present,
+    load_latest_human_edit_state_for_branch, load_persistent_red_banners,
+    load_unbound_publication_receipts, save_persistent_red_banner,
 };
 use super::ollama::{OLLAMA_BASE_URL, OllamaEmbeddingProvider};
 
-/// Maximum human-edit notifications retained in memory per project.
+/// Maximum non-persistent human-edit notifications retained in memory per project.
 const HUMAN_EDIT_MAX_NOTICES_PER_PROJECT: usize = 64;
+/// Offset separating in-memory ephemeral notice IDs from durable SQLite `banner_id`s (`V86`, `5-Q12`).
+const EPHEMERAL_NOTICE_ID_OFFSET: u64 = 1u64 << 62;
 /// Fallback wakeup poll when no pending grace deadline is scheduled.
 const HUMAN_EDIT_WATCHER_IDLE_POLL: Duration = Duration::from_secs(5);
 
@@ -467,6 +472,10 @@ pub(crate) fn constellation_relative_from_abs(
         || trimmed.starts_with(".sky/")
         || trimmed == ".sky"
         || trimmed.contains("/.sky/")
+        || trimmed
+            .rsplit('/')
+            .next()
+            .is_some_and(ikore_sky::observatory::is_sky_staging_temp_file_name)
         || !trimmed.ends_with(".md")
     {
         return None;
@@ -641,6 +650,60 @@ fn parse_error_code_str(code: &str) -> Option<HumanEditErrorCode> {
         .find(|variant| variant.as_str() == code)
 }
 
+/// Returns the set of Observatory-relative paths modified between `old_oid` and `new_oid`, or
+/// `None` if Git cannot prove the diff (for example an unreadable/pruned object or Nebula).
+fn diff_changed_observatory_constellations(
+    git: &dyn GitRunner,
+    workspace_root: &Path,
+    old_oid: &str,
+    new_oid: &str,
+) -> Option<HashSet<String>> {
+    if old_oid == new_oid {
+        return Some(HashSet::new());
+    }
+    if old_oid.is_empty()
+        || new_oid.is_empty()
+        || old_oid == NEBULA_HEAD_OID_MARKER
+        || new_oid == NEBULA_HEAD_OID_MARKER
+    {
+        return None;
+    }
+    let out = git
+        .run(
+            workspace_root,
+            &[
+                "diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                old_oid,
+                new_oid,
+                "--",
+                "observatory",
+            ],
+            None,
+            true,
+        )
+        .ok()?;
+    if !out.success {
+        return None;
+    }
+    let mut changed = HashSet::new();
+    for raw in out.stdout.split(|&b| b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let path = String::from_utf8_lossy(raw).replace('\\', "/");
+        let trimmed = path
+            .trim_start_matches("./")
+            .trim_start_matches("observatory/");
+        if !trimmed.is_empty() {
+            changed.insert(trimmed.to_owned());
+        }
+    }
+    Some(changed)
+}
+
 impl SkyApp {
     /// Overrides the clock used by the human-edit watcher's grace period (used by tests with
     /// [`ManualHumanEditClock`] so no test ever sleeps, `4-Q97`).
@@ -716,6 +779,13 @@ impl SkyApp {
             .trim_start_matches("./")
             .trim_start_matches("observatory/")
             .to_owned();
+        if norm
+            .rsplit('/')
+            .next()
+            .is_some_and(ikore_sky::observatory::is_sky_staging_temp_file_name)
+        {
+            return;
+        }
         let disk = workspace_root.join("observatory").join(&norm);
         if let Ok(bytes) = fs::read(&disk) {
             let hash = note_content_sha256(&bytes);
@@ -862,6 +932,13 @@ impl SkyApp {
             .trim_start_matches("./")
             .trim_start_matches("observatory/")
             .to_owned();
+        if norm
+            .rsplit('/')
+            .next()
+            .is_some_and(ikore_sky::observatory::is_sky_staging_temp_file_name)
+        {
+            return Vec::new();
+        }
         let runtime = Arc::clone(self.human_edit_watcher_runtime());
         let now_s = runtime.now_seconds();
         let ready = {
@@ -933,20 +1010,58 @@ impl SkyApp {
         Ok(outcomes)
     }
 
-    /// Returns queued human-edit notifications for `project_id` (`4-Q97`, `4-Q99`).
+    /// Returns human-edit notifications for `project_id`: durable persistent red banners from
+    /// `V86` (`sky_persistent_red_banners`, `5-Q12` (3)) followed by in-memory non-persistent notices.
     pub fn human_edit_notices(&self, project_id: &str) -> Vec<HumanEditNoticeItem> {
-        self.human_edit_watcher_runtime()
+        let mut combined = Connection::open(self.db_path())
+            .ok()
+            .and_then(|db| load_persistent_red_banners(&db, project_id).ok())
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| HumanEditNoticeItem {
+                        notice_id: row.banner_id,
+                        project_id: row.project_id,
+                        notification: row.notification,
+                        incident_revision_hash: row.incident_revision_hash,
+                        primary_star_id: row.primary_star_id,
+                        primary_error_code: row
+                            .primary_error_code
+                            .as_deref()
+                            .and_then(parse_error_code_str),
+                        recorded_at_ms: row.recorded_at_ms,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let ephemeral = self
+            .human_edit_watcher_runtime()
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .notices
             .get(project_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        combined.extend(ephemeral);
+        combined
     }
 
     /// Removes one human-edit notification by `notice_id` for `project_id`.
+    ///
+    /// Persistent red banners (`notice_id < EPHEMERAL_NOTICE_ID_OFFSET`) are deleted from `V86`
+    /// `sky_persistent_red_banners` so dismissal persists across restarts (`5-Q12` (3)); other
+    /// notices are removed from memory.
     pub fn dismiss_human_edit_notice(&self, project_id: &str, notice_id: u64) -> bool {
+        if notice_id < EPHEMERAL_NOTICE_ID_OFFSET {
+            let deleted = Connection::open(self.db_path())
+                .ok()
+                .and_then(|db| delete_persistent_red_banner(&db, project_id, notice_id).ok())
+                .unwrap_or(false);
+            if deleted {
+                self.bump_project_revision(project_id);
+                return true;
+            }
+        }
         let mut state = self
             .human_edit_watcher_runtime()
             .state
@@ -1149,8 +1264,13 @@ impl SkyApp {
                 }
             }
 
-            let mut store =
-                self.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+            let mut store = self.load_or_migrate_human_edit_store_locked(
+                project_id,
+                workspace_root,
+                &branch_ref,
+                &head_oid,
+                git_runner,
+            );
             // 4-Q108: seed last-valid Star snapshots from `HEAD` when the store has no entry yet.
             let _ = self.seed_store_from_head_if_missing(
                 &mut store,
@@ -1286,8 +1406,18 @@ impl SkyApp {
             .to_owned();
         self.with_human_edit_store_lock(project_id, || {
             let (branch_ref, head_oid, is_git) = current_checkout_identity(self, workspace_root);
-            let mut store =
-                self.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+            let git_runner = if is_git {
+                self.shared_git_runner().ok().map(|g| g as &dyn GitRunner)
+            } else {
+                None
+            };
+            let mut store = self.load_or_migrate_human_edit_store_locked(
+                project_id,
+                workspace_root,
+                &branch_ref,
+                &head_oid,
+                git_runner,
+            );
             if self.seed_store_from_head_if_missing(
                 &mut store,
                 project_id,
@@ -1366,8 +1496,18 @@ impl SkyApp {
                 })?;
             let current_hash = note_content_sha256(&disk_bytes);
 
-            let mut store =
-                self.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+            let git_runner = if is_git {
+                self.shared_git_runner().ok().map(|g| g as &dyn GitRunner)
+            } else {
+                None
+            };
+            let mut store = self.load_or_migrate_human_edit_store_locked(
+                project_id,
+                workspace_root,
+                &branch_ref,
+                &head_oid,
+                git_runner,
+            );
             let _ = self.seed_store_from_head_if_missing(
                 &mut store,
                 project_id,
@@ -1420,8 +1560,18 @@ impl SkyApp {
         let target_star = StarId(star_id.to_owned());
         self.with_human_edit_store_lock(project_id, || {
             let (branch_ref, head_oid, is_git) = current_checkout_identity(self, workspace_root);
-            let mut store =
-                self.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+            let git_runner = if is_git {
+                self.shared_git_runner().ok().map(|g| g as &dyn GitRunner)
+            } else {
+                None
+            };
+            let mut store = self.load_or_migrate_human_edit_store_locked(
+                project_id,
+                workspace_root,
+                &branch_ref,
+                &head_oid,
+                git_runner,
+            );
             let seeded = self.seed_store_from_head_if_missing(
                 &mut store,
                 project_id,
@@ -1487,8 +1637,18 @@ impl SkyApp {
         }
         self.with_human_edit_store_lock(project_id, || {
             let (branch_ref, head_oid, is_git) = current_checkout_identity(self, workspace_root);
-            let mut store =
-                self.load_or_cached_human_edit_store(project_id, &branch_ref, &head_oid);
+            let git_runner = if is_git {
+                self.shared_git_runner().ok().map(|g| g as &dyn GitRunner)
+            } else {
+                None
+            };
+            let mut store = self.load_or_migrate_human_edit_store_locked(
+                project_id,
+                workspace_root,
+                &branch_ref,
+                &head_oid,
+                git_runner,
+            );
             let active_paths = store.active_incident_constellations(project_id);
             if active_paths.is_empty() {
                 return;
@@ -1638,6 +1798,101 @@ impl SkyApp {
             .unwrap_or_else(|_| HumanEditStore::new())
     }
 
+    /// Migrates active human-edit incidents across a `HEAD` change (`old_branch`, `old_oid`) ->
+    /// (`new_branch`, `new_oid`) for Constellations whose file did not change between `old_oid`
+    /// and `new_oid`, leaving changed Constellations reset to 0 (`5-Q12` (4)).
+    ///
+    /// Lock ordering (`4-Q109`): callers may hold `project_branch_lock`; this acquires only
+    /// `project_human_edit_lock` -> `human_edits_map`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn migrate_human_edit_incidents_across_head(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        old_branch: &str,
+        old_oid: &str,
+        new_branch: &str,
+        new_oid: &str,
+        git: &dyn GitRunner,
+    ) -> bool {
+        if old_branch == new_branch && old_oid == new_oid {
+            return false;
+        }
+        self.with_human_edit_store_lock(project_id, || {
+            let previous = self.load_or_cached_human_edit_store(project_id, old_branch, old_oid);
+            if previous
+                .active_incident_constellations(project_id)
+                .is_empty()
+            {
+                return false;
+            }
+            let Some(changed) =
+                diff_changed_observatory_constellations(git, workspace_root, old_oid, new_oid)
+            else {
+                return false;
+            };
+            let mut target = self.load_or_cached_human_edit_store(project_id, new_branch, new_oid);
+            if target.carry_over_unchanged_constellations(&previous, project_id, &changed) {
+                let _ = self.save_project_human_edit_store(project_id, new_branch, new_oid, target);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Loads `(project_id, branch_ref, head_oid)` while holding `project_human_edit_lock`, lazily
+    /// migrating active incidents from the most recent earlier `HEAD` on `branch_ref` when no row
+    /// exists yet for `head_oid` and the Constellation file did not change (`5-Q12` (4)).
+    fn load_or_migrate_human_edit_store_locked(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        branch_ref: &str,
+        head_oid: &str,
+        git_runner: Option<&dyn GitRunner>,
+    ) -> HumanEditStore {
+        let key = (
+            project_id.to_owned(),
+            branch_ref.to_owned(),
+            head_oid.to_owned(),
+        );
+        if let Some(cached) = self.human_edits_map().get(&key).cloned() {
+            return cached;
+        }
+        let Ok(db) = Connection::open(self.db_path()) else {
+            return HumanEditStore::new();
+        };
+        if let Ok(Some(existing)) =
+            load_human_edit_state_if_present(&db, project_id, branch_ref, head_oid)
+        {
+            self.human_edits_map().insert(key, existing.clone());
+            return existing;
+        }
+        if let Some(git) = git_runner
+            && head_oid != NEBULA_HEAD_OID_MARKER
+            && let Ok(Some((prev_oid, prev_store))) =
+                load_latest_human_edit_state_for_branch(&db, project_id, branch_ref, head_oid)
+            && !prev_store
+                .active_incident_constellations(project_id)
+                .is_empty()
+            && let Some(changed) =
+                diff_changed_observatory_constellations(git, workspace_root, &prev_oid, head_oid)
+        {
+            let mut migrated = HumanEditStore::new();
+            if migrated.carry_over_unchanged_constellations(&prev_store, project_id, &changed) {
+                let _ = self.save_project_human_edit_store(
+                    project_id,
+                    branch_ref,
+                    head_oid,
+                    migrated.clone(),
+                );
+                return migrated;
+            }
+        }
+        HumanEditStore::new()
+    }
+
     fn record_seen_hash(&self, project_id: &str, constellation_rel: &str, hash: String) {
         let mut state = self
             .human_edit_watcher_runtime()
@@ -1732,6 +1987,33 @@ impl SkyApp {
         primary_star_id: Option<StarId>,
         primary_error_code: Option<HumanEditErrorCode>,
     ) -> HumanEditNoticeItem {
+        let recorded_at_ms = now_unix_ms();
+        // 5-Q12 (3): auto-revert persistent red banners are persisted in `V86` until dismissed;
+        // all other human-edit notices remain in memory only.
+        if notification.persistent_red_banner
+            && let Ok(db) = Connection::open(self.db_path())
+            && let Ok(banner_id) = save_persistent_red_banner(
+                &db,
+                project_id,
+                &notification,
+                &incident_revision_hash,
+                primary_star_id.as_ref(),
+                primary_error_code,
+                recorded_at_ms,
+            )
+        {
+            let item = HumanEditNoticeItem {
+                notice_id: banner_id,
+                project_id: project_id.to_owned(),
+                notification,
+                incident_revision_hash,
+                primary_star_id,
+                primary_error_code,
+                recorded_at_ms,
+            };
+            self.bump_project_revision(project_id);
+            return item;
+        }
         let mut state = self
             .human_edit_watcher_runtime()
             .state
@@ -1739,13 +2021,13 @@ impl SkyApp {
             .unwrap_or_else(PoisonError::into_inner);
         state.next_notice_id = state.next_notice_id.saturating_add(1);
         let item = HumanEditNoticeItem {
-            notice_id: state.next_notice_id,
+            notice_id: EPHEMERAL_NOTICE_ID_OFFSET.saturating_add(state.next_notice_id),
             project_id: project_id.to_owned(),
             notification,
             incident_revision_hash,
             primary_star_id,
             primary_error_code,
-            recorded_at_ms: now_unix_ms(),
+            recorded_at_ms,
         };
         let queue = state.notices.entry(project_id.to_owned()).or_default();
         // Replace an earlier non-persistent notice for the exact same Constellation so one
@@ -3400,6 +3682,419 @@ mod tests {
             notices
                 .iter()
                 .all(|n| !n.notification.plain_english_summary.contains(&secret))
+        );
+    }
+
+    /// 5-Q12 (3): auto-revert persistent red banners survive app restarts in `V86`
+    /// `sky_persistent_red_banners` until explicitly dismissed, while non-persistent notices stay
+    /// in memory only.
+    #[test]
+    fn persistent_red_banner_survives_restart_until_dismissed_while_other_notices_stay_in_memory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, _branch, _head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+        let mut embedder = FakeEmbedder { calls: 0 };
+
+        // Observe the valid baseline so last-valid snapshots are recorded.
+        app.record_host_note_hash(&project_id, workspace.path(), "billing/decisions.md");
+        let seed_res = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert_eq!(
+            seed_res.classification,
+            LocalRevisionClassification::HostPublicationEcho
+        );
+
+        let note_path = workspace.path().join("observatory/billing/decisions.md");
+        let original = fs::read_to_string(&note_path).unwrap();
+
+        // 1st invalid edit -> non-persistent actionable notice (memory only).
+        let broken_1 = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Shipping surcharges without terminal punctuation",
+        );
+        fs::write(&note_path, &broken_1).unwrap();
+        let first = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert!(
+            first
+                .notice
+                .as_ref()
+                .is_some_and(|n| !n.notification.persistent_red_banner),
+            "first failure must produce a non-persistent notice"
+        );
+
+        // Restart before 2nd failure: non-persistent notice must NOT survive in DB.
+        let app_after_first = SkyApp::new_with(service.database_path(), None, false);
+        assert!(
+            app_after_first.human_edit_notices(&project_id).is_empty(),
+            "non-persistent notices remain in memory only"
+        );
+
+        // 2nd distinct invalid edit -> auto-revert with persistent red banner stored in V86.
+        let broken_2 = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Another unfinished shipping surcharge note",
+        );
+        fs::write(&note_path, &broken_2).unwrap();
+        let second = app_after_first
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        let banner = second
+            .notice
+            .expect("second failure auto-revert must emit persistent red banner");
+        assert!(banner.notification.persistent_red_banner);
+        assert!(
+            banner.notice_id < super::EPHEMERAL_NOTICE_ID_OFFSET,
+            "persistent red banner must carry a durable SQLite banner_id"
+        );
+
+        // Restart #1 (fresh SkyApp over the same ikore.db): the red banner MUST return.
+        let restarted_1 = SkyApp::new_with(service.database_path(), None, false);
+        let restored = restarted_1.human_edit_notices(&project_id);
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].notification.persistent_red_banner);
+        assert_eq!(restored[0].notice_id, banner.notice_id);
+        assert_eq!(
+            restored[0].notification.constellation_path,
+            "billing/decisions.md"
+        );
+
+        // Dismiss the red banner, then restart #2: it must NOT return.
+        assert!(restarted_1.dismiss_human_edit_notice(&project_id, banner.notice_id));
+        assert!(restarted_1.human_edit_notices(&project_id).is_empty());
+
+        let restarted_2 = SkyApp::new_with(service.database_path(), None, false);
+        assert!(
+            restarted_2.human_edit_notices(&project_id).is_empty(),
+            "dismissed red banner must stay dismissed across restart"
+        );
+        drop((data, workspace, service));
+    }
+
+    /// 5-Q12 (4): active human-edit incidents migrate across `HEAD` changes when the Constellation
+    /// file itself did not change (so 1st failure -> commit in another file -> 2nd failure
+    /// auto-reverts with a persistent red banner), and reset to 0 when the Constellation changed.
+    #[test]
+    fn active_human_edit_incident_migrates_across_head_change_for_unchanged_note_and_resets_when_changed()
+     {
+        struct NoopWatchers;
+        impl ikore_sky::git_branch::WatcherControl for NoopWatchers {
+            fn pause_watchers(&mut self) {}
+            fn resume_watchers(&mut self) {}
+        }
+        struct NoopNotifier;
+        impl ikore_sky::git_branch::BranchNotifier for NoopNotifier {
+            fn notify(&mut self, _message: &str) {}
+        }
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, branch, head_1) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+        let mut embedder = FakeEmbedder { calls: 0 };
+
+        // Baseline observation so last-valid snapshots are seeded for H1.
+        app.record_host_note_hash(&project_id, workspace.path(), "billing/decisions.md");
+        let _ = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+
+        let note_path = workspace.path().join("observatory/billing/decisions.md");
+        let original = fs::read_to_string(&note_path).unwrap();
+
+        // --- Part 1: 1st invalid edit -> commit in ANOTHER file -> 2nd invalid edit auto-reverts ---
+        let broken_1 = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Shipping surcharges without terminal punctuation",
+        );
+        fs::write(&note_path, &broken_1).unwrap();
+        let first = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert!(
+            first
+                .notice
+                .as_ref()
+                .is_some_and(|n| !n.notification.persistent_red_banner),
+            "first invalid edit must emit a non-persistent actionable notice"
+        );
+
+        // Commit an unrelated source file; observatory/billing/decisions.md stays untouched in Git.
+        fs::create_dir_all(workspace.path().join("src")).unwrap();
+        fs::write(
+            workspace.path().join("src/unrelated.rs"),
+            "pub fn ok() {}\n",
+        )
+        .unwrap();
+        run_git(&git, workspace.path(), &["add", "src/unrelated.rs"]);
+        run_git(
+            &git,
+            workspace.path(),
+            &["commit", "-m", "unrelated source commit"],
+        );
+        let head_2 = read_head_oid(&git, workspace.path()).unwrap();
+        assert_ne!(head_1, head_2);
+
+        // Reconcile the HEAD change via the host reconciliation path.
+        let mut watchers = NoopWatchers;
+        let mut notifier = NoopNotifier;
+        let _ = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                workspace.path(),
+                &branch,
+                &head_1,
+                &mut watchers,
+                &mut notifier,
+                &git,
+            )
+            .unwrap();
+
+        // 2nd distinct invalid edit on the same Star at H2 must auto-revert with a red banner.
+        let broken_2 = original.replace(
+            "Shipping surcharges are calculated after discounts.",
+            "Another unfinished shipping surcharge note",
+        );
+        fs::write(&note_path, &broken_2).unwrap();
+        let second = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        let red_banner = second
+            .notice
+            .expect("second invalid edit after unrelated commit must auto-revert with red banner");
+        assert!(red_banner.notification.persistent_red_banner);
+        assert!(
+            fs::read_to_string(&note_path)
+                .unwrap()
+                .contains("## Human notes"),
+            "auto-revert must preserve the human draft in Human notes"
+        );
+        assert!(app.dismiss_human_edit_notice(&project_id, red_banner.notice_id));
+
+        // --- Part 2: 1st invalid edit -> commit changing the Constellation itself -> resets to 0 ---
+        // Restore clean baseline at H2 and start a fresh 1st failure on STAR_A.
+        fs::write(&note_path, &original).unwrap();
+        let broken_a1 = original.replace(
+            "Billing stores monetary amounts as integer minor units.",
+            "Billing stores monetary amounts without a period",
+        );
+        fs::write(&note_path, &broken_a1).unwrap();
+        let a_first = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        assert!(
+            a_first
+                .notice
+                .as_ref()
+                .is_some_and(|n| !n.notification.persistent_red_banner)
+        );
+
+        // Commit a valid update directly to observatory/billing/decisions.md (H2 -> H3).
+        let updated_committed = original.replace(
+            "Consistent totals.",
+            "Consistent totals across all invoices.",
+        );
+        fs::write(&note_path, &updated_committed).unwrap();
+        run_git(
+            &git,
+            workspace.path(),
+            &["add", "observatory/billing/decisions.md"],
+        );
+        run_git(
+            &git,
+            workspace.path(),
+            &["commit", "-m", "update billing decisions constellation"],
+        );
+        let head_3 = read_head_oid(&git, workspace.path()).unwrap();
+        assert_ne!(head_2, head_3);
+
+        let _ = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                workspace.path(),
+                &branch,
+                &head_2,
+                &mut watchers,
+                &mut notifier,
+                &git,
+            )
+            .unwrap();
+
+        // Next invalid edit on STAR_A at H3 must be treated as failure #1 (NOT auto-revert).
+        let broken_a2 = updated_committed.replace(
+            "Billing stores monetary amounts as integer minor units.",
+            "Billing stores amounts missing punctuation after commit",
+        );
+        fs::write(&note_path, &broken_a2).unwrap();
+        let after_changed_commit = app
+            .process_observed_human_edit_with_embedder(
+                &project_id,
+                workspace.path(),
+                "billing/decisions.md",
+                &mut embedder,
+            )
+            .unwrap();
+        let notice = after_changed_commit
+            .notice
+            .expect("invalid edit after constellation commit must emit non-persistent notice");
+        assert!(
+            !notice.notification.persistent_red_banner,
+            "counter must reset to 0 when the Constellation file itself changed in the commit"
+        );
+    }
+
+    #[test]
+    fn open_project_cleans_orphaned_staging_temps_and_watcher_ignores_them_in_git_repo() {
+        use crate::sky_host::app::sky_app;
+        use crate::sky_host::human_edit_watcher::constellation_relative_from_abs;
+
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let git = CoreGitRunner::from_system_path().unwrap();
+        let (project_id, branch, head) =
+            seed_git_observatory_project(&git, workspace.path(), &service);
+
+        let obs = workspace.path().join("observatory");
+        let billing_dir = obs.join("billing");
+        let stars_dir = obs.join(".sky").join("stars");
+        let recovery_dir = obs.join(".sky").join("recovery");
+        fs::create_dir_all(&recovery_dir).unwrap();
+        fs::write(recovery_dir.join(".gitignore"), "*\n").unwrap();
+
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(workspace.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(
+            run_git(&["status", "--porcelain", "observatory/"]).trim(),
+            ""
+        );
+
+        // Plant orphaned pre-stage files left by a simulated hard crash (`5-Q24`).
+        let orphan_note_tmp = billing_dir.join(".sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0C");
+        let orphan_star_tmp = stars_dir.join(".sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0D");
+        let orphan_stage = recovery_dir.join(".sky-stage-01JDXK3M9Q7Z4V8B2N6C5T1R0E");
+        fs::write(&orphan_note_tmp, b"partial staged note").unwrap();
+        fs::write(&orphan_star_tmp, b"partial staged star meta").unwrap();
+        fs::write(&orphan_stage, b"{\"state\":\"preparing\"}").unwrap();
+
+        // Human-edit watcher filters must explicitly ignore these filenames without opening incidents.
+        assert!(constellation_relative_from_abs(workspace.path(), &orphan_note_tmp).is_none());
+        assert!(constellation_relative_from_abs(workspace.path(), &orphan_stage).is_none());
+        let app = sky_app(service.database_path());
+        app.attach_persistence(service.clone());
+        assert!(
+            app.record_observatory_file_change(
+                &project_id,
+                workspace.path(),
+                "billing/.sky-tmp-01JDXK3M9Q7Z4V8B2N6C5T1R0C",
+            )
+            .is_empty()
+        );
+        assert!(
+            app.record_observatory_file_change(
+                &project_id,
+                workspace.path(),
+                ".sky/recovery/.sky-stage-01JDXK3M9Q7Z4V8B2N6C5T1R0E",
+            )
+            .is_empty()
+        );
+
+        // Reopen the project (`open_project` runs step-1 startup recovery synchronously).
+        service
+            .open_project(crate::persistence_service::OpenProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+
+        assert!(
+            !orphan_note_tmp.exists(),
+            "orphan note temp must be deleted"
+        );
+        assert!(
+            !orphan_star_tmp.exists(),
+            "orphan star temp must be deleted"
+        );
+        assert!(
+            !orphan_stage.exists(),
+            "orphan staged journal must be deleted"
+        );
+        assert!(!workspace.path().join(".gitignore").exists());
+        assert!(!obs.join(".gitignore").exists());
+        assert_eq!(
+            run_git(&["status", "--porcelain", "observatory/"]).trim(),
+            "",
+            "git status --porcelain observatory/ must be clean after reopen"
+        );
+        let fresh = SkyApp::new_with(service.database_path(), None, false);
+        let loaded_store = fresh
+            .load_project_human_edit_store(&project_id, &branch, &head)
+            .unwrap();
+        assert!(
+            loaded_store
+                .active_incident_constellations(&project_id)
+                .is_empty(),
+            "orphaned staging temps must not create any human-edit incident"
+        );
+        assert!(
+            app.human_edit_notices(&project_id).is_empty(),
+            "orphaned staging temps must not emit human-edit notices"
         );
     }
 }

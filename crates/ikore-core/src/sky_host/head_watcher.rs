@@ -69,12 +69,15 @@ impl PulsationControl for HostPulsationPauser<'_> {
             );
             return;
         };
-        let pipeline_error = format!("{}: {}", self.pause_reason, self.pause_message);
-        match service.request_base_changed_pause_for_project(
-            self.project_id,
-            BASE_CHANGED_PAUSE_MESSAGE,
-            &pipeline_error,
-        ) {
+        let detail = if self.pause_reason == BASE_CHANGED_PAUSE_REASON {
+            format!("base_changed: {}", self.pause_message)
+        } else {
+            format!(
+                "base_changed ({}): {}",
+                self.pause_reason, self.pause_message
+            )
+        };
+        match service.request_base_changed_pause_for_project(self.project_id, &detail, &detail) {
             Ok(requested) => {
                 self.paused_pulsations = requested.pulsation_ids;
                 self.paused_jobs = requested.job_ids;
@@ -608,7 +611,17 @@ impl SkyApp {
             && self.consume_app_commit_marker(project_id, &new_branch, &new_oid)
         {
             self.acknowledge_app_commit_head(project_id, &new_branch, &new_oid);
+            let _ = self.migrate_human_edit_incidents_across_head(
+                project_id,
+                workspace_root,
+                old_branch,
+                old_oid,
+                &new_branch,
+                &new_oid,
+                git,
+            );
             self.update_watched_head(project_id, &new_branch, &new_oid);
+            self.update_human_edit_watcher_head(project_id, workspace_root, &new_branch, &new_oid);
             self.discard_pending_human_edit_events(project_id);
             return Ok(HostExternalHeadOutcome {
                 app_authored_commit: true,
@@ -718,6 +731,15 @@ impl SkyApp {
             project_id,
             &result.outcome.new_branch,
             &result.outcome.new_oid,
+        );
+        let _ = self.migrate_human_edit_incidents_across_head(
+            project_id,
+            workspace_root,
+            old_branch,
+            old_oid,
+            &result.outcome.new_branch,
+            &result.outcome.new_oid,
+            git,
         );
         self.update_human_edit_watcher_head(
             project_id,
@@ -1369,7 +1391,7 @@ Calculates bills cleanly.
         assert_eq!(res.paused_pipeline_runs, vec!["run-w".to_owned()]);
         assert_eq!(
             service.take_base_changed_pipeline_run("run-w").as_deref(),
-            Some("base changed: The branch moved under this execution. Review it and resume.")
+            Some("base_changed: The branch moved under this execution. Review it and resume.")
         );
         assert!(!service.has_base_changed_pipeline_run("run-r"));
 
@@ -2066,10 +2088,19 @@ Calculates bills cleanly.
         assert_eq!(failure_class, "stale_input");
         assert_eq!(allow_retry, 1);
         assert_eq!(error_code, "base_changed");
-        assert_eq!(diagnostic, BASE_CHANGED_PAUSE_MESSAGE);
+        assert_eq!(
+            diagnostic,
+            format!("base_changed: {BASE_CHANGED_PAUSE_MESSAGE}")
+        );
         assert!(
             load_paused_step(&db, &pulse_sky_key).unwrap().is_some(),
             "pulsation engine must persist paused Sky step state in the checkpoint transaction"
+        );
+        assert_eq!(
+            crate::sky_host::step_state::load_paused_step_reason(&db, &pulse_sky_key)
+                .unwrap()
+                .as_deref(),
+            Some("base_changed")
         );
 
         // Retrying the parked stage resumes the pulsation and requeues the job.
@@ -2091,8 +2122,7 @@ Calculates bills cleanly.
 
         // 3. Writing custom pipeline run & step landed in `interrupted` with exact message + `pause_step`,
         //    and `resume_custom_pipeline_run` queues attempt 2.
-        let expected_pipe_error =
-            format!("{BASE_CHANGED_PAUSE_REASON}: {BASE_CHANGED_PAUSE_MESSAGE}");
+        let expected_pipe_error = format!("base_changed: {BASE_CHANGED_PAUSE_MESSAGE}");
         let writer_view = service
             .custom_pipeline_run(&project_id, &writer_run_id)
             .unwrap();
@@ -2110,6 +2140,12 @@ Calculates bills cleanly.
         assert!(
             load_paused_step(&db, &writer_sky_key).unwrap().is_some(),
             "pipeline engine must persist paused Sky step state in its own transaction"
+        );
+        assert_eq!(
+            crate::sky_host::step_state::load_paused_step_reason(&db, &writer_sky_key)
+                .unwrap()
+                .as_deref(),
+            Some("base_changed")
         );
         service
             .resume_custom_pipeline_run(&project_id, &writer_run_id)
@@ -2375,5 +2411,271 @@ Calculates bills cleanly.
             !app.is_head_watcher_active(&project_id),
             "archiving a project must stop its HEAD watcher"
         );
+    }
+
+    /// 5-Q12 (1) & (2): when the app crashes between requesting a `base_changed` pause and the
+    /// owning engines parking their running executions, startup recovery restores the pulsation
+    /// job as a retryable `base_changed` checkpoint (with `FailureClass::StaleInput` and
+    /// `base_changed` detail) and the custom pipeline run as a `base_changed` interruption with
+    /// paused Sky step state (`V86`, `FD2`), NOT an ordinary restart interruption.
+    #[test]
+    fn base_changed_pause_survives_crash_between_request_and_parking_for_pulsation_and_pipeline() {
+        let (data, repo, service, project_id) = seed_project();
+        service
+            .open_project(OpenProjectRequest {
+                project_id: project_id.clone(),
+            })
+            .unwrap();
+        let app = sky_app(service.database_path());
+        app.stop_head_watcher(&project_id);
+        let base_oid = read_head_oid(&SystemGit, repo.path()).unwrap();
+
+        // 1. Seed a running pulsation stage job with an open Sky step (and 2 debited queries).
+        let pulse_id = service
+            .create_pulsation(crate::persistence_service::CreatePulsationRequest {
+                project_id: project_id.clone(),
+                feature_name: "Crash Between Request And Park".to_owned(),
+            })
+            .unwrap()
+            .pulsation
+            .id;
+        let (claimed_job, _cancel_tok) = service
+            .claim_next_pending_job()
+            .unwrap()
+            .expect("claim pulsation job");
+        assert_eq!(claimed_job.pulsation_id.as_deref(), Some(pulse_id.as_str()));
+        let pulse_sky_key =
+            crate::sky_host::agent_session::stage_unit_key(&claimed_job.id, "serial");
+        app.transport()
+            .open_step(
+                StepRegistration::own_project(pulse_sky_key.clone(), &project_id, 5, 5),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: base_oid.clone(),
+                        execution_id: pulse_sky_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "intake".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![
+                            SkyCapability::ReadStar,
+                            SkyCapability::ProposeStarsUpsert(StarKind::Behavior),
+                        ],
+                        query_limit: 5,
+                        proposal_limit: 5,
+                    },
+                },
+            )
+            .unwrap();
+        app.transport()
+            .tools()
+            .states()
+            .reserve_queries(&pulse_sky_key, 2, 5)
+            .unwrap();
+
+        // 2. Seed a running writing custom pipeline step with an open Sky step (and 1 debited query).
+        let writer_route = register_ollama_route(
+            &service,
+            "crash-w",
+            "http://127.0.0.1:9/v1/chat/completions".to_owned(),
+        );
+        let writer_pipeline = match service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: project_id.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "Crash BaseChanged Writer".to_owned(),
+                description: "Writing API step with Sky proposal grant".to_owned(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: 1,
+                    trigger: PipelineTrigger::Manual,
+                    steps: vec![PipelineStep::Agent(AgentStep {
+                        id: "writer-step".to_owned(),
+                        label: "Sky Writer".to_owned(),
+                        agent: StepAgent {
+                            transport: StepTransport::Api,
+                            backend: None,
+                            model: None,
+                            model_profile: None,
+                            thinking_level: "default".to_owned(),
+                            api_route_id: Some(writer_route),
+                        },
+                        instructions: "Write Sky notes.".to_owned(),
+                        output: StepOutput::Text,
+                        sky: Some(Box::new(AgentSkyGrantV1 {
+                            read_star: true,
+                            propose_star_kinds: vec![AgentSkyStarKind::Behavior],
+                            query_limit: Some(5),
+                            proposal_limit: Some(5),
+                            ..Default::default()
+                        })),
+                    })],
+                },
+            })
+            .unwrap()
+        {
+            SaveCustomPipelineOutcome::Saved { pipeline } => *pipeline,
+            other => panic!("expected saved writer pipeline, got {other:?}"),
+        };
+        let writer_run_id = service
+            .start_custom_pipeline_run(&project_id, &writer_pipeline.id)
+            .unwrap();
+        let writer_claim = service
+            .claim_next_automation_step()
+            .unwrap()
+            .expect("claim writing pipeline step");
+        assert_eq!(writer_claim.run_id, writer_run_id);
+        let writer_sky_key = writer_claim.sky_key();
+        app.transport()
+            .open_step(
+                StepRegistration::own_project(writer_sky_key.clone(), &project_id, 5, 5),
+                StepBinding {
+                    context: HostSearchContext {
+                        project_id: project_id.clone(),
+                        branch_ref: "main".to_owned(),
+                        head_oid: base_oid.clone(),
+                        execution_id: writer_sky_key.0.clone(),
+                        active_feature_constellation: None,
+                        required_context_paths: Vec::new(),
+                        active_stage_role: None,
+                        stage_allowed_kinds: None,
+                    },
+                    policy: ExecutorSkyPolicy {
+                        executor_id: "writer-step".to_owned(),
+                        host_context_only: false,
+                        capabilities: vec![
+                            SkyCapability::ReadStar,
+                            SkyCapability::ProposeStarsUpsert(StarKind::Behavior),
+                        ],
+                        query_limit: 5,
+                        proposal_limit: 5,
+                    },
+                },
+            )
+            .unwrap();
+        app.transport()
+            .tools()
+            .states()
+            .reserve_queries(&writer_sky_key, 1, 5)
+            .unwrap();
+
+        // 3. External same-branch commit triggers `request_base_changed_pause_for_project`,
+        //    persisting `base_changed` requests + Sky step snapshots BEFORE parking runs.
+        fs::write(
+            repo.path().join("src/bill.rs"),
+            "pub fn compute_bill(amount: i64, fee: i64) -> i64 {\n    let subtotal = amount;\n    subtotal + fee\n}\n",
+        )
+        .unwrap();
+        git_ok(repo.path(), &["add", "--", "."]);
+        git_ok(repo.path(), &["commit", "-q", "-m", "external pull"]);
+        let mut watchers = RecordingWatchers(Vec::new());
+        let mut notifier = RecordingNotifier(Vec::new());
+        let outcome = app
+            .reconcile_external_head_change_with_runner(
+                &project_id,
+                repo.path(),
+                "main",
+                &base_oid,
+                &mut watchers,
+                &mut notifier,
+                &SystemGit,
+            )
+            .unwrap();
+        assert_eq!(outcome.paused_jobs, vec![claimed_job.id.clone()]);
+        assert_eq!(outcome.paused_pipeline_runs, vec![writer_run_id.clone()]);
+
+        // 4. Simulate an immediate crash BEFORE either engine can run its parking transaction:
+        //    evict the in-memory `SkyApp` and drop `service` so zero process memory survives.
+        let _ = crate::sky_host::app::close_sky_app(service.database_path());
+        drop(app);
+        drop(service);
+
+        // 5. Reopen a brand-new `PersistenceService` and run startup recovery.
+        let restarted = PersistenceService::initialize(data.path()).unwrap();
+        restarted.recover_interrupted_jobs().unwrap();
+        restarted.recover_automation_lane().unwrap();
+
+        let db = restarted.connection().unwrap();
+        let expected_detail = format!("base_changed: {BASE_CHANGED_PAUSE_MESSAGE}");
+
+        // Pulsation job must be parked in a retryable `base_changed` checkpoint (NOT reset to pending).
+        let (pulse_status, job_status, job_last_error): (String, String, Option<String>) = db
+            .query_row(
+                "SELECT p.status, j.status, j.last_error
+                 FROM pulsations p JOIN jobs j ON j.pulsation_id = p.id
+                 WHERE j.id = ?1",
+                [&claimed_job.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(pulse_status, "checkpoint");
+        assert_eq!(job_status, "interrupted");
+        assert_eq!(job_last_error.as_deref(), Some(expected_detail.as_str()));
+
+        let (failure_class, allow_retry, error_code, diagnostic): (String, i64, String, String) =
+            db.query_row(
+                "SELECT failure_class, allow_retry, error_code, diagnostic
+                 FROM stage_failure_requests
+                 WHERE pulsation_id = ?1 AND decision IS NULL
+                 ORDER BY created_at DESC LIMIT 1",
+                [&pulse_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(failure_class, "stale_input");
+        assert_eq!(allow_retry, 1);
+        assert_eq!(error_code, "base_changed");
+        assert_eq!(diagnostic, expected_detail);
+
+        let recovered_pulse_step = load_paused_step(&db, &pulse_sky_key)
+            .unwrap()
+            .expect("pulsation Sky step state must survive crash");
+        assert_eq!(recovered_pulse_step.queries_used, 2);
+        assert_eq!(
+            crate::sky_host::step_state::load_paused_step_reason(&db, &pulse_sky_key)
+                .unwrap()
+                .as_deref(),
+            Some("base_changed")
+        );
+
+        // Custom pipeline run must be `interrupted` with `base_changed` detail (NOT ordinary app close)
+        // and its paused Sky step state must survive with `pause_reason = 'base_changed'`.
+        let writer_view = restarted
+            .custom_pipeline_run(&project_id, &writer_run_id)
+            .unwrap();
+        assert_eq!(writer_view.status, PipelineRunStatus::Interrupted);
+        assert_eq!(writer_view.error.as_deref(), Some(expected_detail.as_str()));
+        let writer_step = writer_view.step(0).unwrap();
+        assert_eq!(writer_step.status, StepRunStatus::Interrupted);
+        assert_eq!(writer_step.error.as_deref(), Some(expected_detail.as_str()));
+
+        let recovered_pipe_step = load_paused_step(&db, &writer_sky_key)
+            .unwrap()
+            .expect("pipeline Sky step state must survive crash");
+        assert_eq!(recovered_pipe_step.queries_used, 1);
+        assert_eq!(
+            crate::sky_host::step_state::load_paused_step_reason(&db, &writer_sky_key)
+                .unwrap()
+                .as_deref(),
+            Some("base_changed")
+        );
+
+        // Pending rows must be consumed by recovery.
+        let pending_remaining: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sky_pending_base_changed_pauses",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending_remaining, 0);
     }
 }
