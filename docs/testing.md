@@ -759,11 +759,23 @@ docker compose --profile tools run --rm clippy-check
 docker compose --profile tools run --rm fmt-check
 ```
 
-`test-runner` runs `cargo test-headless`. Linux validation has known gaps and
-does not certify the Windows desktop. The headless suite verifies that
-the live Sky CLI qualification reports an unsupported platform on Linux.
-See the [quality index](../quality/README.md)
-for evidence and the meaning of historical design references.
+`test-runner` runs `cargo test-headless`. To reproduce the CI image and its unprivileged test user on Linux, match the
+container user with the owner of the checkout and prepare the mounted cache:
+
+```bash
+export IKORE_DOCKER_UID="$(id -u)" IKORE_DOCKER_GID="$(id -g)"
+mkdir -p .ci-cache/{registry,git,target}
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci build test-runner
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm cargo-check
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo nextest-headless
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo doctest-headless
+```
+
+Linux exercises the permission errors used by the Sky recovery tests and runs
+the CLI fixtures with native executable names. The Windows suite covers Job
+Object termination of grandchildren. The live Sky CLI qualification reports
+an unsupported platform on Linux. See the [quality index](../quality/README.md)
+for recorded evidence.
 
 ## Continuous integration
 
@@ -778,7 +790,7 @@ and merge groups. A new commit cancels the previous run of the same PR.
 | Windows unit, integration and doctests | One full nextest run with three workers, all default workspace targets (including GPUI, migrations, and the UI fixture), plus workspace doctests. |
 | Windows release build and smoke | The locked release build and the GPUI smoke that starts the app, initializes an isolated database, and observes a clean shutdown. |
 | Sky contracts and benchmark fixtures | The frozen Sky suite with all Layer 4 slices green, static checks, and Clippy and fixture tests with the `sky-baseline` feature. |
-| Linux headless Docker | Build the development image, compile all supported targets, and run the Linux headless tests and doctests. |
+| Linux headless Docker | Build the CI image and compile all supported targets. Run Nextest and the headless doctests as an unprivileged user. |
 | RustSec, licenses and sources | Audit the lockfile for advisories and check licenses and registry sources in the Windows dependency graph. RustSec also runs weekly in [Security](../.github/workflows/security.yml). |
 
 `CI Required` succeeds only when all seven jobs report success. The
@@ -787,7 +799,7 @@ run and rejection of failures, cancellations, skips, and invalid results.
 Branch protection uses the `CI Required` check. Run the gate tests locally
 with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`.
 
-The Windows test job fails when nextest reports a test that passed only on
+The Windows and Linux test jobs fail when nextest reports a test that passed only on
 retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
 investigate, then verify the entire suite with a clean run. The workflow
 stores test, smoke, Sky and audit reports for 14 days. The

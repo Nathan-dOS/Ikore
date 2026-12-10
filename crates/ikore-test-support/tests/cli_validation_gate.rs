@@ -31,17 +31,19 @@ impl Drop for PathRestore {
     }
 }
 
-/// Puts a `cli_fixture` copy named `gemini.exe` first on PATH, in `state`.
+/// Puts a `cli_fixture` copy named `gemini` first on PATH, in `state`.
 fn install_gemini_fixture(state: &str) -> (tempfile::TempDir, PathRestore) {
     install_fixture("gemini", state)
 }
 
-/// Puts a `cli_fixture` copy named `<name>.exe` first on PATH, in `state`.
+/// Puts a `cli_fixture` copy named `<name>` first on PATH, in `state`.
 fn install_fixture(name: &str, state: &str) -> (tempfile::TempDir, PathRestore) {
     let binaries = tempfile::tempdir().unwrap();
     std::fs::copy(
         env!("CARGO_BIN_EXE_cli_fixture"),
-        binaries.path().join(format!("{name}.exe")),
+        binaries
+            .path()
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
     )
     .unwrap();
     std::fs::write(binaries.path().join(format!("{name}.fixture-state")), state).unwrap();

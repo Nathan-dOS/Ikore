@@ -393,7 +393,9 @@ impl FixtureOnPath {
         let directory = tempfile::tempdir().unwrap();
         fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            directory.path().join(format!("{name}.exe")),
+            directory
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
         let original = std::env::var_os("PATH");

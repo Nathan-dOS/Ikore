@@ -21,6 +21,8 @@ test-all = "test --locked --workspace -- --test-threads=2"
 test-unit = "test --locked --workspace --lib --bins -- --test-threads=2"
 test-integration = "test --locked --workspace --test * --example pulsation_ui_fixture -- --test-threads=2"
 # Linux/Docker headless harness: crates without GPUI.
+nextest-headless = "nextest run --locked --workspace --exclude ikore-app --exclude ikore-ui"
+doctest-headless = "test --locked --workspace --exclude ikore-app --exclude ikore-ui --doc"
 test-headless = "test --locked --no-fail-fast -p ikore-contracts -p ikore-terminal -p ikore-voice -p ikore-core -p ikore-editor -p ikore-test-support -p ikore-mcp -p ikore-sky -p ikore-text-policy -- --test-threads=2"
 check-headless = "check --locked -p ikore-contracts -p ikore-terminal -p ikore-voice -p ikore-core -p ikore-editor -p ikore-test-support -p ikore-mcp -p ikore-sky -p ikore-text-policy --all-targets"
 clippy-headless = "clippy --locked -p ikore-contracts -p ikore-terminal -p ikore-voice -p ikore-core -p ikore-editor -p ikore-test-support -p ikore-mcp -p ikore-sky -p ikore-text-policy --all-targets -- -D warnings"

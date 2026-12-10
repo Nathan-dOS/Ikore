@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 ARG RUST_IMAGE=rust:1.98.0-bookworm
-FROM ${RUST_IMAGE}
+FROM ${RUST_IMAGE} AS harness
 
 LABEL org.opencontainers.image.title="ikore-headless"
 LABEL org.opencontainers.image.description="Linux headless harness for Ikore contracts, terminal, core, editor and test-support"
@@ -34,3 +34,24 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo fetch --locked
 
 CMD ["cargo", "test-headless"]
+
+FROM harness AS ci
+ARG IKORE_DOCKER_UID=1000
+ARG IKORE_DOCKER_GID=1000
+ARG TARGETARCH
+ARG NEXTEST_VERSION=0.9.152
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) platform=linux-musl ;; \
+        arm64) platform=linux-arm-musl ;; \
+        *) echo "Unsupported Nextest platform: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fLsS "https://get.nexte.st/$NEXTEST_VERSION/$platform" -o /tmp/cargo-nextest.tar.gz; \
+    tar -xzf /tmp/cargo-nextest.tar.gz -C /usr/local/cargo/bin; \
+    rm /tmp/cargo-nextest.tar.gz; \
+    groupadd --gid "$IKORE_DOCKER_GID" ikore-ci; \
+    useradd --uid "$IKORE_DOCKER_UID" --gid "$IKORE_DOCKER_GID" --create-home ikore-ci; \
+    chown -R ikore-ci:ikore-ci /usr/local/cargo
+USER ikore-ci
+
+FROM harness AS development

@@ -62,7 +62,18 @@ fn program_target_unwraps_shells() {
 
 #[test]
 fn pulse_target_canaries_are_withheld() {
-    let roots = [PathBuf::from("C:\\work\\project")];
+    let workspace = if cfg!(windows) {
+        r"C:\work\project"
+    } else {
+        "/work/project"
+    };
+    let outside = if cfg!(windows) {
+        r"C:\Users\someone\notes.txt"
+    } else {
+        "/home/someone/notes.txt"
+    };
+    let roots = [PathBuf::from(workspace)];
+    let absolute_main = roots[0].join("src/main.rs");
     let read = |path: &str| {
         ActionFrame::call(
             CliBackend::Claude,
@@ -84,7 +95,7 @@ fn pulse_target_canaries_are_withheld() {
     let target = |frame: &ActionFrame| pulse_target(frame, &roots, clean);
 
     assert_eq!(
-        target(&read("C:\\work\\project\\src\\main.rs")),
+        target(&read(absolute_main.to_str().unwrap())),
         Some(PulseTarget::WorkspacePath("src/main.rs".into()))
     );
     assert_eq!(
@@ -93,7 +104,7 @@ fn pulse_target_canaries_are_withheld() {
     );
     for withheld in [
         // Outside the run's directories, or climbing out of them.
-        "C:\\Users\\someone\\notes.txt",
+        outside,
         "../outside.rs",
         "src/../../outside.rs",
         // Credential paths (the ADR-030 catalog).
@@ -146,7 +157,7 @@ fn pulse_target_canaries_are_withheld() {
         let frame = ActionFrame::call(CliBackend::Claude, None, name, &input);
         assert_eq!(target(&frame), None, "{name}");
     }
-    assert_eq!(workspace_path("C:\\work\\project", &roots), None);
+    assert_eq!(workspace_path(workspace, &roots), None);
     assert_eq!(url_host("https://[::1]:8080/x").as_deref(), Some("::1"));
 }
 

@@ -121,7 +121,9 @@ fn claude_haiku_selection_parks_the_pulsation_for_subagent_mismatch_or_missing_i
         .lock()
         .unwrap();
     let binaries = tempfile::tempdir().unwrap();
-    let claude = binaries.path().join("claude.exe");
+    let claude = binaries
+        .path()
+        .join(format!("claude{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_cli_fixture"), &claude).unwrap();
     let original_path = std::env::var_os("PATH");
     let mut paths = vec![binaries.path().to_path_buf()];

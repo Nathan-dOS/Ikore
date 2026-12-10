@@ -341,25 +341,34 @@ fn canonical_catalog_covers_every_role_once() {
     assert!(AgentRole::ALL.into_iter().all(|role| roles.contains(&role)));
 }
 
+pub(super) fn cli_fixture_path(name: &str) -> PathBuf {
+    let root = if cfg!(windows) {
+        r"C:\ikore-fixtures"
+    } else {
+        "/ikore-fixtures"
+    };
+    PathBuf::from(root).join(name)
+}
+
 #[test]
 fn codex_process_is_non_interactive_read_only_and_uses_stdin() {
     let spec = build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Tools\codex.exe"),
+            executable: cli_fixture_path("codex.exe"),
             backend: CliBackend::Codex,
             model: Some("gpt-test".into()),
             model_profile: None,
             thinking_level: ThinkingLevel::High,
             prompt: "segredo do prompt".into(),
-            schema_file: Some(PathBuf::from(r"C:\Temp\schema.json")),
+            schema_file: Some(cli_fixture_path("schema.json")),
             schema: None,
             custom_args: vec![],
             resume_session_id: None,
         },
     )
     .unwrap();
-    assert_eq!(spec.executable, PathBuf::from(r"C:\Tools\codex.exe"));
+    assert_eq!(spec.executable, cli_fixture_path("codex.exe"));
     assert!(
         spec.args
             .windows(2)
@@ -380,7 +389,7 @@ fn gemini_and_opencode_processes_enforce_read_only_modes() {
     let gemini = build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Tools\gemini.exe"),
+            executable: cli_fixture_path("gemini.exe"),
             backend: CliBackend::Gemini,
             model: None,
             model_profile: None,
@@ -403,7 +412,7 @@ fn gemini_and_opencode_processes_enforce_read_only_modes() {
     let opencode = build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Tools\opencode.exe"),
+            executable: cli_fixture_path("opencode.exe"),
             backend: CliBackend::Opencode,
             model: None,
             model_profile: None,
@@ -655,24 +664,23 @@ fn a_missing_envelope_names_why_it_is_missing() {
 
 fn spec_for(backend: CliBackend) -> CliProcessSpec {
     let executable = match backend {
-        CliBackend::Codex => r"C:\Tools\codex.exe",
-        CliBackend::Claude => r"C:\Tools\claude.exe",
-        CliBackend::Gemini => r"C:\Tools\gemini.exe",
-        CliBackend::Opencode => r"C:\Tools\opencode.exe",
-        CliBackend::Antigravity => r"C:\Tools\agy.exe",
-        CliBackend::Custom => r"C:\Tools\custom.exe",
+        CliBackend::Codex => "codex.exe",
+        CliBackend::Claude => "claude.exe",
+        CliBackend::Gemini => "gemini.exe",
+        CliBackend::Opencode => "opencode.exe",
+        CliBackend::Antigravity => "agy.exe",
+        CliBackend::Custom => "custom.exe",
     };
     build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(executable),
+            executable: cli_fixture_path(executable),
             backend,
             model: None,
             model_profile: None,
             thinking_level: ThinkingLevel::Default,
             prompt: "Return one stage output".into(),
-            schema_file: (backend == CliBackend::Codex)
-                .then(|| PathBuf::from(r"C:\Temp\schema.json")),
+            schema_file: (backend == CliBackend::Codex).then(|| cli_fixture_path("schema.json")),
             schema: (backend == CliBackend::Claude).then(|| serde_json::json!({})),
             custom_args: vec![],
             resume_session_id: None,
@@ -784,24 +792,23 @@ fn custom_is_marked_read_only_for_pipelines_and_refused_for_the_companion() {
 #[test]
 fn companion_and_host_context_hardening_disable_native_tools_and_user_configuration() {
     let cases = [
-        (CliBackend::Codex, r"C:\Tools\codex.exe"),
-        (CliBackend::Claude, r"C:\Tools\claude.exe"),
-        (CliBackend::Gemini, r"C:\Tools\gemini.exe"),
-        (CliBackend::Opencode, r"C:\Tools\opencode.exe"),
-        (CliBackend::Antigravity, r"C:\Tools\agy.exe"),
+        (CliBackend::Codex, "codex.exe"),
+        (CliBackend::Claude, "claude.exe"),
+        (CliBackend::Gemini, "gemini.exe"),
+        (CliBackend::Opencode, "opencode.exe"),
+        (CliBackend::Antigravity, "agy.exe"),
     ];
     for (backend, executable, mode) in cases.into_iter().flat_map(|(backend, executable)| {
         [Hardening::Companion, Hardening::HostContextOnly]
             .into_iter()
             .map(move |mode| (backend, executable, mode))
     }) {
-        let schema_file =
-            (backend == CliBackend::Codex).then(|| PathBuf::from(r"C:\Temp\schema.json"));
+        let schema_file = (backend == CliBackend::Codex).then(|| cli_fixture_path("schema.json"));
         let schema = (backend == CliBackend::Claude).then(|| serde_json::json!({}));
         let mut spec = build_process_spec(
             host().as_ref(),
             CliInvocationRequest {
-                executable: PathBuf::from(executable),
+                executable: cli_fixture_path(executable),
                 backend,
                 model: None,
                 model_profile: None,
@@ -981,14 +988,14 @@ fn companion_launch_binds_model_and_profile_and_reports_model_evidence() {
         let mut spec = build_process_spec(
             host().as_ref(),
             CliInvocationRequest {
-                executable: PathBuf::from(r"C:\Tools\companion-cli.exe"),
+                executable: cli_fixture_path("companion-cli.exe"),
                 backend,
                 model: Some(model.into()),
                 model_profile: Some(profile.into()),
                 thinking_level: ThinkingLevel::Default,
                 prompt: "Return one control envelope".into(),
                 schema_file: (backend == CliBackend::Codex)
-                    .then(|| PathBuf::from(r"C:\Temp\schema.json")),
+                    .then(|| cli_fixture_path("schema.json")),
                 schema: (backend == CliBackend::Claude).then(|| serde_json::json!({})),
                 custom_args: vec![],
                 resume_session_id: None,
@@ -1070,7 +1077,7 @@ fn every_official_adapter_receives_the_requested_model_and_supported_profile() {
         let spec = build_process_spec(
             host().as_ref(),
             CliInvocationRequest {
-                executable: PathBuf::from(format!(r"C:\Tools\{}.exe", backend.as_str())),
+                executable: cli_fixture_path(&format!("{}.exe", backend.as_str())),
                 backend,
                 model: Some(model.into()),
                 model_profile: profile.map(str::to_string),
@@ -1103,7 +1110,7 @@ fn automatic_cli_launch_requires_one_explicit_selected_model() {
     let mut spec = build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Tools\claude.exe"),
+            executable: cli_fixture_path("claude.exe"),
             backend: CliBackend::Claude,
             model: Some("haiku".into()),
             model_profile: None,
@@ -1145,7 +1152,7 @@ fn automatic_cli_launch_requires_one_explicit_selected_model() {
     let mut custom = build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Tools\custom.exe"),
+            executable: cli_fixture_path("custom.exe"),
             backend: CliBackend::Custom,
             model: Some("haiku".into()),
             model_profile: None,
@@ -1188,7 +1195,7 @@ fn custom_rejects_shell_scripts() {
     let error = build_process_spec(
         host().as_ref(),
         CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Temp\agent.cmd"),
+            executable: cli_fixture_path("agent.cmd"),
             backend: CliBackend::Custom,
             model: None,
             model_profile: None,

@@ -82,7 +82,7 @@ fn opens_workspace_through_typed_request() {
         })
         .unwrap();
 
-    assert!(opened.root_path.ends_with("workspace\\greenfield"));
+    assert!(std::path::Path::new(&opened.root_path).ends_with("workspace/greenfield"));
     assert!(!opened.tree.is_empty());
 }
 

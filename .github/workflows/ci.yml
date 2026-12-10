@@ -143,6 +143,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare a writable cache for the unprivileged test user
+        run: |
+          mkdir -p .ci-cache/{registry,git,target}
+          echo "IKORE_DOCKER_UID=$(id -u)" >> "$GITHUB_ENV"
+          echo "IKORE_DOCKER_GID=$(id -g)" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -150,6 +155,10 @@ jobs:
           load: true
           push: false
           tags: ikore:1.98.0
+          target: ci
+          build-args: |
+            IKORE_DOCKER_UID=${{ env.IKORE_DOCKER_UID }}
+            IKORE_DOCKER_GID=${{ env.IKORE_DOCKER_GID }}
           cache-from: type=gha,scope=ikore-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=ikore-image,mode=max' || '' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -163,7 +172,16 @@ jobs:
       - name: Compile supported targets
         run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm cargo-check
       - name: Test supported targets
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo nextest-headless
+      - name: Headless doctests
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo doctest-headless
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-test-report
+          path: .ci-cache/target/nextest/default/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         with:
