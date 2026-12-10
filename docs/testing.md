@@ -760,7 +760,9 @@ docker compose --profile tools run --rm fmt-check
 ```
 
 `test-runner` runs `cargo test-headless`. Linux validation has known gaps and
-does not certify the Windows desktop. See the [quality index](../quality/README.md)
+does not certify the Windows desktop. The headless suite verifies that
+the live Sky CLI qualification reports an unsupported platform on Linux.
+See the [quality index](../quality/README.md)
 for evidence and the meaning of historical design references.
 
 ## Continuous integration

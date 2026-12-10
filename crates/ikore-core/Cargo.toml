@@ -71,3 +71,7 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "sky_cli_qualification"
+test = true

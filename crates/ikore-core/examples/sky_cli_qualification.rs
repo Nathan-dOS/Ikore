@@ -1,4 +1,4 @@
-//! Opt-in qualification of the Sky MCP transport with a real CLI (`ST-R10`, `E1`, `4-Q6`).
+//! Windows-only qualification of the Sky MCP transport with a real CLI (`ST-R10`, `E1`, `4-Q6`).
 //!
 //! Not part of any test tier: it spends model quota. It copies the Sky test fixture into a
 //! temporary checkout, attaches it, opens one step with a search grant, starts the listener,
@@ -7,30 +7,45 @@
 //!
 //! `cargo run -p ikore-core --example sky_cli_qualification -- <bridge.exe> <out-dir> [model]`
 
+#[cfg(windows)]
 use std::fs;
+#[cfg(windows)]
 use std::io::Write;
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Instant;
 
+#[cfg(windows)]
 use ikore_core::sky_host::listener::{
     ListenerEvent, SkyListener, SkyTransportHost, StepBinding, default_listener_limits,
 };
+#[cfg(windows)]
 use ikore_sky::search::{HostSearchContext, SearchQueryType};
+#[cfg(windows)]
 use ikore_sky::tools::{
     ExecutionId, ExecutorSkyPolicy, ProjectSkySetup, SkyCapability, SkyToolHost, StepRegistration,
     announced_sky_tools,
 };
+#[cfg(windows)]
 use ikore_terminal::terminals::sky_mcp::{
     SkyMcpInjection, apply_observatory_read_block, apply_sky_mcp,
 };
+#[cfg(windows)]
 use ikore_terminal::terminals::{CliBackend, CliProcessSpec};
+#[cfg(windows)]
 use serde_json::json;
 
+#[cfg(windows)]
 const TASK: &str = "Use the ikore search tool (a project search) to find what this project's Sky says about how shipping is added to an order total. Reply with only the Star ID you found, nothing else.";
+#[cfg(windows)]
 const EXPECTED_STAR: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R0B";
 
+#[cfg(windows)]
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("mkdir");
     for entry in fs::read_dir(from).expect("read") {
@@ -44,10 +59,12 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+#[cfg(windows)]
 #[path = "../../ikore-sky/tests/support/published_observatory.rs"]
 #[allow(dead_code)]
 mod published;
 
+#[cfg(windows)]
 fn main() {
     let mut args = std::env::args().skip(1);
     let bridge = PathBuf::from(args.next().expect("bridge path"))
@@ -237,4 +254,19 @@ fn main() {
     let text = serde_json::to_string_pretty(&summary).expect("summary");
     fs::write(out.join("summary.json"), &text).expect("write summary");
     println!("{text}");
+}
+
+#[cfg(not(windows))]
+fn main() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Sky CLI qualification requires the Windows named-pipe listener",
+    ))
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn qualification_requires_the_windows_listener() {
+    let error = main().expect_err("qualification without a Windows listener must fail");
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
 }
