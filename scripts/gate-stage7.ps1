@@ -47,40 +47,12 @@ function Invoke-GateStep([string]$Name, [scriptblock]$Action) {
     }
 }
 
-function Assert-GpuiOnly {
-    $legacyPaths = @(
-        'src-tauri',
-        'src',
-        'package.json',
-        'package-lock.json',
-        'index.html',
-        'vite.config.ts',
-        'tsconfig.json',
-        'tsconfig.node.json',
-        'eslint.config.js'
-    )
-    $remaining = @($legacyPaths | Where-Object {
-        Test-Path -LiteralPath (Join-Path $repositoryRoot $_)
-    })
-    if ($remaining.Count -gt 0) {
-        throw "Artefatos legados ainda presentes: $($remaining -join ', ')"
-    }
-
-    $tree = (& cargo tree -p ikore-app --locked 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0) {
-        throw 'cargo tree falhou durante a validação GPUI-only.'
-    }
-    if ($tree -match '(?im)^.*\btauri(?:-|\s)') {
-        throw 'A árvore do binário ainda contém dependências Tauri.'
-    }
-}
-
 Push-Location $repositoryRoot
 try {
-    Invoke-GateStep 'estrutura exclusivamente GPUI/Rust' { Assert-GpuiOnly }
+    Invoke-GateStep 'estrutura exclusivamente GPUI/Rust' { & (Join-Path $PSScriptRoot 'check-gpui-structure.ps1') }
     Invoke-GateStep 'crate dependency boundaries' { & (Join-Path $PSScriptRoot 'check-crate-boundaries.ps1') }
     Invoke-GateStep 'cargo fmt' { cargo fmt --all -- --check }
-    Invoke-GateStep 'Clippy' { cargo clippy --workspace --all-targets -- -D warnings }
+    Invoke-GateStep 'Clippy' { cargo clippy --workspace --all-targets --locked -- -D warnings }
     # cargo-nextest: one process per test on all cores (.config/nextest.toml).
     # A test that only passes on its retry is printed as FLAKY; see docs/testing.md.
     Invoke-GateStep 'testes Rust (nextest)' {
@@ -91,7 +63,7 @@ try {
         cargo nextest run --locked --workspace
     }
     Invoke-GateStep 'doctests Rust' { cargo test --locked --workspace --doc }
-    Invoke-GateStep 'build release GPUI' { cargo build --release -p ikore-app }
+    Invoke-GateStep 'build release GPUI' { cargo build --release --locked -p ikore-app }
     Invoke-GateStep 'smoke Windows GPUI' { & (Join-Path $PSScriptRoot 'smoke-windows.ps1') }
     Invoke-GateStep 'licenças e fontes Rust' {
         & (Join-Path $PSScriptRoot 'audit-supply-chain.ps1') -EnforceDistribution:$EnforceDistribution

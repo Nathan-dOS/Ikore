@@ -1,4 +1,4 @@
-# Linux headless harness for contracts, terminal, core, editor and test-support.
+# Linux harness for workspace crates without the GPUI desktop.
 # Every service is one-shot and behind a profile:
 #   docker compose --profile tools build
 #   docker compose --profile tools run --rm test-runner
@@ -28,12 +28,12 @@ services:
   cargo-check:
     <<: *hvc-base
     profiles: ["tools", "ci"]
-    command: cargo check --locked -p ikore-contracts -p ikore-terminal -p ikore-core -p ikore-editor -p ikore-test-support --all-targets
+    command: cargo check-headless
 
   clippy-check:
     <<: *hvc-base
     profiles: ["tools", "ci"]
-    command: cargo clippy --locked -p ikore-contracts -p ikore-terminal -p ikore-core -p ikore-editor -p ikore-test-support --all-targets -- -D warnings
+    command: cargo clippy-headless
 
   fmt-check:
     <<: *hvc-base

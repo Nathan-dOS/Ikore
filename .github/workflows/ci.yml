@@ -1,10 +1,8 @@
 name: CI
 
-# Only fmt runs by itself. The other jobs cost two to four hours of hosted Windows minutes per
-# run, and the free plan's monthly allowance, shared by every private repository on the account,
-# covers about six such runs. They run only when dispatched by hand; see docs/testing.md.
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
   merge_group:
@@ -14,99 +12,133 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUST_BACKTRACE: '1'
 
 jobs:
-  fmt:
-    name: fmt
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  windows-quality:
+    name: Windows quality and feature isolation
+    runs-on: windows-2025
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install # reads rust-toolchain.toml (1.98.0 + rustfmt/clippy)
+      - uses: ./.github/actions/setup-windows-rust
+        with:
+          cache-key: windows-quality
       - run: cargo fmt --all -- --check
-
-  clippy:
-    name: clippy (windows)
-    if: github.event_name == 'workflow_dispatch'
-    needs: fmt
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-clippy
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Crate dependency boundaries
-        shell: powershell
+      - name: Check CI gate behavior
+        run: ./scripts/tests/ci-required-tests.ps1
+      - name: Check Rust and GPUI structure
+        run: ./scripts/check-gpui-structure.ps1
+      - name: Check crate boundaries
         run: ./scripts/check-crate-boundaries.ps1
+      - name: Workspace Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Run each package in isolation because workspace features enable collectors.
       - name: Desktop without credential collectors
         run: cargo check --locked -p ikore-app --no-default-features --bins
+      - name: Terminal without credential collectors
+        run: cargo test --locked -p ikore-terminal --lib --no-default-features -- --test-threads=2
 
-  unit:
-    name: unit (windows)
-    if: github.event_name == 'workflow_dispatch'
-    needs: fmt
-    runs-on: windows-latest
-    timeout-minutes: 120 # never finished in 60 on hosted runners, so the shared cache was never saved
+  windows-tests:
+    name: Windows unit, integration and doctests
+    runs-on: windows-2025
+    timeout-minutes: 155
+    env:
+      NEXTEST_TEST_THREADS: '3'
+      NEXTEST_FLAKY_RESULT: fail
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-windows-rust
         with:
-          shared-key: windows-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: windows-tests
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-nextest
-      # nextest: one process per test, all cores (.config/nextest.toml, docs/testing.md).
-      - run: cargo nextest run --locked --workspace --lib --bins
-      # Isolate this package: test-support otherwise enables collectors by feature unification.
-      - run: cargo test --locked -p ikore-terminal --lib --no-default-features -- --test-threads=2
-      - run: cargo test --locked --workspace --doc
+          tool: cargo-nextest@0.9.152
+      - name: Full workspace suite
+        shell: powershell
+        run: ./scripts/test-tier.ps1 -Tier full -TestsOnly
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-test-reports
+          path: |
+            target/test-tier/*.json
+            target/nextest/default/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
-  integration:
-    name: integration (windows)
-    if: github.event_name == 'workflow_dispatch'
-    needs: fmt
-    runs-on: windows-latest
-    timeout-minutes: 60
+  windows-release:
+    name: Windows release build and smoke
+    runs-on: windows-2025
+    timeout-minutes: 165
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-windows-rust
         with:
-          shared-key: windows-test
-          save-if: false # only `unit` saves the shared cache
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+          cache-key: windows-release
+      - name: Build release
+        run: cargo build --release --locked -p ikore-app
+      - name: Smoke the GPUI window and isolated database
+        run: |
+          New-Item -ItemType Directory -Path target/ci-reports -Force | Out-Null
+          ./scripts/smoke-windows.ps1 -StartupTimeoutSeconds 30 |
+            Tee-Object -FilePath target/ci-reports/smoke.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
-          tool: cargo-nextest
-      - run: cargo nextest run --locked --workspace --test '*' --example pulsation_ui_fixture
+          name: windows-smoke-report
+          path: target/ci-reports/smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
 
-  linux-docker:
-    name: linux headless (docker)
-    if: github.event_name == 'workflow_dispatch'
-    needs: fmt
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    continue-on-error: true # informational until the Linux pass
+  sky:
+    name: Sky contracts and benchmark fixtures
+    runs-on: windows-2025
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-windows-rust
+        with:
+          cache-key: windows-sky
+      - name: Frozen contracts
+        shell: powershell
+        run: >
+          ./scripts/sky-red.ps1
+          -GreenSlices '4.0,4a,4b,4c,4d,4e,4f,4g,4h,4i'
+          -FrozenBase aa74df498a0a6fe67df91129745203e536c57003
+          -TodoBaseline scripts/sky-red-todo-baseline.json
+      - name: Clippy for the Sky benchmark feature
+        run: cargo clippy -p ikore-test-support --features sky-baseline --all-targets --locked -- -D warnings
+      - name: Test the Sky benchmark fixtures
+        run: cargo test --locked -p ikore-test-support --features sky-baseline --lib sky_bench -- --test-threads=2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sky-contract-report
+          path: target/sky-red/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  linux:
+    name: Linux headless Docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,11 +151,63 @@ jobs:
           push: false
           tags: ikore:1.98.0
           cache-from: type=gha,scope=ikore-image
-          cache-to: type=gha,scope=ikore-image,mode=max
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=ikore-image,mode=max' || '' }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cargo-cache
         with:
-          path: .ci-cache
+          path: |
+            .ci-cache/registry
+            .ci-cache/git
           key: docker-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: docker-cargo-
-      - run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm cargo-check
-      - run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner
+      - name: Compile supported targets
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm cargo-check
+      - name: Test supported targets
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            .ci-cache/registry
+            .ci-cache/git
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  advisories:
+    uses: ./.github/workflows/security.yml
+
+  supply-chain:
+    name: Licenses and sources (Windows graph)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - run: cargo fetch --locked
+      - name: Audit licenses and sources
+        shell: powershell
+        run: ./scripts/audit-supply-chain.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: supply-chain-report
+          path: target/stage7/supply-chain.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  required:
+    name: CI Required
+    needs: [windows-quality, windows-tests, windows-release, sky, linux, advisories, supply-chain]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require success from every gate
+        shell: pwsh
+        env:
+          CI_JOB_RESULTS: ${{ toJSON(needs) }}
+        run: ./scripts/check-ci-results.ps1

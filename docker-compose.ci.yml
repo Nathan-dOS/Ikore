@@ -1,11 +1,12 @@
-# CI override: bind the Cargo caches to .ci-cache/ so actions/cache can keep
-# them between runs. Compose merges volumes by container path, so these
+# CI override: bind the Cargo directories to .ci-cache/ for local reuse and
+# restoring registry and git sources. Compose merges volumes by path, so these
 # entries replace the named volumes from docker-compose.yml.
 services:
   test-runner: &ci-cache
     environment:
       # Debug info off: the hosted runner ran out of disk linking the test binaries.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     volumes:
       - ./.ci-cache/registry:/usr/local/cargo/registry
       - ./.ci-cache/git:/usr/local/cargo/git

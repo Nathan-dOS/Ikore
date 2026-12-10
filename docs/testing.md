@@ -765,26 +765,38 @@ for evidence and the meaning of historical design references.
 
 ## Continuous integration
 
-[`ci.yml`](../.github/workflows/ci.yml) runs `fmt` on every pull request and push
-to `main`. Its other jobs run only on manual dispatch: `clippy`, `unit` and
-`integration` on `windows-latest`, plus the Docker job `linux headless (docker)`,
-which stays informational until the Linux failures are fixed.
-[`nightly.yml`](../.github/workflows/nightly.yml) runs the complete Stage 7 gate,
-also on manual dispatch only. [`security.yml`](../.github/workflows/security.yml)
-runs `cargo audit` on dependency changes and weekly, and the license and source
-audit on dependency changes. The `unit` and `integration` jobs and the gate
-install `cargo-nextest` with `taiki-e/install-action` and use the local
-`.config/nextest.toml` (two retries, `FLAKY` reported). `unit` also runs the
-doctests and the `ikore-terminal` package without default features through
-libtest.
+[CI](../.github/workflows/ci.yml) runs the technical gates on every pull
+request to `main`, including documentation-only changes and fork PRs once
+GitHub approves the run. It also runs on pushes to `main`, manual dispatch,
+and merge groups. A new commit cancels the previous run of the same PR.
 
-The heavy jobs are manual because of cost: a full CI run takes two to four hours
-of hosted Windows minutes and a gate about two, while the free plan's monthly
-allowance covers about six full CI runs across all of the account's private
-repositories. Run `scripts/test-tier.ps1 -Tier full` and
-`scripts/gate-stage7.ps1` locally instead.
-Standard hosted runners are free for public repositories, so restore the automatic
-triggers when this repository is opened.
+| Parallel job | Coverage |
+| --- | --- |
+| Windows quality and feature isolation | Formatting, GPUI/Rust structure, crate boundaries, strict workspace Clippy, and the separate app and terminal collector-disabled checks. |
+| Windows unit, integration and doctests | One full nextest run with three workers, all default workspace targets (including GPUI, migrations, and the UI fixture), plus workspace doctests. |
+| Windows release build and smoke | The locked release build and the GPUI smoke that starts the app, initializes an isolated database, and observes a clean shutdown. |
+| Sky contracts and benchmark fixtures | The frozen Sky suite with all Layer 4 slices green, static checks, and Clippy and fixture tests with the `sky-baseline` feature. |
+| Linux headless Docker | Build the development image, compile all supported targets, and run the Linux headless tests and doctests. |
+| RustSec, licenses and sources | Audit the lockfile for advisories and check licenses and registry sources in the Windows dependency graph. RustSec also runs weekly in [Security](../.github/workflows/security.yml). |
+
+`CI Required` succeeds only when all seven jobs report success. The
+[gate tests](../scripts/tests/ci-required-tests.ps1) exercise a passing
+run and rejection of failures, cancellations, skips, and invalid results.
+Branch protection uses the `CI Required` check. Run the gate tests locally
+with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`.
+
+The Windows test job fails when nextest reports a test that passed only on
+retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
+investigate, then verify the entire suite with a clean run. The workflow
+stores test, smoke, Sky and audit reports for 14 days. The
+[binary distribution policy](../quality/distribution-policy.json) blocks
+publishing the desktop executable.
+
+Cargo dependencies are cached per job where builds benefit from reuse. Pushes
+to `main` populate the shared caches. Debug information and incremental
+compilation are off on hosted runners to reduce disk use. The longest job
+budget is 165 minutes, plus queue time and the final status check. See the
+run's job timings for the measured result.
 
 ## Secret sanitization qualification
 

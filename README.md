@@ -268,11 +268,12 @@ binary:
 
 `scripts/gate-stage7.ps1` is the full quality gate: formatting, Clippy,
 workspace tests, a release build, the Windows smoke test and the license,
-source and advisory audits. On GitHub Actions, formatting runs on every pull
-request and the dependency audits run when dependencies change; the Windows
-suites and the Linux harness run on manual dispatch. The
-[testing guide](docs/testing.md) covers the CI split, the Docker harness and
-how to investigate a single area.
+source and advisory audits.
+On GitHub Actions, every pull request runs formatting, strict Clippy, the
+complete Windows suite, a release build and smoke, Sky contracts, Linux
+headless Docker, and dependency audits in parallel. The merge check is
+**CI Required**. The [testing guide](docs/testing.md#continuous-integration)
+lists the jobs, reports, and local commands.
 
 To check a voice dictation install without a microphone:
 

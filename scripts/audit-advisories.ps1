@@ -17,7 +17,7 @@ if (Test-Path -LiteralPath (Join-Path $localToolDirectory 'cargo-audit.exe')) {
     $env:PATH = "$localToolDirectory$([System.IO.Path]::PathSeparator)$previousPath"
 }
 try {
-    $cargoOutput = (& cargo audit --json 2>&1 | Out-String)
+    $cargoOutput = (& cargo audit --json | Out-String)
     $cargoExitCode = $LASTEXITCODE
     $cargoOutput | Set-Content -LiteralPath (Join-Path $resolvedOutput 'cargo-audit.json') -Encoding utf8
 
