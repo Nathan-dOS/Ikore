@@ -641,7 +641,7 @@ fn classify_failure_text(stderr: &str) -> CliFailureKind {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
 
