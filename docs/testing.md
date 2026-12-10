@@ -771,7 +771,8 @@ docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run -
 docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo doctest-headless
 ```
 
-Linux exercises the permission errors used by the Sky recovery tests and runs
+The Sky recovery fixtures block atomic replacement via the parent directory on
+POSIX and via a read-only destination on Windows. The Docker suite runs
 the CLI fixtures with native executable names. The Windows suite covers Job
 Object termination of grandchildren. The live Sky CLI qualification reports
 an unsupported platform on Linux. See the [quality index](../quality/README.md)
