@@ -17,7 +17,7 @@ serde.workspace = true
 # Replays hand back the exact result they stored (4-Q53): floats must survive the JSON round trip.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = "0.11"
-toml_edit = { version = "=0.22.27", default-features = false, features = ["parse"] }
+toml_edit = { version = "=0.25.13", default-features = false, features = ["parse"] }
 tree-sitter = "=0.26.13"
 tree-sitter-c = "=0.24.1"
 tree-sitter-c-sharp = "=0.23.1"

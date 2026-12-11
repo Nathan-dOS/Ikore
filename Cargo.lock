@@ -3002,7 +3002,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
- "toml_edit 0.22.27",
+ "toml_edit 0.25.13+spec-1.1.0",
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-c-sharp",
