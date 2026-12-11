@@ -1,0 +1,873 @@
+{
+  "environment": {
+    "build_profile": "release",
+    "commit": "9de6213",
+    "cpu": "Intel(R) Core(TM) Ultra 7 258V",
+    "logical_cpus": 8,
+    "ram_total_mb": 32238,
+    "windows": "Microsoft Windows [Version 10.0.26300.9974]",
+    "working_tree_dirty": true
+  },
+  "measurement": "m5-background",
+  "parameters": {
+    "background_duty_pct": 100,
+    "background_processes": 16,
+    "caps_percent_of_machine": [
+      12,
+      25,
+      50,
+      75
+    ],
+    "event_work_iterations": 4010109,
+    "foreground_event_ms_target": 2.0,
+    "foreground_period_ms": 20,
+    "probe_secs": 8,
+    "proposal": {
+      "bg_cap_pct": 50
+    },
+    "tolerance_on_foreground_p99": 0.25,
+    "warmup_ms": 500
+  },
+  "results": {
+    "baseline_no_background": {
+      "background_cpu_cores": 0.0,
+      "background_cpu_pct_of_machine": 0.0,
+      "event_ms": {
+        "max": 8.962100000000001,
+        "mean": 2.6480197499999987,
+        "min": 1.8429,
+        "n": 400,
+        "p50": 2.6847,
+        "p95": 3.6178,
+        "p99": 4.0954
+      },
+      "wake_lateness_ms": {
+        "max": 4.006,
+        "mean": 0.3501609999999999,
+        "min": 0.0257,
+        "n": 400,
+        "p50": 0.3232,
+        "p95": 0.5833,
+        "p99": 0.8346
+      }
+    },
+    "criterion_output": {
+      "criterion": "largest qualifying scenario/cap keeping foreground event p99 within 25% of the no-background p99 (4.10 ms)",
+      "best_overall_scenario_max_bg_cpu": "below_normal_cap_75",
+      "max_qualifying_n153_cap_pct": 75,
+      "max_qualifying_below_normal_no_eco_cap_pct": 75,
+      "eco_qos_bg_pct_of_machine": 30.784207260335865,
+      "differs_from_proposed_cap": true
+    },
+    "proposed_default": {
+      "background_policy": {
+        "value": "BelowNormal + EcoQoS + shared Job Object CPU hard cap",
+        "label": "design choice",
+        "why": "normative N153 policy; measured data show `BelowNormal` (with or without EcoQoS) is what protects foreground latency, whereas a CPU cap alone without `BelowNormal` fails the 25% tolerance"
+      },
+      "background_cpu_cap_pct": {
+        "value": 50,
+        "label": "design choice",
+        "why": "on this hybrid CPU, `BelowNormal + EcoQoS` alone already caps background at 30.78% of machine CPU (E-cores), so caps >= 50% do not bite under EcoQoS (criterion returns 75% for `below_normal_eco_qos_cap_*` and 75% for `below_normal_cap_*` without EcoQoS); `50%` is a project choice (`below_normal_eco_qos_cap_50` measured bg 30.86% / fg p99 0.91x base; without EcoQoS `below_normal_cap_50` measured bg 40.62% / fg p99 1.10x base) — Nathan chooses in F28-Q3 and `2A` makes it editable"
+      },
+      "star_repair_batch_max_stars": {
+        "value": "provisional (confirm in 3E/6A)",
+        "label": "design choice",
+        "why": "host briefing assembly + reply validation cost 2.54 ms p99 at 200 Sky corpus Stars (measured) and are not the bottleneck; final cap depends on model context accuracy"
+      }
+    },
+    "scenarios": [
+      {
+        "background_cpu_cores": 3.717288392628834,
+        "background_cpu_pct_of_machine": 46.46610490786042,
+        "cpu_cap_percent_of_machine": null,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 211.7679,
+          "mean": 23.086834005763706,
+          "min": 2.7805999999999997,
+          "n": 347,
+          "p50": 13.917,
+          "p95": 77.2294,
+          "p99": 151.6127
+        },
+        "event_p99_vs_baseline": 37.020242222981885,
+        "priority": "Normal",
+        "scenario": "normal",
+        "wake_lateness_ms": {
+          "max": 2039.8375999999998,
+          "mean": 1616.307109221902,
+          "min": 114.058,
+          "n": 347,
+          "p50": 1701.0021,
+          "p95": 2006.6751,
+          "p99": 2036.5983
+        }
+      },
+      {
+        "background_cpu_cores": 3.341654311672928,
+        "background_cpu_pct_of_machine": 41.7706788959116,
+        "cpu_cap_percent_of_machine": null,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 27.502599999999997,
+          "mean": 3.7160185000000014,
+          "min": 2.6603,
+          "n": 400,
+          "p50": 2.9497999999999998,
+          "p95": 5.9758,
+          "p99": 20.583000000000002
+        },
+        "event_p99_vs_baseline": 5.025882697660791,
+        "priority": "BelowNormal",
+        "scenario": "below_normal",
+        "wake_lateness_ms": {
+          "max": 20.162699999999997,
+          "mean": 0.6711399999999998,
+          "min": 0.038099999999999995,
+          "n": 400,
+          "p50": 0.32989999999999997,
+          "p95": 2.3196,
+          "p99": 9.933000000000002
+        }
+      },
+      {
+        "background_cpu_cores": 2.9499752745246988,
+        "background_cpu_pct_of_machine": 36.87469093155873,
+        "cpu_cap_percent_of_machine": null,
+        "eco_qos": true,
+        "event_ms": {
+          "max": 55.6617,
+          "mean": 14.127019047619058,
+          "min": 2.6612,
+          "n": 399,
+          "p50": 12.2594,
+          "p95": 26.9091,
+          "p99": 37.3475
+        },
+        "event_p99_vs_baseline": 9.11937783855057,
+        "priority": "Normal",
+        "scenario": "eco_qos",
+        "wake_lateness_ms": {
+          "max": 132.333,
+          "mean": 14.749411027568925,
+          "min": 0.0241,
+          "n": 399,
+          "p50": 8.4505,
+          "p95": 73.2665,
+          "p99": 126.71340000000001
+        }
+      },
+      {
+        "background_cpu_cores": 2.4627365808268693,
+        "background_cpu_pct_of_machine": 30.784207260335865,
+        "cpu_cap_percent_of_machine": null,
+        "eco_qos": true,
+        "event_ms": {
+          "max": 13.0107,
+          "mean": 3.164702249999998,
+          "min": 2.6595999999999997,
+          "n": 400,
+          "p50": 2.9905,
+          "p95": 3.9703000000000004,
+          "p99": 5.1353
+        },
+        "event_p99_vs_baseline": 1.2539190311080726,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_eco_qos",
+        "wake_lateness_ms": {
+          "max": 3.6206,
+          "mean": 0.3578915000000001,
+          "min": 0.037200000000000004,
+          "n": 400,
+          "p50": 0.3427,
+          "p95": 0.5865,
+          "p99": 1.3706
+        }
+      },
+      {
+        "background_cpu_cores": 0.9257534542525361,
+        "background_cpu_pct_of_machine": 11.5719181781567,
+        "cpu_cap_percent_of_machine": 12,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 44.8877,
+          "mean": 4.363358500000003,
+          "min": 2.6523,
+          "n": 400,
+          "p50": 3.1776,
+          "p95": 12.0385,
+          "p99": 19.5453
+        },
+        "event_p99_vs_baseline": 4.772500854617376,
+        "priority": "Normal",
+        "scenario": "normal_cap_12",
+        "wake_lateness_ms": {
+          "max": 57.577999999999996,
+          "mean": 2.6142627500000004,
+          "min": 0.0552,
+          "n": 400,
+          "p50": 0.3846,
+          "p95": 10.3647,
+          "p99": 44.1056
+        }
+      },
+      {
+        "background_cpu_cores": 0.9335748684482855,
+        "background_cpu_pct_of_machine": 11.66968585560357,
+        "cpu_cap_percent_of_machine": 12,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 29.155299999999997,
+          "mean": 3.453866250000001,
+          "min": 1.9794999999999998,
+          "n": 400,
+          "p50": 3.1239000000000003,
+          "p95": 4.4167,
+          "p99": 10.2138
+        },
+        "event_p99_vs_baseline": 2.4939688430922504,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_cap_12",
+        "wake_lateness_ms": {
+          "max": 11.3452,
+          "mean": 0.45622924999999986,
+          "min": 0.045399999999999996,
+          "n": 400,
+          "p50": 0.3456,
+          "p95": 0.7056,
+          "p99": 3.6644
+        }
+      },
+      {
+        "background_cpu_cores": 0.9413819152774899,
+        "background_cpu_pct_of_machine": 11.767273940968623,
+        "cpu_cap_percent_of_machine": 12,
+        "eco_qos": true,
+        "event_ms": {
+          "max": 5.2608999999999995,
+          "mean": 3.0690677500000016,
+          "min": 1.8607,
+          "n": 400,
+          "p50": 2.9774,
+          "p95": 3.7677,
+          "p99": 4.1206000000000005
+        },
+        "event_p99_vs_baseline": 1.0061532451042634,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_eco_qos_cap_12",
+        "wake_lateness_ms": {
+          "max": 2.5346,
+          "mean": 0.34772949999999997,
+          "min": 0.0467,
+          "n": 400,
+          "p50": 0.34469999999999995,
+          "p95": 0.5737,
+          "p99": 0.8054
+        }
+      },
+      {
+        "background_cpu_cores": 1.966099597777648,
+        "background_cpu_pct_of_machine": 24.5762449722206,
+        "cpu_cap_percent_of_machine": 25,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 80.73700000000001,
+          "mean": 5.846743749999997,
+          "min": 2.1028000000000002,
+          "n": 400,
+          "p50": 3.1099,
+          "p95": 13.067,
+          "p99": 56.0678
+        },
+        "event_p99_vs_baseline": 13.69043316892123,
+        "priority": "Normal",
+        "scenario": "normal_cap_25",
+        "wake_lateness_ms": {
+          "max": 117.93560000000001,
+          "mean": 8.19713275,
+          "min": 0.032100000000000004,
+          "n": 400,
+          "p50": 0.4638,
+          "p95": 69.0529,
+          "p99": 105.1394
+        }
+      },
+      {
+        "background_cpu_cores": 1.9374711558981668,
+        "background_cpu_pct_of_machine": 24.218389448727084,
+        "cpu_cap_percent_of_machine": 25,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 7.593500000000001,
+          "mean": 3.0988915,
+          "min": 2.2416,
+          "n": 400,
+          "p50": 2.9358,
+          "p95": 3.9195,
+          "p99": 4.3651
+        },
+        "event_p99_vs_baseline": 1.0658543731991992,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_cap_25",
+        "wake_lateness_ms": {
+          "max": 2.9711,
+          "mean": 0.34626275000000006,
+          "min": 0.0287,
+          "n": 400,
+          "p50": 0.3372,
+          "p95": 0.5837,
+          "p99": 0.903
+        }
+      },
+      {
+        "background_cpu_cores": 2.0662094177253443,
+        "background_cpu_pct_of_machine": 25.827617721566803,
+        "cpu_cap_percent_of_machine": 25,
+        "eco_qos": true,
+        "event_ms": {
+          "max": 4.2254,
+          "mean": 2.923536750000003,
+          "min": 1.8083,
+          "n": 400,
+          "p50": 2.7989,
+          "p95": 3.7158,
+          "p99": 4.022600000000001
+        },
+        "event_p99_vs_baseline": 0.982223958587684,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_eco_qos_cap_25",
+        "wake_lateness_ms": {
+          "max": 1.0423,
+          "mean": 0.3482005,
+          "min": 0.0434,
+          "n": 400,
+          "p50": 0.3473,
+          "p95": 0.6167,
+          "p99": 0.7613
+        }
+      },
+      {
+        "background_cpu_cores": 3.4952896157865867,
+        "background_cpu_pct_of_machine": 43.69112019733233,
+        "cpu_cap_percent_of_machine": 50,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 140.4343,
+          "mean": 9.438823499999994,
+          "min": 2.4903999999999997,
+          "n": 400,
+          "p50": 3.7636000000000003,
+          "p95": 21.250700000000002,
+          "p99": 74.55730000000001
+        },
+        "event_p99_vs_baseline": 18.205132587781417,
+        "priority": "Normal",
+        "scenario": "normal_cap_50",
+        "wake_lateness_ms": {
+          "max": 263.8377,
+          "mean": 26.619455500000004,
+          "min": 0.0017000000000000001,
+          "n": 400,
+          "p50": 4.0221,
+          "p95": 175.4572,
+          "p99": 221.93669999999997
+        }
+      },
+      {
+        "background_cpu_cores": 3.2498087487551355,
+        "background_cpu_pct_of_machine": 40.622609359439195,
+        "cpu_cap_percent_of_machine": 50,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 6.8179,
+          "mean": 3.0040490000000015,
+          "min": 2.5573,
+          "n": 400,
+          "p50": 2.9273,
+          "p95": 3.7335,
+          "p99": 4.4907
+        },
+        "event_p99_vs_baseline": 1.0965229281633053,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_cap_50",
+        "wake_lateness_ms": {
+          "max": 1.7049,
+          "mean": 0.32449125,
+          "min": 0.0449,
+          "n": 400,
+          "p50": 0.3228,
+          "p95": 0.5579,
+          "p99": 0.6774
+        }
+      },
+      {
+        "background_cpu_cores": 2.468689979974862,
+        "background_cpu_pct_of_machine": 30.858624749685777,
+        "cpu_cap_percent_of_machine": 50,
+        "eco_qos": true,
+        "event_ms": {
+          "max": 7.3051,
+          "mean": 3.0043947500000012,
+          "min": 2.6625,
+          "n": 400,
+          "p50": 2.9432,
+          "p95": 3.3617,
+          "p99": 3.7188
+        },
+        "event_p99_vs_baseline": 0.9080431703862871,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_eco_qos_cap_50",
+        "wake_lateness_ms": {
+          "max": 1.6142,
+          "mean": 0.36318400000000034,
+          "min": 0.0532,
+          "n": 400,
+          "p50": 0.35819999999999996,
+          "p95": 0.6135,
+          "p99": 0.9487
+        }
+      },
+      {
+        "background_cpu_cores": 4.001862364893224,
+        "background_cpu_pct_of_machine": 50.0232795611653,
+        "cpu_cap_percent_of_machine": 75,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 149.838,
+          "mean": 13.871821999999998,
+          "min": 2.7174,
+          "n": 400,
+          "p50": 10.865,
+          "p95": 45.3416,
+          "p99": 108.56960000000001
+        },
+        "event_p99_vs_baseline": 26.510133320310597,
+        "priority": "Normal",
+        "scenario": "normal_cap_75",
+        "wake_lateness_ms": {
+          "max": 851.4694000000001,
+          "mean": 162.29018175,
+          "min": 0.019899999999999998,
+          "n": 400,
+          "p50": 8.574200000000001,
+          "p95": 691.0917,
+          "p99": 809.9897000000001
+        }
+      },
+      {
+        "background_cpu_cores": 4.132606541221502,
+        "background_cpu_pct_of_machine": 51.65758176526878,
+        "cpu_cap_percent_of_machine": 75,
+        "eco_qos": false,
+        "event_ms": {
+          "max": 4.1975,
+          "mean": 2.908035999999998,
+          "min": 2.6519,
+          "n": 400,
+          "p50": 2.8982,
+          "p95": 3.1681,
+          "p99": 3.4483
+        },
+        "event_p99_vs_baseline": 0.841993456072667,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_cap_75",
+        "wake_lateness_ms": {
+          "max": 1.5093,
+          "mean": 0.33180175,
+          "min": 0.0263,
+          "n": 400,
+          "p50": 0.3365,
+          "p95": 0.584,
+          "p99": 0.632
+        }
+      },
+      {
+        "background_cpu_cores": 3.0935972923036585,
+        "background_cpu_pct_of_machine": 38.669966153795734,
+        "cpu_cap_percent_of_machine": 75,
+        "eco_qos": true,
+        "event_ms": {
+          "max": 8.1213,
+          "mean": 2.9058962499999996,
+          "min": 2.66,
+          "n": 400,
+          "p50": 2.8765,
+          "p95": 3.1212,
+          "p99": 3.5699
+        },
+        "event_p99_vs_baseline": 0.8716853054646677,
+        "priority": "BelowNormal",
+        "scenario": "below_normal_eco_qos_cap_75",
+        "wake_lateness_ms": {
+          "max": 1.3626,
+          "mean": 0.3284605,
+          "min": 0.0348,
+          "n": 400,
+          "p50": 0.32630000000000003,
+          "p95": 0.5679,
+          "p99": 0.6447999999999999
+        }
+      }
+    ],
+    "star_repair_batch": {
+      "docs_markdown_standin": {
+        "briefing_bytes_per_star": {
+          "max": 10035.0,
+          "mean": 1494.1835443037974,
+          "min": 182.0,
+          "n": 158,
+          "p50": 1044.0,
+          "p95": 3864.0,
+          "p99": 9727.0
+        },
+        "by_batch_size": [
+          {
+            "approx_tokens_4b": 370,
+            "briefing_bytes": 1480,
+            "build_us": {
+              "max": 4.6,
+              "mean": 2.2564999999999973,
+              "min": 2.0999999999999996,
+              "n": 200,
+              "p50": 2.2,
+              "p95": 2.4,
+              "p99": 3.3000000000000003
+            },
+            "stars_per_batch": 1,
+            "validate_reply_us": {
+              "max": 3.1999999999999997,
+              "mean": 0.49599999999999994,
+              "min": 0.39999999999999997,
+              "n": 200,
+              "p50": 0.5,
+              "p95": 0.5,
+              "p99": 0.7
+            }
+          },
+          {
+            "approx_tokens_4b": 2396,
+            "briefing_bytes": 9582,
+            "build_us": {
+              "max": 55.4,
+              "mean": 11.84749999999999,
+              "min": 11.1,
+              "n": 200,
+              "p50": 11.3,
+              "p95": 12.2,
+              "p99": 23.7
+            },
+            "stars_per_batch": 5,
+            "validate_reply_us": {
+              "max": 6.9,
+              "mean": 1.6949999999999943,
+              "min": 1.5999999999999999,
+              "n": 200,
+              "p50": 1.5999999999999999,
+              "p95": 1.7999999999999998,
+              "p99": 3.0
+            }
+          },
+          {
+            "approx_tokens_4b": 3619,
+            "briefing_bytes": 14473,
+            "build_us": {
+              "max": 123.5,
+              "mean": 21.441999999999997,
+              "min": 19.1,
+              "n": 200,
+              "p50": 19.5,
+              "p95": 24.6,
+              "p99": 66.69999999999999
+            },
+            "stars_per_batch": 10,
+            "validate_reply_us": {
+              "max": 6.3999999999999995,
+              "mean": 3.3820000000000037,
+              "min": 3.1,
+              "n": 200,
+              "p50": 3.3000000000000003,
+              "p95": 3.8,
+              "p99": 5.2
+            }
+          },
+          {
+            "approx_tokens_4b": 7979,
+            "briefing_bytes": 31915,
+            "build_us": {
+              "max": 140.70000000000002,
+              "mean": 51.47999999999998,
+              "min": 45.0,
+              "n": 200,
+              "p50": 45.9,
+              "p95": 76.8,
+              "p99": 133.39999999999998
+            },
+            "stars_per_batch": 25,
+            "validate_reply_us": {
+              "max": 62.6,
+              "mean": 8.622999999999992,
+              "min": 7.6,
+              "n": 200,
+              "p50": 7.9,
+              "p95": 10.4,
+              "p99": 27.4
+            }
+          },
+          {
+            "approx_tokens_4b": 19935,
+            "briefing_bytes": 79737,
+            "build_us": {
+              "max": 387.9,
+              "mean": 159.6165000000001,
+              "min": 99.9,
+              "n": 200,
+              "p50": 132.0,
+              "p95": 268.40000000000003,
+              "p99": 356.3
+            },
+            "stars_per_batch": 50,
+            "validate_reply_us": {
+              "max": 54.8,
+              "mean": 16.808000000000003,
+              "min": 14.600000000000001,
+              "n": 200,
+              "p50": 16.0,
+              "p95": 19.599999999999998,
+              "p99": 39.5
+            }
+          },
+          {
+            "approx_tokens_4b": 37011,
+            "briefing_bytes": 148041,
+            "build_us": {
+              "max": 805.0,
+              "mean": 345.47549999999995,
+              "min": 203.9,
+              "n": 200,
+              "p50": 342.59999999999997,
+              "p95": 569.0,
+              "p99": 692.4
+            },
+            "stars_per_batch": 100,
+            "validate_reply_us": {
+              "max": 103.8,
+              "mean": 34.36650000000001,
+              "min": 30.4,
+              "n": 200,
+              "p50": 32.6,
+              "p95": 38.5,
+              "p99": 72.7
+            }
+          },
+          {
+            "approx_tokens_4b": 74081,
+            "briefing_bytes": 296321,
+            "build_us": {
+              "max": 1829.6,
+              "mean": 708.908,
+              "min": 413.0,
+              "n": 200,
+              "p50": 607.3,
+              "p95": 1323.1,
+              "p99": 1627.6000000000001
+            },
+            "stars_per_batch": 200,
+            "validate_reply_us": {
+              "max": 458.8,
+              "mean": 69.1365,
+              "min": 56.6,
+              "n": 200,
+              "p50": 63.1,
+              "p95": 98.4,
+              "p99": 150.5
+            }
+          }
+        ],
+        "p99_bytes_per_star": 9727.0,
+        "source": "repository markdown sections (docs/ and AGENTS.md)",
+        "units_available": 158
+      },
+      "sky_corpus_stars": {
+        "briefing_bytes_per_star": {
+          "max": 810.0,
+          "mean": 570.0302013422819,
+          "min": 334.0,
+          "n": 298,
+          "p50": 580.0,
+          "p95": 730.0,
+          "p99": 760.0
+        },
+        "by_batch_size": [
+          {
+            "approx_tokens_4b": 150,
+            "briefing_bytes": 600,
+            "build_us": {
+              "max": 6.2,
+              "mean": 3.7624999999999833,
+              "min": 3.5999999999999996,
+              "n": 200,
+              "p50": 3.7,
+              "p95": 3.8,
+              "p99": 4.8999999999999995
+            },
+            "stars_per_batch": 1,
+            "validate_reply_us": {
+              "max": 8.3,
+              "mean": 0.48349999999999954,
+              "min": 0.39999999999999997,
+              "n": 200,
+              "p50": 0.39999999999999997,
+              "p95": 0.5,
+              "p99": 0.7
+            }
+          },
+          {
+            "approx_tokens_4b": 720,
+            "briefing_bytes": 2879,
+            "build_us": {
+              "max": 98.2,
+              "mean": 19.828999999999997,
+              "min": 16.099999999999998,
+              "n": 200,
+              "p50": 16.6,
+              "p95": 26.5,
+              "p99": 76.5
+            },
+            "stars_per_batch": 5,
+            "validate_reply_us": {
+              "max": 7.300000000000001,
+              "mean": 1.7949999999999968,
+              "min": 1.5,
+              "n": 200,
+              "p50": 1.5999999999999999,
+              "p95": 2.3,
+              "p99": 4.6
+            }
+          },
+          {
+            "approx_tokens_4b": 1426,
+            "briefing_bytes": 5702,
+            "build_us": {
+              "max": 104.9,
+              "mean": 33.9625,
+              "min": 30.599999999999998,
+              "n": 200,
+              "p50": 31.7,
+              "p95": 43.300000000000004,
+              "p99": 61.60000000000001
+            },
+            "stars_per_batch": 10,
+            "validate_reply_us": {
+              "max": 11.5,
+              "mean": 3.236500000000004,
+              "min": 2.9000000000000004,
+              "n": 200,
+              "p50": 3.1,
+              "p95": 3.8,
+              "p99": 4.8
+            }
+          },
+          {
+            "approx_tokens_4b": 3474,
+            "briefing_bytes": 13894,
+            "build_us": {
+              "max": 284.4,
+              "mean": 111.34699999999997,
+              "min": 82.5,
+              "n": 200,
+              "p50": 91.19999999999999,
+              "p95": 195.5,
+              "p99": 216.70000000000002
+            },
+            "stars_per_batch": 25,
+            "validate_reply_us": {
+              "max": 39.1,
+              "mean": 8.277000000000003,
+              "min": 7.300000000000001,
+              "n": 200,
+              "p50": 7.8,
+              "p95": 10.0,
+              "p99": 12.5
+            }
+          },
+          {
+            "approx_tokens_4b": 7041,
+            "briefing_bytes": 28164,
+            "build_us": {
+              "max": 484.0,
+              "mean": 244.75700000000015,
+              "min": 169.5,
+              "n": 200,
+              "p50": 220.0,
+              "p95": 406.1,
+              "p99": 470.90000000000003
+            },
+            "stars_per_batch": 50,
+            "validate_reply_us": {
+              "max": 51.6,
+              "mean": 16.20200000000001,
+              "min": 13.8,
+              "n": 200,
+              "p50": 14.9,
+              "p95": 19.700000000000003,
+              "p99": 40.800000000000004
+            }
+          },
+          {
+            "approx_tokens_4b": 14108,
+            "briefing_bytes": 56430,
+            "build_us": {
+              "max": 1439.1,
+              "mean": 650.6570000000003,
+              "min": 332.0,
+              "n": 200,
+              "p50": 612.3,
+              "p95": 965.6,
+              "p99": 1127.3999999999999
+            },
+            "stars_per_batch": 100,
+            "validate_reply_us": {
+              "max": 156.9,
+              "mean": 34.75649999999999,
+              "min": 28.3,
+              "n": 200,
+              "p50": 31.6,
+              "p95": 38.4,
+              "p99": 143.5
+            }
+          },
+          {
+            "approx_tokens_4b": 28725,
+            "briefing_bytes": 114899,
+            "build_us": {
+              "max": 3128.4,
+              "mean": 1489.1839999999997,
+              "min": 1084.0,
+              "n": 200,
+              "p50": 1385.3,
+              "p95": 2032.8,
+              "p99": 2399.4
+            },
+            "stars_per_batch": 200,
+            "validate_reply_us": {
+              "max": 229.0,
+              "mean": 67.20299999999999,
+              "min": 57.3,
+              "n": 200,
+              "p50": 63.800000000000004,
+              "p95": 81.4,
+              "p99": 140.9
+            }
+          }
+        ],
+        "p99_bytes_per_star": 760.0,
+        "source": "sky-bench frozen corpus Stars (with code coordinates and relations)",
+        "units_available": 298
+      },
+      "status": "provisional: host-side assembly and validation take microseconds; the final Stars-per-round cap depends on real model prompt/context accuracy and must be confirmed in 3E/6A"
+    }
+  },
+  "schema": "f28-0b/1",
+  "seed": 28005
+}
