@@ -7,7 +7,7 @@ use crate::{
 use ikore_core::{
     AppCoreDependencies,
     llm::{LlmEventEnvelope, LlmEventSink},
-    orchestration::{ContentSha256, PreparationSettings},
+    orchestration::{ContentSha256, ContextPackageV1, PreparationSettings},
     persistence_service::{
         ApplyHitlDecisionRequest, CreatePulsationRequest, EnsureProjectForWorkspaceRequest,
         HitlDecision, PersistenceService,
@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 pub const FIXTURE_VERSION: &str = "m5-128-sources-v1";
 pub const IDLE_WINDOW_MS: u64 = 1500;
 pub const PROVIDER_DELAY_MS: u64 = 10;
+const EDITED_AUTH_SOURCE: &str = "pub fn validate_token() -> bool { true  } // M5_CURRENT\n";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -379,11 +380,7 @@ pub fn run_sample(scenario: Scenario, enabled: bool, iteration: usize, warmup: b
         if scenario == Scenario::EditWhileWaiting {
             let path = env.workspace_dir().join("auth.rs");
             let metadata = fs::metadata(&path).unwrap();
-            fs::write(
-                &path,
-                "pub fn validate_token() -> bool { true  } // M5_CURRENT\n",
-            )
-            .unwrap();
+            fs::write(&path, EDITED_AUTH_SOURCE).unwrap();
             fs::OpenOptions::new()
                 .write(true)
                 .open(path)
@@ -414,17 +411,18 @@ pub fn run_sample(scenario: Scenario, enabled: bool, iteration: usize, warmup: b
                 |r| r.get(0),
             )
             .unwrap();
-        let prepared = if scenario == Scenario::EditWhileWaiting {
-            "stale_on_demand"
-        } else {
-            "reused"
-        };
-        // The readiness sample precedes the edit and the release, and background preparation
-        // can still finish in between: a miss at the sample may be prepared context at release.
-        let allowed: &[&str] = if sample.preparation_ready_before_release[0] {
-            &[prepared]
-        } else {
-            &["on_demand", prepared]
+        // A miss at the sample can complete before the successor runs. Preparation
+        // that reads the edited source can be reused, with its revision checked below.
+        let allowed: &[&str] = match (
+            enabled,
+            scenario == Scenario::EditWhileWaiting,
+            sample.preparation_ready_before_release[0],
+        ) {
+            (false, _, _) => &["on_demand"],
+            (true, true, true) => &["stale_on_demand"],
+            (true, true, false) => &["on_demand", "stale_on_demand", "reused"],
+            (true, false, true) => &["reused"],
+            (true, false, false) => &["on_demand", "reused"],
         };
         assert!(
             allowed.contains(&disposition.as_str()),
@@ -434,6 +432,22 @@ pub fn run_sample(scenario: Scenario, enabled: bool, iteration: usize, warmup: b
             let handoff: String = db.query_row("SELECT handoff_json FROM stage_acceptances s JOIN jobs j ON j.id=s.job_id WHERE j.pulsation_id=?1 AND j.kind='run_stage::SPECIFICATION'", [&b], |r| r.get(0)).unwrap();
             assert!(handoff.contains("true  }"), "must use edited body");
             assert!(!handoff.contains("false }"), "must discard stale body");
+            if disposition == "reused" {
+                let content: String = db.query_row(
+                    "SELECT a.content FROM pulsation_preparation r JOIN artifacts a ON a.id=r.context_artifact_id WHERE r.pulsation_id=?1",
+                    [&b],
+                    |row| row.get(0),
+                ).unwrap();
+                let prepared: ContextPackageV1 = serde_json::from_str(&content).unwrap();
+                let edited = ContentSha256::of(EDITED_AUTH_SOURCE.as_bytes());
+                assert!(
+                    prepared.facts.sources.iter().any(|source| {
+                        source.relative_path.as_str() == "auth.rs"
+                            && source.content_sha256 == edited
+                    }),
+                    "reused preparation must have collected the edited source"
+                );
+            }
         }
     }
     drop(stop_on_drop);

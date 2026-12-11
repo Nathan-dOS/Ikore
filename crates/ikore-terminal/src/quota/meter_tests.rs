@@ -79,6 +79,10 @@ impl QuotaCollectors for Scripted {
 }
 
 fn reading(used: f64, hours_left: i64) -> QuotaReading {
+    reading_at(used, hours_left, Utc::now())
+}
+
+fn reading_at(used: f64, hours_left: i64, now: chrono::DateTime<Utc>) -> QuotaReading {
     QuotaReading {
         plan: Some("plus".into()),
         windows: vec![
@@ -86,14 +90,14 @@ fn reading(used: f64, hours_left: i64) -> QuotaReading {
                 None,
                 used,
                 Some(300),
-                Some(Utc::now() + chrono::Duration::hours(hours_left)),
+                Some(now + chrono::Duration::hours(hours_left)),
             )
             .unwrap(),
             QuotaWindow::new(
                 None,
                 10.0,
                 Some(10_080),
-                Some(Utc::now() + chrono::Duration::days(3)),
+                Some(now + chrono::Duration::days(3)),
             )
             .unwrap(),
         ],
@@ -521,12 +525,14 @@ async fn claude_run_events_keep_expired_windows_out_of_the_live_meter() {
 
 #[tokio::test]
 async fn run_boundaries_attribute_the_change_and_flag_overlaps() {
+    // Usage deltas require identical reset times in the start and end samples.
+    let window_reference = Utc::now();
     let collectors = Arc::new(Scripted {
         app_server: script([
-            Ok(reading(10.0, 2)),
-            Ok(reading(10.0, 2)),
-            Ok(reading(25.0, 2)),
-            Ok(reading(31.0, 2)),
+            Ok(reading_at(10.0, 2, window_reference)),
+            Ok(reading_at(10.0, 2, window_reference)),
+            Ok(reading_at(25.0, 2, window_reference)),
+            Ok(reading_at(31.0, 2, window_reference)),
         ]),
         ..Scripted::default()
     });

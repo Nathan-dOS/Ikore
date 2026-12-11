@@ -347,7 +347,9 @@ async fn official_adapters_capture_and_resume_the_exact_native_session() {
     for backend in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{backend}.exe")),
+            binaries
+                .path()
+                .join(format!("{backend}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -454,7 +456,9 @@ async fn a_resume_on_another_model_opens_a_new_session_with_the_earlier_answers(
     for backend in ["codex", "claude"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{backend}.exe")),
+            binaries
+                .path()
+                .join(format!("{backend}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -580,7 +584,9 @@ async fn claude_sonnet_generation_rejects_haiku_output_and_terminates_the_proces
     for backend in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{backend}.exe")),
+            binaries
+                .path()
+                .join(format!("{backend}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -671,7 +677,9 @@ async fn claude_synthetic_auth_error_reports_login_failure_instead_of_model_mism
     for backend in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{backend}.exe")),
+            binaries
+                .path()
+                .join(format!("{backend}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -779,7 +787,9 @@ async fn claude_run_past_its_output_ceiling_is_killed_and_its_partial_usage_reco
     for backend in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{backend}.exe")),
+            binaries
+                .path()
+                .join(format!("{backend}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -1373,7 +1383,9 @@ async fn opencode_catalog_keeps_the_last_valid_snapshot_after_refresh_failure() 
         .lock()
         .await;
     let binaries = tempfile::tempdir().unwrap();
-    let fixture_executable = binaries.path().join("opencode.exe");
+    let fixture_executable = binaries
+        .path()
+        .join(format!("opencode{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_cli_fixture"), &fixture_executable).unwrap();
     let original_path = std::env::var_os("PATH");
     let _path_restore = PathRestore(original_path.clone());
@@ -1414,16 +1426,12 @@ async fn companion_cli_uses_existing_cli_auth_without_hvc_credentials_and_persis
     let binaries = tempfile::tempdir().unwrap();
     // Discovery waits for every backend, not only the selected chat backend.
     // Keep real CLI authentication probes (up to 45 s) out of this 30 s fixture.
-    for name in [
-        "codex.exe",
-        "claude.exe",
-        "gemini.exe",
-        "opencode.exe",
-        "agy.exe",
-    ] {
+    for name in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(name),
+            binaries
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -1602,16 +1610,12 @@ async fn canvas_cli_offer_requires_consent_and_publishes_one_localized_drawing_o
         .lock()
         .await;
     let binaries = tempfile::tempdir().unwrap();
-    for name in [
-        "codex.exe",
-        "claude.exe",
-        "gemini.exe",
-        "opencode.exe",
-        "agy.exe",
-    ] {
+    for name in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(name),
+            binaries
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -1908,7 +1912,9 @@ async fn feature_discovery_uses_the_official_cli_adapters_with_isolated_context_
     for name in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{name}.exe")),
+            binaries
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }
@@ -1995,7 +2001,9 @@ async fn notes_scribe_runs_companion_scoped_under_the_notes_origin() {
     for name in ["codex", "claude", "gemini", "opencode", "agy"] {
         std::fs::copy(
             env!("CARGO_BIN_EXE_cli_fixture"),
-            binaries.path().join(format!("{name}.exe")),
+            binaries
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         )
         .unwrap();
     }

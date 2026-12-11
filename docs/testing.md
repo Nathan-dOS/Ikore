@@ -759,32 +759,80 @@ docker compose --profile tools run --rm clippy-check
 docker compose --profile tools run --rm fmt-check
 ```
 
-`test-runner` runs `cargo test-headless`. Linux validation has known gaps and
-does not certify the Windows desktop. See the [quality index](../quality/README.md)
-for evidence and the meaning of historical design references.
+`test-runner` runs `cargo test-headless`. To reproduce the CI image and its unprivileged test user on Linux, match the
+container user with the owner of the checkout and prepare the mounted cache:
+
+```bash
+export IKORE_DOCKER_UID="$(id -u)" IKORE_DOCKER_GID="$(id -g)"
+mkdir -p .ci-cache/{registry,git,target}
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci build test-runner
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm cargo-check
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo nextest-headless
+docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run --rm test-runner cargo doctest-headless
+```
+
+The Sky recovery fixtures block atomic replacement via the parent directory on
+POSIX and via a read-only destination on Windows. The Docker suite runs
+the CLI fixtures with native executable names. The CI test service mounts its
+temporary directory in memory so concurrent SQLite fixtures can acquire
+locks promptly. The Windows suite covers Job
+Object termination of grandchildren. The live Sky CLI qualification reports
+an unsupported platform on Linux. See the [quality index](../quality/README.md)
+for recorded evidence.
 
 ## Continuous integration
 
-[`ci.yml`](../.github/workflows/ci.yml) runs `fmt` on every pull request and push
-to `main`. Its other jobs run only on manual dispatch: `clippy`, `unit` and
-`integration` on `windows-latest`, plus the Docker job `linux headless (docker)`,
-which stays informational until the Linux failures are fixed.
-[`nightly.yml`](../.github/workflows/nightly.yml) runs the complete Stage 7 gate,
-also on manual dispatch only. [`security.yml`](../.github/workflows/security.yml)
-runs `cargo audit` on dependency changes and weekly, and the license and source
-audit on dependency changes. The `unit` and `integration` jobs and the gate
-install `cargo-nextest` with `taiki-e/install-action` and use the local
-`.config/nextest.toml` (two retries, `FLAKY` reported). `unit` also runs the
-doctests and the `ikore-terminal` package without default features through
-libtest.
+[CI](../.github/workflows/ci.yml) runs the technical gates on every pull
+request, including documentation-only changes and fork PRs once
+GitHub approves the run. It also runs on pushes to `main`, manual dispatch,
+and merge groups. A new commit cancels the previous run of the same PR.
 
-The heavy jobs are manual because of cost: a full CI run takes two to four hours
-of hosted Windows minutes and a gate about two, while the free plan's monthly
-allowance covers about six full CI runs across all of the account's private
-repositories. Run `scripts/test-tier.ps1 -Tier full` and
-`scripts/gate-stage7.ps1` locally instead.
-Standard hosted runners are free for public repositories, so restore the automatic
-triggers when this repository is opened.
+| Parallel job | Coverage |
+| --- | --- |
+| Windows quality and feature isolation | Formatting, GPUI/Rust structure, crate boundaries, strict workspace Clippy, and the separate app and terminal collector-disabled checks. |
+| Windows unit, integration and doctests | Three Nextest slices on separate runners with two concurrent tests each. Together they cover every default workspace target, including GPUI, migrations, and the UI fixture. The first slice runs all workspace doctests. |
+| Windows release build and smoke | The locked release build and the GPUI smoke that starts the app, initializes an isolated database, and observes a clean shutdown. |
+| Sky contracts and benchmark fixtures | The frozen Sky suite with all Layer 4 slices green, static checks, and Clippy and fixture tests with the `sky-baseline` feature. |
+| Linux headless Docker | Build the CI image and compile all supported targets. Run Nextest and the headless doctests as an unprivileged user. |
+| RustSec, licenses and sources | Audit the lockfile for advisories and check licenses and registry sources in the Windows dependency graph. RustSec also runs weekly in [Security](../.github/workflows/security.yml). |
+
+`CI Required` succeeds only when every job reports success, including all
+three Windows slices. The
+[gate tests](../scripts/tests/ci-required-tests.ps1) exercise a passing
+run and rejection of failures, cancellations, skips, and invalid results.
+Branch protection uses the `CI Required` check. Run the gate tests locally
+with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`. The
+[partition tests](../scripts/tests/test-tier-partition-tests.ps1) verify
+selection of all three slices and a single doctest run.
+
+The Windows and Linux test jobs fail when nextest reports a test that passed only on
+retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
+investigate, then verify the entire suite with a clean run. The Windows pipe
+test compares the complete live DACL with the current user's descriptor in
+Windows' canonical SDDL. The Sky watcher test exercises shutdown from the
+watcher's own thread. The Brownfield fixture checks that mapping drains and
+waits for a new, complete resolution fingerprint after a source edit.
+The workspace watcher regression checks that opening a source for reading
+does not schedule maintenance and that writes still trigger a change event.
+Mapping and resolution each have a 30-second stall watchdog and a two-minute
+ceiling while batches make progress. The pulsation fixture checks the
+edited content of the accepted handoff and checks the prepared source hash
+if preparation is reused after the edit. The prompt inventory runs each
+pipeline scenario independently against both arms. Composition and stage
+failure fixtures allow time for validation subprocesses and provider retries.
+The loopback provider discards incomplete requests without consuming a reply.
+The branch-switch concurrency fixture waits for the initial index rebuild
+before testing which jobs can claim work during a switch.
+
+The workflow stores test, smoke, Sky and audit reports for 14 days. The
+[binary distribution policy](../quality/distribution-policy.json) blocks
+publishing the desktop executable.
+
+Cargo dependencies are cached per job where builds benefit from reuse. Pushes
+to `main` populate the shared caches. Debug information and incremental
+compilation are off on hosted runners to reduce disk use. The longest job
+budget is 165 minutes, plus queue time and the final status check. See the
+run's job timings for the measured result.
 
 ## Secret sanitization qualification
 

@@ -725,8 +725,17 @@ pub mod pipe {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
+        // SAFETY: GetSecurityInfo returned a valid descriptor.
+        let sddl = unsafe { dacl_sddl(descriptor) };
+        // SAFETY: memory allocated by GetSecurityInfo.
+        unsafe { LocalFree(descriptor as HLOCAL) };
+        sddl
+    }
+
+    // The caller keeps the descriptor alive for the conversion.
+    unsafe fn dacl_sddl(descriptor: PSECURITY_DESCRIPTOR) -> io::Result<String> {
         let mut text: *mut u16 = ptr::null_mut();
-        // SAFETY: the descriptor above and an out-pointer the system allocates.
+        // SAFETY: the descriptor is live and the system fills the out-pointer.
         let converted = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 descriptor,
@@ -736,8 +745,6 @@ pub mod pipe {
                 ptr::null_mut(),
             )
         };
-        // SAFETY: memory allocated by GetSecurityInfo.
-        unsafe { LocalFree(descriptor as HLOCAL) };
         if converted == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -752,9 +759,9 @@ pub mod pipe {
         format!("D:P(A;;GA;;;{sid})")
     }
 
-    /// Creates one pipe instance with the user-only DACL and remote clients refused.
-    pub fn create_instance(name: &str, first: bool) -> io::Result<NamedPipeServer> {
-        let sddl = wide(&user_only_sddl(&current_user_sid()?));
+    // The caller releases the returned descriptor with LocalFree.
+    fn descriptor_from_sddl(sddl: &str) -> io::Result<PSECURITY_DESCRIPTOR> {
+        let sddl = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: a valid NUL-terminated SDDL and an out-pointer the system allocates.
         if unsafe {
@@ -768,6 +775,22 @@ pub mod pipe {
         {
             return Err(io::Error::last_os_error());
         }
+        Ok(descriptor)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn canonical_test_dacl(sddl: &str) -> io::Result<String> {
+        let descriptor = descriptor_from_sddl(sddl)?;
+        // SAFETY: the conversion returned a valid descriptor.
+        let sddl = unsafe { dacl_sddl(descriptor) };
+        // SAFETY: memory allocated by the conversion.
+        unsafe { LocalFree(descriptor as HLOCAL) };
+        sddl
+    }
+
+    /// Creates one pipe instance with the user-only DACL and remote clients refused.
+    pub fn create_instance(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+        let descriptor = descriptor_from_sddl(&user_only_sddl(&current_user_sid()?))?;
         let mut attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: descriptor,

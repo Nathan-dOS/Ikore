@@ -229,6 +229,8 @@ async fn oversized_output_is_capped_and_marked_truncated_without_deadlock() {
     );
 }
 
+/// Windows Job Objects must terminate grandchildren as part of a timed-out command.
+#[cfg(windows)]
 #[tokio::test]
 async fn a_hung_command_and_its_children_are_terminated_on_timeout() {
     let heartbeat = tempfile::tempdir().unwrap();

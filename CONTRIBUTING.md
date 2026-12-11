@@ -139,10 +139,10 @@ keyring.
 
 ### 4.3. Checks before committing (required)
 
-On its own, GitHub Actions only checks formatting and audits dependencies. The
-complete workspace suite on Windows, the integration tests and the headless
-Linux harness in Docker run only when a maintainer dispatches them by hand.
-These local checks are the real gate for your pull request:
+GitHub Actions runs the full technical gate on every pull request.
+Open **CI Required** and its job results to see the Windows test suite, release
+smoke, headless Docker and dependency audits. Before submitting your changes,
+run these checks locally:
 
 ```powershell
 # 1. Formatting

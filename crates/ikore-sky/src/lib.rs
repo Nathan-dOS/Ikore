@@ -12,3 +12,6 @@ pub mod index;
 pub mod observatory;
 pub mod search;
 pub mod tools;
+
+#[cfg(test)]
+mod test_support;

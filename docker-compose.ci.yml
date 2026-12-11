@@ -1,14 +1,27 @@
-# CI override: bind the Cargo caches to .ci-cache/ so actions/cache can keep
-# them between runs. Compose merges volumes by container path, so these
+# CI override: bind the Cargo directories to .ci-cache/ for local reuse and
+# restoring registry and git sources. Compose merges volumes by path, so these
 # entries replace the named volumes from docker-compose.yml.
+x-ci-cache: &ci-cache
+  build:
+    target: ci
+    args:
+      IKORE_DOCKER_UID: ${IKORE_DOCKER_UID:-1000}
+      IKORE_DOCKER_GID: ${IKORE_DOCKER_GID:-1000}
+  environment:
+    # Debug info off: the hosted runner ran out of disk linking the test binaries.
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_INCREMENTAL: "0"
+    NEXTEST_TEST_THREADS: "3"
+    NEXTEST_FLAKY_RESULT: fail
+  volumes:
+    - ./.ci-cache/registry:/usr/local/cargo/registry
+    - ./.ci-cache/git:/usr/local/cargo/git
+    - ./.ci-cache/target:/workspace/target
+
 services:
-  test-runner: &ci-cache
-    environment:
-      # Debug info off: the hosted runner ran out of disk linking the test binaries.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    volumes:
-      - ./.ci-cache/registry:/usr/local/cargo/registry
-      - ./.ci-cache/git:/usr/local/cargo/git
-      - ./.ci-cache/target:/workspace/target
+  test-runner:
+    <<: *ci-cache
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,mode=1777,size=768m
   cargo-check: *ci-cache
   clippy-check: *ci-cache

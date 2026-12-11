@@ -305,15 +305,13 @@ mod pipe_tests {
         let server = pipe::create_instance(&name, true).expect("pipe");
         // SAFETY: the server handle lives until the end of the test.
         let dacl = unsafe { pipe::dacl_of(server.as_raw_handle().cast()) }.expect("dacl");
-        assert!(dacl.starts_with("D:P"), "protected DACL: {dacl}");
-        assert_eq!(dacl.matches("(A;").count(), 1, "one allow ACE: {dacl}");
-        assert!(dacl.ends_with(&format!(";;;{sid})")), "{dacl}");
-        for broad in ["WD)", "AN)", "BU)", "AU)"] {
-            assert!(
-                !dacl.contains(broad),
-                "{broad} must not be admitted: {dacl}"
-            );
-        }
+        // The kernel maps generic access to file access. Windows may render the
+        // numeric SID as an alias such as LA for the local Administrator.
+        let expected = pipe::canonical_test_dacl(&format!("D:P(A;;FA;;;{sid})")).unwrap();
+        assert_eq!(
+            dacl, expected,
+            "one protected allow ACE for the current user"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

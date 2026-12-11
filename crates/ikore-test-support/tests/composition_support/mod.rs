@@ -48,7 +48,8 @@ pub fn wait_until(
     mut predicate: impl FnMut(&Connection) -> bool,
 ) {
     let db = Connection::open(service.database_path()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // Stage validation can spawn a Cargo subprocess on a hosted Windows runner.
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if predicate(&db) {
             return;
@@ -93,7 +94,7 @@ pub fn wait_until(
                 "timed out; state={state:?} jobs={jobs:?} executions={executions:?} attempts={attempts:?} outputs={outputs:?}"
             );
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

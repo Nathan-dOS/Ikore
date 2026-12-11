@@ -9,7 +9,7 @@ use ikore_core::{
     },
     workspace_service::OpenWorkspaceRequest,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -23,6 +23,9 @@ pub const FIXTURE_VERSION: &str = "rs1-structural-multilang-v3";
 pub const TASK_DESCRIPTION: &str = "Em src/auth.rs, especifique que validate_token deve retornar 401 quando o token estiver expirado.";
 const TARGET_PATH: &str = "src/auth.rs";
 const CURRENT_MARKER: &str = "BF5_CURRENT";
+const MAINTENANCE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const MAINTENANCE_TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
+const MAINTENANCE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -207,8 +210,7 @@ fn repository_fingerprint(root: &Path) -> String {
 }
 
 fn wait_until(label: &str, mut predicate: impl FnMut() -> bool) -> Instant {
-    // This is a harness watchdog, not a product timeout. Leave enough headroom for
-    // Windows CI contention while still failing boundedly on a stalled worker.
+    // Watchdog for a single fixture operation.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if predicate() {
@@ -252,16 +254,47 @@ fn wait_mapping_job(service: &PersistenceService, job_id: &str) -> MappingJobObs
     }
 }
 
-fn wait_mapping_quiescent(service: &PersistenceService, project_id: &str) {
+fn wait_mapping_quiescent(service: &PersistenceService, project_id: &str, phase: &str) {
     let db = Connection::open(service.database_path()).unwrap();
-    wait_until("all brownfield mapping batches", || {
-        db.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM brownfield_refresh_queue WHERE project_id=?1 AND state IN ('pending','in_progress')) AND NOT EXISTS(SELECT 1 FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND status IN ('pending','running','interrupted') AND cancellation_reason IS NULL)",
-            [project_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(false)
-    });
+    let total_deadline = Instant::now() + MAINTENANCE_TOTAL_TIMEOUT;
+    let mut last_progress = Instant::now();
+    let mut completed = (0, 0);
+    loop {
+        let (pending, settled, active, batches): (u32, u32, u32, u32) = db
+            .query_row(
+                "SELECT
+                    (SELECT COUNT(*) FROM brownfield_refresh_queue WHERE project_id=?1 AND state IN ('pending','in_progress')),
+                    (SELECT COUNT(*) FROM brownfield_refresh_queue WHERE project_id=?1 AND state IN ('done','superseded')),
+                    (SELECT COUNT(*) FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND status IN ('pending','running','interrupted') AND cancellation_reason IS NULL),
+                    (SELECT COUNT(*) FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND status='done')",
+                [project_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        if pending == 0 && active == 0 {
+            return;
+        }
+        // Several budgeted batches can drain the cold fixture on a slow runner.
+        // The 30-second watchdog still applies whenever the worker stops progressing.
+        if (settled, batches) != completed {
+            completed = (settled, batches);
+            last_progress = Instant::now();
+        }
+        if Instant::now() >= total_deadline || last_progress.elapsed() >= MAINTENANCE_STALL_TIMEOUT
+        {
+            let last_error: Option<String> = db
+                .query_row(
+                    "SELECT last_error FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND last_error IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                    [project_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(None);
+            panic!(
+                "RS1 {phase} mapping did not drain: {pending} queued, {settled} settled, {active} active batches, {batches} completed batches, last error {last_error:?}"
+            );
+        }
+        std::thread::sleep(MAINTENANCE_POLL_INTERVAL);
+    }
 }
 
 fn latest_mapping_job(service: &PersistenceService, project_id: &str) -> String {
@@ -322,32 +355,58 @@ fn mapping_corpus(service: &PersistenceService, project_id: &str) -> Vec<Languag
     grouped.into_values().collect()
 }
 
-fn wait_resolution_complete(service: &PersistenceService, project_id: &str) {
-    let db = Connection::open(service.database_path()).unwrap();
-    wait_until("brownfield structural resolution", || {
-        db.query_row(
-            "SELECT state='complete' FROM brownfield_resolution_state WHERE project_id=?1",
-            [project_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(false)
-    });
-}
-
-fn wait_for_new_resolution(
+fn wait_resolution_complete(
     service: &PersistenceService,
     project_id: &str,
-    previous_job_count: u32,
-) {
+    previous_fingerprint: Option<&str>,
+) -> String {
     let db = Connection::open(service.database_path()).unwrap();
-    wait_until("refreshed structural resolution", || {
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM jobs latest WHERE latest.project_id=?1 AND latest.kind='brownfield_resolve' AND latest.status='done' AND (SELECT COUNT(*) FROM jobs counted WHERE counted.project_id=?1 AND counted.kind='brownfield_resolve')>?2 AND latest.rowid=(SELECT MAX(candidate.rowid) FROM jobs candidate WHERE candidate.project_id=?1 AND candidate.kind='brownfield_resolve')) AND EXISTS(SELECT 1 FROM brownfield_resolution_state state WHERE state.project_id=?1 AND state.state='complete')",
-            (project_id, previous_job_count),
-            |row| row.get(0),
-        )
-        .unwrap_or(false)
-    });
+    let deadline = Instant::now() + MAINTENANCE_TOTAL_TIMEOUT;
+    let mut last_progress = Instant::now();
+    let mut previous_progress = None;
+    loop {
+        let observation = db
+            .query_row(
+                "SELECT state,resolution_context_sha256,cursor_reference_key,diagnostic FROM brownfield_resolution_state WHERE project_id=?1",
+                [project_id],
+                |row| Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                )),
+            )
+            .optional()
+            .unwrap();
+        if let Some((state, fingerprint, cursor, diagnostic)) = &observation {
+            assert_ne!(
+                state, "failed",
+                "RS1 structural resolution failed: {diagnostic:?}"
+            );
+            if state == "complete" && previous_fingerprint != Some(fingerprint.as_str()) {
+                return fingerprint.clone();
+            }
+            let progress = (fingerprint.clone(), cursor.clone());
+            if previous_progress.as_ref() != Some(&progress) {
+                previous_progress = Some(progress);
+                last_progress = Instant::now();
+            }
+        }
+        if Instant::now() >= deadline || last_progress.elapsed() >= MAINTENANCE_STALL_TIMEOUT {
+            let latest_job = db
+                .query_row(
+                    "SELECT status,last_error FROM jobs WHERE project_id=?1 AND kind='brownfield_resolve' ORDER BY rowid DESC LIMIT 1",
+                    [project_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .optional()
+                .unwrap();
+            panic!(
+                "RS1 structural resolution did not finish: previous fingerprint {previous_fingerprint:?}, state {observation:?}, latest job {latest_job:?}"
+            );
+        }
+        std::thread::sleep(MAINTENANCE_POLL_INTERVAL);
+    }
 }
 
 fn resolution_job_count(service: &PersistenceService, project_id: &str) -> u32 {
@@ -543,8 +602,9 @@ fn benchmark_mapping(harness: &CoreTestHarness, project_id: &str) -> MappingObse
     .unwrap();
     let cold_id = latest_mapping_job(core.persistence(), project_id);
     let cold = wait_mapping_job(core.persistence(), &cold_id);
-    wait_mapping_quiescent(core.persistence(), project_id);
-    wait_resolution_complete(core.persistence(), project_id);
+    wait_mapping_quiescent(core.persistence(), project_id, "cold");
+    let cold_resolution_fingerprint =
+        wait_resolution_complete(core.persistence(), project_id, None);
     assert!(
         Connection::open(core.persistence().database_path())
             .unwrap()
@@ -580,8 +640,12 @@ fn benchmark_mapping(harness: &CoreTestHarness, project_id: &str) -> MappingObse
     let invalidation_id = latest_mapping_job(core.persistence(), project_id);
     assert_ne!(invalidation_id, warm_id, "watcher must enqueue a fresh job");
     let exact_invalidation = wait_mapping_job(core.persistence(), &invalidation_id);
-    wait_mapping_quiescent(core.persistence(), project_id);
-    wait_for_new_resolution(core.persistence(), project_id, cold_resolution_jobs);
+    wait_mapping_quiescent(core.persistence(), project_id, "watcher invalidation");
+    wait_resolution_complete(
+        core.persistence(),
+        project_id,
+        Some(&cold_resolution_fingerprint),
+    );
     let coverage = core
         .get_brownfield_onboarding(project_id)
         .unwrap()

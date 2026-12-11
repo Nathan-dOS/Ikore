@@ -38,13 +38,14 @@ impl ikore_core::llm::LlmEventSink for SilentEvents {
 }
 
 fn wait_until(mut predicate: impl FnMut() -> bool, message: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // The checkpoint follows three real provider attempts and their retry delays.
+    let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         if predicate() {
             return;
         }
         assert!(Instant::now() < deadline, "{message}");
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

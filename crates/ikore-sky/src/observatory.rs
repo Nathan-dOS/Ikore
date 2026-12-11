@@ -6168,6 +6168,7 @@ mod tests {
         replace_section_prose, validate_star_id_reference, write_file_atomically,
     };
     use crate::coordinates::CoordinateSpec;
+    use crate::test_support::AtomicWriteBlock;
     use std::collections::HashSet;
     use std::fs;
 
@@ -6293,17 +6294,14 @@ mod tests {
         fs::create_dir_all(&obs).unwrap();
         fs::write(obs.join("sky.toml"), b"format_version = 1\n").unwrap();
 
-        // 1. Provoke a real write failure against a read-only note on disk and verify
+        // 1. Provoke a real write failure by blocking atomic replacement on disk and verify
         // both the error code/message and byte-for-byte preservation with zero temp debris.
         let note_dir = obs.join("billing");
         fs::create_dir_all(&note_dir).unwrap();
         let note_path = note_dir.join("order.md");
         let original_bytes = b"original immutable constellation bytes\n";
         fs::write(&note_path, original_bytes).unwrap();
-        let original_perms = fs::metadata(&note_path).unwrap().permissions();
-        let mut perms = original_perms.clone();
-        perms.set_readonly(true);
-        fs::set_permissions(&note_path, perms).unwrap();
+        let note_lock = AtomicWriteBlock::new(&note_path);
 
         let write_err = write_file_atomically(&note_path, b"partial replacement").unwrap_err();
         assert_eq!(write_err.code, ObservatoryErrorCode::ObservatoryIoError);
@@ -6319,7 +6317,7 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "temp files must be cleaned up");
 
-        fs::set_permissions(&note_path, original_perms).unwrap();
+        drop(note_lock);
 
         // 2. Provoke a real write failure inside `ensure_constellation` when creating
         // parent directories hits an existing read-only file blocking `observatory/components`.
@@ -6640,10 +6638,7 @@ Keep carrier surcharges reviewed.
 
         // 4-Q15: read-only target file causes ObservatoryIoError and leaves bytes unchanged.
         let bytes_before_io = fs::read(&note_path).unwrap();
-        let original_perms = fs::metadata(&note_path).unwrap().permissions();
-        let mut ro_perms = original_perms.clone();
-        ro_perms.set_readonly(true);
-        fs::set_permissions(&note_path, ro_perms).unwrap();
+        let note_lock = AtomicWriteBlock::new(&note_path);
 
         let io_err = replace_section_prose(
             dir.path(),
@@ -6662,7 +6657,7 @@ Keep carrier surcharges reviewed.
             "The Observatory could not be read or written."
         );
         assert_eq!(fs::read(&note_path).unwrap(), bytes_before_io);
-        fs::set_permissions(&note_path, original_perms).unwrap();
+        drop(note_lock);
     }
 
     #[test]
@@ -6894,10 +6889,7 @@ Consequences.
         });
         fs::write(&meta_path, &meta_bytes).unwrap();
 
-        let orig_perms = fs::metadata(&meta_path).unwrap().permissions();
-        let mut ro_perms = orig_perms.clone();
-        ro_perms.set_readonly(true);
-        fs::set_permissions(&meta_path, ro_perms).unwrap();
+        let metadata_lock = AtomicWriteBlock::new(&meta_path);
 
         let pub_err = publish_star_mutations(
             dir.path(),
@@ -6930,7 +6922,7 @@ Consequences.
         assert_eq!(fs::read_to_string(&note_path).unwrap(), note_bytes);
         assert_eq!(fs::read_to_string(&meta_path).unwrap(), meta_bytes);
 
-        fs::set_permissions(&meta_path, orig_perms).unwrap();
+        drop(metadata_lock);
 
         // Also verify `StarRevisionBase` length invariant.
         assert_eq!(StarRevisionBase(base.0).0.len(), 64);
@@ -7353,7 +7345,7 @@ Consequences.
 
         // 2. Failure DURING rollback keeps the RollingBack journal on disk, blocks incoherent loads
         //    while the file remains read-only, and recovers cleanly back to original bytes once writable.
-        let orig_note_perms = fs::metadata(&note_path).unwrap().permissions();
+        let mut note_lock = None;
         let err = super::execute_recoverable_writes_with_hook(
             &obs,
             super::RecoveryOperationKind::ObservatoryPublish,
@@ -7361,10 +7353,8 @@ Consequences.
             &writes,
             &mut |event| match event {
                 super::RecoveryHookEvent::BeforeWrite(1) => {
-                    // Lock note_path read-only right before write 1 fails so rollback of write 0 fails on disk.
-                    let mut ro = fs::metadata(&note_path).unwrap().permissions();
-                    ro.set_readonly(true);
-                    fs::set_permissions(&note_path, ro).unwrap();
+                    // Block replacement of write 0 before write 1 fails, so rollback fails on disk.
+                    note_lock = Some(AtomicWriteBlock::new(&note_path));
                     Err(super::observatory_io_error())
                 }
                 _ => Ok(()),
@@ -7383,7 +7373,7 @@ Consequences.
         assert_eq!(list_recovery_journals(&obs).len(), 1);
 
         // Once writable again, a fresh load_observatory_snapshot finishes rollback and loads coherent state.
-        fs::set_permissions(&note_path, orig_note_perms).unwrap();
+        drop(note_lock);
         let recovered = load_observatory_snapshot(dir.path()).expect("recover after unlock");
         assert!(list_recovery_journals(&obs).is_empty());
         assert_eq!(fs::read_to_string(&note_path).unwrap(), original_note);
@@ -7489,15 +7479,12 @@ Consequences.
                 .starts_with("live ")
         );
 
-        // If tombstone_a is read-only during crash recovery, load fails closed without exposing half-published state.
-        let orig_meta_perms = fs::metadata(&meta_a_path).unwrap().permissions();
-        let mut ro_meta = orig_meta_perms.clone();
-        ro_meta.set_readonly(true);
-        fs::set_permissions(&meta_a_path, ro_meta).unwrap();
+        // If tombstone_a cannot be replaced during crash recovery, load fails closed without exposing half-published state.
+        let metadata_lock = AtomicWriteBlock::new(&meta_a_path);
         let locked_err = load_observatory_snapshot(dir.path()).unwrap_err();
         assert_eq!(locked_err.code, ObservatoryErrorCode::ObservatoryIoError);
         assert!(journal_path.exists());
-        fs::set_permissions(&meta_a_path, orig_meta_perms).unwrap();
+        drop(metadata_lock);
 
         // Fresh instance recovers interrupted deletion coherently: Star A removed AND Tombstone written.
         let snapshot = load_observatory_snapshot(dir.path()).expect("recover interrupted delete");

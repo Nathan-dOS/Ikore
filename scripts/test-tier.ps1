@@ -13,12 +13,18 @@ param(
     [switch]$ListOnly,
     # Skip fmt/boundaries/Clippy (tests only).
     [switch]$TestsOnly,
+    # CI can split nextest across runners. The first slice also runs doctests.
+    [ValidatePattern('^[1-9][0-9]*/[1-9][0-9]*$')]
+    [string]$Partition = '',
     # Crates you changed, instead of the git diff (comma-separated or repeated),
     # e.g. -Crates ikore-ui. Their dependents are added, as for a diff.
     [string[]]$Crates = @()
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Partition -and $Tier -ne 'full') {
+    throw '-Partition requires -Tier full.'
+}
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $utf8 = [Text.UTF8Encoding]::new($false)
 
@@ -138,11 +144,13 @@ try {
         # feature unification matches the full gate and nothing is rebuilt twice.
         $nextestArgs = @('nextest', 'run', '--locked', '--workspace', '--profile', $nextestProfile)
         if ($Tier -ne 'full') { $nextestArgs += @('-E', $filter) }
+        if ($Partition) { $nextestArgs += @('--partition', "slice:$Partition") }
         $plan.Add(@{ label = "nextest ($nextestProfile)"; kind = 'cargo'; args = $nextestArgs })
         # Doctests are few; run them workspace-wide so `-p` never changes the
         # unified feature set (a lone `-p ikore-core` would rebuild ikore-core).
         $docPackages = @($selected | Where-Object { $packages[$_].HasLib })
-        if ($Tier -ne 'fast' -and $docPackages.Count -gt 0) {
+        if ($Tier -ne 'fast' -and $docPackages.Count -gt 0 -and
+            (-not $Partition -or $Partition.StartsWith('1/'))) {
             $plan.Add(@{ label = 'doctests'; kind = 'cargo'; args = @('test', '--locked', '--workspace', '--doc') })
         }
     }
@@ -181,6 +189,7 @@ try {
         generatedAt = [datetime]::UtcNow.ToString('o')
         head        = $headSha
         tier        = $Tier
+        partition   = $Partition
         base        = $resolvedBase
         packages    = $selected
         ok          = $allOk

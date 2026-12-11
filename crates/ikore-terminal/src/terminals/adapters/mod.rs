@@ -641,7 +641,7 @@ fn classify_failure_text(stderr: &str) -> CliFailureKind {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
 
@@ -814,7 +814,7 @@ mod tests {
             (CliBackend::Antigravity, "--conversation"),
         ] {
             let spec = build_process_spec(CliInvocationRequest {
-                executable: PathBuf::from(r"C:\Tools\agent.exe"),
+                executable: crate::terminals::tests::cli_fixture_path("agent.exe"),
                 backend,
                 model: None,
                 model_profile: None,
@@ -849,7 +849,7 @@ mod tests {
             "properties": { "outcome": { "type": "string" } }
         });
         let spec = build_process_spec(CliInvocationRequest {
-            executable: PathBuf::from(r"C:\Tools\claude.exe"),
+            executable: crate::terminals::tests::cli_fixture_path("claude.exe"),
             backend: CliBackend::Claude,
             model: None,
             model_profile: None,

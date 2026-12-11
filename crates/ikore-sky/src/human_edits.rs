@@ -2838,6 +2838,7 @@ mod tests {
         reconcile_before_pulsation_with_store, revert_human_edit, revert_human_edit_with_store,
         sha256_hex,
     };
+    use crate::test_support::AtomicWriteBlock;
     mod coordinate_tests;
     use crate::coordinates::StarState;
     use crate::index::{EmbeddingProvider, IndexError, IndexErrorCode};
@@ -2922,7 +2923,7 @@ mod tests {
             .path()
             .join(format!("observatory/.sky/stars/{}.md", star_id.0));
 
-        // 1. Write an invalid English edit, lock `order.md` read-only, and verify
+        // 1. Write an invalid English edit, block replacement of `order.md`, and verify
         // both `revert_human_edit` and `apply_companion_fix` return `observatory_io_error`
         // leaving disk bytes intact and leaving zero orphan files in `preserve_dir`.
         let broken_note = valid_note.replace(
@@ -2933,10 +2934,7 @@ mod tests {
         let broken_bytes = fs::read(&note_path).unwrap();
         let broken_hash = sha256_hex(&broken_bytes);
 
-        let orig_note_perms = fs::metadata(&note_path).unwrap().permissions();
-        let mut ro_note_perms = orig_note_perms.clone();
-        ro_note_perms.set_readonly(true);
-        fs::set_permissions(&note_path, ro_note_perms).unwrap();
+        let note_lock = AtomicWriteBlock::new(&note_path);
 
         let revert_err = revert_human_edit(
             checkout.path(),
@@ -2969,9 +2967,9 @@ mod tests {
         assert_eq!(fs::read(&note_path).unwrap(), broken_bytes);
         assert_eq!(fs::read(&meta_path).unwrap(), meta_before_apply);
 
-        fs::set_permissions(&note_path, orig_note_perms).unwrap();
+        drop(note_lock);
 
-        // 2. Write a valid English edit to `order.md`, set `.sky/stars/<id>.md` read-only,
+        // 2. Write a valid English edit to `order.md`, block replacement of `.sky/stars/<id>.md`,
         // and verify `process_human_edit` returns `observatory_io_error` leaving metadata untouched.
         let edited_valid = valid_note.replace(
             "Shipping is added to the subtotal.",
@@ -2979,10 +2977,7 @@ mod tests {
         );
         fs::write(&note_path, &edited_valid).unwrap();
 
-        let orig_meta_perms = fs::metadata(&meta_path).unwrap().permissions();
-        let mut ro_meta_perms = orig_meta_perms.clone();
-        ro_meta_perms.set_readonly(true);
-        fs::set_permissions(&meta_path, ro_meta_perms).unwrap();
+        let metadata_lock = AtomicWriteBlock::new(&meta_path);
 
         let mut embedder = DummyEmbedder { calls: 0 };
         let proc_err = process_human_edit(
@@ -3000,7 +2995,7 @@ mod tests {
         );
         assert_eq!(fs::read(&meta_path).unwrap(), meta_before_apply);
 
-        fs::set_permissions(&meta_path, orig_meta_perms).unwrap();
+        drop(metadata_lock);
     }
 
     #[test]
@@ -3899,10 +3894,7 @@ mod tests {
         let store_before = store.snapshot();
         embedder.calls = 0;
 
-        let orig_perms = fs::metadata(&note_path).unwrap().permissions();
-        let mut ro_perms = orig_perms.clone();
-        ro_perms.set_readonly(true);
-        fs::set_permissions(&note_path, ro_perms).unwrap();
+        let note_lock = AtomicWriteBlock::new(&note_path);
 
         let err = process_human_edit_with_store(
             &mut store,
@@ -3914,7 +3906,7 @@ mod tests {
         )
         .unwrap_err();
 
-        fs::set_permissions(&note_path, orig_perms).unwrap();
+        drop(note_lock);
 
         assert_eq!(err.code, HumanEditErrorCode::ObservatoryIoError);
         assert_eq!(
@@ -3985,10 +3977,7 @@ mod tests {
         let prior_backup_bytes = b"Prior local preservation bytes that must survive I/O error.\n";
         fs::write(&preserve_path, prior_backup_bytes).unwrap();
 
-        let orig_perms = fs::metadata(&note_path).unwrap().permissions();
-        let mut ro_perms = orig_perms.clone();
-        ro_perms.set_readonly(true);
-        fs::set_permissions(&note_path, ro_perms).unwrap();
+        let note_lock = AtomicWriteBlock::new(&note_path);
 
         let err = revert_human_edit_with_store(
             &mut store,
@@ -4001,7 +3990,7 @@ mod tests {
             true,
         )
         .unwrap_err();
-        fs::set_permissions(&note_path, orig_perms).unwrap();
+        drop(note_lock);
 
         assert_eq!(err.code, HumanEditErrorCode::ObservatoryIoError);
         assert_eq!(fs::read(&note_path).unwrap(), broken_bytes);
