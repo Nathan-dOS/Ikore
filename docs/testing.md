@@ -804,8 +804,10 @@ The Windows and Linux test jobs fail when nextest reports a test that passed onl
 retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
 investigate, then verify the entire suite with a clean run. The Windows pipe
 test compares the complete live DACL with the current user's descriptor in
-Windows' canonical SDDL. The Brownfield fixture checks that cold mapping and
-watcher refresh drain, with a 30-second stall watchdog and a two-minute
+Windows' canonical SDDL. The Sky watcher test exercises shutdown from the
+watcher's own thread. The Brownfield fixture checks that mapping drains and
+waits for a new, complete resolution fingerprint after a source edit.
+Mapping and resolution each have a 30-second stall watchdog and a two-minute
 ceiling while batches make progress. The pulsation fixture checks the
 edited content of the accepted handoff and checks the prepared source hash
 if preparation is reused after the edit.

@@ -276,7 +276,11 @@ impl HumanEditWatcherRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(handle) = handle {
+        // The worker can release the last reference to SkyApp. It exits on the
+        // shutdown flag above in that case; joining itself would panic.
+        if let Some(handle) = handle
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
     }
@@ -2132,10 +2136,35 @@ mod tests {
         resolve_blocked_recovery_journal,
     };
 
-    use super::{HumanEditGraceQueue, ManualHumanEditClock};
+    use super::{HumanEditGraceQueue, HumanEditWatcherRuntime, ManualHumanEditClock};
     use crate::persistence_service::{CreateProjectRequest, PersistenceService};
     use crate::sky_host::app::SkyApp;
     use crate::sky_host::git_runner::CoreGitRunner;
+
+    #[test]
+    fn watcher_can_request_shutdown_from_its_own_thread() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let runtime = Arc::new(HumanEditWatcherRuntime::new());
+        let (start, ready) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let worker_runtime = Arc::clone(&runtime);
+        let handle = thread::spawn(move || {
+            ready.recv().unwrap();
+            worker_runtime.shutdown();
+            done.send(()).unwrap();
+        });
+        *runtime.worker.lock().unwrap() = Some(handle);
+        start.send(()).unwrap();
+
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watcher shutdown should return to the worker");
+        assert!(runtime.state.lock().unwrap().shutdown);
+        assert!(runtime.worker.lock().unwrap().is_none());
+    }
 
     struct FakeEmbedder {
         calls: usize,
