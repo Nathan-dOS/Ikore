@@ -4249,7 +4249,7 @@ fn discovered_at(service: &TerminalService) -> Instant {
         .discovered_at
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "current_thread")]
 async fn a_stale_snapshot_with_the_backend_available_launches_at_once_and_rescans_once() {
     let (service, stale_at, _data) = stale_discovery_service(vec![fixture_availability(
         CliBackend::Codex,
@@ -4261,7 +4261,12 @@ async fn a_stale_snapshot_with_the_backend_available_launches_at_once_and_rescan
         Some("0.0.0-stale"),
         "the launch is not blocked behind a probe of every CLI"
     );
-    // A second launch while the rescan runs starts no second rescan.
+    // Both launches finish before this runtime polls the queued rescan.
+    assert!(
+        service
+            .discovery_refreshing
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
     let again = service.discovery_for_launch(CliBackend::Codex).await;
     assert_eq!(again[0].version.as_deref(), Some("0.0.0-stale"));
     let deadline = Instant::now() + Duration::from_secs(60);

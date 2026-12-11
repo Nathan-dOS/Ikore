@@ -3,16 +3,21 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
+    open-pull-requests-limit: 2
     schedule:
       interval: monthly
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
     ignore:
+      # Cargo counts a move between 0.x version lines as breaking.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: gpui # vendored in third_party/gpui with audited patches
       - dependency-name: "tree-sitter*" # ikore-core pins the runtime and grammars with "="; bump together by hand
   # The rust Docker image moves with rust-toolchain.toml; update both by hand.
   - package-ecosystem: github-actions
     directory: /
+    open-pull-requests-limit: 1
     schedule:
       interval: monthly
