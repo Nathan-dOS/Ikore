@@ -812,6 +812,8 @@ test compares the complete live DACL with the current user's descriptor in
 Windows' canonical SDDL. The Sky watcher test exercises shutdown from the
 watcher's own thread. The Brownfield fixture checks that mapping drains and
 waits for a new, complete resolution fingerprint after a source edit.
+The workspace watcher regression checks that opening a source for reading
+does not schedule maintenance and that writes still trigger a change event.
 Mapping and resolution each have a 30-second stall watchdog and a two-minute
 ceiling while batches make progress. The pulsation fixture checks the
 edited content of the accepted handoff and checks the prepared source hash
@@ -819,6 +821,8 @@ if preparation is reused after the edit. The prompt inventory runs each
 pipeline scenario independently against both arms. Composition and stage
 failure fixtures allow time for validation subprocesses and provider retries.
 The loopback provider discards incomplete requests without consuming a reply.
+The branch-switch concurrency fixture waits for the initial index rebuild
+before testing which jobs can claim work during a switch.
 
 The workflow stores test, smoke, Sky and audit reports for 14 days. The
 [binary distribution policy](../quality/distribution-policy.json) blocks

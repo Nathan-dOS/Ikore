@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
-use notify::event::ModifyKind;
+use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -555,6 +555,12 @@ impl WorkspaceWatcher {
                     }
                 };
 
+                // Reads by the mapper must not feed back into workspace maintenance.
+                if let EventKind::Access(access) = &event.kind
+                    && !matches!(access, AccessKind::Close(AccessMode::Write))
+                {
+                    return;
+                }
                 let kind = map_event_kind(&event.kind).to_string();
                 let timestamp = Utc::now().to_rfc3339();
 
@@ -2059,6 +2065,46 @@ mod tests {
             relative_path: relative_path.to_string(),
             content: content.to_string(),
             expected_revision: expected_revision.to_string(),
+        }
+    }
+
+    #[test]
+    fn workspace_watcher_ignores_reads_and_reports_writes() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        struct EventSender(mpsc::Sender<WorkspaceChangedEvent>);
+
+        impl WorkspaceEventSink for EventSender {
+            fn emit(&self, event: WorkspaceChangedEvent) {
+                let _ = self.0.send(event);
+            }
+        }
+
+        let workspace = prepare_root();
+        let root = fs::canonicalize(workspace.path()).expect("canonical root");
+        let read_only = root.join("read_only.rs");
+        let edited = root.join("edited.rs");
+        fs::write(&read_only, "const ORIGINAL: bool = true;").unwrap();
+        fs::write(&edited, "const ORIGINAL: bool = false;").unwrap();
+        let (sender, events) = mpsc::channel();
+        let _watcher =
+            WorkspaceWatcher::start(root, Arc::new(EventSender(sender))).expect("watcher");
+
+        fs::read(&read_only).unwrap();
+        fs::write(&edited, "const CHANGED: bool = true;").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the watcher must report the write to edited.rs");
+            assert_ne!(
+                event.relative_path, "read_only.rs",
+                "a file read must not schedule workspace maintenance"
+            );
+            if event.relative_path == "edited.rs" && event.kind == "modified" {
+                break;
+            }
         }
     }
 

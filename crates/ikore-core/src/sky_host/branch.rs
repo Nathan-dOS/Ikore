@@ -1458,6 +1458,10 @@ Calculates bills cleanly.
             })
             .unwrap();
         let app = sky_app(service.database_path());
+        assert!(
+            app.wait_for_project_indexing(&project_a, Duration::from_secs(20)),
+            "project index must finish rebuilding before preparing the switch"
+        );
 
         let preview = app
             .prepare_branch_switch(&project_a, repo_a.path(), "feat/orders")
