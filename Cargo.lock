@@ -1929,16 +1929,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fraction"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e246562084dde8ebbcc943b261c406ce4f68e5032ec28029a251a47d6a295500"
-dependencies = [
- "num",
- "num-bigint",
-]
-
-[[package]]
 name = "freetype-sys"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3306,22 +3296,23 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.61.2"
+version = "0.65.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e37f27df77c7887edbc5f5a59ecd8e5ec4a669319266ec1b61068667a603183"
+checksum = "d9bcaf4377b58ea1100d926fb8eb86426bd6ec2e2dba8fe6fd2ffcbebdbf4049"
 dependencies = [
  "ahash",
  "bytecount",
  "data-encoding",
  "email_address",
  "fancy-regex",
- "fraction",
  "getrandom 0.3.4",
  "idna",
  "itoa",
+ "jsonschema-graph",
  "jsonschema-regex",
  "jsonschema-value",
- "num-cmp",
+ "num-bigint",
+ "num-integer",
  "num-traits",
  "percent-encoding",
  "referencing",
@@ -3334,26 +3325,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "jsonschema-regex"
-version = "0.61.2"
+name = "jsonschema-graph"
+version = "0.65.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e41151614b6c927e21982be8bef5a26741ae5a0ae6a781eedee2aa930a980e6"
+checksum = "1b933a381d46fa64864c0f9ed8655bb9d57def0cd41345002e03364fca17f731"
+dependencies = [
+ "ahash",
+ "jsonschema-value",
+ "referencing",
+ "serde_json",
+]
+
+[[package]]
+name = "jsonschema-regex"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "723d58cb08051f479662f756ae2ed535afd0314bcc0381631f5a863c7d4268ed"
 dependencies = [
  "regex-syntax",
 ]
 
 [[package]]
 name = "jsonschema-value"
-version = "0.61.2"
+version = "0.65.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1515b9a91134ef67d7bac95c2d76fbc7e383c4c55ee544204ceec8088f881fef"
+checksum = "3bf0874ee12e88106e6ff7e09563af209e45a16deca387eac7cd54e30345cbe5"
 dependencies = [
  "ahash",
  "bytecount",
- "fraction",
  "getrandom 0.3.4",
  "memchr",
- "num-cmp",
  "num-traits",
  "serde_json",
  "zmij",
@@ -3959,12 +3960,6 @@ dependencies = [
  "smallvec",
  "zeroize",
 ]
-
-[[package]]
-name = "num-cmp"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63335b2e2c34fae2fb0aa2cecfd9f0832a1e24b3b32ecec612c3426d46dc8aaa"
 
 [[package]]
 name = "num-complex"
@@ -4979,9 +4974,9 @@ dependencies = [
 
 [[package]]
 name = "referencing"
-version = "0.61.2"
+version = "0.65.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a028057ef852c58a42d75e09da87b5e733f4030f4c7411728955e4f87203a577"
+checksum = "78ac21c72f1472ef75c8e9dda4102edc47b74103543e22244bacd186f1e117a2"
 dependencies = [
  "ahash",
  "fluent-uri",
