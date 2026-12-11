@@ -44,7 +44,7 @@ sha2 = "0.11"
 tempfile = "3"
 tokio.workspace = true
 tokio-util.workspace = true
-walkdir = "2"
+walkdir = "3"
 
 [dev-dependencies]
 # Test databases start from the migrated template (docs/testing.md).
