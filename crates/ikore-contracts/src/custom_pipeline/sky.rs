@@ -220,7 +220,8 @@ impl AgentSkyGrantV1 {
         grant
     }
 
-    pub(super) fn validate(&self, step_id: &str, errors: &mut Vec<PipelineValidationError>) {
+    /// Validates the grant bounds; reused by the Feature 28 pipeline file (`PipelineFileV1`).
+    pub fn validate(&self, step_id: &str, errors: &mut Vec<PipelineValidationError>) {
         let mut reject = |code, message| {
             errors.push(PipelineValidationError::new(code, Some(step_id), message));
         };
