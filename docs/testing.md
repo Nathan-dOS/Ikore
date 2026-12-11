@@ -773,7 +773,9 @@ docker compose -f docker-compose.yml -f docker-compose.ci.yml --profile ci run -
 
 The Sky recovery fixtures block atomic replacement via the parent directory on
 POSIX and via a read-only destination on Windows. The Docker suite runs
-the CLI fixtures with native executable names. The Windows suite covers Job
+the CLI fixtures with native executable names. The CI test service mounts its
+temporary directory in memory so concurrent SQLite fixtures can acquire
+locks promptly. The Windows suite covers Job
 Object termination of grandchildren. The live Sky CLI qualification reports
 an unsupported platform on Linux. See the [quality index](../quality/README.md)
 for recorded evidence.
