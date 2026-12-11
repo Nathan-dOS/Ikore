@@ -20,11 +20,11 @@ fn assert_equivalent_work(scenario: Scenario) {
     let on = run_sample(scenario, true, 1, false);
     assert_eq!(off.fixture_sha256, on.fixture_sha256);
     assert_eq!(off.provider_calls, on.provider_calls);
-    assert!(
-        on.context_metrics
-            .iter()
-            .all(|m| m["read_bytes"].as_u64().unwrap() <= 16 * 1024 * 1024)
-    );
+    assert!(on.context_metrics.iter().all(|m| {
+        m["read_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes <= 16 * 1024 * 1024)
+    }));
     assert!(
         on.context_metrics
             .iter()
