@@ -58,31 +58,41 @@ fn host_destination_inventory_does_not_exempt_near_matches_or_following_task_pro
 }
 
 #[test]
-fn prompt_input_inventory_classifies_every_prompt_the_pipelines_render() {
+fn prompt_inventory_covers_cohesive_tasks() {
+    assert_prompt_inventory("cohesive-01-session-expiry");
+}
+
+#[test]
+fn prompt_inventory_covers_separable_tasks() {
+    assert_prompt_inventory("separable-01-expiry-and-session");
+}
+
+#[test]
+fn prompt_inventory_covers_transport_recovery() {
+    assert_prompt_inventory("recovery-01-transport-on-code");
+}
+
+#[test]
+fn prompt_inventory_covers_a_rejected_answer() {
+    assert_prompt_inventory("recovery-04-malformed-code");
+}
+
+fn assert_prompt_inventory(id: &str) {
     let fixtures = load_fixtures();
-    // A cohesive pair of planned units (dependency outputs), separable tasks
-    // and both recovery kinds (the transport and a rejected answer).
-    for id in [
-        "cohesive-01-session-expiry",
-        "separable-01-expiry-and-session",
-        "recovery-01-transport-on-code",
-        "recovery-04-malformed-code",
-    ] {
-        let fixture = fixtures.iter().find(|f| f.id == id).expect("fixture");
-        for arm in [Arm::A, Arm::D] {
-            let observation = run_observation(arm, fixture, &Mode::Fixture);
-            assert!(
-                observation.correct,
-                "{id} {arm:?}: {:?}",
-                observation.diagnostics
-            );
-            assert!(!observation.prompt_calls.is_empty(), "{id} {arm:?}");
-            assert!(
-                observation.inventory_violations.is_empty(),
-                "{id} {arm:?}: {:#?}",
-                observation.inventory_violations
-            );
-        }
+    let fixture = fixtures.iter().find(|f| f.id == id).expect("fixture");
+    for arm in [Arm::A, Arm::D] {
+        let observation = run_observation(arm, fixture, &Mode::Fixture);
+        assert!(
+            observation.correct,
+            "{id} {arm:?}: {:?}",
+            observation.diagnostics
+        );
+        assert!(!observation.prompt_calls.is_empty(), "{id} {arm:?}");
+        assert!(
+            observation.inventory_violations.is_empty(),
+            "{id} {arm:?}: {:#?}",
+            observation.inventory_violations
+        );
     }
 }
 

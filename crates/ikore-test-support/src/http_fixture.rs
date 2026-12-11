@@ -79,7 +79,10 @@ impl ScriptedHttpServer {
                     if worker_shutdown.load(Ordering::Acquire) {
                         break;
                     }
-                    let request = read_request(&mut stream);
+                    // Cancellation can close the client before it sends a complete request.
+                    let Some(request) = read_request(&mut stream) else {
+                        continue;
+                    };
                     let (lock, changed) = &*worker_requests;
                     lock.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -132,23 +135,22 @@ fn normalize_path(path: &str) -> String {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> RecordedRequest {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+fn read_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .ok()?;
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 4096];
     loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => {
-                bytes.extend_from_slice(&buffer[..count]);
-                if request_is_complete(&bytes) {
-                    break;
-                }
-            }
-            Err(_) => break,
+        let count = stream.read(&mut buffer).ok()?;
+        if count == 0 {
+            return None;
+        }
+        bytes.extend_from_slice(&buffer[..count]);
+        if request_is_complete(&bytes) {
+            return Some(parse_request(&bytes));
         }
     }
-    parse_request(&bytes)
 }
 
 fn request_is_complete(bytes: &[u8]) -> bool {
@@ -242,6 +244,32 @@ fn reason_phrase(status: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_incomplete_request_does_not_consume_a_scripted_response() {
+        let server = ScriptedHttpServer::start([ScriptedResponse::json(200, "{}")]);
+        let mut cancelled = TcpStream::connect(server.address).unwrap();
+        cancelled
+            .write_all(b"POST /cancelled HTTP/1.1\r\nContent-Length: 10\r\n\r\n{")
+            .unwrap();
+        cancelled.shutdown(std::net::Shutdown::Write).unwrap();
+
+        let mut complete = TcpStream::connect(server.address).unwrap();
+        complete
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        complete
+            .write_all(b"POST /complete HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+        let mut response = String::new();
+        complete.read_to_string(&mut response).unwrap();
+
+        assert!(response.contains("200 OK"), "{response}");
+        let requests = server.wait_for_requests(1, Duration::from_secs(1));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/complete");
+        assert_eq!(requests[0].body, "{}");
+    }
 
     #[test]
     fn serves_chunked_fixture_and_redacts_sensitive_headers() {

@@ -790,17 +790,20 @@ and merge groups. A new commit cancels the previous run of the same PR.
 | Parallel job | Coverage |
 | --- | --- |
 | Windows quality and feature isolation | Formatting, GPUI/Rust structure, crate boundaries, strict workspace Clippy, and the separate app and terminal collector-disabled checks. |
-| Windows unit, integration and doctests | One full nextest run with three workers, all default workspace targets (including GPUI, migrations, and the UI fixture), plus workspace doctests. |
+| Windows unit, integration and doctests | Three Nextest slices on separate runners with two concurrent tests each. Together they cover every default workspace target, including GPUI, migrations, and the UI fixture. The first slice runs all workspace doctests. |
 | Windows release build and smoke | The locked release build and the GPUI smoke that starts the app, initializes an isolated database, and observes a clean shutdown. |
 | Sky contracts and benchmark fixtures | The frozen Sky suite with all Layer 4 slices green, static checks, and Clippy and fixture tests with the `sky-baseline` feature. |
 | Linux headless Docker | Build the CI image and compile all supported targets. Run Nextest and the headless doctests as an unprivileged user. |
 | RustSec, licenses and sources | Audit the lockfile for advisories and check licenses and registry sources in the Windows dependency graph. RustSec also runs weekly in [Security](../.github/workflows/security.yml). |
 
-`CI Required` succeeds only when all seven jobs report success. The
+`CI Required` succeeds only when every job reports success, including all
+three Windows slices. The
 [gate tests](../scripts/tests/ci-required-tests.ps1) exercise a passing
 run and rejection of failures, cancellations, skips, and invalid results.
 Branch protection uses the `CI Required` check. Run the gate tests locally
-with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`.
+with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`. The
+[partition tests](../scripts/tests/test-tier-partition-tests.ps1) verify
+selection of all three slices and a single doctest run.
 
 The Windows and Linux test jobs fail when nextest reports a test that passed only on
 retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
@@ -812,7 +815,10 @@ waits for a new, complete resolution fingerprint after a source edit.
 Mapping and resolution each have a 30-second stall watchdog and a two-minute
 ceiling while batches make progress. The pulsation fixture checks the
 edited content of the accepted handoff and checks the prepared source hash
-if preparation is reused after the edit.
+if preparation is reused after the edit. The prompt inventory runs each
+pipeline scenario independently against both arms. Composition and stage
+failure fixtures allow time for validation subprocesses and provider retries.
+The loopback provider discards incomplete requests without consuming a reply.
 
 The workflow stores test, smoke, Sky and audit reports for 14 days. The
 [binary distribution policy](../quality/distribution-policy.json) blocks
