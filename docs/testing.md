@@ -787,6 +787,20 @@ request, including documentation-only changes and fork PRs once
 GitHub approves the run. It also runs on pushes to `main`, manual dispatch,
 and merge groups. A new commit cancels the previous run of the same PR.
 
+On Dependabot PRs, Windows workspace Clippy checks compilation and warnings
+before the test slices, release, Sky, Docker and remaining Windows quality
+checks start. RustSec and the license and source audit can finish in parallel
+with this preflight. After it passes, the remaining gates run in parallel.
+When it fails, the skipped gates make `CI Required` fail. On other events and
+PRs, the usual Windows quality job runs workspace Clippy in parallel with
+the other gates.
+
+Dependabot can keep two Cargo version-update PRs and one GitHub Actions
+version-update PR open at a time. Cargo groups minor and patch updates. A
+breaking update, including a move to a new `0.x` compatibility line, is
+handled in a dedicated PR. Security updates follow Dependabot's separate
+policy.
+
 | Parallel job | Coverage |
 | --- | --- |
 | Windows quality and feature isolation | Formatting, GPUI/Rust structure, crate boundaries, strict workspace Clippy, and the separate app and terminal collector-disabled checks. |
@@ -821,6 +835,8 @@ if preparation is reused after the edit. The prompt inventory runs each
 pipeline scenario independently against both arms. Composition and stage
 failure fixtures allow time for validation subprocesses and provider retries.
 The loopback provider discards incomplete requests without consuming a reply.
+The stale CLI discovery fixture reads the cached snapshot twice on a
+single-threaded Tokio runtime before it yields to the queued rescan.
 The branch-switch concurrency fixture waits for the initial index rebuild
 before testing which jobs can claim work during a switch.
 
