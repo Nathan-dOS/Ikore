@@ -139,7 +139,7 @@ keyring.
 
 ### 4.3. Checks before committing (required)
 
-GitHub Actions runs the full technical gate on every pull request to main.
+GitHub Actions runs the full technical gate on every pull request.
 Open **CI Required** and its job results to see the Windows test suite, release
 smoke, headless Docker and dependency audits. Before submitting your changes,
 run these checks locally:

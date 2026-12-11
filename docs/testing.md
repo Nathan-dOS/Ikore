@@ -781,7 +781,7 @@ for recorded evidence.
 ## Continuous integration
 
 [CI](../.github/workflows/ci.yml) runs the technical gates on every pull
-request to `main`, including documentation-only changes and fork PRs once
+request, including documentation-only changes and fork PRs once
 GitHub approves the run. It also runs on pushes to `main`, manual dispatch,
 and merge groups. A new commit cancels the previous run of the same PR.
 
@@ -802,8 +802,15 @@ with `pwsh -NoProfile -File scripts/tests/ci-required-tests.ps1`.
 
 The Windows and Linux test jobs fail when nextest reports a test that passed only on
 retry. Use the JUnit report and [strict reproduction](#flaky-tests) to
-investigate, then verify the entire suite with a clean run. The workflow
-stores test, smoke, Sky and audit reports for 14 days. The
+investigate, then verify the entire suite with a clean run. The Windows pipe
+test compares the complete live DACL with the current user's descriptor in
+Windows' canonical SDDL. The Brownfield fixture checks that cold mapping and
+watcher refresh drain, with a 30-second stall watchdog and a two-minute
+ceiling while batches make progress. The pulsation fixture checks the
+edited content of the accepted handoff and checks the prepared source hash
+if preparation is reused after the edit.
+
+The workflow stores test, smoke, Sky and audit reports for 14 days. The
 [binary distribution policy](../quality/distribution-policy.json) blocks
 publishing the desktop executable.
 

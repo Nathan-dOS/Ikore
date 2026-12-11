@@ -207,8 +207,7 @@ fn repository_fingerprint(root: &Path) -> String {
 }
 
 fn wait_until(label: &str, mut predicate: impl FnMut() -> bool) -> Instant {
-    // This is a harness watchdog, not a product timeout. Leave enough headroom for
-    // Windows CI contention while still failing boundedly on a stalled worker.
+    // Watchdog for a single fixture operation.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if predicate() {
@@ -252,16 +251,46 @@ fn wait_mapping_job(service: &PersistenceService, job_id: &str) -> MappingJobObs
     }
 }
 
-fn wait_mapping_quiescent(service: &PersistenceService, project_id: &str) {
+fn wait_mapping_quiescent(service: &PersistenceService, project_id: &str, phase: &str) {
     let db = Connection::open(service.database_path()).unwrap();
-    wait_until("all brownfield mapping batches", || {
-        db.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM brownfield_refresh_queue WHERE project_id=?1 AND state IN ('pending','in_progress')) AND NOT EXISTS(SELECT 1 FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND status IN ('pending','running','interrupted') AND cancellation_reason IS NULL)",
-            [project_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(false)
-    });
+    let total_deadline = Instant::now() + Duration::from_secs(120);
+    let mut last_progress = Instant::now();
+    let mut completed = (0, 0);
+    loop {
+        let (pending, settled, active, batches): (u32, u32, u32, u32) = db
+            .query_row(
+                "SELECT
+                    (SELECT COUNT(*) FROM brownfield_refresh_queue WHERE project_id=?1 AND state IN ('pending','in_progress')),
+                    (SELECT COUNT(*) FROM brownfield_refresh_queue WHERE project_id=?1 AND state IN ('done','superseded')),
+                    (SELECT COUNT(*) FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND status IN ('pending','running','interrupted') AND cancellation_reason IS NULL),
+                    (SELECT COUNT(*) FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND status='done')",
+                [project_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        if pending == 0 && active == 0 {
+            return;
+        }
+        // Several budgeted batches can drain the cold fixture on a slow runner.
+        // The 30-second watchdog still applies whenever the worker stops progressing.
+        if (settled, batches) != completed {
+            completed = (settled, batches);
+            last_progress = Instant::now();
+        }
+        if Instant::now() >= total_deadline || last_progress.elapsed() >= Duration::from_secs(30) {
+            let last_error: Option<String> = db
+                .query_row(
+                    "SELECT last_error FROM jobs WHERE project_id=?1 AND kind='brownfield_map' AND last_error IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                    [project_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(None);
+            panic!(
+                "RS1 {phase} mapping did not drain: {pending} queued, {settled} settled, {active} active batches, {batches} completed batches, last error {last_error:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn latest_mapping_job(service: &PersistenceService, project_id: &str) -> String {
@@ -543,7 +572,7 @@ fn benchmark_mapping(harness: &CoreTestHarness, project_id: &str) -> MappingObse
     .unwrap();
     let cold_id = latest_mapping_job(core.persistence(), project_id);
     let cold = wait_mapping_job(core.persistence(), &cold_id);
-    wait_mapping_quiescent(core.persistence(), project_id);
+    wait_mapping_quiescent(core.persistence(), project_id, "cold");
     wait_resolution_complete(core.persistence(), project_id);
     assert!(
         Connection::open(core.persistence().database_path())
@@ -580,7 +609,7 @@ fn benchmark_mapping(harness: &CoreTestHarness, project_id: &str) -> MappingObse
     let invalidation_id = latest_mapping_job(core.persistence(), project_id);
     assert_ne!(invalidation_id, warm_id, "watcher must enqueue a fresh job");
     let exact_invalidation = wait_mapping_job(core.persistence(), &invalidation_id);
-    wait_mapping_quiescent(core.persistence(), project_id);
+    wait_mapping_quiescent(core.persistence(), project_id, "watcher invalidation");
     wait_for_new_resolution(core.persistence(), project_id, cold_resolution_jobs);
     let coverage = core
         .get_brownfield_onboarding(project_id)

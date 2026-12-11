@@ -112,9 +112,8 @@ a reason to reject the contribution
 
 ## 7. Review and merge
 
-- GitHub Actions checks formatting on every pull request and audits
-  dependencies when they change. The maintainer runs the full Windows suites
-  and the Linux harness on demand.
+- GitHub Actions runs the parallel [technical gates](testing.md#continuous-integration)
+  on every pull request. Open **CI Required** to see their combined result.
 - The project has a single maintainer. A small pull request with a clear
   description and passing checks is reviewed faster.
 - If changes are requested, push new commits to the same branch; the pull

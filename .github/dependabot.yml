@@ -1,5 +1,4 @@
-# Monthly: each Dependabot push spends Actions minutes on the dependency workflows. New advisories
-# are still caught by the weekly cargo audit in security.yml.
+# Group routine updates into monthly PRs. The RustSec audit covers advisories on PRs and weekly.
 version: 2
 updates:
   - package-ecosystem: cargo
