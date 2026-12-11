@@ -1,0 +1,619 @@
+{
+  "environment": {
+    "build_profile": "release",
+    "commit": "9de6213",
+    "cpu": "Intel(R) Core(TM) Ultra 7 258V",
+    "logical_cpus": 8,
+    "ram_total_mb": 32238,
+    "windows": "Microsoft Windows [Version 10.0.26300.9974]",
+    "working_tree_dirty": true
+  },
+  "measurement": "m3-resource-cost",
+  "parameters": {
+    "burst_samples_min": 2000,
+    "detailed_budget_cpu_pct_of_one_core": 0.1,
+    "intervals_ms": [
+      250,
+      500,
+      1000,
+      2000,
+      5000
+    ],
+    "light_budget_cpu_pct_of_one_core": 0.05,
+    "max_p99_share_of_interval": 0.05,
+    "min_burst_ms": 500,
+    "paced_seconds": 6,
+    "processes": [
+      1,
+      5,
+      10,
+      15
+    ],
+    "proposal": {
+      "light_interval_ms": 1000,
+      "detailed_interval_ms": 500
+    },
+    "worker_rss_mb": 32
+  },
+  "results": {
+    "by_processes": [
+      {
+        "modes": {
+          "detailed": {
+            "burst_calls": 70122,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.002673911183366133,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.000030399999999999997
+              },
+              {
+                "cpu_pct_of_one_core": 0.0013369555916830666,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.000015199999999999998
+              },
+              {
+                "cpu_pct_of_one_core": 0.0006684777958415333,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 7.599999999999999e-6
+              },
+              {
+                "cpu_pct_of_one_core": 0.00033423889792076665,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 3.7999999999999996e-6
+              },
+              {
+                "cpu_pct_of_one_core": 0.00013369555916830666,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 1.5199999999999998e-6
+              }
+            ],
+            "cpu_us_per_sample": 6.684777958415333,
+            "latency_us": {
+              "max": 107.30000000000001,
+              "mean": 6.462339999999883,
+              "min": 6.1,
+              "n": 5000,
+              "p50": 6.3,
+              "p95": 6.8,
+              "p99": 7.6
+            },
+            "pids_seen": 2
+          },
+          "light_job_only": {
+            "burst_calls": 285018,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.0007017100674343375,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0000108
+              },
+              {
+                "cpu_pct_of_one_core": 0.0003508550337171688,
+                "interval_ms": 500,
+                "p99_share_of_interval": 5.4e-6
+              },
+              {
+                "cpu_pct_of_one_core": 0.0001754275168585844,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 2.7e-6
+              },
+              {
+                "cpu_pct_of_one_core": 0.0000877137584292922,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 1.35e-6
+              },
+              {
+                "cpu_pct_of_one_core": 0.000035085503371716875,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 5.4e-7
+              }
+            ],
+            "cpu_us_per_sample": 1.7542751685858438,
+            "latency_us": {
+              "max": 74.4,
+              "mean": 1.7274999999998895,
+              "min": 1.5999999999999999,
+              "n": 5000,
+              "p50": 1.5999999999999999,
+              "p95": 1.7999999999999998,
+              "p99": 2.7
+            },
+            "pids_seen": 0
+          },
+          "light_live_sum": {
+            "burst_calls": 79765,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.002507365385820849,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0001512
+              },
+              {
+                "cpu_pct_of_one_core": 0.0012536826929104245,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0000756
+              },
+              {
+                "cpu_pct_of_one_core": 0.0006268413464552122,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0000378
+              },
+              {
+                "cpu_pct_of_one_core": 0.0003134206732276061,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.0000189
+              },
+              {
+                "cpu_pct_of_one_core": 0.00012536826929104242,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 7.56e-6
+              }
+            ],
+            "cpu_us_per_sample": 6.268413464552122,
+            "latency_us": {
+              "max": 106.8,
+              "mean": 6.547219999999967,
+              "min": 5.5,
+              "n": 5000,
+              "p50": 5.800000000000001,
+              "p95": 9.1,
+              "p99": 37.8
+            },
+            "pids_seen": 2
+          }
+        },
+        "processes": 1,
+        "worker_private_bytes_each": 34652160
+      },
+      {
+        "modes": {
+          "detailed": {
+            "burst_calls": 15142,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.012795535596354511,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0004912
+              },
+              {
+                "cpu_pct_of_one_core": 0.006397767798177256,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0002456
+              },
+              {
+                "cpu_pct_of_one_core": 0.003198883899088628,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0001228
+              },
+              {
+                "cpu_pct_of_one_core": 0.001599441949544314,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.0000614
+              },
+              {
+                "cpu_pct_of_one_core": 0.0006397767798177256,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.00002456
+              }
+            ],
+            "cpu_us_per_sample": 31.988838990886276,
+            "latency_us": {
+              "max": 270.5,
+              "mean": 33.17505999999955,
+              "min": 29.0,
+              "n": 5000,
+              "p50": 29.9,
+              "p95": 43.4,
+              "p99": 122.8
+            },
+            "pids_seen": 10
+          },
+          "light_job_only": {
+            "burst_calls": 71774,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.0027865243681555996,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0001612
+              },
+              {
+                "cpu_pct_of_one_core": 0.0013932621840777998,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0000806
+              },
+              {
+                "cpu_pct_of_one_core": 0.0006966310920388999,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0000403
+              },
+              {
+                "cpu_pct_of_one_core": 0.00034831554601944995,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.00002015
+              },
+              {
+                "cpu_pct_of_one_core": 0.00013932621840777995,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 8.059999999999999e-6
+              }
+            ],
+            "cpu_us_per_sample": 6.966310920388999,
+            "latency_us": {
+              "max": 461.8,
+              "mean": 7.774979999999865,
+              "min": 6.1,
+              "n": 5000,
+              "p50": 6.5,
+              "p95": 11.0,
+              "p99": 40.3
+            },
+            "pids_seen": 0
+          },
+          "light_live_sum": {
+            "burst_calls": 17452,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.011460004584001834,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0002548
+              },
+              {
+                "cpu_pct_of_one_core": 0.005730002292000917,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0001274
+              },
+              {
+                "cpu_pct_of_one_core": 0.0028650011460004585,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0000637
+              },
+              {
+                "cpu_pct_of_one_core": 0.0014325005730002293,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.00003185
+              },
+              {
+                "cpu_pct_of_one_core": 0.0005730002292000917,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.00001274
+              }
+            ],
+            "cpu_us_per_sample": 28.650011460004585,
+            "latency_us": {
+              "max": 272.8,
+              "mean": 28.417780000000587,
+              "min": 26.5,
+              "n": 5000,
+              "p50": 26.9,
+              "p95": 31.2,
+              "p99": 63.7
+            },
+            "pids_seen": 10
+          }
+        },
+        "processes": 5,
+        "worker_private_bytes_each": 34668544
+      },
+      {
+        "modes": {
+          "detailed": {
+            "burst_calls": 5003,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.03872676394163502,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0011344
+              },
+              {
+                "cpu_pct_of_one_core": 0.01936338197081751,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0005672
+              },
+              {
+                "cpu_pct_of_one_core": 0.009681690985408754,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0002836
+              },
+              {
+                "cpu_pct_of_one_core": 0.004840845492704377,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.0001418
+              },
+              {
+                "cpu_pct_of_one_core": 0.0019363381970817508,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.000056720000000000006
+              }
+            ],
+            "cpu_us_per_sample": 96.81690985408754,
+            "latency_us": {
+              "max": 2031.4999999999998,
+              "mean": 99.8444999999997,
+              "min": 58.9,
+              "n": 5000,
+              "p50": 98.9,
+              "p95": 167.1,
+              "p99": 283.6
+            },
+            "pids_seen": 20
+          },
+          "light_job_only": {
+            "burst_calls": 25795,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.007753440589261484,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0003252
+              },
+              {
+                "cpu_pct_of_one_core": 0.003876720294630742,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0001626
+              },
+              {
+                "cpu_pct_of_one_core": 0.001938360147315371,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0000813
+              },
+              {
+                "cpu_pct_of_one_core": 0.0009691800736576855,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.00004065
+              },
+              {
+                "cpu_pct_of_one_core": 0.0003876720294630742,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.00001626
+              }
+            ],
+            "cpu_us_per_sample": 19.38360147315371,
+            "latency_us": {
+              "max": 314.90000000000003,
+              "mean": 15.290499999999785,
+              "min": 12.5,
+              "n": 5000,
+              "p50": 13.0,
+              "p95": 22.4,
+              "p99": 81.3
+            },
+            "pids_seen": 0
+          },
+          "light_live_sum": {
+            "burst_calls": 6397,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.031264655307175246,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0006864
+              },
+              {
+                "cpu_pct_of_one_core": 0.015632327653587623,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0003432
+              },
+              {
+                "cpu_pct_of_one_core": 0.007816163826793811,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0001716
+              },
+              {
+                "cpu_pct_of_one_core": 0.003908081913396906,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.0000858
+              },
+              {
+                "cpu_pct_of_one_core": 0.001563232765358762,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.00003432
+              }
+            ],
+            "cpu_us_per_sample": 78.1616382679381,
+            "latency_us": {
+              "max": 311.9,
+              "mean": 77.35473999999991,
+              "min": 53.6,
+              "n": 5000,
+              "p50": 86.4,
+              "p95": 106.10000000000001,
+              "p99": 171.6
+            },
+            "pids_seen": 20
+          }
+        },
+        "processes": 10,
+        "worker_private_bytes_each": 34627584
+      },
+      {
+        "modes": {
+          "detailed": {
+            "burst_calls": 4943,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.04046125834513453,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0012572
+              },
+              {
+                "cpu_pct_of_one_core": 0.020230629172567266,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0006286
+              },
+              {
+                "cpu_pct_of_one_core": 0.010115314586283633,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0003143
+              },
+              {
+                "cpu_pct_of_one_core": 0.0050576572931418165,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.00015715
+              },
+              {
+                "cpu_pct_of_one_core": 0.0020230629172567267,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.00006286
+              }
+            ],
+            "cpu_us_per_sample": 101.15314586283634,
+            "latency_us": {
+              "max": 726.3000000000001,
+              "mean": 101.06326117742272,
+              "min": 85.6,
+              "n": 4943,
+              "p50": 89.6,
+              "p95": 163.1,
+              "p99": 314.3
+            },
+            "pids_seen": 30
+          },
+          "light_job_only": {
+            "burst_calls": 21078,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.00948856627763545,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.000322
+              },
+              {
+                "cpu_pct_of_one_core": 0.004744283138817725,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.000161
+              },
+              {
+                "cpu_pct_of_one_core": 0.0023721415694088624,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0000805
+              },
+              {
+                "cpu_pct_of_one_core": 0.0011860707847044312,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.00004025
+              },
+              {
+                "cpu_pct_of_one_core": 0.0004744283138817725,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.0000161
+              }
+            ],
+            "cpu_us_per_sample": 23.721415694088623,
+            "latency_us": {
+              "max": 278.8,
+              "mean": 22.26714000000015,
+              "min": 19.5,
+              "n": 5000,
+              "p50": 20.5,
+              "p95": 23.5,
+              "p99": 80.5
+            },
+            "pids_seen": 0
+          },
+          "light_live_sum": {
+            "burst_calls": 4740,
+            "by_interval": [
+              {
+                "cpu_pct_of_one_core": 0.04219409282700422,
+                "interval_ms": 250,
+                "p99_share_of_interval": 0.0012196
+              },
+              {
+                "cpu_pct_of_one_core": 0.02109704641350211,
+                "interval_ms": 500,
+                "p99_share_of_interval": 0.0006098
+              },
+              {
+                "cpu_pct_of_one_core": 0.010548523206751054,
+                "interval_ms": 1000,
+                "p99_share_of_interval": 0.0003049
+              },
+              {
+                "cpu_pct_of_one_core": 0.005274261603375527,
+                "interval_ms": 2000,
+                "p99_share_of_interval": 0.00015245
+              },
+              {
+                "cpu_pct_of_one_core": 0.002109704641350211,
+                "interval_ms": 5000,
+                "p99_share_of_interval": 0.000060979999999999996
+              }
+            ],
+            "cpu_us_per_sample": 105.48523206751055,
+            "latency_us": {
+              "max": 677.4,
+              "mean": 105.40185654008383,
+              "min": 80.7,
+              "n": 4740,
+              "p50": 86.5,
+              "p95": 188.2,
+              "p99": 304.9
+            },
+            "pids_seen": 30
+          }
+        },
+        "processes": 15,
+        "worker_private_bytes_each": 34623488
+      }
+    ],
+    "criterion_output": {
+      "criterion": "shortest interval of [250,500,1000,2000,5000] ms whose CPU share is within the budget (light modes 0.05% of one core, detailed 0.1%) and whose p99 sample latency is within 5% of the interval, at the largest measured count (15 Job Objects)",
+      "recommended_interval_ms": {
+        "detailed": 250,
+        "light_job_only": 250,
+        "light_live_sum": 250
+      },
+      "differs_from_proposed": {
+        "light": true,
+        "detailed": true
+      }
+    },
+    "paced_confirmation": {
+      "interval_ms": 250,
+      "measured_cpu_pct_of_one_core": {
+        "detailed": 0.0,
+        "light_job_only": 0.0,
+        "light_live_sum": 0.0
+      },
+      "processes": 15,
+      "seconds": 6
+    },
+    "proposed_default": {
+      "light_continuous_interval_ms": {
+        "value": 1000,
+        "label": "design choice",
+        "why": "the criterion would allow 250 ms; 1000 ms is a project choice (do not wake the host more often than admission decisions need); measured cost of `light_live_sum` at 1000 ms with 15 Job Objects (30 PIDs) is 0.0105% of one core, p99 305 µs; any interval from the criterion output upward fits the budget"
+      },
+      "detailed_interval_ms": {
+        "value": 500,
+        "label": "design choice",
+        "why": "the criterion would allow 250 ms; 500 ms is a project choice for the panel that is open and visible; measured cost of `detailed` at 500 ms with 15 Job Objects (30 PIDs) is 0.0202% of one core, p99 314 µs"
+      },
+      "ram_free_red_below_pct": {
+        "value": 10,
+        "label": "criterion",
+        "why": "the free-RAM reserve (percent of TOTAL RAM) used as the stability criterion in M2"
+      },
+      "ram_free_amber_below_pct": {
+        "value": 25,
+        "label": "design choice",
+        "why": "no series selects this edge; 2A can edit it"
+      },
+      "load_amber_from_pct_of_ceiling": {
+        "value": 60,
+        "label": "design choice",
+        "why": "no series selects this edge; M2 reports the measured foreground knee of the CPU-active profile separately; 2A can edit it"
+      },
+      "load_red_from_pct_of_ceiling": {
+        "value": 90,
+        "label": "design choice",
+        "why": "no series selects this edge; 2A can edit it"
+      }
+    },
+    "recommended_interval_ms": {
+      "detailed": 250,
+      "light_job_only": 250,
+      "light_live_sum": 250
+    }
+  },
+  "schema": "f28-0b/1",
+  "seed": 28003
+}

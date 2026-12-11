@@ -1,0 +1,2815 @@
+{
+  "environment": {
+    "build_profile": "release",
+    "commit": "9de6213",
+    "cpu": "Intel(R) Core(TM) Ultra 7 258V",
+    "logical_cpus": 8,
+    "ram_total_mb": 32238,
+    "windows": "Microsoft Windows [Version 10.0.26300.9974]",
+    "working_tree_dirty": true
+  },
+  "measurement": "m2-cli-ceiling",
+  "parameters": {
+    "bridge_p99_factor": 5.0,
+    "bridge_p99_floor_ms": 15.0,
+    "db_write_p99_max_ms": 500.0,
+    "extra_levels_after_unstable": 1,
+    "foreground_p99_floor_ms": 16.67,
+    "foreground_p99_tolerance": 0.5,
+    "level_secs": 8,
+    "levels": [
+      4,
+      8,
+      10,
+      15,
+      20,
+      25,
+      30,
+      35,
+      40,
+      50,
+      60
+    ],
+    "listener_default_max_connections": 32,
+    "listener_max_connections": 128,
+    "profiles": [
+      {
+        "duty_pct": 0,
+        "label": "light_64mb_idle",
+        "rss_mb": 64
+      },
+      {
+        "duty_pct": 5,
+        "label": "medium_192mb_duty5",
+        "rss_mb": 192
+      },
+      {
+        "duty_pct": 20,
+        "label": "heavy_384mb_duty20",
+        "rss_mb": 384
+      },
+      {
+        "duty_pct": 60,
+        "label": "cpu_active_128mb_duty60",
+        "rss_mb": 128
+      }
+    ],
+    "proposal": {
+      "cpu_amber_factor": 1.5,
+      "listener_max_connections": 64,
+      "app_ceiling_cap": 30
+    },
+    "ram_reserve_pct": 10.0,
+    "unit": "cli_fixture f28-load worker + one ikore-mcp bridge on the real SkyListener"
+  },
+  "results": {
+    "baseline_p99": {
+      "bridge_ms": 0.5555,
+      "db_write_ms": 171.0266,
+      "foreground_ms": 2.4404
+    },
+    "criterion_output": {
+      "criterion": "a level is stable when free RAM stays >= 10% of total RAM, foreground p99 <= max(1.5x idle, 16.67 ms), bridge round-trip p99 <= max(5.0x idle, 15.0 ms) with 0 failures, and database write p99 <= 500.0 ms with 0 failures; the ceiling is the largest level whose smaller levels are all stable",
+      "max_stable_units_by_profile": {
+        "light_64mb_idle": 60,
+        "medium_192mb_duty5": 50,
+        "heavy_384mb_duty20": 30,
+        "cpu_active_128mb_duty60": 15
+      },
+      "stop_reason_by_profile": {
+        "light_64mb_idle": "end of the sweep at 60 units; never saturated",
+        "medium_192mb_duty5": "RAM reserve: level 60 not started (available 5164 MB, projected 2040 MB); no degradation seen",
+        "heavy_384mb_duty20": "RAM reserve: level 35 not started (available 3666 MB, projected 1980 MB); no degradation seen",
+        "cpu_active_128mb_duty60": "saturated: first unstable level 20 units (failed: foreground)"
+      }
+    },
+    "database": {
+      "bench_rows": 30393,
+      "migrated_template_bytes": 2629632,
+      "prepared_bytes": 20590592,
+      "production_open_journal_mode": "delete",
+      "production_open_synchronous": 2
+    },
+    "idle_baseline": {
+      "bridge_private_mb_each": {
+        "max": 1.0390625,
+        "mean": 1.0390625,
+        "min": 1.0390625,
+        "n": 1,
+        "p50": 1.0390625,
+        "p95": 1.0390625,
+        "p99": 1.0390625
+      },
+      "bridge_round_trip_failures": 0,
+      "bridge_round_trip_ms": {
+        "max": 1.6041,
+        "mean": 0.22617688243064715,
+        "min": 0.0991,
+        "n": 757,
+        "p50": 0.19560000000000002,
+        "p95": 0.4335,
+        "p99": 0.5555
+      },
+      "bridges_cpu_cores": 0.0019407601502283744,
+      "conditions": {
+        "bridge": true,
+        "database": true,
+        "foreground": true,
+        "ram": true
+      },
+      "db_write_failures": 0,
+      "db_write_ms": {
+        "max": 526.6623999999999,
+        "mean": 9.381250370370367,
+        "min": 3.7839,
+        "n": 270,
+        "p50": 4.9718,
+        "p95": 6.6231,
+        "p99": 171.0266
+      },
+      "foreground_event_ms": {
+        "max": 3.5726999999999998,
+        "mean": 1.8879549999999998,
+        "min": 1.6183,
+        "n": 400,
+        "p50": 1.8014000000000001,
+        "p95": 2.2896,
+        "p99": 2.4404
+      },
+      "foreground_wake_lateness_ms": {
+        "max": 0.9989,
+        "mean": 0.31018600000000013,
+        "min": 0.0384,
+        "n": 400,
+        "p50": 0.3074,
+        "p95": 0.5329,
+        "p99": 0.5795
+      },
+      "min_available_ram_mb": 15038.03125,
+      "stable": true,
+      "thresholds_applied": {
+        "bridge_p99_max_ms": null,
+        "db_p99_max_ms": 500.0,
+        "fg_p99_max_ms": null
+      },
+      "units": 1,
+      "worker_private_mb_each": {
+        "max": 0.99609375,
+        "mean": 0.99609375,
+        "min": 0.99609375,
+        "n": 1,
+        "p50": 0.99609375,
+        "p95": 0.99609375,
+        "p99": 0.99609375
+      },
+      "workers_cpu_cores": 0.0
+    },
+    "profiles": [
+      {
+        "duty_pct": 0,
+        "levels": [
+          {
+            "bridge_private_mb_each": {
+              "max": 1.046875,
+              "mean": 1.02734375,
+              "min": 1.01171875,
+              "n": 4,
+              "p50": 1.01171875,
+              "p95": 1.046875,
+              "p99": 1.046875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.6394000000000001,
+              "mean": 0.24285776892430266,
+              "min": 0.1143,
+              "n": 753,
+              "p50": 0.237,
+              "p95": 0.4014,
+              "p99": 0.5274
+            },
+            "bridges_cpu_cores": 0.003881577432327461,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 479.819,
+              "mean": 8.09485106382979,
+              "min": 3.9644,
+              "n": 282,
+              "p50": 5.7455,
+              "p95": 6.9935,
+              "p99": 47.3353
+            },
+            "foreground_event_ms": {
+              "max": 5.5293,
+              "mean": 2.0188197499999982,
+              "min": 1.6184999999999998,
+              "n": 400,
+              "p50": 1.9645000000000001,
+              "p95": 2.3560999999999996,
+              "p99": 2.5552
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.6081,
+              "mean": 0.31352225000000006,
+              "min": 0.0279,
+              "n": 400,
+              "p50": 0.3181,
+              "p95": 0.5362,
+              "p99": 0.5777
+            },
+            "level": 4,
+            "min_available_ram_mb": 14775.21484375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 4,
+            "worker_private_mb_each": {
+              "max": 65.109375,
+              "mean": 65.0966796875,
+              "min": 65.078125,
+              "n": 4,
+              "p50": 65.08984375,
+              "p95": 65.109375,
+              "p99": 65.109375
+            },
+            "workers_cpu_cores": 0.0
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.046875,
+              "mean": 1.0166015625,
+              "min": 0.99609375,
+              "n": 8,
+              "p50": 1.01171875,
+              "p95": 1.046875,
+              "p99": 1.046875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8492999999999999,
+              "mean": 0.2419737333333333,
+              "min": 0.12860000000000002,
+              "n": 750,
+              "p50": 0.2301,
+              "p95": 0.44670000000000004,
+              "p99": 0.5308999999999999
+            },
+            "bridges_cpu_cores": 0.011644749075220607,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 380.1639,
+              "mean": 6.865310169491525,
+              "min": 3.6609,
+              "n": 295,
+              "p50": 5.545999999999999,
+              "p95": 6.8647,
+              "p99": 14.5627
+            },
+            "foreground_event_ms": {
+              "max": 3.0389000000000004,
+              "mean": 1.9868397499999997,
+              "min": 1.6533,
+              "n": 400,
+              "p50": 1.9406,
+              "p95": 2.3327,
+              "p99": 2.4022
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.6149,
+              "mean": 0.3053092500000002,
+              "min": 0.0357,
+              "n": 400,
+              "p50": 0.3026,
+              "p95": 0.5343,
+              "p99": 0.5578
+            },
+            "level": 8,
+            "min_available_ram_mb": 14477.5625,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 8,
+            "worker_private_mb_each": {
+              "max": 65.125,
+              "mean": 65.10009765625,
+              "min": 65.078125,
+              "n": 8,
+              "p50": 65.09375,
+              "p95": 65.125,
+              "p99": 65.125
+            },
+            "workers_cpu_cores": 0.0019407915125367679
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.046875,
+              "mean": 1.013671875,
+              "min": 0.99609375,
+              "n": 10,
+              "p50": 1.01171875,
+              "p95": 1.046875,
+              "p99": 1.046875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8808,
+              "mean": 0.23354505347593568,
+              "min": 0.10959999999999999,
+              "n": 748,
+              "p50": 0.206,
+              "p95": 0.4588,
+              "p99": 0.559
+            },
+            "bridges_cpu_cores": 0.003881710601916802,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 390.6502,
+              "mean": 6.4422986666666695,
+              "min": 3.6648,
+              "n": 300,
+              "p50": 5.006,
+              "p95": 6.3643,
+              "p99": 7.3369
+            },
+            "foreground_event_ms": {
+              "max": 3.3951,
+              "mean": 1.87958425,
+              "min": 1.5494,
+              "n": 400,
+              "p50": 1.7798,
+              "p95": 2.2843999999999998,
+              "p99": 2.8414
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.7307,
+              "mean": 0.2956429999999997,
+              "min": 0.0295,
+              "n": 400,
+              "p50": 0.2935,
+              "p95": 0.5297000000000001,
+              "p99": 0.5691999999999999
+            },
+            "level": 10,
+            "min_available_ram_mb": 14356.93359375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 10,
+            "worker_private_mb_each": {
+              "max": 65.125,
+              "mean": 65.0984375,
+              "min": 65.078125,
+              "n": 10,
+              "p50": 65.09375,
+              "p95": 65.125,
+              "p99": 65.125
+            },
+            "workers_cpu_cores": 0.001940855300958401
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.03515625,
+              "mean": 0.9963541666666667,
+              "min": 0.953125,
+              "n": 15,
+              "p50": 1.0,
+              "p95": 1.03515625,
+              "p99": 1.03515625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8076,
+              "mean": 0.23496293800539103,
+              "min": 0.1144,
+              "n": 742,
+              "p50": 0.2059,
+              "p95": 0.4564,
+              "p99": 0.5561
+            },
+            "bridges_cpu_cores": 0.003881626658688941,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 391.90229999999997,
+              "mean": 7.648992334494774,
+              "min": 3.7082,
+              "n": 287,
+              "p50": 4.925,
+              "p95": 6.3382000000000005,
+              "p99": 18.4606
+            },
+            "foreground_event_ms": {
+              "max": 3.2243,
+              "mean": 1.8834634999999997,
+              "min": 1.5384,
+              "n": 400,
+              "p50": 1.7788000000000002,
+              "p95": 2.3115,
+              "p99": 2.5153
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.6627,
+              "mean": 0.31304675,
+              "min": 0.0294,
+              "n": 400,
+              "p50": 0.31179999999999997,
+              "p95": 0.5308999999999999,
+              "p99": 0.5720000000000001
+            },
+            "level": 15,
+            "min_available_ram_mb": 14006.7421875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 15,
+            "worker_private_mb_each": {
+              "max": 65.125,
+              "mean": 65.08046875,
+              "min": 65.0234375,
+              "n": 15,
+              "p50": 65.09375,
+              "p95": 65.125,
+              "p99": 65.125
+            },
+            "workers_cpu_cores": 0.0
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.03515625,
+              "mean": 0.991015625,
+              "min": 0.94921875,
+              "n": 20,
+              "p50": 1.0,
+              "p95": 1.03515625,
+              "p99": 1.03515625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.7681,
+              "mean": 0.23171368563685682,
+              "min": 0.11950000000000001,
+              "n": 738,
+              "p50": 0.2017,
+              "p95": 0.45740000000000003,
+              "p99": 0.5712
+            },
+            "bridges_cpu_cores": 0.007612753342382399,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 566.8821,
+              "mean": 7.24313859060403,
+              "min": 3.9598999999999998,
+              "n": 298,
+              "p50": 5.0787,
+              "p95": 6.47,
+              "p99": 17.575
+            },
+            "foreground_event_ms": {
+              "max": 3.1135,
+              "mean": 1.865419250000001,
+              "min": 1.6071,
+              "n": 400,
+              "p50": 1.7721,
+              "p95": 2.2906,
+              "p99": 2.3930000000000002
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.8136,
+              "mean": 0.3006577500000002,
+              "min": 0.013600000000000001,
+              "n": 400,
+              "p50": 0.29819999999999997,
+              "p95": 0.546,
+              "p99": 0.713
+            },
+            "level": 20,
+            "min_available_ram_mb": 13662.08203125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 20,
+            "worker_private_mb_each": {
+              "max": 65.12890625,
+              "mean": 65.073828125,
+              "min": 65.0234375,
+              "n": 20,
+              "p50": 65.0859375,
+              "p95": 65.125,
+              "p99": 65.12890625
+            },
+            "workers_cpu_cores": 0.0038063766711911996
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.03515625,
+              "mean": 0.9903125,
+              "min": 0.9453125,
+              "n": 25,
+              "p50": 1.00390625,
+              "p95": 1.03515625,
+              "p99": 1.03515625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.6677000000000001,
+              "mean": 0.2341271857923499,
+              "min": 0.11349999999999999,
+              "n": 732,
+              "p50": 0.207,
+              "p95": 0.4626,
+              "p99": 0.5819
+            },
+            "bridges_cpu_cores": 0.0019408765888062336,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 189.33169999999998,
+              "mean": 5.8221345276872984,
+              "min": 3.8063,
+              "n": 307,
+              "p50": 4.9949,
+              "p95": 6.4697000000000005,
+              "p99": 12.1539
+            },
+            "foreground_event_ms": {
+              "max": 3.0097,
+              "mean": 1.8826267499999998,
+              "min": 1.5832000000000002,
+              "n": 400,
+              "p50": 1.8042,
+              "p95": 2.3064999999999998,
+              "p99": 2.502
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.894,
+              "mean": 0.3058802500000001,
+              "min": 0.0253,
+              "n": 400,
+              "p50": 0.3085,
+              "p95": 0.5389,
+              "p99": 0.5553999999999999
+            },
+            "level": 25,
+            "min_available_ram_mb": 13310.66015625,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 25,
+            "worker_private_mb_each": {
+              "max": 65.12890625,
+              "mean": 65.0709375,
+              "min": 65.0234375,
+              "n": 25,
+              "p50": 65.078125,
+              "p95": 65.125,
+              "p99": 65.12890625
+            },
+            "workers_cpu_cores": 0.0058226297664187
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.05078125,
+              "mean": 0.9852864583333333,
+              "min": 0.9453125,
+              "n": 30,
+              "p50": 0.96484375,
+              "p95": 1.03515625,
+              "p99": 1.05078125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8411,
+              "mean": 0.24247812929848697,
+              "min": 0.1173,
+              "n": 727,
+              "p50": 0.21469999999999997,
+              "p95": 0.4706,
+              "p99": 0.5601999999999999
+            },
+            "bridges_cpu_cores": 0.0019407429628598063,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 382.549,
+              "mean": 7.2749196551724085,
+              "min": 3.8619000000000003,
+              "n": 290,
+              "p50": 4.845000000000001,
+              "p95": 6.5131,
+              "p99": 13.5804
+            },
+            "foreground_event_ms": {
+              "max": 4.784199999999999,
+              "mean": 1.8980165000000009,
+              "min": 1.5908,
+              "n": 400,
+              "p50": 1.8041,
+              "p95": 2.3251,
+              "p99": 2.4377999999999997
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.1368,
+              "mean": 0.30220224999999984,
+              "min": 0.0244,
+              "n": 400,
+              "p50": 0.3083,
+              "p95": 0.5268999999999999,
+              "p99": 0.6434
+            },
+            "level": 30,
+            "min_available_ram_mb": 12975.23828125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 30,
+            "worker_private_mb_each": {
+              "max": 65.12890625,
+              "mean": 65.06393229166666,
+              "min": 65.0234375,
+              "n": 30,
+              "p50": 65.04296875,
+              "p95": 65.125,
+              "p99": 65.12890625
+            },
+            "workers_cpu_cores": 0.007762971851439225
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.05078125,
+              "mean": 0.9793526785714286,
+              "min": 0.9453125,
+              "n": 35,
+              "p50": 0.9609375,
+              "p95": 1.01953125,
+              "p99": 1.05078125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.7079,
+              "mean": 0.22808698060941823,
+              "min": 0.12430000000000001,
+              "n": 722,
+              "p50": 0.2034,
+              "p95": 0.42279999999999995,
+              "p99": 0.5268
+            },
+            "bridges_cpu_cores": 0.009704332918503377,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 472.4875,
+              "mean": 7.727144755244756,
+              "min": 3.766,
+              "n": 286,
+              "p50": 5.1175,
+              "p95": 6.817100000000001,
+              "p99": 27.2357
+            },
+            "foreground_event_ms": {
+              "max": 3.196,
+              "mean": 1.9068995000000002,
+              "min": 1.6283,
+              "n": 400,
+              "p50": 1.8269,
+              "p95": 2.3007,
+              "p99": 2.572
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.8832,
+              "mean": 0.3088069999999999,
+              "min": 0.0282,
+              "n": 400,
+              "p50": 0.2973,
+              "p95": 0.5418000000000001,
+              "p99": 0.6700999999999999
+            },
+            "level": 35,
+            "min_available_ram_mb": 12621.6953125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 35,
+            "worker_private_mb_each": {
+              "max": 65.1171875,
+              "mean": 65.05770089285714,
+              "min": 65.0234375,
+              "n": 35,
+              "p50": 65.04296875,
+              "p95": 65.109375,
+              "p99": 65.1171875
+            },
+            "workers_cpu_cores": 0.005822599751102026
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.05078125,
+              "mean": 0.9767578125,
+              "min": 0.9453125,
+              "n": 40,
+              "p50": 0.95703125,
+              "p95": 1.01953125,
+              "p99": 1.05078125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.9254,
+              "mean": 0.25879539106145255,
+              "min": 0.1248,
+              "n": 716,
+              "p50": 0.2482,
+              "p95": 0.3705,
+              "p99": 0.5322
+            },
+            "bridges_cpu_cores": 0.007762813529791554,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 615.2013,
+              "mean": 8.921274909090908,
+              "min": 3.9509999999999996,
+              "n": 275,
+              "p50": 6.2196,
+              "p95": 7.0512,
+              "p99": 7.771
+            },
+            "foreground_event_ms": {
+              "max": 4.4559999999999995,
+              "mean": 2.1414149999999985,
+              "min": 1.6624,
+              "n": 400,
+              "p50": 2.1769,
+              "p95": 2.3790999999999998,
+              "p99": 2.7892
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.9181,
+              "mean": 0.3271107500000002,
+              "min": 0.0445,
+              "n": 400,
+              "p50": 0.30889999999999995,
+              "p95": 0.5549,
+              "p99": 0.7661
+            },
+            "level": 40,
+            "min_available_ram_mb": 12271.41015625,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 40,
+            "worker_private_mb_each": {
+              "max": 65.1171875,
+              "mean": 65.0564453125,
+              "min": 65.0234375,
+              "n": 40,
+              "p50": 65.0390625,
+              "p95": 65.1171875,
+              "p99": 65.1171875
+            },
+            "workers_cpu_cores": 0.009703516912239443
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.977734375,
+              "min": 0.9453125,
+              "n": 50,
+              "p50": 0.9609375,
+              "p95": 1.03125,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.7435,
+              "mean": 0.25211810466760975,
+              "min": 0.1282,
+              "n": 707,
+              "p50": 0.242,
+              "p95": 0.43379999999999996,
+              "p99": 0.5521
+            },
+            "bridges_cpu_cores": 0.0038815836036343943,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 130.54950000000002,
+              "mean": 6.245607615894037,
+              "min": 3.9766000000000004,
+              "n": 302,
+              "p50": 5.7757,
+              "p95": 7.0465,
+              "p99": 12.299600000000002
+            },
+            "foreground_event_ms": {
+              "max": 4.0998,
+              "mean": 2.0550060000000006,
+              "min": 1.6552,
+              "n": 400,
+              "p50": 2.0354,
+              "p95": 2.3503,
+              "p99": 2.431
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.8961,
+              "mean": 0.3071097499999999,
+              "min": 0.0218,
+              "n": 400,
+              "p50": 0.30479999999999996,
+              "p95": 0.5342,
+              "p99": 0.623
+            },
+            "level": 50,
+            "min_available_ram_mb": 11576.5625,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 50,
+            "worker_private_mb_each": {
+              "max": 65.1171875,
+              "mean": 65.05609375,
+              "min": 65.0234375,
+              "n": 50,
+              "p50": 65.0390625,
+              "p95": 65.11328125,
+              "p99": 65.1171875
+            },
+            "workers_cpu_cores": 0.007763167207268789
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.04296875,
+              "mean": 0.9807942708333334,
+              "min": 0.9453125,
+              "n": 60,
+              "p50": 0.9609375,
+              "p95": 1.0390625,
+              "p99": 1.04296875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.4681,
+              "mean": 0.2419799139167863,
+              "min": 0.1214,
+              "n": 697,
+              "p50": 0.2195,
+              "p95": 0.4764,
+              "p99": 0.5603
+            },
+            "bridges_cpu_cores": 0.011644910640557903,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 532.1748,
+              "mean": 8.375847670250899,
+              "min": 3.7741,
+              "n": 279,
+              "p50": 5.0647,
+              "p95": 6.4182,
+              "p99": 14.1999
+            },
+            "foreground_event_ms": {
+              "max": 3.5128999999999997,
+              "mean": 1.9011065000000014,
+              "min": 1.5237,
+              "n": 400,
+              "p50": 1.795,
+              "p95": 2.3023000000000002,
+              "p99": 2.4987
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.6017,
+              "mean": 0.30595125000000006,
+              "min": 0.0196,
+              "n": 400,
+              "p50": 0.3045,
+              "p95": 0.5310999999999999,
+              "p99": 0.5669
+            },
+            "level": 60,
+            "min_available_ram_mb": 10878.41015625,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 60,
+            "worker_private_mb_each": {
+              "max": 65.12109375,
+              "mean": 65.05755208333333,
+              "min": 65.0234375,
+              "n": 60,
+              "p50": 65.0390625,
+              "p95": 65.11328125,
+              "p99": 65.12109375
+            },
+            "workers_cpu_cores": 0.005822455320278952
+          }
+        ],
+        "max_stable_level": 60,
+        "profile": "light_64mb_idle",
+        "rss_mb": 64,
+        "stopped": null
+      },
+      {
+        "duty_pct": 5,
+        "levels": [
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01953125,
+              "mean": 1.01171875,
+              "min": 1.0078125,
+              "n": 4,
+              "p50": 1.0078125,
+              "p95": 1.01953125,
+              "p99": 1.01953125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.6556,
+              "mean": 0.23348924302788848,
+              "min": 0.1138,
+              "n": 753,
+              "p50": 0.2203,
+              "p95": 0.4396,
+              "p99": 0.5148
+            },
+            "bridges_cpu_cores": 0.0038815680307647746,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 596.5417,
+              "mean": 7.511089930555556,
+              "min": 3.9757000000000002,
+              "n": 288,
+              "p50": 5.2716,
+              "p95": 6.7038,
+              "p99": 18.2677
+            },
+            "foreground_event_ms": {
+              "max": 3.4844,
+              "mean": 1.9607222499999994,
+              "min": 1.6575,
+              "n": 400,
+              "p50": 1.868,
+              "p95": 2.311,
+              "p99": 2.5100000000000002
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.9984,
+              "mean": 0.298068,
+              "min": 0.0257,
+              "n": 400,
+              "p50": 0.2904,
+              "p95": 0.5272,
+              "p99": 0.6303
+            },
+            "level": 4,
+            "min_available_ram_mb": 14227.953125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 4,
+            "worker_private_mb_each": {
+              "max": 193.37109375,
+              "mean": 193.341796875,
+              "min": 193.33203125,
+              "n": 4,
+              "p50": 193.33203125,
+              "p95": 193.37109375,
+              "p99": 193.37109375
+            },
+            "workers_cpu_cores": 0.20572310563053306
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.04296875,
+              "mean": 1.01904296875,
+              "min": 1.0078125,
+              "n": 8,
+              "p50": 1.01171875,
+              "p95": 1.04296875,
+              "p99": 1.04296875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8067000000000001,
+              "mean": 0.24612950600801098,
+              "min": 0.1173,
+              "n": 749,
+              "p50": 0.2294,
+              "p95": 0.45399999999999996,
+              "p99": 0.5314
+            },
+            "bridges_cpu_cores": 0.003881624440824052,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 585.1891999999999,
+              "mean": 8.009219434628978,
+              "min": 3.882,
+              "n": 283,
+              "p50": 5.4616999999999996,
+              "p95": 6.867500000000001,
+              "p99": 24.3196
+            },
+            "foreground_event_ms": {
+              "max": 3.4275,
+              "mean": 1.999424999999999,
+              "min": 1.6939,
+              "n": 400,
+              "p50": 1.9092,
+              "p95": 2.3549,
+              "p99": 2.6140999999999996
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.8097,
+              "mean": 0.31098374999999995,
+              "min": 0.0249,
+              "n": 400,
+              "p50": 0.3147,
+              "p95": 0.5352,
+              "p99": 0.6057
+            },
+            "level": 8,
+            "min_available_ram_mb": 13466.52734375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 8,
+            "worker_private_mb_each": {
+              "max": 193.37109375,
+              "mean": 193.337890625,
+              "min": 193.328125,
+              "n": 8,
+              "p50": 193.33203125,
+              "p95": 193.37109375,
+              "p99": 193.37109375
+            },
+            "workers_cpu_cores": 0.39398488074364124
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.04296875,
+              "mean": 1.01875,
+              "min": 1.0078125,
+              "n": 10,
+              "p50": 1.015625,
+              "p95": 1.04296875,
+              "p99": 1.04296875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 2.6715,
+              "mean": 0.2508119302949061,
+              "min": 0.11170000000000001,
+              "n": 746,
+              "p50": 0.2239,
+              "p95": 0.472,
+              "p99": 0.5729
+            },
+            "bridges_cpu_cores": 0.005822601993199325,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 231.9161,
+              "mean": 7.77370035087719,
+              "min": 4.0261000000000005,
+              "n": 285,
+              "p50": 5.4540999999999995,
+              "p95": 6.7588,
+              "p99": 149.0158
+            },
+            "foreground_event_ms": {
+              "max": 4.7336,
+              "mean": 2.0570127499999997,
+              "min": 1.7005,
+              "n": 400,
+              "p50": 1.9535,
+              "p95": 2.4972000000000003,
+              "p99": 3.0168999999999997
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.8955000000000001,
+              "mean": 0.3048582500000001,
+              "min": 0.022699999999999998,
+              "n": 400,
+              "p50": 0.2862,
+              "p95": 0.5397000000000001,
+              "p99": 0.6267999999999999
+            },
+            "level": 10,
+            "min_available_ram_mb": 13072.6171875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 10,
+            "worker_private_mb_each": {
+              "max": 193.37109375,
+              "mean": 193.337109375,
+              "min": 193.328125,
+              "n": 10,
+              "p50": 193.33203125,
+              "p95": 193.37109375,
+              "p99": 193.37109375
+            },
+            "workers_cpu_cores": 0.48521683276661043
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.04296875,
+              "mean": 1.0018229166666666,
+              "min": 0.94921875,
+              "n": 15,
+              "p50": 1.01171875,
+              "p95": 1.04296875,
+              "p99": 1.04296875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.2327,
+              "mean": 0.2570719676549863,
+              "min": 0.1111,
+              "n": 742,
+              "p50": 0.2341,
+              "p95": 0.47350000000000003,
+              "p99": 0.5454
+            },
+            "bridges_cpu_cores": 0.007763271928212416,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 523.9157,
+              "mean": 7.67037552447553,
+              "min": 4.292599999999999,
+              "n": 286,
+              "p50": 5.7263,
+              "p95": 6.9896,
+              "p99": 15.1589
+            },
+            "foreground_event_ms": {
+              "max": 4.4026,
+              "mean": 2.0811107499999997,
+              "min": 1.7708000000000002,
+              "n": 400,
+              "p50": 2.0225999999999997,
+              "p95": 2.4078,
+              "p99": 2.8283
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 0.8277,
+              "mean": 0.30652974999999993,
+              "min": 0.036699999999999997,
+              "n": 400,
+              "p50": 0.30519999999999997,
+              "p95": 0.5365,
+              "p99": 0.6371
+            },
+            "level": 15,
+            "min_available_ram_mb": 12082.8984375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 15,
+            "worker_private_mb_each": {
+              "max": 193.34375,
+              "mean": 193.32161458333334,
+              "min": 193.28125,
+              "n": 15,
+              "p50": 193.33203125,
+              "p95": 193.34375,
+              "p99": 193.34375
+            },
+            "workers_cpu_cores": 0.7433332871263388
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.03125,
+              "mean": 0.98984375,
+              "min": 0.94921875,
+              "n": 20,
+              "p50": 1.0,
+              "p95": 1.02734375,
+              "p99": 1.03125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.0222,
+              "mean": 0.271802578018996,
+              "min": 0.1224,
+              "n": 737,
+              "p50": 0.2546,
+              "p95": 0.43520000000000003,
+              "p99": 0.569
+            },
+            "bridges_cpu_cores": 0.0038815829286467426,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 384.1293,
+              "mean": 8.616874007220215,
+              "min": 4.2462,
+              "n": 277,
+              "p50": 6.236000000000001,
+              "p95": 7.4246,
+              "p99": 29.1451
+            },
+            "foreground_event_ms": {
+              "max": 3.0479000000000003,
+              "mean": 2.236545500000001,
+              "min": 1.7402,
+              "n": 400,
+              "p50": 2.26,
+              "p95": 2.4898,
+              "p99": 2.7945
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.2268,
+              "mean": 0.3011237499999999,
+              "min": 0.0286,
+              "n": 400,
+              "p50": 0.2943,
+              "p95": 0.5373,
+              "p99": 0.5947
+            },
+            "level": 20,
+            "min_available_ram_mb": 11071.99609375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 20,
+            "worker_private_mb_each": {
+              "max": 193.34375,
+              "mean": 193.314453125,
+              "min": 193.27734375,
+              "n": 20,
+              "p50": 193.33203125,
+              "p95": 193.33984375,
+              "p99": 193.34375
+            },
+            "workers_cpu_cores": 0.972336523626009
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.9925,
+              "min": 0.94921875,
+              "n": 25,
+              "p50": 1.00390625,
+              "p95": 1.0390625,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.1934,
+              "mean": 0.25877305061559513,
+              "min": 0.1425,
+              "n": 731,
+              "p50": 0.2495,
+              "p95": 0.3372,
+              "p99": 0.49269999999999997
+            },
+            "bridges_cpu_cores": 0.0038816553465175463,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 439.2794,
+              "mean": 9.2250442804428,
+              "min": 4.7821,
+              "n": 271,
+              "p50": 6.1031,
+              "p95": 7.0567,
+              "p99": 15.5464
+            },
+            "foreground_event_ms": {
+              "max": 3.8616,
+              "mean": 2.2383857500000004,
+              "min": 1.9229,
+              "n": 400,
+              "p50": 2.2518,
+              "p95": 2.4304,
+              "p99": 2.6981
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 2.0259,
+              "mean": 0.3291162499999999,
+              "min": 0.025400000000000002,
+              "n": 400,
+              "p50": 0.32249999999999995,
+              "p95": 0.537,
+              "p99": 0.5823
+            },
+            "level": 25,
+            "min_available_ram_mb": 10091.34375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 25,
+            "worker_private_mb_each": {
+              "max": 193.36328125,
+              "mean": 193.315625,
+              "min": 193.27734375,
+              "n": 25,
+              "p50": 193.33203125,
+              "p95": 193.34375,
+              "p99": 193.36328125
+            },
+            "workers_cpu_cores": 1.2382480555390973
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.9861979166666667,
+              "min": 0.9453125,
+              "n": 30,
+              "p50": 0.96484375,
+              "p95": 1.0390625,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.3896,
+              "mean": 0.26715688705234153,
+              "min": 0.1289,
+              "n": 726,
+              "p50": 0.24899999999999997,
+              "p95": 0.45130000000000003,
+              "p99": 0.5462
+            },
+            "bridges_cpu_cores": 0.0038816006712573147,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 54.568400000000004,
+              "mean": 6.338353488372096,
+              "min": 4.4772,
+              "n": 301,
+              "p50": 6.0458,
+              "p95": 7.115200000000001,
+              "p99": 8.7273
+            },
+            "foreground_event_ms": {
+              "max": 4.0064,
+              "mean": 2.267616500000001,
+              "min": 1.8243,
+              "n": 400,
+              "p50": 2.262,
+              "p95": 2.6102,
+              "p99": 3.2043000000000004
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 4.3969,
+              "mean": 0.32839175000000004,
+              "min": 0.0342,
+              "n": 400,
+              "p50": 0.3071,
+              "p95": 0.5347999999999999,
+              "p99": 0.8301
+            },
+            "level": 30,
+            "min_available_ram_mb": 9058.0546875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 30,
+            "worker_private_mb_each": {
+              "max": 193.36328125,
+              "mean": 193.309765625,
+              "min": 193.27734375,
+              "n": 30,
+              "p50": 193.29296875,
+              "p95": 193.33984375,
+              "p99": 193.36328125
+            },
+            "workers_cpu_cores": 1.4400738490364637
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.9809151785714286,
+              "min": 0.9453125,
+              "n": 35,
+              "p50": 0.9609375,
+              "p95": 1.0390625,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.3029000000000002,
+              "mean": 0.27769639389736483,
+              "min": 0.1254,
+              "n": 721,
+              "p50": 0.2479,
+              "p95": 0.5042,
+              "p99": 0.5912
+            },
+            "bridges_cpu_cores": 0.007762978311716668,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 518.4982,
+              "mean": 7.82618631578948,
+              "min": 4.580500000000001,
+              "n": 285,
+              "p50": 5.9278,
+              "p95": 7.203099999999999,
+              "p99": 10.6424
+            },
+            "foreground_event_ms": {
+              "max": 3.8804999999999996,
+              "mean": 2.1989020000000004,
+              "min": 1.8764,
+              "n": 400,
+              "p50": 2.2081,
+              "p95": 2.4668,
+              "p99": 3.1369000000000002
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.5237,
+              "mean": 0.32349750000000016,
+              "min": 0.0264,
+              "n": 400,
+              "p50": 0.3185,
+              "p95": 0.5402,
+              "p99": 0.7334
+            },
+            "level": 35,
+            "min_available_ram_mb": 8104.0234375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 35,
+            "worker_private_mb_each": {
+              "max": 193.36328125,
+              "mean": 193.30591517857144,
+              "min": 193.27734375,
+              "n": 35,
+              "p50": 193.28515625,
+              "p95": 193.33984375,
+              "p99": 193.36328125
+            },
+            "workers_cpu_cores": 1.7233811852011005
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.03515625,
+              "mean": 0.97568359375,
+              "min": 0.9453125,
+              "n": 40,
+              "p50": 0.9609375,
+              "p95": 1.015625,
+              "p99": 1.03515625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8508,
+              "mean": 0.2723963636363636,
+              "min": 0.1303,
+              "n": 715,
+              "p50": 0.2452,
+              "p95": 0.4667,
+              "p99": 0.5684
+            },
+            "bridges_cpu_cores": 0.005822553824650217,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 450.488,
+              "mean": 8.466005035971223,
+              "min": 4.7455,
+              "n": 278,
+              "p50": 5.9977,
+              "p95": 7.1168000000000005,
+              "p99": 66.08550000000001
+            },
+            "foreground_event_ms": {
+              "max": 4.9518,
+              "mean": 2.226666,
+              "min": 1.8795000000000002,
+              "n": 400,
+              "p50": 2.2406,
+              "p95": 2.4829000000000003,
+              "p99": 2.777
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.7819,
+              "mean": 0.33076349999999993,
+              "min": 0.033800000000000004,
+              "n": 400,
+              "p50": 0.3108,
+              "p95": 0.5868,
+              "p99": 1.0774000000000001
+            },
+            "level": 40,
+            "min_available_ram_mb": 7114.6796875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 40,
+            "worker_private_mb_each": {
+              "max": 193.33984375,
+              "mean": 193.3021484375,
+              "min": 193.27734375,
+              "n": 40,
+              "p50": 193.28515625,
+              "p95": 193.33984375,
+              "p99": 193.33984375
+            },
+            "workers_cpu_cores": 1.9311470185089887
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01171875,
+              "mean": 0.97546875,
+              "min": 0.9453125,
+              "n": 50,
+              "p50": 0.9609375,
+              "p95": 1.01171875,
+              "p99": 1.01171875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.6071,
+              "mean": 0.2670917730496454,
+              "min": 0.1331,
+              "n": 705,
+              "p50": 0.24939999999999998,
+              "p95": 0.44430000000000003,
+              "p99": 0.5497
+            },
+            "bridges_cpu_cores": 0.0116450717764339,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 314.2198,
+              "mean": 8.804409090909088,
+              "min": 4.578600000000001,
+              "n": 275,
+              "p50": 6.1164000000000005,
+              "p95": 7.548100000000001,
+              "p99": 96.235
+            },
+            "foreground_event_ms": {
+              "max": 3.6356,
+              "mean": 2.3479742499999987,
+              "min": 2.0271,
+              "n": 400,
+              "p50": 2.317,
+              "p95": 2.6673,
+              "p99": 3.1896
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 2.7204,
+              "mean": 0.33910874999999996,
+              "min": 0.0347,
+              "n": 400,
+              "p50": 0.3148,
+              "p95": 0.5844,
+              "p99": 1.4073
+            },
+            "level": 50,
+            "min_available_ram_mb": 5143.11328125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 50,
+            "worker_private_mb_each": {
+              "max": 193.33984375,
+              "mean": 193.302734375,
+              "min": 193.27734375,
+              "n": 50,
+              "p50": 193.28515625,
+              "p95": 193.33984375,
+              "p99": 193.33984375
+            },
+            "workers_cpu_cores": 2.4435242277550464
+          }
+        ],
+        "max_stable_level": 50,
+        "profile": "medium_192mb_duty5",
+        "rss_mb": 192,
+        "stopped": {
+          "available_mb": 5164,
+          "level": 60,
+          "projected_mb": 2040,
+          "reason": "projected memory would eat into the RAM reserve; level not started"
+        }
+      },
+      {
+        "duty_pct": 20,
+        "levels": [
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01953125,
+              "mean": 1.0087890625,
+              "min": 1.0,
+              "n": 4,
+              "p50": 1.00390625,
+              "p95": 1.01953125,
+              "p99": 1.01953125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.8985,
+              "mean": 0.2529665338645419,
+              "min": 0.11349999999999999,
+              "n": 753,
+              "p50": 0.236,
+              "p95": 0.4525,
+              "p99": 0.5408000000000001
+            },
+            "bridges_cpu_cores": 0.005822479258993591,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 78.2236,
+              "mean": 5.890429411764703,
+              "min": 3.8211,
+              "n": 306,
+              "p50": 5.6266,
+              "p95": 6.9463,
+              "p99": 7.6617
+            },
+            "foreground_event_ms": {
+              "max": 4.245299999999999,
+              "mean": 2.09396375,
+              "min": 1.7814,
+              "n": 400,
+              "p50": 2.045,
+              "p95": 2.3781000000000003,
+              "p99": 2.7018
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.2749000000000001,
+              "mean": 0.30017200000000016,
+              "min": 0.0263,
+              "n": 400,
+              "p50": 0.285,
+              "p95": 0.5335,
+              "p99": 0.7524
+            },
+            "level": 4,
+            "min_available_ram_mb": 13433.47265625,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 4,
+            "worker_private_mb_each": {
+              "max": 385.72265625,
+              "mean": 385.7099609375,
+              "min": 385.703125,
+              "n": 4,
+              "p50": 385.703125,
+              "p95": 385.72265625,
+              "p99": 385.72265625
+            },
+            "workers_cpu_cores": 0.7840938735444701
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01953125,
+              "mean": 1.00732421875,
+              "min": 1.0,
+              "n": 8,
+              "p50": 1.00390625,
+              "p95": 1.01953125,
+              "p99": 1.01953125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.7704,
+              "mean": 0.2686191176470588,
+              "min": 0.1325,
+              "n": 748,
+              "p50": 0.2429,
+              "p95": 0.4754,
+              "p99": 0.5444
+            },
+            "bridges_cpu_cores": 0.0038816524053929204,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 395.089,
+              "mean": 7.304258275862067,
+              "min": 4.5408,
+              "n": 290,
+              "p50": 5.7821,
+              "p95": 7.1019000000000005,
+              "p99": 13.9528
+            },
+            "foreground_event_ms": {
+              "max": 3.8346,
+              "mean": 2.1944967499999994,
+              "min": 1.806,
+              "n": 400,
+              "p50": 2.2,
+              "p95": 2.5736,
+              "p99": 3.6693
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.4346,
+              "mean": 0.331288,
+              "min": 0.043300000000000005,
+              "n": 400,
+              "p50": 0.3276,
+              "p95": 0.5797000000000001,
+              "p99": 0.8229
+            },
+            "level": 8,
+            "min_available_ram_mb": 11884.42578125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 8,
+            "worker_private_mb_each": {
+              "max": 385.72265625,
+              "mean": 385.71142578125,
+              "min": 385.703125,
+              "n": 8,
+              "p50": 385.7109375,
+              "p95": 385.72265625,
+              "p99": 385.72265625
+            },
+            "workers_cpu_cores": 1.5507201359544718
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01953125,
+              "mean": 1.006640625,
+              "min": 0.99609375,
+              "n": 10,
+              "p50": 1.00390625,
+              "p95": 1.01953125,
+              "p99": 1.01953125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 2.1176,
+              "mean": 0.2639109772423022,
+              "min": 0.115,
+              "n": 747,
+              "p50": 0.23929999999999998,
+              "p95": 0.4399,
+              "p99": 0.5128
+            },
+            "bridges_cpu_cores": 0.0019407775307521632,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 367.07210000000003,
+              "mean": 8.413970250896059,
+              "min": 4.6489,
+              "n": 279,
+              "p50": 5.7948,
+              "p95": 7.0448,
+              "p99": 13.799199999999999
+            },
+            "foreground_event_ms": {
+              "max": 3.8476,
+              "mean": 2.2169485000000013,
+              "min": 1.9196,
+              "n": 400,
+              "p50": 2.2393,
+              "p95": 2.4816000000000003,
+              "p99": 3.0955000000000004
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 2.0681,
+              "mean": 0.3216902500000002,
+              "min": 0.0382,
+              "n": 400,
+              "p50": 0.32,
+              "p95": 0.5442,
+              "p99": 0.8115
+            },
+            "level": 10,
+            "min_available_ram_mb": 11118.04296875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 10,
+            "worker_private_mb_each": {
+              "max": 385.72265625,
+              "mean": 385.71171875,
+              "min": 385.703125,
+              "n": 10,
+              "p50": 385.7109375,
+              "p95": 385.72265625,
+              "p99": 385.72265625
+            },
+            "workers_cpu_cores": 1.9679484161826934
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.03125,
+              "mean": 0.9942708333333333,
+              "min": 0.94921875,
+              "n": 15,
+              "p50": 1.00390625,
+              "p95": 1.03125,
+              "p99": 1.03125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.2827,
+              "mean": 0.24662705248990593,
+              "min": 0.1396,
+              "n": 743,
+              "p50": 0.242,
+              "p95": 0.32449999999999996,
+              "p99": 0.4097
+            },
+            "bridges_cpu_cores": 0.007763088620202664,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 405.1804,
+              "mean": 7.491870833333333,
+              "min": 4.3729,
+              "n": 288,
+              "p50": 6.0219000000000005,
+              "p95": 7.1999,
+              "p99": 14.3993
+            },
+            "foreground_event_ms": {
+              "max": 4.6682,
+              "mean": 2.577183750000001,
+              "min": 2.2254,
+              "n": 400,
+              "p50": 2.4676,
+              "p95": 3.1921,
+              "p99": 4.172000000000001
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 4.5484,
+              "mean": 0.43390999999999996,
+              "min": 0.0352,
+              "n": 400,
+              "p50": 0.3724,
+              "p95": 1.0865,
+              "p99": 1.5968
+            },
+            "level": 15,
+            "min_available_ram_mb": 9132.234375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 15,
+            "worker_private_mb_each": {
+              "max": 385.72265625,
+              "mean": 385.6966145833333,
+              "min": 385.65625,
+              "n": 15,
+              "p50": 385.70703125,
+              "p95": 385.72265625,
+              "p99": 385.72265625
+            },
+            "workers_cpu_cores": 2.8393496628391244
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.9876953125,
+              "min": 0.94921875,
+              "n": 20,
+              "p50": 0.99609375,
+              "p95": 1.03125,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 1.1835,
+              "mean": 0.23829702300405944,
+              "min": 0.15919999999999998,
+              "n": 739,
+              "p50": 0.23029999999999998,
+              "p95": 0.30679999999999996,
+              "p99": 0.37579999999999997
+            },
+            "bridges_cpu_cores": 0.003881240836545634,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 381.1123,
+              "mean": 7.401964705882358,
+              "min": 4.6243,
+              "n": 289,
+              "p50": 5.9242,
+              "p95": 7.152,
+              "p99": 14.0517
+            },
+            "foreground_event_ms": {
+              "max": 4.8155,
+              "mean": 2.4802115000000002,
+              "min": 2.2116000000000002,
+              "n": 400,
+              "p50": 2.3741,
+              "p95": 2.9584,
+              "p99": 4.2714
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 4.0074000000000005,
+              "mean": 0.5549885000000002,
+              "min": 0.0342,
+              "n": 400,
+              "p50": 0.3748,
+              "p95": 1.6446,
+              "p99": 2.822
+            },
+            "level": 20,
+            "min_available_ram_mb": 7218.2109375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 20,
+            "worker_private_mb_each": {
+              "max": 385.73828125,
+              "mean": 385.6904296875,
+              "min": 385.65234375,
+              "n": 20,
+              "p50": 385.69921875,
+              "p95": 385.71875,
+              "p99": 385.73828125
+            },
+            "workers_cpu_cores": 3.8366065669253593
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.98734375,
+              "min": 0.94921875,
+              "n": 25,
+              "p50": 1.0,
+              "p95": 1.03125,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 3.3129,
+              "mean": 0.23901077762619374,
+              "min": 0.1368,
+              "n": 733,
+              "p50": 0.22619999999999998,
+              "p95": 0.3029,
+              "p99": 0.40240000000000004
+            },
+            "bridges_cpu_cores": 0.005795849160586703,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 540.4852999999999,
+              "mean": 8.176594285714284,
+              "min": 4.5562,
+              "n": 280,
+              "p50": 5.9389,
+              "p95": 7.0756,
+              "p99": 24.0958
+            },
+            "foreground_event_ms": {
+              "max": 6.0920000000000005,
+              "mean": 2.740553749999998,
+              "min": 2.3102,
+              "n": 400,
+              "p50": 2.5299,
+              "p95": 4.1279,
+              "p99": 4.805000000000001
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 7.969,
+              "mean": 0.6926954999999999,
+              "min": 0.041,
+              "n": 400,
+              "p50": 0.4177,
+              "p95": 2.4233000000000002,
+              "p99": 4.8122
+            },
+            "level": 25,
+            "min_available_ram_mb": 5271.82421875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 25,
+            "worker_private_mb_each": {
+              "max": 385.73828125,
+              "mean": 385.69046875,
+              "min": 385.65234375,
+              "n": 25,
+              "p50": 385.69921875,
+              "p95": 385.72265625,
+              "p99": 385.73828125
+            },
+            "workers_cpu_cores": 4.696569769795425
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 0.9807291666666667,
+              "min": 0.9453125,
+              "n": 30,
+              "p50": 0.96875,
+              "p95": 1.01171875,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 2.6943,
+              "mean": 0.2291675342465756,
+              "min": 0.1553,
+              "n": 730,
+              "p50": 0.21660000000000001,
+              "p95": 0.2714,
+              "p99": 0.3539
+            },
+            "bridges_cpu_cores": 0.007726717977019134,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 591.8368,
+              "mean": 9.386902290076335,
+              "min": 4.2044,
+              "n": 262,
+              "p50": 5.4990000000000006,
+              "p95": 10.8995,
+              "p99": 44.423700000000004
+            },
+            "foreground_event_ms": {
+              "max": 11.9967,
+              "mean": 3.024601999999997,
+              "min": 2.4288,
+              "n": 400,
+              "p50": 2.6564,
+              "p95": 4.8037,
+              "p99": 8.1271
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 18.5152,
+              "mean": 2.8051017500000004,
+              "min": 0.0413,
+              "n": 400,
+              "p50": 1.675,
+              "p95": 9.0231,
+              "p99": 14.7711
+            },
+            "level": 30,
+            "min_available_ram_mb": 3314.5078125,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 30,
+            "worker_private_mb_each": {
+              "max": 385.73828125,
+              "mean": 385.68463541666665,
+              "min": 385.640625,
+              "n": 30,
+              "p50": 385.671875,
+              "p95": 385.72265625,
+              "p99": 385.73828125
+            },
+            "workers_cpu_cores": 5.165310967637291
+          }
+        ],
+        "max_stable_level": 30,
+        "profile": "heavy_384mb_duty20",
+        "rss_mb": 384,
+        "stopped": {
+          "available_mb": 3666,
+          "level": 35,
+          "projected_mb": 1980,
+          "reason": "projected memory would eat into the RAM reserve; level not started"
+        }
+      },
+      {
+        "duty_pct": 60,
+        "levels": [
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 1.0126953125,
+              "min": 1.0,
+              "n": 4,
+              "p50": 1.00390625,
+              "p95": 1.0390625,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.7928,
+              "mean": 0.2612568393094286,
+              "min": 0.1332,
+              "n": 753,
+              "p50": 0.2407,
+              "p95": 0.4372,
+              "p99": 0.5224
+            },
+            "bridges_cpu_cores": 0.0,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 406.12179999999995,
+              "mean": 7.752474482758625,
+              "min": 4.1219,
+              "n": 290,
+              "p50": 5.9474,
+              "p95": 7.3212,
+              "p99": 14.815
+            },
+            "foreground_event_ms": {
+              "max": 6.8319,
+              "mean": 2.302809499999998,
+              "min": 1.9666000000000001,
+              "n": 400,
+              "p50": 2.2539000000000002,
+              "p95": 2.7323999999999997,
+              "p99": 3.4756
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 1.2113,
+              "mean": 0.3198500000000002,
+              "min": 0.0388,
+              "n": 400,
+              "p50": 0.30610000000000004,
+              "p95": 0.5564,
+              "p99": 0.95
+            },
+            "level": 4,
+            "min_available_ram_mb": 16043.046875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 4,
+            "worker_private_mb_each": {
+              "max": 129.21484375,
+              "mean": 129.2099609375,
+              "min": 129.20703125,
+              "n": 4,
+              "p50": 129.20703125,
+              "p95": 129.21484375,
+              "p99": 129.21484375
+            },
+            "workers_cpu_cores": 2.32699057040139
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 1.0107421875,
+              "min": 0.99609375,
+              "n": 8,
+              "p50": 1.0078125,
+              "p95": 1.0390625,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 0.6464,
+              "mean": 0.23609813829787243,
+              "min": 0.1271,
+              "n": 752,
+              "p50": 0.2277,
+              "p95": 0.31339999999999996,
+              "p99": 0.4122
+            },
+            "bridges_cpu_cores": 0.011644585200188056,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 172.14180000000002,
+              "mean": 6.506737037037036,
+              "min": 4.120900000000001,
+              "n": 297,
+              "p50": 5.842499999999999,
+              "p95": 7.0568,
+              "p99": 10.669400000000001
+            },
+            "foreground_event_ms": {
+              "max": 6.4907,
+              "mean": 2.58596325,
+              "min": 2.2153,
+              "n": 400,
+              "p50": 2.4473,
+              "p95": 3.3364000000000003,
+              "p99": 4.9512
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 5.6958,
+              "mean": 0.6461705000000001,
+              "min": 0.0314,
+              "n": 400,
+              "p50": 0.3855,
+              "p95": 2.8699,
+              "p99": 4.7784
+            },
+            "level": 8,
+            "min_available_ram_mb": 15515.46875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 8,
+            "worker_private_mb_each": {
+              "max": 129.21484375,
+              "mean": 129.2080078125,
+              "min": 129.1953125,
+              "n": 8,
+              "p50": 129.20703125,
+              "p95": 129.21484375,
+              "p99": 129.21484375
+            },
+            "workers_cpu_cores": 4.448231546471837
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.0390625,
+              "mean": 1.008984375,
+              "min": 0.99609375,
+              "n": 10,
+              "p50": 1.00390625,
+              "p95": 1.0390625,
+              "p99": 1.0390625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 4.1912,
+              "mean": 0.2164503337783712,
+              "min": 0.1153,
+              "n": 749,
+              "p50": 0.2061,
+              "p95": 0.2738,
+              "p99": 0.37
+            },
+            "bridges_cpu_cores": 0.003879825815809733,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 507.58400000000006,
+              "mean": 8.563521818181817,
+              "min": 4.129,
+              "n": 275,
+              "p50": 5.2769,
+              "p95": 7.2679,
+              "p99": 13.2295
+            },
+            "foreground_event_ms": {
+              "max": 10.187899999999999,
+              "mean": 2.887474249999999,
+              "min": 2.3287,
+              "n": 400,
+              "p50": 2.5728999999999997,
+              "p95": 4.575,
+              "p99": 6.1068
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 9.9082,
+              "mean": 1.3934062499999995,
+              "min": 0.0474,
+              "n": 400,
+              "p50": 0.8909,
+              "p95": 4.210400000000001,
+              "p99": 6.4996
+            },
+            "level": 10,
+            "min_available_ram_mb": 15239.51171875,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 10,
+            "worker_private_mb_each": {
+              "max": 129.21484375,
+              "mean": 129.20625,
+              "min": 129.1953125,
+              "n": 10,
+              "p50": 129.20703125,
+              "p95": 129.21484375,
+              "p99": 129.21484375
+            },
+            "workers_cpu_cores": 5.358039451633241
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01953125,
+              "mean": 0.9919270833333333,
+              "min": 0.94921875,
+              "n": 15,
+              "p50": 1.00390625,
+              "p95": 1.01953125,
+              "p99": 1.01953125
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 10.8562,
+              "mean": 0.2365389189189193,
+              "min": 0.1274,
+              "n": 740,
+              "p50": 0.2095,
+              "p95": 0.2722,
+              "p99": 0.3386
+            },
+            "bridges_cpu_cores": 0.003870313174595586,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": true,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 355.9082,
+              "mean": 11.562168609865472,
+              "min": 4.0905000000000005,
+              "n": 223,
+              "p50": 6.0495,
+              "p95": 22.082,
+              "p99": 35.1956
+            },
+            "foreground_event_ms": {
+              "max": 23.4111,
+              "mean": 3.8329520000000032,
+              "min": 2.4029,
+              "n": 400,
+              "p50": 2.6776999999999997,
+              "p95": 10.9839,
+              "p99": 16.5716
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 18.0681,
+              "mean": 9.834173749999996,
+              "min": 0.0945,
+              "n": 400,
+              "p50": 10.0468,
+              "p95": 15.3546,
+              "p99": 16.8191
+            },
+            "level": 15,
+            "min_available_ram_mb": 14583.84375,
+            "stable": true,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 15,
+            "worker_private_mb_each": {
+              "max": 129.21875,
+              "mean": 129.19244791666668,
+              "min": 129.15625,
+              "n": 15,
+              "p50": 129.19921875,
+              "p95": 129.21875,
+              "p99": 129.21875
+            },
+            "workers_cpu_cores": 5.834497110702846
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.01171875,
+              "mean": 0.9841796875,
+              "min": 0.9453125,
+              "n": 20,
+              "p50": 1.0,
+              "p95": 1.0078125,
+              "p99": 1.01171875
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 16.1676,
+              "mean": 0.24015887978142078,
+              "min": 0.1087,
+              "n": 732,
+              "p50": 0.2063,
+              "p95": 0.26130000000000003,
+              "p99": 0.30660000000000004
+            },
+            "bridges_cpu_cores": 0.007713852363283692,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": false,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 321.15369999999996,
+              "mean": 16.55412826086957,
+              "min": 4.1453,
+              "n": 184,
+              "p50": 5.6401,
+              "p95": 35.8665,
+              "p99": 218.33929999999998
+            },
+            "foreground_event_ms": {
+              "max": 25.734900000000003,
+              "mean": 4.49722225,
+              "min": 2.4290000000000003,
+              "n": 400,
+              "p50": 2.6748000000000003,
+              "p95": 18.2421,
+              "p99": 22.9068
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 26.5604,
+              "mean": 12.228380499999998,
+              "min": 0.0012,
+              "n": 400,
+              "p50": 13.2317,
+              "p95": 21.6698,
+              "p99": 24.695700000000002
+            },
+            "level": 20,
+            "min_available_ram_mb": 14021.48046875,
+            "stable": false,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 20,
+            "worker_private_mb_each": {
+              "max": 129.21875,
+              "mean": 129.1841796875,
+              "min": 129.14453125,
+              "n": 20,
+              "p50": 129.1953125,
+              "p95": 129.2109375,
+              "p99": 129.21875
+            },
+            "workers_cpu_cores": 5.768033104645381
+          },
+          {
+            "bridge_private_mb_each": {
+              "max": 1.015625,
+              "mean": 0.9853125,
+              "min": 0.9453125,
+              "n": 25,
+              "p50": 1.0,
+              "p95": 1.01171875,
+              "p99": 1.015625
+            },
+            "bridge_round_trip_failures": 0,
+            "bridge_round_trip_ms": {
+              "max": 39.0999,
+              "mean": 0.2939674515235457,
+              "min": 0.1167,
+              "n": 722,
+              "p50": 0.20900000000000002,
+              "p95": 0.2832,
+              "p99": 0.43429999999999996
+            },
+            "bridges_cpu_cores": 0.0076971850076668884,
+            "conditions": {
+              "bridge": true,
+              "database": true,
+              "foreground": false,
+              "ram": true
+            },
+            "db_write_failures": 0,
+            "db_write_ms": {
+              "max": 276.3748,
+              "mean": 27.916316535433072,
+              "min": 4.3641000000000005,
+              "n": 127,
+              "p50": 26.8766,
+              "p95": 68.6493,
+              "p99": 101.06360000000001
+            },
+            "foreground_event_ms": {
+              "max": 40.918000000000006,
+              "mean": 5.983032750000001,
+              "min": 2.411,
+              "n": 400,
+              "p50": 2.6189,
+              "p95": 30.0622,
+              "p99": 36.4496
+            },
+            "foreground_wake_lateness_ms": {
+              "max": 48.696799999999996,
+              "mean": 18.560187249999988,
+              "min": 0.1462,
+              "n": 400,
+              "p50": 18.294999999999998,
+              "p95": 34.4828,
+              "p99": 39.819599999999994
+            },
+            "level": 25,
+            "min_available_ram_mb": 13367.765625,
+            "stable": false,
+            "thresholds_applied": {
+              "bridge_p99_max_ms": 15.0,
+              "db_p99_max_ms": 500.0,
+              "fg_p99_max_ms": 16.67
+            },
+            "units": 25,
+            "worker_private_mb_each": {
+              "max": 129.21875,
+              "mean": 129.18453125,
+              "min": 129.14453125,
+              "n": 25,
+              "p50": 129.19921875,
+              "p95": 129.2109375,
+              "p99": 129.21875
+            },
+            "workers_cpu_cores": 5.79405601452125
+          }
+        ],
+        "max_stable_level": 15,
+        "profile": "cpu_active_128mb_duty60",
+        "rss_mb": 128,
+        "stopped": null
+      }
+    ],
+    "proposed_default": {
+      "max_stable_units__light_64mb_idle": {
+        "value": 60,
+        "label": "measured",
+        "why": "end of the sweep at 60 units; never saturated"
+      },
+      "max_stable_units__medium_192mb_duty5": {
+        "value": 50,
+        "label": "measured",
+        "why": "RAM reserve: level 60 not started (available 5164 MB, projected 2040 MB); no degradation seen"
+      },
+      "max_stable_units__heavy_384mb_duty20": {
+        "value": 30,
+        "label": "measured",
+        "why": "RAM reserve: level 35 not started (available 3666 MB, projected 1980 MB); no degradation seen"
+      },
+      "max_stable_units__cpu_active_128mb_duty60": {
+        "value": 15,
+        "label": "measured",
+        "why": "saturated: first unstable level 20 units (failed: foreground)"
+      },
+      "cpu_foreground_knee_units": {
+        "value": 8,
+        "label": "criterion",
+        "why": "first level of `cpu_active_128mb_duty60` where the foreground p99 exceeds 1.5x the idle p99 (2.4 ms): 8 units = 53% of the stable ceiling of 15"
+      },
+      "ram_reserve_pct_of_total_ram": {
+        "value": 10.0,
+        "label": "criterion",
+        "why": "reserve of the stability criterion, percent of TOTAL RAM = 3224 MiB of 32238 MiB; the sweep started with about 15038 MiB free (the rest of the RAM was already in use)"
+      },
+      "cli_ceiling_options": {
+        "value": "A: dynamic RAM admission only, with 15 as a CPU warning | B: dynamic RAM admission plus an editable fixed cap of 30",
+        "label": "design choice",
+        "why": "the cap of 30 is the measured ceiling of ONE synthetic profile (`heavy_384mb_duty20` = 30) picked because its weights resemble a Node CLI, which is an assumption (real CLIs not measured, F28-Q2); the largest stable count of the other profiles is higher (see the measured lines), so a fixed cap is not the machine limit (N150 asks for the largest number the machine sustains)"
+      },
+      "cli_ceiling_suggestion": {
+        "value": "B",
+        "label": "design choice",
+        "why": "without measured weights per real CLI the RAM admission cannot predict a new CLI's footprint, so an editable cap is a safety net until F28-Q2 is answered; A is equally valid and closer to N150 once weights exist"
+      },
+      "listener_max_connections": {
+        "value": 64,
+        "label": "design choice",
+        "why": "the default of 32 is below the 60 bridges measured stable (bridge p99 0.3-0.6 ms, 1 MiB each); the value itself is a project choice with headroom over the measured counts"
+      }
+    }
+  },
+  "schema": "f28-0b/1",
+  "seed": 28002
+}

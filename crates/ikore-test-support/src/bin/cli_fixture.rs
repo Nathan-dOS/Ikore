@@ -152,6 +152,9 @@ fn main() {
     if mode == "child" {
         heartbeat_loop(heartbeat.expect("child requires --heartbeat"));
     }
+    if mode == "f28-load" {
+        run_f28_load_worker(&args);
+    }
     if mode == "sky-s15" {
         run_sky_s15_worker(&args);
         return;
@@ -1563,4 +1566,34 @@ fn run_sky_s15_worker(args: &[String]) {
         "other_errors": other_errors,
     });
     println!("{summary}");
+}
+
+/// Feature 28 sublayer 0B load worker: touches `--rss-mb` MiB and burns CPU for `--duty-pct`
+/// percent of every 100 ms slice, forever. It reads no stdin and calls nothing external.
+fn run_f28_load_worker(args: &[String]) -> ! {
+    let rss_mb = value_after(args, "--rss-mb")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let duty = value_after(args, "--duty-pct")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(100);
+    let mut block = vec![0_u8; rss_mb << 20];
+    for index in (0..block.len()).step_by(4096) {
+        block[index] = 1;
+    }
+    let slice = Duration::from_millis(100);
+    let busy = Duration::from_millis(duty);
+    let mut accumulator = 0_u64;
+    loop {
+        let started = std::time::Instant::now();
+        while started.elapsed() < busy {
+            accumulator = accumulator.rotate_left(3) ^ 0x9E37_79B9_7F4A_7C15;
+            std::hint::black_box(&mut accumulator);
+        }
+        std::hint::black_box(&block);
+        if busy < slice {
+            thread::sleep(slice - busy);
+        }
+    }
 }
