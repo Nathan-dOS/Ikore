@@ -224,7 +224,7 @@ impl PersistenceService {
         }
 
         let resolution_context =
-            Self::resolution_context(&self.connection()?, Path::new(&root), &project_id)?;
+            Self::resolution_context(&*self.connection()?, Path::new(&root), &project_id)?;
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::validate_mapping_fence(&tx, &job.id, generation, &project_id)?;
@@ -422,7 +422,7 @@ impl PersistenceService {
         }
         let language = SourceLanguage::detect(&source.revision().relative_path);
         if Self::cached_source_matches(
-            &self.connection()?,
+            &*self.connection()?,
             source,
             TREE_SITTER_PARSER_VERSION,
             language.query_version(),

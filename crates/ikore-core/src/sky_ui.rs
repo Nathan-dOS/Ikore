@@ -35,6 +35,7 @@ use ikore_sky::observatory::{
 };
 use ikore_sky::search::coverage_report_for_generation;
 use ikore_sky::tools::PATH_C_WARNING;
+#[cfg(test)]
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -973,7 +974,7 @@ impl WatcherControl for NoopWatcherControl {
 
 impl AppCore {
     fn resolve_sky_project_root(&self, project_id: &str) -> Result<PathBuf, SkyUiError> {
-        let db = Connection::open(self.persistence().database_path())
+        let db = ikore_terminal::history::open(self.persistence().database_path())
             .map_err(|error| SkyUiError::new("index_unavailable", error.to_string()))?;
         let workspace_path: String = db
             .query_row(
@@ -1024,12 +1025,14 @@ impl AppCore {
             if let Some(generation) = generation
                 && let Ok(reports) = list_git_import_reports(&handle, generation.seq)
             {
-                let dismissed_seqs = Connection::open(self.persistence().database_path())
-                    .ok()
-                    .and_then(|db| {
-                        load_dismissed_sky_git_imports(&db, project_id, &generation.branch_ref).ok()
-                    })
-                    .unwrap_or_default();
+                let dismissed_seqs =
+                    ikore_terminal::history::open(self.persistence().database_path())
+                        .ok()
+                        .and_then(|db| {
+                            load_dismissed_sky_git_imports(&db, project_id, &generation.branch_ref)
+                                .ok()
+                        })
+                        .unwrap_or_default();
                 let pending: Vec<_> = reports
                     .into_iter()
                     .filter(|r| {
@@ -1286,12 +1289,14 @@ impl AppCore {
                     constellations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
                 }
 
-                let dismissed_seqs = Connection::open(self.persistence().database_path())
-                    .ok()
-                    .and_then(|db| {
-                        load_dismissed_sky_git_imports(&db, project_id, &generation.branch_ref).ok()
-                    })
-                    .unwrap_or_default();
+                let dismissed_seqs =
+                    ikore_terminal::history::open(self.persistence().database_path())
+                        .ok()
+                        .and_then(|db| {
+                            load_dismissed_sky_git_imports(&db, project_id, &generation.branch_ref)
+                                .ok()
+                        })
+                        .unwrap_or_default();
                 if let Ok(reports) = list_git_import_reports(&handle, generation.seq) {
                     for report in reports {
                         if report.quarantined_stars.is_empty()
@@ -1410,7 +1415,7 @@ impl AppCore {
         }
 
         // Unbound publication receipts (`4-Q98`).
-        let unbound_receipts = Connection::open(self.persistence().database_path())
+        let unbound_receipts = ikore_terminal::history::open(self.persistence().database_path())
             .ok()
             .and_then(|db| load_unbound_publication_receipts(&db, project_id, &branch_ref).ok())
             .unwrap_or_default()
@@ -1679,7 +1684,7 @@ impl AppCore {
     /// Returns whether the user-scoped first-edit English notice flag has already been recorded in
     /// `V84` `sky_ui_flags` (`project_id IS NULL`, `4-Q111`, `HE-R12`).
     pub fn has_seen_sky_english_notice(&self) -> bool {
-        Connection::open(self.persistence().database_path())
+        ikore_terminal::history::open(self.persistence().database_path())
             .ok()
             .and_then(|db| {
                 has_sky_ui_flag(&db, None, SKY_FLAG_OBSERVATORY_ENGLISH_NOTICE_SEEN).ok()
@@ -1698,7 +1703,7 @@ impl AppCore {
             .trim_start_matches("./")
             .trim_start_matches("observatory/")
             .to_owned();
-        let db = Connection::open(self.persistence().database_path())
+        let db = ikore_terminal::history::open(self.persistence().database_path())
             .map_err(|error| SkyUiError::new("index_unavailable", error.to_string()))?;
         let first_edit_for_user =
             claim_sky_ui_flag_once(&db, None, SKY_FLAG_OBSERVATORY_ENGLISH_NOTICE_SEEN)
@@ -1730,7 +1735,7 @@ impl AppCore {
                 .map(|root| current_checkout_identity(&sky, &root).0)
                 .unwrap_or_else(|_| "HEAD".to_owned())
         });
-        if let Ok(db) = Connection::open(self.persistence().database_path()) {
+        if let Ok(db) = ikore_terminal::history::open(self.persistence().database_path()) {
             let _ = dismiss_sky_git_import(&db, project_id, &branch_ref, generation_seq);
         }
         sky_app(self.persistence().database_path()).bump_project_revision(project_id);

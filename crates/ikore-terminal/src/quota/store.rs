@@ -77,7 +77,7 @@ impl QuotaStore {
     }
 
     fn connection(&self) -> rusqlite::Result<Connection> {
-        let connection = Connection::open(&self.db_path)?;
+        let connection = crate::history::open(&self.db_path)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(connection)
     }

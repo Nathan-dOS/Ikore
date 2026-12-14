@@ -35,7 +35,9 @@ use ikore_sky::tools::{
     ToolErrorEnvelope, default_companion_sky_policy, dispatch_api_tool_call,
     publish_prepared_stage,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use super::listener::SkyTransportHost;
@@ -957,7 +959,7 @@ impl SkyApp {
                 .pin_step_generation(&execution, &context.project_id, generation_seq);
             return Ok(token);
         }
-        let db = Connection::open(&self.db_path)
+        let db = ikore_terminal::history::open(&self.db_path)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
         let pending = super::step_state::recover_step_after_crash(&db, &execution)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
@@ -1122,7 +1124,7 @@ impl SkyApp {
     }
 
     fn replay_generation_events(&self, handle: &SkyIndexHandle) -> Result<(), ToolErrorEnvelope> {
-        let mut db = Connection::open(&self.db_path)
+        let mut db = ikore_terminal::history::open(&self.db_path)
             .map_err(|_| ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))?;
         let _ = db.pragma_update(None, "foreign_keys", "ON");
         let _ = db.busy_timeout(std::time::Duration::from_secs(5));
@@ -1188,7 +1190,7 @@ impl SkyApp {
 
     /// Whether the Companion reads the Sky of the project: on unless turned off (`1b-Q2`).
     pub fn companion_enabled(&self, project_id: &str) -> bool {
-        Connection::open(&self.db_path)
+        ikore_terminal::history::open(&self.db_path)
             .ok()
             .and_then(|db| {
                 db.query_row(
@@ -1205,7 +1207,7 @@ impl SkyApp {
 
     /// Turns the Companion's reading of the Sky on or off for a project (`1b-Q2`).
     pub fn set_companion_enabled(&self, project_id: &str, enabled: bool) -> rusqlite::Result<()> {
-        Connection::open(&self.db_path)?.execute(
+        ikore_terminal::history::open(&self.db_path)?.execute(
             "INSERT INTO sky_project_settings(project_id, companion_sky_enabled) VALUES (?1, ?2)
              ON CONFLICT(project_id) DO UPDATE SET companion_sky_enabled = excluded.companion_sky_enabled",
             params![project_id, i64::from(enabled)],
@@ -1505,7 +1507,7 @@ impl ikore_sky::tools::PublicationProbe for NoProbe {
 
 /// The project's pulsations, newest first, ID ascending on ties (`ST-R02`).
 fn recent_pulsations(db_path: &Path, project_id: &str) -> Vec<String> {
-    let Ok(db) = Connection::open(db_path) else {
+    let Ok(db) = ikore_terminal::history::open(db_path) else {
         return Vec::new();
     };
     let Ok(mut statement) = db.prepare(

@@ -624,7 +624,7 @@ impl PersistenceService {
         }
         self.wake_scheduler();
         self.reconcile_publications()?;
-        let result = Self::find_pulsation_by_id(&self.connection()?, pulse)?
+        let result = Self::find_pulsation_by_id(&*self.connection()?, pulse)?
             .ok_or_else(|| invalid("Pulsation missing"))?;
         if result.terminal_reason.as_deref() == Some("publication_conflict") {
             return Err(invalid(
@@ -1619,7 +1619,7 @@ impl PersistenceService {
         if shutdown.is_some_and(CancellationToken::is_cancelled) {
             return Ok(false);
         }
-        if !Self::reserve_slot(&self.connection()?, JobClass::Main, &token, None, None)? {
+        if !Self::reserve_slot(&*self.connection()?, JobClass::Main, &token, None, None)? {
             return Ok(false);
         }
         let _slot = self.slot_guard(token.clone()).quiet();
@@ -1631,7 +1631,7 @@ impl PersistenceService {
             }
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let candidate=tx.query_row("SELECT o.artifact_id FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id JOIN pulsations p ON p.id=o.pulsation_id JOIN jobs j ON j.id=a.producer_job_id WHERE o.job_class='main' AND p.id IN (SELECT id FROM coordinated_pulsations) AND j.generation=a.generation AND j.status='done' AND o.state IN ('pending','applying') AND a.acceptance='accepted' AND a.input_revision=p.input_revision ORDER BY p.created_at,p.project_id,p.queue_sequence,o.updated_at,o.artifact_id LIMIT 1",[],|r|r.get::<_,String>(0)).optional()?;
+            let candidate=tx.query_row("SELECT o.artifact_id FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id JOIN pulsations p ON p.id=o.pulsation_id JOIN jobs j ON j.id=a.producer_job_id WHERE o.job_class='main' AND p.id IN (SELECT id FROM coordinated_pulsations) AND j.generation=a.generation AND j.status='done' AND o.state IN ('pending','applying') AND a.acceptance='accepted' AND a.input_revision=p.input_revision AND NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=p.id) ORDER BY p.created_at,p.project_id,p.queue_sequence,o.updated_at,o.artifact_id LIMIT 1",[],|r|r.get::<_,String>(0)).optional()?;
             let Some(id) = candidate else {
                 tx.commit()?;
                 break;
@@ -1641,7 +1641,10 @@ impl PersistenceService {
                 [&id],
                 |r| r.get(0),
             )?;
-            if self.user_cancellation_pending(&pulse) {
+            if self.user_cancellation_pending(&pulse)
+                || self.host().paused(&pulse)
+                || self.host().closing()
+            {
                 break;
             }
             tx.execute("UPDATE runtime_slots SET project_id=(SELECT project_id FROM artifact_publications WHERE artifact_id=?2) WHERE token=?1",params![token,id])?;
@@ -1839,6 +1842,13 @@ impl PersistenceService {
             publication::publish(Path::new(&root), &path, &expected, &content)
         };
         match result {
+            Err(ref error) if crate::host::disk::full_failure(error) => {
+                // Preserve the existing outbox and file ownership. Retry replays the
+                // exact desired bytes, including a replace that failed during fsync.
+                self.pause_volume(&tx, Path::new(&root), &project_id, &pulse)?;
+                tx.commit()?;
+                return Ok(());
+            }
             Ok(()) => {
                 #[cfg(test)]
                 if let Some((entered, release)) =

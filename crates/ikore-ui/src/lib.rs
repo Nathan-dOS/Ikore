@@ -42,6 +42,8 @@ mod hitl;
 mod home_charts;
 mod home_stats;
 mod home_view;
+mod host_dialog;
+pub use host_dialog::open_history_reader;
 mod icons;
 mod layers_view;
 #[cfg(test)]

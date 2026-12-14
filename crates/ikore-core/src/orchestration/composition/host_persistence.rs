@@ -266,7 +266,7 @@ impl PersistenceService {
         project_id: &str,
     ) -> Result<CompositionSettings, PersistenceServiceError> {
         let project_id = Self::normalize_project_id(project_id)?;
-        Self::composition_settings_for(&self.connection()?, &project_id)
+        Self::composition_settings_for(&*self.connection()?, &project_id)
     }
 
     /// Persists project settings. Affects future admissions only.
@@ -1618,7 +1618,7 @@ impl PersistenceService {
         project_id: &str,
     ) -> Result<Vec<(ValidationCommandProfileV1, bool)>, PersistenceServiceError> {
         let project_id = Self::normalize_project_id(project_id)?;
-        Self::validation_profiles_for(&self.connection()?, &project_id)
+        Self::validation_profiles_for(&*self.connection()?, &project_id)
     }
 
     /// Presets detected from the project's manifests; never persisted or

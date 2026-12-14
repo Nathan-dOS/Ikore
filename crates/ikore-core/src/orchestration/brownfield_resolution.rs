@@ -645,7 +645,7 @@ impl PersistenceService {
     ) -> Result<Option<String>, PersistenceServiceError> {
         let project = self.active_project_by_id(project_id)?;
         let context = Self::resolution_context(
-            &self.connection()?,
+            &*self.connection()?,
             Path::new(&project.workspace_path),
             project_id,
         )?;

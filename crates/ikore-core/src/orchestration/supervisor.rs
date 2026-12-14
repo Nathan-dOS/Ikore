@@ -28,6 +28,9 @@ impl PersistenceService {
             if shutdown.is_cancelled() {
                 break;
             }
+            if !self.host().can_claim() {
+                tokio::select! { _ = shutdown.cancelled()=>break, _=sleep(Duration::from_millis(250))=>continue }
+            }
             let result = match class {
                 JobClass::Main => self.process_next_pending_job_until(Some(shutdown)).await,
                 JobClass::Background => self.process_knowledge_background(shutdown).await,
@@ -122,6 +125,17 @@ impl PersistenceService {
         let _slot = self.slot_guard(Self::job_slot_token(&job));
         if shutdown.is_some_and(CancellationToken::is_cancelled) {
             cancellation.cancel();
+        }
+        if let Some(pulse) = job.pulsation_id.clone() {
+            let s = self.clone();
+            if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
+                let project = s.project_of(&pulse)?;
+                s.retire_outputs(&project, "pulsation", &pulse)
+            })
+            .await
+            {
+                eprintln!("Deferred temporary file cleanup: {error}");
+            }
         }
         let result = self.process_claimed_job(&job, &cancellation).await;
         self.unregister_job_cancellation(&job.id);

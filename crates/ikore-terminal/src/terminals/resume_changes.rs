@@ -71,9 +71,7 @@ pub(super) fn record_snapshot_manifest(
     run: &TerminalRun,
     snapshot: &SnapshotPreparation,
 ) -> Result<(), TerminalError> {
-    let mut db = Connection::open(db_path)?;
-    db.pragma_update(None, "foreign_keys", "ON")?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut db = crate::history::open(db_path)?;
     let transaction = db.transaction()?;
     let now = Utc::now().to_rfc3339();
     let mut budget = MAX_RUN_BLOB_BYTES;

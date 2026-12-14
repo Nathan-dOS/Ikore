@@ -1,0 +1,511 @@
+//! Host-only, content-checked retirement. Nothing under a project is an
+//! automatic cleanup candidate. Build cleanup is a separate, approved command.
+#[cfg(test)]
+use super::disk::GB;
+use crate::file_digest as digest;
+use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs, io,
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+};
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) busy: BTreeSet<String>,
+    leases: HashMap<PathBuf, usize>,
+}
+
+fn invalid(s: &str) -> Error {
+    Error::Validation(s.into())
+}
+fn checked(root: &Path, relative: &Path) -> Result<PathBuf, Error> {
+    let mut current = root.to_owned();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(invalid("Invalid cleanup path."));
+        };
+        current.push(name);
+        if let Ok(m) = fs::symlink_metadata(&current) {
+            if m.is_symlink() {
+                return Err(invalid("Cleanup cannot follow links."));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes() & 0x400 != 0 {
+                    return Err(invalid("Cleanup cannot enter a reparse point."));
+                }
+            }
+        }
+    }
+    Ok(current)
+}
+
+pub(crate) struct CacheInventory<'a> {
+    lease: CacheUse<'a>,
+    before: BTreeSet<PathBuf>,
+}
+
+pub struct CacheUse<'a> {
+    host: &'a super::Host,
+    path: PathBuf,
+}
+impl Drop for CacheUse<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .host
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = state.leases.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                state.leases.remove(&self.path);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryOffer {
+    pub bytes: u64,
+    pub older_than_days: u32,
+    pub eligible: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recipe {
+    pub directory: String,
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl Recipe {
+    pub fn suggestion(language: &str) -> Option<&'static str> {
+        match language.to_ascii_lowercase().as_str() {
+            "rust" => Some("Remove only target/debug/incremental and target/debug/deps"),
+            "typescript" | "javascript" => Some("Remove the generated dist directory"),
+            "python" => Some("Remove __pycache__ directories"),
+            "java" => Some("Remove build output with the project's clean task"),
+            _ => None,
+        }
+    }
+    fn validate(&self, root: &Path) -> Result<(), Error> {
+        if !matches!(
+            self.directory.as_str(),
+            "target" | "build" | "dist" | "node_modules" | "__pycache__"
+        ) {
+            return Err(invalid("Declare a build folder."));
+        }
+        checked(root, Path::new(&self.directory))?;
+        let exe = &self.executable;
+        if !exe.is_absolute()
+            || !exe.is_file()
+            || exe.canonicalize()?.starts_with(root.canonicalize()?)
+        {
+            return Err(invalid(
+                "Select an absolute executable outside the workspace.",
+            ));
+        }
+        let ext = exe
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let stem = exe
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "cmd" | "bat" | "ps1")
+            || matches!(stem.as_str(), "cmd" | "powershell" | "pwsh" | "bash" | "sh")
+            || self
+                .args
+                .iter()
+                .any(|a| a.contains(['|', '>', '<', '\0', '\r', '\n']))
+        {
+            return Err(invalid("Project cleanup must be a direct command."));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Authority {
+    Developer,
+    CleanupPipeline,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    Panel,
+    Alert,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildReport {
+    pub directory: String,
+    pub bytes: u64,
+    pub weekly_growth: Option<i64>,
+    pub offer: bool,
+}
+
+struct ProjectUse<'a> {
+    service: &'a PersistenceService,
+    project: String,
+}
+impl Drop for ProjectUse<'_> {
+    fn drop(&mut self) {
+        self.service
+            .host()
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .busy
+            .remove(&self.project);
+        self.service.wake_scheduler();
+    }
+}
+
+impl PersistenceService {
+    fn data_root(&self) -> Result<&Path, Error> {
+        self.database_path()
+            .parent()
+            .ok_or_else(|| invalid("Missing data root."))
+    }
+    fn build_root(&self, project: &str) -> Result<PathBuf, Error> {
+        Ok(PathBuf::from(self.connection()?.query_row(
+            "SELECT workspace_path FROM projects WHERE id=?1 AND is_archived=0",
+            [project],
+            |r| r.get::<_, String>(0),
+        )?))
+    }
+    pub(crate) fn cache_use(&self, path: &Path) -> CacheUse<'_> {
+        let mut state = self
+            .host()
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state.leases.entry(path.to_owned()).or_default() += 1;
+        CacheUse {
+            host: self.host(),
+            path: path.to_owned(),
+        }
+    }
+
+    /// Take the inventory off the async executor. Only newly created files can
+    /// enter the registry. A pre-existing file is never assumed to be ours.
+    pub(crate) async fn track_cache(
+        &self,
+        environment: &[(String, String)],
+    ) -> Option<CacheInventory<'_>> {
+        let dir = PathBuf::from(&environment.iter().find(|(k, _)| k == "CARGO_TARGET_DIR")?.1);
+        let lease = self.cache_use(&dir);
+        let service = self.clone();
+        let before=tokio::task::spawn_blocking(move|| ->Result<_,Error>{
+            let base=service.data_root()?;
+            let relative=dir.strip_prefix(base).map_err(|_|invalid("Cache escapes data root."))?;
+            if !relative.starts_with("stage_candidates/cache") {return Err(invalid("Unmanaged cache."));}
+            let root=checked(base,relative)?;
+            let mut entries=BTreeSet::new();
+            if root.try_exists()? {
+                for entry in walkdir::WalkDir::new(&root).follow_links(false){
+                    entries.insert(entry.map_err(io::Error::other)?.into_path());
+                }
+                let prefix=format!("{}{}",relative.display(),std::path::MAIN_SEPARATOR);
+                service.connection()?.execute("UPDATE host_owned_files SET last_used=?1 WHERE category='cache' AND substr(relative_path,1,length(?2))=?2",params![chrono::Utc::now().timestamp_micros(),prefix])?;
+            }
+            Ok(entries)
+        }).await.ok()?.ok()?;
+        Some(CacheInventory { lease, before })
+    }
+
+    pub(crate) async fn finish_cache(
+        &self,
+        tracking: Option<CacheInventory<'_>>,
+        project: &str,
+        pulse: &str,
+    ) {
+        let Some(CacheInventory { lease, before }) = tracking else {
+            return;
+        };
+        let service = self.clone();
+        let dir = lease.path.clone();
+        let project = project.to_owned();
+        let pulse = pulse.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
+            let files = walkdir::WalkDir::new(&dir)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_file() && !before.contains(e.path()))
+                .map(|e| e.into_path());
+            service.record_owned(&project, "pulsation", &pulse, true, &dir, files)
+        })
+        .await;
+        if let Ok(Err(error)) = result {
+            eprintln!("Cache accounting deferred: {error}");
+        }
+        drop(lease);
+    }
+
+    // Only the materializer's manifest and a host-issued cache destination
+    // can register files. No public command accepts an arbitrary deletion path.
+    pub(crate) fn record_owned(
+        &self,
+        project: &str,
+        pipeline: &str,
+        run: &str,
+        cache: bool,
+        dir: &Path,
+        files: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<(), Error> {
+        let base = self.data_root()?;
+        let root = base.join("stage_candidates");
+        if !dir.starts_with(&root) || cache != dir.starts_with(root.join("cache")) {
+            return Err(invalid("Unexpected host output directory."));
+        }
+        let mut entries = vec![];
+        for path in files {
+            if !path.starts_with(dir) {
+                return Err(invalid("Output escapes the execution folder."));
+            }
+            let relative = path
+                .strip_prefix(base)
+                .map_err(|_| invalid("Invalid managed path."))?;
+            let path = checked(base, relative)?;
+            if !path.is_file() {
+                continue;
+            }
+            let Some(key) = relative.to_str() else {
+                continue;
+            };
+            entries.push((key.to_owned(), digest(&path)?, path.metadata()?.len()));
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.connection()?;
+        let tx = db.transaction()?;
+        let now = chrono::Utc::now().timestamp_micros();
+        for (key, hash, len) in entries {
+            tx.execute(
+                "INSERT OR REPLACE INTO host_owned_files VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    key,
+                    project,
+                    pipeline,
+                    run,
+                    if cache { "cache" } else { "temp" },
+                    hash,
+                    len,
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn retire_outputs(
+        &self,
+        project: &str,
+        pipeline: &str,
+        run: &str,
+    ) -> Result<(), Error> {
+        let base = self.data_root()?;
+        let db = self.connection()?;
+        let limit = self.host().limits().cache_bytes;
+        let mut total: u64 = db.query_row(
+            "SELECT COALESCE(sum(bytes),0) FROM host_owned_files WHERE category='cache'",
+            [],
+            |r| r.get(0),
+        )?;
+        let rows=db.prepare("SELECT relative_path,execution,category,sha256,bytes FROM host_owned_files
+            WHERE (category='cache' AND ?4) OR (category='temp' AND project_id=?1 AND pipeline=?2 AND execution<>?3
+             AND NOT EXISTS(SELECT 1 FROM pulsations WHERE id=execution AND status NOT IN ('done','failed'))
+             AND NOT EXISTS(SELECT 1 FROM custom_pipeline_runs WHERE id=execution AND status IN ('running','queued','waiting')))
+            ORDER BY last_used,relative_path")?.query_map(params![project,pipeline,run,total>limit],|r|
+                Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, owner, category, hash, bytes) in rows {
+            if category == "cache" && total <= limit {
+                continue;
+            }
+            let relative = Path::new(&key);
+            if !relative.starts_with("stage_candidates")
+                || (category == "cache") != relative.starts_with("stage_candidates/cache")
+            {
+                continue;
+            }
+            let Ok(path) = checked(base, relative) else {
+                continue;
+            };
+            let state = self
+                .host()
+                .cleanup
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.host().execution_in_use(&owner)
+                || state.leases.keys().any(|p| path.starts_with(p))
+            {
+                continue;
+            }
+            if path.try_exists()? {
+                if !path.is_file() || digest(&path)? != hash {
+                    continue;
+                }
+                fs::remove_file(&path)?;
+            }
+            drop(state);
+            db.execute(
+                "DELETE FROM host_owned_files WHERE relative_path=?1 AND sha256=?2",
+                params![key, hash],
+            )?;
+            if category == "cache" {
+                total = total.saturating_sub(bytes);
+            }
+        }
+        Ok(())
+    }
+    pub fn history_offer(&self) -> Result<HistoryOffer, Error> {
+        let db = self.connection()?;
+        let eligible=db.query_row("SELECT (SELECT count(*) FROM pulsations WHERE status IN ('done','failed') AND julianday(updated_at)<julianday('now','-90 days')) +
+             (SELECT count(*) FROM custom_pipeline_runs WHERE finished_at IS NOT NULL AND julianday(finished_at)<julianday('now','-90 days'))",[],|r|r.get(0))?;
+        let bytes = self.database_path().metadata()?.len()
+            + self
+                .database_path()
+                .with_extension("db-wal")
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(0);
+        Ok(HistoryOffer {
+            bytes,
+            eligible,
+            older_than_days: 90,
+        })
+    }
+
+    pub fn declare_cleanup(
+        &self,
+        project: &str,
+        mut recipe: Recipe,
+        threshold: u64,
+    ) -> Result<(), Error> {
+        recipe.validate(&self.build_root(project)?)?;
+        recipe.executable = recipe.executable.canonicalize()?;
+        let raw = serde_json::to_string(&recipe).map_err(|e| invalid(&e.to_string()))?;
+        self.connection()?.execute(
+            "INSERT OR REPLACE INTO host_cleanup(project_id,recipe,threshold) VALUES(?1,?2,?3)",
+            params![project, raw, threshold],
+        )?;
+        Ok(())
+    }
+    pub fn cleanup_recipe(&self, project: &str) -> Result<Option<Recipe>, Error> {
+        let raw: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT recipe FROM host_cleanup WHERE project_id=?1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.map(|s| serde_json::from_str(&s).map_err(|e| invalid(&e.to_string())))
+            .transpose()
+    }
+    pub fn measure_build(&self, project: &str, _reason: Measure) -> Result<BuildReport, Error> {
+        let db = self.connection()?;
+        let recipe = self
+            .cleanup_recipe(project)?
+            .ok_or_else(|| invalid("No cleanup command declared."))?;
+        let path = checked(&self.build_root(project)?, Path::new(&recipe.directory))?;
+        let mut bytes = 0u64;
+        if path.try_exists()? {
+            for file in walkdir::WalkDir::new(path).follow_links(false) {
+                let file = file.map_err(io::Error::other)?;
+                if file.file_type().is_file() {
+                    bytes = bytes.saturating_add(file.metadata().map_err(io::Error::other)?.len());
+                }
+            }
+        }
+        let (threshold, prior, at): (u64, Option<i64>, Option<i64>) = db.query_row(
+            "SELECT threshold,measured_bytes,measured_at FROM host_cleanup WHERE project_id=?1",
+            [project],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let now = chrono::Utc::now().timestamp();
+        let recent = at.is_some_and(|last| now - last <= 7 * 86400);
+        if !recent {
+            db.execute(
+                "UPDATE host_cleanup SET measured_bytes=?2,measured_at=?3 WHERE project_id=?1",
+                params![project, bytes, now],
+            )?;
+        }
+        Ok(BuildReport {
+            directory: recipe.directory,
+            bytes,
+            weekly_growth: prior.filter(|_| recent).map(|p| bytes as i64 - p),
+            offer: bytes > threshold,
+        })
+    }
+
+    fn acquire_cleanup(&self, project: &str) -> Option<ProjectUse<'_>> {
+        let mut state = self
+            .host()
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.host().project_in_use(project) || !state.busy.insert(project.into()) {
+            return None;
+        }
+        Some(ProjectUse {
+            service: self,
+            project: project.into(),
+        })
+    }
+
+    /// The trusted caller passes back the exact command that was approved. A
+    /// queued request cannot silently pick up a different project declaration.
+    pub async fn run_cleanup(
+        &self,
+        project: &str,
+        approved: &Recipe,
+        authority: Option<Authority>,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool, Error> {
+        if authority.is_none() {
+            return Err(invalid("Project cleanup needs approval."));
+        }
+        let _guard = loop {
+            if self.host().closing() || stop.is_cancelled() {
+                return Ok(false);
+            }
+            if let Some(guard) = self.acquire_cleanup(project) {
+                break guard;
+            }
+            tokio::select! {_=stop.cancelled()=>return Ok(false),_=tokio::time::sleep(std::time::Duration::from_millis(250))=>{}}
+        };
+        let root = self.build_root(project)?;
+        if self.cleanup_recipe(project)?.as_ref() != Some(approved) {
+            return Err(invalid("Cleanup declaration changed."));
+        }
+        approved.validate(&root)?;
+        let mut command = tokio::process::Command::new(&approved.executable);
+        command
+            .args(&approved.args)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let (mut child, tree) =
+            crate::terminals::ProcessTreeJob::spawn(&mut command).map_err(io::Error::from)?;
+        tokio::select! {
+            result=child.wait()=>Ok(result?.success()),
+            _=stop.cancelled()=>{tree.terminate();let _=child.wait().await;Ok(false)}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

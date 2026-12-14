@@ -1562,6 +1562,8 @@ pub(crate) struct BaseChangedPauseRequest {
 
 #[derive(Clone)]
 pub struct PersistenceService {
+    pub(crate) history: Arc<crate::history::History>,
+    pub(crate) host: Arc<crate::host::Host>,
     db_path: PathBuf,
     runtime_control: Arc<RuntimeControl>,
     embedding_gateway: Arc<dyn EmbeddingGateway>,
@@ -1616,44 +1618,60 @@ impl PersistenceService {
         jitter: Arc<dyn JitterSource>,
         llm_client: Client,
     ) -> Result<Self, PersistenceServiceError> {
-        fs::create_dir_all(app_data_dir)?;
-        // A database from before the rename to Ikore is renamed once, before opening.
-        crate::app_names::adopt_legacy_database(app_data_dir)?;
-        let db_path = app_data_dir.join(crate::app_names::DATABASE_FILE_NAME);
-        #[cfg(any(test, feature = "test-db-template"))]
-        test_db_template::seed_if_absent(&db_path);
-        let mut connection = Connection::open(&db_path)?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-
-        crate::orchestration::upgrade::backup_before_upgrade(&connection, app_data_dir)?;
-        let runner = embedded::migrations::runner();
-        crate::orchestration::upgrade::reconcile_migration_checksums(&connection, &runner)?;
-        // V24 rebuilds CHECK-constrained tables without cascading into their history.
-        connection.pragma_update(None, "foreign_keys", "OFF")?;
-        runner
-            .run(&mut connection)
-            .map_err(PersistenceServiceError::Migration)?;
-        let broken_references: i64 =
-            connection.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get(0)
-            })?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        if broken_references != 0 {
-            return Err(PersistenceServiceError::Validation(
-                "Migration left invalid foreign keys".into(),
-            ));
-        }
-        crate::project_deletion::recover_project_deletions(&connection, app_data_dir)?;
-        // A report outlives its pulsation only until the next start.
-        if let Err(error) = crate::reports::store::sweep_orphan_reports(&connection, app_data_dir) {
-            eprintln!("pulsation report cleanup deferred: {error}");
-        }
-        crate::orchestration::upgrade::adapt_legacy(&mut connection)?;
-        Self::ensure_builtin_templates(&mut connection)?;
-
+        let (history, db_path, existed) = crate::history::History::admit(app_data_dir)?;
         let llm_repository = SqliteLlmRepository::new(&db_path);
-        llm_repository.ensure_legacy_configuration()?;
+        let host = if !history.read_only {
+            #[cfg(any(test, feature = "test-db-template"))]
+            test_db_template::seed_if_absent(&db_path);
+            let mut connection = Connection::open(&db_path)?;
+            if ikore_terminal::history::version(&connection)? > ikore_terminal::history::FORMAT {
+                return Err(PersistenceServiceError::Retryable(
+                    "History changed while opening. Reopen Ikore.".into(),
+                ));
+            }
+            let runner = embedded::migrations::runner();
+            if existed {
+                crate::orchestration::upgrade::backup_before_upgrade(&connection, app_data_dir)?;
+            }
+            let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+            if mode != "wal" {
+                return Err(PersistenceServiceError::Validation(
+                    "Cannot enable WAL for history.".into(),
+                ));
+            }
+            ikore_terminal::history::configure(&connection)?;
+            crate::orchestration::upgrade::reconcile_migration_checksums(&connection, &runner)?;
+            // V24 rebuilds CHECK-constrained tables without cascading into their history.
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            runner
+                .run(&mut connection)
+                .map_err(PersistenceServiceError::Migration)?;
+            let broken_references: i64 = connection.query_row(
+                "SELECT count(*) FROM pragma_foreign_key_check",
+                [],
+                |row| row.get(0),
+            )?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+            if broken_references != 0 {
+                return Err(PersistenceServiceError::Validation(
+                    "Migration left invalid foreign keys".into(),
+                ));
+            }
+            crate::project_deletion::recover_project_deletions(&connection, app_data_dir)?;
+            // A report outlives its pulsation only until the next start.
+            if let Err(error) =
+                crate::reports::store::sweep_orphan_reports(&connection, app_data_dir)
+            {
+                eprintln!("pulsation report cleanup deferred: {error}");
+            }
+            crate::orchestration::upgrade::adapt_legacy(&mut connection)?;
+            Self::ensure_builtin_templates(&mut connection)?;
+
+            llm_repository.ensure_legacy_configuration()?;
+            crate::host::Host::load(&connection)?
+        } else {
+            crate::host::Host::default()
+        };
         let llm_router = Arc::new(ProviderRouter::new(
             llm_repository.clone(),
             llm_client.clone(),
@@ -1665,6 +1683,8 @@ impl PersistenceService {
         let api_model_catalog =
             ApiModelCatalogService::new(llm_repository.clone(), credentials.clone(), llm_client);
         let service = Self {
+            history,
+            host: Arc::new(host),
             db_path: db_path.clone(),
             runtime_control: Arc::new(RuntimeControl::default()),
             embedding_gateway,
@@ -1680,7 +1700,9 @@ impl PersistenceService {
             git_locks: Arc::new(crate::git_tool::GitProjectLocks::default()),
             git_events: Arc::new(Mutex::new(None)),
         };
-        if let Some(sky) = crate::sky_host::app::existing_sky_app(&db_path) {
+        if !service.history_is_read_only()
+            && let Some(sky) = crate::sky_host::app::existing_sky_app(&db_path)
+        {
             sky.attach_persistence(service.clone());
         }
         Ok(service)
@@ -1740,7 +1762,7 @@ impl PersistenceService {
     /// ADR-037 M2: where a new follower of the project's exchange log starts.
     pub fn exchange_cursor(&self, project_id: &str) -> Result<i64, PersistenceServiceError> {
         Ok(crate::exchange::log::project_cursor(
-            &self.connection()?,
+            &*self.connection()?,
             project_id,
         )?)
     }
@@ -1753,18 +1775,15 @@ impl PersistenceService {
         limit: usize,
     ) -> Result<crate::exchange::log::Page, PersistenceServiceError> {
         Ok(crate::exchange::log::read_after(
-            &self.connection()?,
+            &*self.connection()?,
             project_id,
             after_global_seq,
             limit,
         )?)
     }
 
-    pub(crate) fn connection(&self) -> Result<Connection, PersistenceServiceError> {
-        let connection = Connection::open(&self.db_path)?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(connection)
+    pub(crate) fn connection(&self) -> Result<crate::history::Lease, PersistenceServiceError> {
+        self.history.lease(&self.db_path)
     }
 
     pub fn attach_terminal_service(&self, service: Arc<TerminalService>) {
@@ -1873,7 +1892,7 @@ impl PersistenceService {
         }
     }
 
-    fn now_iso() -> String {
+    pub(crate) fn now_iso() -> String {
         Utc::now().to_rfc3339()
     }
 
@@ -1909,7 +1928,7 @@ impl PersistenceService {
     }
 
     fn load_runtime_config(&self) -> Result<AgentRuntimeConfig, PersistenceServiceError> {
-        Self::runtime_config_from(&self.connection()?)
+        Self::runtime_config_from(&*self.connection()?)
     }
 
     /// The runtime configuration read on `connection`, for callers inside an
@@ -2034,6 +2053,16 @@ impl PersistenceService {
         }
     }
 
+    pub fn active_execution_count(&self) -> usize {
+        let count = |m: &Mutex<HashMap<String, CancellationToken>>| {
+            m.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        };
+        count(&self.runtime_control.cancellations)
+            + count(&self.runtime_control.manual_api_cancellations)
+    }
+
     pub fn cancel_all_active_jobs(&self) -> usize {
         let Ok(guard) = self.runtime_control.cancellations.lock() else {
             return 0;
@@ -2058,7 +2087,7 @@ impl PersistenceService {
         cancellations.len() + manual_api.len()
     }
 
-    fn request_job_cancellation(&self, job_id: &str) -> bool {
+    pub(crate) fn request_job_cancellation(&self, job_id: &str) -> bool {
         if let Ok(guard) = self.runtime_control.cancellations.lock()
             && let Some(token) = guard.get(job_id)
         {

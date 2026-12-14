@@ -4,6 +4,8 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod agent_timeout;
+pub mod awake;
+pub mod history;
 pub mod host;
 pub mod http_client;
 pub mod quota;

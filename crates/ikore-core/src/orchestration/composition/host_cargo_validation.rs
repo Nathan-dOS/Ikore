@@ -155,7 +155,7 @@ impl PersistenceService {
         // The shared candidate may contain assets approved by other checks of
         // this same execution. Reconstruct that exact frozen union as well.
         let additional_inputs = Self::frozen_validation_context(
-            &self.connection()?,
+            &*self.connection()?,
             receipt.stage_execution_id.as_str(),
         )?
         .map(|(_, profiles)| {
@@ -168,7 +168,7 @@ impl PersistenceService {
                 .collect()
         })
         .unwrap_or_else(|| policy.additional_inputs.clone());
-        let excluded_paths = Self::generated_validation_paths(&self.connection()?, project_id)?;
+        let excluded_paths = Self::generated_validation_paths(&*self.connection()?, project_id)?;
         let candidate = tokio::task::spawn_blocking(move || {
             capture_baseline_excluding(&source, &destination, &additional_inputs, &excluded_paths)
         })
@@ -219,7 +219,7 @@ impl PersistenceService {
         check_ref: &str,
     ) -> Result<Option<CargoValidationPolicyV1>, PersistenceServiceError> {
         let project_id = Self::normalize_project_id(project_id)?;
-        Self::cargo_validation_policy_on(&self.connection()?, &project_id, check_ref)
+        Self::cargo_validation_policy_on(&*self.connection()?, &project_id, check_ref)
     }
 
     pub(crate) fn cargo_validation_policy_on(
@@ -313,7 +313,7 @@ impl PersistenceService {
         &self,
         receipt_id: &str,
     ) -> Result<Option<RunEvidenceDetailsV1>, PersistenceServiceError> {
-        Self::validation_evidence_on(&self.connection()?, receipt_id)
+        Self::validation_evidence_on(&*self.connection()?, receipt_id)
     }
 
     pub(crate) fn validation_evidence_on(
@@ -393,7 +393,7 @@ impl PersistenceService {
         if profiles.is_empty() {
             return Ok(());
         }
-        let context = Self::frozen_validation_context(&self.connection()?, &execution.id)?;
+        let context = Self::frozen_validation_context(&*self.connection()?, &execution.id)?;
         let data_dir = self.database_path().parent().ok_or_else(|| {
             PersistenceServiceError::Runtime("Validation data directory unavailable.".into())
         })?;
@@ -428,7 +428,7 @@ impl PersistenceService {
             .collect();
         let source = std::path::PathBuf::from(&project.workspace_path);
         let target = baseline_dir.clone();
-        let excluded_paths = Self::generated_validation_paths(&self.connection()?, &project.id)?;
+        let excluded_paths = Self::generated_validation_paths(&*self.connection()?, &project.id)?;
         let excluded_keys = excluded_paths
             .iter()
             .map(|path| comp::RelPath::new(path.clone()).map(|path| path.canonical_key()))
@@ -440,6 +440,19 @@ impl PersistenceService {
         .await
         .map_err(|e| PersistenceServiceError::Runtime(e.to_string()))?
         .map_err(|e| composition_invalid(&e))?;
+        self.record_owned(
+            &project.id,
+            "pulsation",
+            &execution.pulsation_id,
+            false,
+            // Keep the host root's spelling. Windows capture returns a verbatim
+            // path, which cannot be stripped against an ordinary drive path.
+            &baseline_dir,
+            baseline
+                .manifest
+                .keys()
+                .map(|key| baseline_dir.join(key.replace('/', std::path::MAIN_SEPARATOR_STR))),
+        )?;
         let captured = baseline
             .manifest
             .iter()
@@ -487,7 +500,7 @@ impl PersistenceService {
             }
             .map_err(|e| composition_invalid(&e))?;
             let (id, _) = Self::snapshot_policy(
-                &self.connection()?,
+                &*self.connection()?,
                 "validation_profile",
                 Some(&project.id),
                 &serde_json::to_value(&snapshot)

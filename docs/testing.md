@@ -1176,3 +1176,28 @@ stdio handling on the pinned stable toolchain. Cleanup and Job ownership cover
 ordinary errors and unwinding. Abrupt termination of the host before Job
 assignment can still leave a suspended child; this is not atomic job-at-birth
 or an operating system access sandbox.
+
+## Feature 28 host lifecycle
+
+Use disposable directories for every history fixture. Never start the desktop
+against a personal data directory to exercise these cases. The migration tests
+construct old or damaged files explicitly. Normal service fixtures use the
+development-only migrated template. No sleep, power plan change, real disk
+exhaustion or provider login is needed.
+
+| Scenario | Evidence |
+| --- | --- |
+| Incompatible and damaged databases | `host_lifecycle` compares file bytes and WAL sidecars, rejects writes and checks preserved quarantine contents. `rebuilds_corrupt_index` exercises the disposable Sky cache separately. |
+| Migration and durability | `single_backup_precedes_wal`, `backup_failure_blocks_wal_and_migration`, `flush_before_exit` and `history::tests` check the snapshot, WAL checkpoint and policy on concurrent and reused connections. |
+| Awake budgets | `awake::tests` and `watchdog_excludes_sleep` advance a paused Tokio clock and capture power request transitions. |
+| Closing the app | `host::close::tests` exercises default keys, countdown and cancellation. `checkpoint_survives_restart` reopens a persisted waiting checkpoint. These state tests do not assess rendering. |
+| Sky shutdown | `shutdown_releases_the_last_sky_owner_before_returning` checks the final owner on a current-thread runtime. `project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs` covers shutdown with a project on a multithreaded runtime. |
+| Volume pressure | `host::disk::tests` and `host_lifecycle` inject volume samples and native error codes, exercise grouped recovery and reopen the last-three-run forecast. |
+| Retention and cleanup | `host::cleanup::tests` checks ownership, edits, active cache leases, eviction order, history offers, command approval and on-demand build measurements. |
+
+```powershell
+$env:NEXTEST_TEST_THREADS = '4'
+cargo nt --profile strict -E 'binary_id(ikore-test-support::host_lifecycle) | test(history::tests) | test(sqlite_runtime_tests) | test(rebuilds_corrupt_index) | test(backup_before_upgrade) | test(awake::tests) | test(agent_timeout::tests) | test(host::disk::) | test(host::close::) | test(host::cleanup::)'
+```
+
+Run the full tier and workspace doctests for migration or process changes.

@@ -23,7 +23,7 @@ impl PersistenceService {
         &self,
         pulsation_id: &str,
     ) -> Result<ConvergenceStatus, PersistenceServiceError> {
-        Self::convergence_status_on(&self.connection()?, pulsation_id)
+        Self::convergence_status_on(&*self.connection()?, pulsation_id)
     }
 
     pub(super) fn convergence_status_on(

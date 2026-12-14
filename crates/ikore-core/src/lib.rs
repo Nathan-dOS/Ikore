@@ -21,6 +21,8 @@ pub mod events;
 pub mod exchange;
 pub mod feature_forge;
 pub mod git_tool;
+mod history;
+pub mod host;
 pub mod llm;
 pub mod mcp;
 pub mod orchestration;
@@ -49,3 +51,20 @@ pub use app_core::{AppCore, AppCoreDependencies, AppPaths, DataDirectoryLock};
 pub use events::{AppEvent, AppEventBus};
 
 pub(crate) use ikore_text_policy::lower_hex;
+
+/// Stream large snapshots and managed cache files without buffering them in memory.
+fn file_digest(path: &std::path::Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut hash = Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = [0u8; 16384];
+    loop {
+        let size = file.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        hash.update(&buffer[..size]);
+    }
+    Ok(lower_hex(&hash.finalize()))
+}

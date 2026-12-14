@@ -672,6 +672,22 @@ impl ChatService {
             project_id: project.into(),
         })
     }
+    pub(crate) fn active_count(&self) -> usize {
+        let turns = self
+            .runtime
+            .turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        let canvas = self
+            .runtime
+            .canvas_authoring
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        turns + canvas
+    }
     pub fn cancel_all_canvas_jobs(&self) {
         // Admission holds this lock until its active lease has been registered.
         // Shutdown must observe every job admitted before closing the runtime.

@@ -210,6 +210,9 @@ impl PersistenceService {
             if shutdown.is_cancelled() {
                 break;
             }
+            if !self.host().can_claim() {
+                tokio::select! { _=shutdown.cancelled()=>break, _=tokio::time::sleep(Duration::from_millis(250))=>continue }
+            }
             // M3: events of the Ikore pipeline become runs before admission.
             let service = self.clone();
             match tokio::task::spawn_blocking(move || service.dispatch_pipeline_triggers()).await {
@@ -416,22 +419,47 @@ impl PersistenceService {
             })?
             .collect::<Result<Vec<_>, _>>()?
         };
-        let Some(QueuedStepCandidate {
-            run_id,
-            step_index,
-            attempt,
-            project_id,
-            pipeline_id,
-            pipeline_name,
-            json,
-            ..
-        }) = candidates.into_iter().find(|candidate| {
-            !(crate::sky_host::branch::is_writing_pipeline_step(
+        let token = Uuid::new_v4().to_string();
+        let mut selected = None;
+        for candidate in candidates {
+            let writes = crate::sky_host::branch::is_writing_pipeline_step(
                 &candidate.kind,
                 &candidate.step_id,
                 &candidate.json,
-            ) && self.is_project_branch_switch_active(&candidate.project_id))
-        })
+            );
+            if writes && self.is_project_branch_switch_active(&candidate.project_id) {
+                continue;
+            }
+            let access = if writes {
+                crate::host::disk::Access::Write
+            } else {
+                crate::host::disk::Access::Read
+            };
+            if let Some(admission) = self.disk_admission(
+                &tx,
+                &candidate.project_id,
+                &candidate.pipeline_id,
+                &candidate.run_id,
+                access,
+                &token,
+            )? {
+                selected = Some((candidate, admission));
+                break;
+            }
+        }
+        let Some((
+            QueuedStepCandidate {
+                run_id,
+                step_index,
+                attempt,
+                project_id,
+                pipeline_id,
+                pipeline_name,
+                json,
+                ..
+            },
+            admission,
+        )) = selected
         else {
             return Ok(None);
         };
@@ -479,7 +507,6 @@ impl PersistenceService {
             tx.commit()?;
             return Ok(None);
         }
-        let token = Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO automation_slots(token,class,project_id,owner_id,acquired_at)
              VALUES(?1,'custom_step',?2,?3,?4)",
@@ -500,6 +527,7 @@ impl PersistenceService {
             params![run_id, now],
         )?;
         tx.commit()?;
+        admission.committed();
         Ok(Some(AutomationClaim {
             token,
             run_id,
@@ -518,6 +546,19 @@ impl PersistenceService {
         claim: AutomationClaim,
         shutdown: CancellationToken,
     ) {
+        let retirement = self.clone();
+        let (owner, pipeline, execution) = (
+            claim.project_id.clone(),
+            claim.pipeline_id.clone(),
+            claim.run_id.clone(),
+        );
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || {
+            retirement.retire_outputs(&owner, &pipeline, &execution)
+        })
+        .await
+        {
+            eprintln!("Deferred temporary file cleanup: {e}");
+        }
         let key = automation_cancellation_key(&claim.run_id);
         let token = CancellationToken::new();
         self.register_job_cancellation(&key, token.clone());
@@ -548,7 +589,14 @@ impl PersistenceService {
         let base_changed_error = self.take_base_changed_pipeline_run(&claim.run_id);
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
-            service.finish_automation_step(&claim, result, stopping, base_changed_error.as_deref())
+            let outcome = service.finish_automation_step(
+                &claim,
+                result,
+                stopping,
+                base_changed_error.as_deref(),
+            );
+            service.disk_finished(&claim.token)?;
+            outcome
         })
         .await
         {

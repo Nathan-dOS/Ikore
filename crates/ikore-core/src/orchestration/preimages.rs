@@ -156,7 +156,7 @@ impl PersistenceService {
         job_id: &str,
     ) -> Result<Vec<PublishedChange>, PersistenceServiceError> {
         changes(
-            &self.connection()?,
+            &*self.connection()?,
             "a.producer_job_id=?2",
             project_id,
             job_id,
@@ -170,7 +170,7 @@ impl PersistenceService {
         artifact_id: &str,
     ) -> Result<Option<PublishedChange>, PersistenceServiceError> {
         Ok(
-            changes(&self.connection()?, "a.id=?2", project_id, artifact_id)?
+            changes(&*self.connection()?, "a.id=?2", project_id, artifact_id)?
                 .into_iter()
                 .next(),
         )

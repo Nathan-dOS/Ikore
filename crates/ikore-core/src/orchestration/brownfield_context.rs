@@ -308,7 +308,7 @@ impl PersistenceService {
         }
 
         let final_context = Self::resolution_context(
-            &self.connection()?,
+            &*self.connection()?,
             Path::new(&request.workspace_root),
             &request.project_id,
         )?;

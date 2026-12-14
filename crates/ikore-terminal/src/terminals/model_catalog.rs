@@ -427,10 +427,7 @@ impl CliModelCatalogService {
     }
 
     fn connection(&self) -> Result<Connection, TerminalError> {
-        let connection = Connection::open(&self.db_path)?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(connection)
+        Ok(crate::history::open(&self.db_path)?)
     }
 
     fn save_snapshot(&self, snapshot: &CliModelCatalogSnapshot) -> Result<(), TerminalError> {

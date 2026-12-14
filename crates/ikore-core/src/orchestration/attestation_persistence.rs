@@ -82,7 +82,7 @@ impl PersistenceService {
     }
 
     pub fn attestation_sealing_enabled(&self) -> Result<bool, PersistenceServiceError> {
-        Self::sealing_enabled_on(&self.connection()?)
+        Self::sealing_enabled_on(&*self.connection()?)
     }
 
     /// Turns sealing of pulsations that end from now on on or off.
@@ -529,7 +529,7 @@ impl PersistenceService {
         &self,
         pulsation_id: &str,
     ) -> Result<AttestationStatus, PersistenceServiceError> {
-        Self::attestation_status_on(&self.connection()?, pulsation_id)
+        Self::attestation_status_on(&*self.connection()?, pulsation_id)
     }
 
     // -------------------------------------------------------- verification
@@ -760,7 +760,7 @@ impl PersistenceService {
         pulsation_id: &str,
     ) -> Result<String, PersistenceServiceError> {
         let stored =
-            Self::stored_attestation(&self.connection()?, pulsation_id)?.ok_or_else(|| {
+            Self::stored_attestation(&*self.connection()?, pulsation_id)?.ok_or_else(|| {
                 PersistenceServiceError::NotFound("The pulsation has no attestation.".into())
             })?;
         Ok(crate::attestation::commit_trailer(

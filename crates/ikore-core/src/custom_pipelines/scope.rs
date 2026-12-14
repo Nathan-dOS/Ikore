@@ -198,7 +198,7 @@ impl PersistenceService {
         )?;
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, pipeline_id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, pipeline_id)?),
         })
     }
 
@@ -258,7 +258,7 @@ impl PersistenceService {
         )?;
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, pipeline_id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, pipeline_id)?),
         })
     }
 
@@ -317,7 +317,7 @@ impl PersistenceService {
         adopt(&tx, project_id, pipeline_id, &now)?;
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, pipeline_id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, pipeline_id)?),
         })
     }
 
@@ -364,7 +364,7 @@ impl PersistenceService {
         }
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, pipeline_id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, pipeline_id)?),
         })
     }
 

@@ -206,7 +206,7 @@ impl SqliteLlmRepository {
     }
 
     fn connection(&self) -> Result<Connection, LlmError> {
-        let connection = Connection::open(&self.db_path).map_err(db_error)?;
+        let connection = ikore_terminal::history::open(&self.db_path).map_err(db_error)?;
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .map_err(db_error)?;

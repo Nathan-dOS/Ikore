@@ -550,7 +550,7 @@ impl SkyApp {
         head_oid: &str,
         store: HumanEditStore,
     ) -> Result<(), PersistenceServiceError> {
-        let db = Connection::open(self.db_path())?;
+        let db = ikore_terminal::history::open(self.db_path())?;
         save_human_edit_state(&db, project_id, checkout_key, head_oid, &store)?;
         self.human_edits_map().insert(
             (
@@ -572,7 +572,7 @@ impl SkyApp {
         checkout_key: &str,
         head_oid: &str,
     ) -> Result<HumanEditStore, PersistenceServiceError> {
-        let db = Connection::open(self.db_path())?;
+        let db = ikore_terminal::history::open(self.db_path())?;
         let store = load_human_edit_state(&db, project_id, checkout_key, head_oid)?;
         self.human_edits_map().insert(
             (
@@ -603,7 +603,7 @@ impl SkyApp {
         {
             return Ok(None);
         }
-        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+        let db = ikore_terminal::history::open(self.db_path()).map_err(|_| BranchSwitchError {
             code: BranchSwitchErrorCode::IndexUnavailable,
             message: "The Sky index is not ready.".to_owned(),
         })?;
@@ -829,7 +829,7 @@ impl SkyApp {
         // clean up expired bound receipts (> 30 days) and stale human edit states.
         let mut expired_receipts_removed = 0usize;
         let mut stale_human_states_removed = 0usize;
-        if let Ok(db) = Connection::open(self.db_path()) {
+        if let Ok(db) = ikore_terminal::history::open(self.db_path()) {
             let store = load_human_edit_state(&db, project_id, &branch_ref, &head_oid)
                 .unwrap_or_else(|_| HumanEditStore::new());
             self.human_edits_map().insert(

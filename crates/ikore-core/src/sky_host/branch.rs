@@ -308,7 +308,7 @@ impl SkyApp {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _switch_guard = self.enter_branch_switch_guard(project_id);
 
-        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+        let db = ikore_terminal::history::open(self.db_path()).map_err(|_| BranchSwitchError {
             code: BranchSwitchErrorCode::IndexUnavailable,
             message: "The Sky index is not ready.".to_owned(),
         })?;
@@ -365,7 +365,7 @@ impl SkyApp {
         target_branch: &str,
         git: &dyn GitRunner,
     ) -> Result<BranchSwitchPreview, BranchSwitchError> {
-        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+        let db = ikore_terminal::history::open(self.db_path()).map_err(|_| BranchSwitchError {
             code: BranchSwitchErrorCode::IndexUnavailable,
             message: "The Sky index is not ready.".to_owned(),
         })?;
@@ -433,26 +433,28 @@ impl SkyApp {
         // transaction so no claim transaction can commit a new writing job/step after our check.
         let _switch_guard = self.enter_branch_switch_guard(project_id);
 
-        let activity =
-            {
-                let mut db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+        let activity = {
+            let mut db =
+                ikore_terminal::history::open(self.db_path()).map_err(|_| BranchSwitchError {
                     code: BranchSwitchErrorCode::IndexUnavailable,
                     message: "The Sky index is not ready.".to_owned(),
                 })?;
-                let tx = db
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|_| BranchSwitchError {
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| BranchSwitchError {
+                    code: BranchSwitchErrorCode::IndexUnavailable,
+                    message: "The Sky index is not ready.".to_owned(),
+                })?;
+            let activity =
+                project_execution_activity(&tx, project_id, self.transport()).map_err(|_| {
+                    BranchSwitchError {
                         code: BranchSwitchErrorCode::IndexUnavailable,
                         message: "The Sky index is not ready.".to_owned(),
-                    })?;
-                let activity = project_execution_activity(&tx, project_id, self.transport())
-                    .map_err(|_| BranchSwitchError {
-                        code: BranchSwitchErrorCode::IndexUnavailable,
-                        message: "The Sky index is not ready.".to_owned(),
-                    })?;
-                drop(tx);
-                activity
-            };
+                    }
+                })?;
+            drop(tx);
+            activity
+        };
 
         let mut handle =
             open_sky_index(self.index_dir(), project_id).map_err(|_| BranchSwitchError {

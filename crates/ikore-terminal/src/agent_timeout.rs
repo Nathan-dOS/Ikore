@@ -38,16 +38,28 @@ struct WatchdogState {
 /// Monitor de progresso que ajusta dinamicamente os prazos conforme saídas do processo são entregues.
 #[derive(Debug, Clone)]
 pub struct ProgressWatchdog {
+    clock: Option<crate::awake::AwakeClock>,
     state: Arc<Mutex<WatchdogState>>,
     activity_notify: Arc<tokio::sync::Notify>,
 }
 
 impl ProgressWatchdog {
     pub fn new(policy: AgentTimeoutPolicy) -> Self {
-        let now = Instant::now();
+        Self::with_clock(policy, crate::awake::AwakeClock::host())
+    }
+    fn now(&self) -> Instant {
+        self.clock
+            .as_ref()
+            .map_or_else(Instant::now, crate::awake::AwakeClock::now)
+    }
+    fn with_clock(policy: AgentTimeoutPolicy, clock: Option<crate::awake::AwakeClock>) -> Self {
+        let now = clock
+            .as_ref()
+            .map_or_else(Instant::now, crate::awake::AwakeClock::now);
         let current_deadline = now + policy.base_timeout();
         let max_deadline = now + policy.max_timeout();
         Self {
+            clock,
             state: Arc::new(Mutex::new(WatchdogState {
                 policy,
                 _started_at: now,
@@ -71,7 +83,7 @@ impl ProgressWatchdog {
 
     /// Only transport reads renew liveness. Auxiliary bytes do not end reasoning.
     pub fn record_activity(&self) {
-        let now = Instant::now();
+        let now = self.now();
         let mut state = self
             .state
             .lock()
@@ -112,7 +124,7 @@ impl ProgressWatchdog {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = Instant::now();
+        let now = self.now();
         format!(
             "base_ms={} ceiling_ms={} silence_ms={} reasoning={} last_read_age_ms={} progress_reads={} elapsed_ms={}",
             state.policy.base_timeout_ms,
@@ -155,12 +167,12 @@ impl ProgressWatchdog {
     /// Aguarda assincronamente até que ocorra inatividade excessiva ou o teto máximo seja atingido.
     pub async fn wait_for_timeout(&self) -> TimeoutReason {
         loop {
-            let (target_instant, reason_if_fired) = {
+            let target_instant = {
                 let state = self
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let now = Instant::now();
+                let now = self.now();
                 if now >= state.max_deadline {
                     return TimeoutReason::MaxCeiling;
                 }
@@ -171,36 +183,15 @@ impl ProgressWatchdog {
                 if now >= state.current_deadline {
                     return TimeoutReason::Inactivity;
                 }
-                let next_deadline = state
+                state
                     .current_deadline
                     .min(inactivity_deadline)
-                    .min(state.max_deadline);
-                let reason = if next_deadline >= state.max_deadline {
-                    TimeoutReason::MaxCeiling
-                } else {
-                    TimeoutReason::Inactivity
-                };
-                (next_deadline, reason)
+                    .min(state.max_deadline)
             };
-
+            // A timer can fire on resume. Decide again on the awake clock.
             tokio::select! {
-                _ = self.activity_notify.notified() => {
-                    // Novo progresso recebido, recalcula o timer
-                    continue;
-                }
-                _ = tokio::time::sleep_until(target_instant) => {
-                    let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let now = Instant::now();
-                    if now >= state.max_deadline {
-                        return TimeoutReason::MaxCeiling;
-                    }
-                    if now >= state.last_activity_at + state.silence_window() || now >= state.current_deadline {
-                        return TimeoutReason::Inactivity;
-                    }
-                    if reason_if_fired == TimeoutReason::MaxCeiling {
-                        return TimeoutReason::MaxCeiling;
-                    }
-                }
+                _ = self.activity_notify.notified() => {},
+                _ = tokio::time::sleep(target_instant.saturating_duration_since(self.now())) => {},
             }
         }
     }
@@ -209,6 +200,25 @@ impl ProgressWatchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn watchdog_excludes_sleep() {
+        let clock = crate::awake::AwakeClock::default();
+        let watchdog = ProgressWatchdog::with_clock(
+            AgentTimeoutPolicy::new(1_800_000, 30_000, 1_800_000, 1_000),
+            Some(clock.clone()),
+        );
+        let observer = watchdog.clone();
+        let task = tokio::spawn(async move { observer.wait_for_timeout().await });
+        tokio::task::yield_now().await;
+        clock.suspend();
+        tokio::time::advance(Duration::from_secs(7200)).await;
+        clock.resume();
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        assert_eq!(task.await.unwrap(), TimeoutReason::Inactivity);
+        assert!(watchdog.diagnostic().contains("elapsed_ms=30000"));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn companion_waits_120_seconds_for_silent_cli_and_keeps_the_call_ceiling() {

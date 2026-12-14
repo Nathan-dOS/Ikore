@@ -611,6 +611,17 @@ impl PersistenceService {
             .ok_or_else(|| runtime("Invalid stage in verifier run."))?;
         let config = parse_verifier_config(&config_json).map_err(|error| runtime(error.message))?;
         let token = Uuid::new_v4().to_string();
+        let Some(admission) = self.disk_admission(
+            &tx,
+            &project_id,
+            &verifier_id,
+            &run_id,
+            crate::host::disk::Access::Read,
+            &token,
+        )?
+        else {
+            return Ok(None);
+        };
         tx.execute(
             "INSERT INTO automation_slots(token,class,project_id,owner_id,acquired_at)
              VALUES(?1,'verification',?2,?3,?4)",
@@ -621,6 +632,7 @@ impl PersistenceService {
             params![run_id, now],
         )?;
         tx.commit()?;
+        admission.committed();
         Ok(Some(VerifierClaim {
             token,
             run_id,
@@ -662,7 +674,9 @@ impl PersistenceService {
         let stopping = shutdown.is_cancelled();
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
-            service.finish_verifier_run(&claim, result, stopping)
+            let outcome = service.finish_verifier_run(&claim, result, stopping);
+            service.disk_finished(&claim.token)?;
+            outcome
         })
         .await
         {

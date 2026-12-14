@@ -49,7 +49,7 @@ impl CompanionNotesService {
     }
 
     pub fn get(&self, project: &str, note_id: &str) -> Result<CompanionNote, Error> {
-        note(&self.persistence.connection()?, project, note_id)
+        note(&*self.persistence.connection()?, project, note_id)
     }
 
     /// Every Scribe turn on the note, oldest first.

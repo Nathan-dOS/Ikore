@@ -43,7 +43,6 @@ use ikore_sky::index::{
 };
 use ikore_sky::observatory::{StarId, StarRevisionBase};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use rusqlite::Connection;
 
 use super::app::{SkyApp, existing_sky_app};
 use super::git_state::{
@@ -534,7 +533,7 @@ fn note_matches_unbound_receipt(
     let Some(git) = git else {
         return false;
     };
-    let Ok(db) = Connection::open(db_path) else {
+    let Ok(db) = ikore_terminal::history::open(db_path) else {
         return false;
     };
     let Ok(receipts) = load_unbound_publication_receipts(&db, project_id, branch_ref) else {
@@ -1017,7 +1016,7 @@ impl SkyApp {
     /// Returns human-edit notifications for `project_id`: durable persistent red banners from
     /// `V86` (`sky_persistent_red_banners`, `5-Q12` (3)) followed by in-memory non-persistent notices.
     pub fn human_edit_notices(&self, project_id: &str) -> Vec<HumanEditNoticeItem> {
-        let mut combined = Connection::open(self.db_path())
+        let mut combined = ikore_terminal::history::open(self.db_path())
             .ok()
             .and_then(|db| load_persistent_red_banners(&db, project_id).ok())
             .map(|rows| {
@@ -1057,7 +1056,7 @@ impl SkyApp {
     /// notices are removed from memory.
     pub fn dismiss_human_edit_notice(&self, project_id: &str, notice_id: u64) -> bool {
         if notice_id < EPHEMERAL_NOTICE_ID_OFFSET {
-            let deleted = Connection::open(self.db_path())
+            let deleted = ikore_terminal::history::open(self.db_path())
                 .ok()
                 .and_then(|db| delete_persistent_red_banner(&db, project_id, notice_id).ok())
                 .unwrap_or(false);
@@ -1864,7 +1863,7 @@ impl SkyApp {
         if let Some(cached) = self.human_edits_map().get(&key).cloned() {
             return cached;
         }
-        let Ok(db) = Connection::open(self.db_path()) else {
+        let Ok(db) = ikore_terminal::history::open(self.db_path()) else {
             return HumanEditStore::new();
         };
         if let Ok(Some(existing)) =
@@ -1937,7 +1936,7 @@ impl SkyApp {
         }
         let code_refs: Vec<&str> = error_code_strings.iter().map(String::as_str).collect();
 
-        let first_incident = Connection::open(self.db_path())
+        let first_incident = ikore_terminal::history::open(self.db_path())
             .ok()
             .and_then(|db| {
                 claim_sky_ui_flag_once(&db, Some(project_id), SKY_FLAG_HUMAN_EDIT_ORIENTATION_CARD)
@@ -1995,7 +1994,7 @@ impl SkyApp {
         // 5-Q12 (3): auto-revert persistent red banners are persisted in `V86` until dismissed;
         // all other human-edit notices remain in memory only.
         if notification.persistent_red_banner
-            && let Ok(db) = Connection::open(self.db_path())
+            && let Ok(db) = ikore_terminal::history::open(self.db_path())
             && let Ok(banner_id) = save_persistent_red_banner(
                 &db,
                 project_id,
@@ -2779,6 +2778,10 @@ mod tests {
             "reopening an existing project via ensure_project_for_workspace must start the Observatory human-edit watcher"
         );
         app.stop_human_edit_watcher(&created.id);
+        // Reopening also starts asynchronous indexing. Keep the temporary
+        // checkout alive until its final Git child has been collected.
+        assert!(app.wait_for_project_indexing(&created.id, std::time::Duration::from_secs(30)));
+        drop(crate::sky_host::app::close_sky_app(&db_path));
     }
 
     #[test]

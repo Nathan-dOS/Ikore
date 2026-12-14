@@ -93,8 +93,11 @@ impl SanitizationStore {
         }
     }
     fn connection(&self) -> Result<Connection, String> {
-        let db = Connection::open_with_flags(&self.db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(storage_error)?;
+        let db = ikore_terminal::history::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .map_err(storage_error)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(storage_error)?;
         db.busy_timeout(Duration::from_secs(5))

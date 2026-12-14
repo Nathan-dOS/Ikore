@@ -13,7 +13,9 @@ use ikore_terminal::{
     },
     terminals::{CliBackend, TerminalError, TerminalRun},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::{
     any::Any,
@@ -245,7 +247,7 @@ fn validate_cli_input_policy(
     run: &TerminalRun,
     policy: &SanitizationPolicySnapshot,
 ) -> Result<(), TerminalError> {
-    let receipt: Option<String> = Connection::open(db_path)?.query_row(
+    let receipt: Option<String> = ikore_terminal::history::open(db_path)?.query_row(
         "SELECT policy_identity FROM secret_sanitization_receipts WHERE project_id=?1 AND call_id=?2",
         params![run.project_id, run.llm_execution_id.as_deref().unwrap_or(&run.id)],
         |row| row.get(0),
