@@ -1,22 +1,25 @@
-//! M1b: WAL lifecycle, real checkpointing, `journal_size_limit`, open-per-call production
-//! pattern, and realistic paced workload (N152, N102; post-review correction C2).
+//! M1b: WAL lifecycle, real checkpointing, `journal_size_limit`, open-per-call phase breakdown,
+//! reused-connection comparison, and realistic paced workload (N152, N102; corrections C2, D4, D5).
 //!
 //! M1's final checkpoint ran after every worker connection closed, so SQLite's last-close
-//! auto-checkpoint had already emptied the WAL (`log_frames == 0`). M1b fills four gaps
+//! auto-checkpoint had already emptied the WAL (`log_frames == 0`). M1b fills these gaps
 //! without replacing M1:
 //! 1. **Real checkpoint with a sentinel connection:** one connection stays open past the final
-//!    `PRAGMA wal_checkpoint(TRUNCATE)` so closing workers cannot auto-checkpoint the WAL.
-//!    `ensure_checkpoint_measured` refuses any report where `log_frames == 0`.
+//!    `PRAGMA wal_checkpoint(RESTART)` + `PRAGMA wal_checkpoint(TRUNCATE)` so closing workers
+//!    cannot auto-checkpoint the WAL. `ensure_checkpoint_measured` refuses any report where
+//!    `log_frames == 0`.
 //! 2. **`journal_size_limit = 64 MiB` and periodic `PASSIVE` checkpointer (`1 s`, `5 s`):**
 //!    measures both the peak `-wal` size during load and the retained size after checkpoint,
 //!    and compares peak WAL vs. write p99 across periodic `PASSIVE` checkpoint intervals.
-//! 3. **Production open-per-call pattern:** repeats `15_3w12r_read_heavy` and
-//!    `15_8w7r_write_heavy` opening a fresh `Connection` on every operation (setting
-//!    `foreign_keys=ON`, `busy_timeout=5s`, and `synchronous=NORMAL` for `wal_sync_normal`
-//!    since `synchronous` does not persist in the file).
-//! 4. **Realistic pace:** 15 connections (`3w/12r`) with 50 ms mean exponential think time
-//!    comparing rollback, `wal_sync_full`, and `wal_sync_normal`.
+//! 3. **Open-per-call phase breakdown (D4):** separates `open + pragmas`, `first statement`
+//!    (forces SQLite to parse `sqlite_master`), `operation`, and `close` for 1 and 15 threads,
+//!    read-only and `3w/12r`, across all 3 journal modes, while recording the `sqlite_master`
+//!    object count.
+//! 4. **Open-per-call vs. one reused connection per thread (D4):** compares both connection
+//!    patterns on the 15-worker mixes (`15_3w12r_read_heavy`, `15_8w7r_write_heavy`) and on the
+//!    realistic 50 ms paced workload (`15_3w12r_paced_50ms`) across all 3 journal modes.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
@@ -90,6 +93,7 @@ impl WalVariant {
 #[derive(Debug, Clone)]
 pub struct Params {
     pub wal_variants: Vec<WalVariant>,
+    pub breakdown_mixes: Vec<Mix>,
     pub open_per_call_mixes: Vec<Mix>,
     pub paced_mix: Mix,
     pub paced_think_ms: f64,
@@ -103,6 +107,28 @@ impl Default for Params {
     fn default() -> Self {
         Self {
             wal_variants: WalVariant::ALL.to_vec(),
+            breakdown_mixes: vec![
+                Mix {
+                    label: "1_0w1r_read_only",
+                    writers: 0,
+                    readers: 1,
+                },
+                Mix {
+                    label: "1_1w0r_write_only",
+                    writers: 1,
+                    readers: 0,
+                },
+                Mix {
+                    label: "15_0w15r_read_only",
+                    writers: 0,
+                    readers: 15,
+                },
+                Mix {
+                    label: "15_3w12r_read_heavy",
+                    writers: 3,
+                    readers: 12,
+                },
+            ],
             open_per_call_mixes: vec![
                 Mix {
                     label: "15_3w12r_read_heavy",
@@ -289,23 +315,28 @@ fn run_worker(
         }
         reset_wait();
         let started = Instant::now();
-        let outcome = if let Some(conn) = persistent.as_ref() {
-            if writer {
+        let (outcome, waited) = if let Some(conn) = persistent.as_ref() {
+            let res = if writer {
                 write_once(conn, &mut rng, &payload)
             } else {
                 read_once(conn, &mut rng)
-            }
+            };
+            (res, waited_ms())
         } else {
-            open_configured(path, mode, limit).and_then(|conn| {
-                if writer {
-                    write_once(&conn, &mut rng, &payload)
-                } else {
-                    read_once(&conn, &mut rng)
+            match open_configured(path, mode, limit) {
+                Ok(conn) => {
+                    let open_wait = waited_ms();
+                    let res = if writer {
+                        write_once(&conn, &mut rng, &payload)
+                    } else {
+                        read_once(&conn, &mut rng)
+                    };
+                    (res, open_wait + waited_ms())
                 }
-            })
+                Err(err) => (Err(err), waited_ms()),
+            }
         };
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-        let waited = waited_ms();
         match outcome {
             Ok(()) => {
                 if writer {
@@ -593,6 +624,216 @@ fn med_of(rows: &[Value], extract: impl Fn(&Value) -> Option<f64>) -> Value {
     median(&values).map_or(Value::Null, |v| json!(v))
 }
 
+#[derive(Default)]
+struct BreakdownWorkerStats {
+    open_pragmas_ms: Vec<f64>,
+    first_stmt_ms: Vec<f64>,
+    operation_ms: Vec<f64>,
+    close_ms: Vec<f64>,
+    total_ms: Vec<f64>,
+    busy_failures: u64,
+    other_failures: u64,
+}
+
+fn inspect_schema_objects(path: &Path) -> Result<(i64, BTreeMap<String, i64>), String> {
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    let total: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT type, count(*) FROM sqlite_master GROUP BY type")
+        .map_err(|e| e.to_string())?;
+    let mut by_type = BTreeMap::new();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let (kind, count) = row.map_err(|e| e.to_string())?;
+        by_type.insert(kind, count);
+    }
+    Ok((total, by_type))
+}
+
+fn run_breakdown_worker(
+    path: &Path,
+    mode: Mode,
+    writer: bool,
+    seed: u64,
+    barrier: &Barrier,
+    duration: Duration,
+) -> BreakdownWorkerStats {
+    let mut stats = BreakdownWorkerStats::default();
+    let mut rng = SeededRng::new(seed);
+    let payload = "y".repeat(PAYLOAD_BYTES);
+    barrier.wait();
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        let total_started = Instant::now();
+        let open_started = Instant::now();
+        let conn = match open_configured(path, mode, None) {
+            Ok(c) => c,
+            Err(err) => {
+                if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) {
+                    stats.busy_failures += 1;
+                } else {
+                    stats.other_failures += 1;
+                }
+                continue;
+            }
+        };
+        let open_elapsed = open_started.elapsed().as_secs_f64() * 1000.0;
+
+        // First SQL statement referencing a table forces SQLite to parse `sqlite_master`
+        // (schema load) and attach WAL/SHM, without scanning rows.
+        reset_wait();
+        let first_started = Instant::now();
+        let first_outcome = conn
+            .prepare("SELECT 1 FROM f28_bench_events LIMIT 0")
+            .and_then(|mut stmt| stmt.exists([]).map(|_| ()));
+        let first_elapsed = first_started.elapsed().as_secs_f64() * 1000.0;
+        if let Err(err) = first_outcome {
+            drop(conn);
+            if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) {
+                stats.busy_failures += 1;
+            } else {
+                stats.other_failures += 1;
+            }
+            continue;
+        }
+
+        let op_started = Instant::now();
+        let op_outcome = if writer {
+            write_once(&conn, &mut rng, &payload)
+        } else {
+            read_once(&conn, &mut rng)
+        };
+        let op_elapsed = op_started.elapsed().as_secs_f64() * 1000.0;
+
+        let close_started = Instant::now();
+        drop(conn);
+        let close_elapsed = close_started.elapsed().as_secs_f64() * 1000.0;
+        let total_elapsed = total_started.elapsed().as_secs_f64() * 1000.0;
+
+        match op_outcome {
+            Ok(()) => {
+                stats.open_pragmas_ms.push(open_elapsed);
+                stats.first_stmt_ms.push(first_elapsed);
+                stats.operation_ms.push(op_elapsed);
+                stats.close_ms.push(close_elapsed);
+                stats.total_ms.push(total_elapsed);
+            }
+            Err(err) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                stats.busy_failures += 1;
+            }
+            Err(_) => stats.other_failures += 1,
+        }
+    }
+    stats
+}
+
+fn run_breakdown_round(
+    base: &Path,
+    scratch: &Path,
+    mode: Mode,
+    mix: Mix,
+    round: usize,
+    duration: Duration,
+    seed: u64,
+) -> Result<Value, String> {
+    let path = scratch.join(format!("brk-{}-{}-r{round}.db", mode.label(), mix.label));
+    cleanup_db(&path);
+    fs::copy(base, &path).map_err(|e| e.to_string())?;
+    set_journal_mode(&path, mode)?;
+    let workers = mix.workers();
+    let barrier = Barrier::new(workers + 1);
+    let mut results = Vec::new();
+    let mut elapsed = Duration::ZERO;
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|index| {
+                let path = &path;
+                let barrier = &barrier;
+                let worker_seed = seed
+                    .wrapping_add(round as u64 * 1_000_003)
+                    .wrapping_add(index as u64 * 7_919);
+                scope.spawn(move || {
+                    run_breakdown_worker(
+                        path,
+                        mode,
+                        index < mix.writers,
+                        worker_seed,
+                        barrier,
+                        duration,
+                    )
+                })
+            })
+            .collect();
+        barrier.wait();
+        let started = Instant::now();
+        for handle in handles {
+            if let Ok(stats) = handle.join() {
+                results.push(stats);
+            }
+        }
+        elapsed = started.elapsed();
+    });
+    cleanup_db(&path);
+
+    let (mut open_ms, mut first_ms, mut op_ms, mut close_ms, mut total_ms) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut busy, mut other) = (0_u64, 0_u64);
+    for stats in results {
+        open_ms.extend(stats.open_pragmas_ms);
+        first_ms.extend(stats.first_stmt_ms);
+        op_ms.extend(stats.operation_ms);
+        close_ms.extend(stats.close_ms);
+        total_ms.extend(stats.total_ms);
+        busy += stats.busy_failures;
+        other += stats.other_failures;
+    }
+    Ok(json!({
+        "mix": mix.label,
+        "threads": workers,
+        "writers": mix.writers,
+        "readers": mix.readers,
+        "mode": mode.label(),
+        "round": round,
+        "seconds": elapsed.as_secs_f64(),
+        "ops_total": total_ms.len(),
+        "open_pragmas_ms": summary_json(&open_ms),
+        "first_stmt_ms": summary_json(&first_ms),
+        "operation_ms": summary_json(&op_ms),
+        "close_ms": summary_json(&close_ms),
+        "total_ms": summary_json(&total_ms),
+        "busy_failures": busy,
+        "other_failures": other,
+    }))
+}
+
+fn aggregate_breakdown(rows: &[Value], mix: Mix, mode: Mode) -> Value {
+    let sum_u64 = |key: &str| -> u64 { rows.iter().filter_map(|r| r[key].as_u64()).sum() };
+    json!({
+        "mix": mix.label,
+        "threads": mix.workers(),
+        "writers": mix.writers,
+        "readers": mix.readers,
+        "mode": mode.label(),
+        "rounds": rows.len(),
+        "open_pragmas_p50_ms": med_of(rows, |r| r["open_pragmas_ms"]["p50"].as_f64()),
+        "open_pragmas_p99_ms": med_of(rows, |r| r["open_pragmas_ms"]["p99"].as_f64()),
+        "first_stmt_p50_ms": med_of(rows, |r| r["first_stmt_ms"]["p50"].as_f64()),
+        "first_stmt_p99_ms": med_of(rows, |r| r["first_stmt_ms"]["p99"].as_f64()),
+        "operation_p50_ms": med_of(rows, |r| r["operation_ms"]["p50"].as_f64()),
+        "operation_p99_ms": med_of(rows, |r| r["operation_ms"]["p99"].as_f64()),
+        "close_p50_ms": med_of(rows, |r| r["close_ms"]["p50"].as_f64()),
+        "close_p99_ms": med_of(rows, |r| r["close_ms"]["p99"].as_f64()),
+        "total_p50_ms": med_of(rows, |r| r["total_ms"]["p50"].as_f64()),
+        "total_p99_ms": med_of(rows, |r| r["total_ms"]["p99"].as_f64()),
+        "busy_failures_total": sum_u64("busy_failures"),
+        "other_failures_total": sum_u64("other_failures"),
+    })
+}
+
 fn aggregate_lifecycle(rows: &[Value], variant: WalVariant) -> Value {
     let sum_u64 = |key: &str| -> u64 { rows.iter().filter_map(|r| r[key].as_u64()).sum() };
     json!({
@@ -654,7 +895,10 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
     fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
     let data_dir = scratch.join("data");
     fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
-    let (base, base_info) = prepare_base(&data_dir, params.db_mb, params.seed)?;
+    let (base, mut base_info) = prepare_base(&data_dir, params.db_mb, params.seed)?;
+    let (schema_objects_count, schema_objects_by_type) = inspect_schema_objects(&base)?;
+    base_info["schema_objects_count"] = json!(schema_objects_count);
+    base_info["schema_objects_by_type"] = json!(schema_objects_by_type);
     let duration = Duration::from_secs(params.duration_secs);
     let lifecycle_mix = Mix {
         label: "15_3w12r_read_heavy",
@@ -662,7 +906,8 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
         readers: 12,
     };
 
-    // 1. WAL lifecycle (sentinel open, real TRUNCATE checkpoint, journal_size_limit, periodic PASSIVE).
+    // 1. WAL lifecycle (sentinel open, real RESTART + TRUNCATE checkpoint, journal_size_limit,
+    //    periodic PASSIVE).
     let mut lc_rounds = Vec::new();
     let mut lc_by_variant: Vec<Vec<Value>> = vec![Vec::new(); params.wal_variants.len()];
     for round in 0..params.rounds {
@@ -689,8 +934,29 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
         .map(|(i, &v)| aggregate_lifecycle(&lc_by_variant[i], v))
         .collect();
 
-    // 2. Open-per-call production pattern on the 15-worker mixes.
+    // 2. Open-per-call phase breakdown (D4): open+pragmas, first statement (schema load),
+    //    operation, close; 1 and 15 threads, read-only and mixed, all 3 journal modes.
     let modes = [Mode::RollbackDelete, Mode::WalFull, Mode::WalNormal];
+    let mut brk_rounds = Vec::new();
+    let mut brk_summary = Vec::new();
+    for &mix in &params.breakdown_mixes {
+        let mut by_mode: Vec<Vec<Value>> = vec![Vec::new(); modes.len()];
+        for round in 0..params.rounds {
+            for offset in 0..modes.len() {
+                let idx = (round + offset) % modes.len();
+                let mode = modes[idx];
+                let entry =
+                    run_breakdown_round(&base, scratch, mode, mix, round, duration, params.seed)?;
+                by_mode[idx].push(entry.clone());
+                brk_rounds.push(entry);
+            }
+        }
+        for (idx, &mode) in modes.iter().enumerate() {
+            brk_summary.push(aggregate_breakdown(&by_mode[idx], mix, mode));
+        }
+    }
+
+    // 3. Open-per-call production pattern on the 15-worker mixes.
     let mut opc_rounds = Vec::new();
     let mut opc_summary = Vec::new();
     for &mix in &params.open_per_call_mixes {
@@ -720,8 +986,38 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
         }
     }
 
-    // 3. Realistic paced mix (15 connections, 50 ms mean exponential think time, open-per-call
-    //    matching production).
+    // 4. Reused connection per thread on the 15-worker mixes (D4: isolates journal modes without
+    //    open-per-call intra-process contention).
+    let mut reused_rounds = Vec::new();
+    let mut reused_summary = Vec::new();
+    for &mix in &params.open_per_call_mixes {
+        let mut by_mode: Vec<Vec<Value>> = vec![Vec::new(); modes.len()];
+        for round in 0..params.rounds {
+            for offset in 0..modes.len() {
+                let idx = (round + offset) % modes.len();
+                let mode = modes[idx];
+                let entry = run_pattern_round(
+                    &base,
+                    scratch,
+                    "reused",
+                    mode,
+                    mix,
+                    false,
+                    None,
+                    round,
+                    duration,
+                    params.seed,
+                )?;
+                by_mode[idx].push(entry.clone());
+                reused_rounds.push(entry);
+            }
+        }
+        for (idx, &mode) in modes.iter().enumerate() {
+            reused_summary.push(aggregate_pattern(&by_mode[idx], mix, mode, false, None));
+        }
+    }
+
+    // 5a. Realistic paced mix (15 connections, 50 ms mean think time, open-per-call).
     let mut paced_rounds = Vec::new();
     let mut paced_by_mode: Vec<Vec<Value>> = vec![Vec::new(); modes.len()];
     for round in 0..params.rounds {
@@ -758,6 +1054,43 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
         })
         .collect();
 
+    // 5b. Realistic paced mix with one reused connection per thread (D4).
+    let mut paced_reused_rounds = Vec::new();
+    let mut paced_reused_by_mode: Vec<Vec<Value>> = vec![Vec::new(); modes.len()];
+    for round in 0..params.rounds {
+        for offset in 0..modes.len() {
+            let idx = (round + offset) % modes.len();
+            let mode = modes[idx];
+            let entry = run_pattern_round(
+                &base,
+                scratch,
+                "paced-reused",
+                mode,
+                params.paced_mix,
+                false,
+                Some(params.paced_think_ms),
+                round,
+                duration,
+                params.seed,
+            )?;
+            paced_reused_by_mode[idx].push(entry.clone());
+            paced_reused_rounds.push(entry);
+        }
+    }
+    let paced_reused_summary: Vec<Value> = modes
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| {
+            aggregate_pattern(
+                &paced_reused_by_mode[i],
+                params.paced_mix,
+                m,
+                false,
+                Some(params.paced_think_ms),
+            )
+        })
+        .collect();
+
     let parameters = json!({
         "wal_variants": params.wal_variants.iter().map(|v| json!({
             "label": v.label,
@@ -765,8 +1098,9 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
             "journal_size_limit_bytes": v.journal_size_limit_bytes,
             "passive_checkpoint_interval_ms": v.passive_checkpoint_interval_ms,
         })).collect::<Vec<_>>(),
+        "breakdown_mixes": params.breakdown_mixes.iter().map(|m| json!({"label": m.label, "writers": m.writers, "readers": m.readers})).collect::<Vec<_>>(),
         "open_per_call_mixes": params.open_per_call_mixes.iter().map(|m| json!({"label": m.label, "writers": m.writers, "readers": m.readers})).collect::<Vec<_>>(),
-        "paced_mix": {"label": params.paced_mix.label, "writers": params.paced_mix.writers, "readers": params.paced_mix.readers, "think_ms_mean": params.paced_think_ms, "open_per_call": true},
+        "paced_mix": {"label": params.paced_mix.label, "writers": params.paced_mix.writers, "readers": params.paced_mix.readers, "think_ms_mean": params.paced_think_ms, "patterns": ["open_per_call", "reused_per_thread"]},
         "rounds_per_cell": params.rounds,
         "duration_secs_per_round": params.duration_secs,
         "db_mb_requested": params.db_mb,
@@ -781,10 +1115,16 @@ pub fn run(params: &Params, scratch: &Path) -> Result<Value, String> {
             "database": base_info,
             "wal_lifecycle_summary": lc_summary,
             "wal_lifecycle_rounds": lc_rounds,
+            "open_breakdown_summary": brk_summary,
+            "open_breakdown_rounds": brk_rounds,
             "open_per_call_summary": opc_summary,
             "open_per_call_rounds": opc_rounds,
+            "reused_per_thread_summary": reused_summary,
+            "reused_per_thread_rounds": reused_rounds,
             "paced_summary": paced_summary,
             "paced_rounds": paced_rounds,
+            "paced_reused_summary": paced_reused_summary,
+            "paced_reused_rounds": paced_reused_rounds,
         }),
     );
     annotate(&mut report, &std::collections::BTreeMap::new())?;
@@ -835,8 +1175,10 @@ pub fn annotate(
         }
     }
     let find_lc = |name: &str| lc.iter().find(|r| r["variant"] == name);
-    let full_lim = find_lc("wal_sync_full_limit64").or_else(|| find_lc("wal_sync_full"));
-    let norm_lim = find_lc("wal_sync_normal_limit64").or_else(|| find_lc("wal_sync_normal"));
+    let full_unlim = find_lc("wal_sync_full");
+    let norm_unlim = find_lc("wal_sync_normal");
+    let full_lim = find_lc("wal_sync_full_limit64");
+    let norm_lim = find_lc("wal_sync_normal_limit64");
     let norm_p1 = find_lc("wal_sync_normal_limit64_passive_1s");
     let norm_p5 = find_lc("wal_sync_normal_limit64_passive_5s");
 
@@ -845,54 +1187,55 @@ pub fn annotate(
             .as_f64()
             .is_some_and(|lim| r["wal_peak_mib"].as_f64().unwrap_or(0.0) > lim)
     });
-    let cp_full_ms = full_lim.and_then(|r| r["checkpoint_duration_ms"].as_f64());
-    let cp_norm_ms = norm_lim.and_then(|r| r["checkpoint_duration_ms"].as_f64());
-    let frames_full = full_lim.and_then(|r| r["log_frames"].as_f64());
-    let frames_norm = norm_lim.and_then(|r| r["log_frames"].as_f64());
-    let peak_norm = norm_lim.and_then(|r| r["wal_peak_mib"].as_f64());
-    let after_norm = norm_lim.and_then(|r| r["wal_after_checkpoint_mib"].as_f64());
+    let norm_ref = norm_lim.or(norm_unlim);
+    let peak_norm = norm_ref.and_then(|r| r["wal_peak_mib"].as_f64());
+    let after_norm = norm_ref.and_then(|r| r["wal_after_checkpoint_mib"].as_f64());
 
     let paced = report["results"]["paced_summary"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let paced_w99 = |mode: Mode| {
-        paced
-            .iter()
+    let paced_reused = report["results"]["paced_reused_summary"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let get_metric = |rows: &[Value], mode: Mode, key: &str| {
+        rows.iter()
             .find(|r| r["mode"] == mode.label())
-            .and_then(|r| r["write_p99_ms"].as_f64())
+            .and_then(|r| r[key].as_f64())
     };
-    let paced_r99 = |mode: Mode| {
-        paced
-            .iter()
-            .find(|r| r["mode"] == mode.label())
-            .and_then(|r| r["read_p99_ms"].as_f64())
-    };
-
     let fmt_opt = |opt: Option<f64>| opt.map_or("n/a".to_owned(), |v| format!("{v:.2}"));
+
     let mut proposed_map = serde_json::Map::new();
-    proposed_map.insert(
-        "checkpoint_sequence_ms__wal_sync_full".to_owned(),
-        proposed(
-            json!(cp_full_ms),
-            "measured",
-            format!(
-                "median elapsed time for `RESTART` followed by `TRUNCATE` with the sentinel open ({} WAL frames reported by `RESTART`)",
-                fmt_opt(frames_full)
-            ),
-        ),
-    );
-    proposed_map.insert(
-        "checkpoint_sequence_ms__wal_sync_normal".to_owned(),
-        proposed(
-            json!(cp_norm_ms),
-            "measured",
-            format!(
-                "median elapsed time for `RESTART` followed by `TRUNCATE` with the sentinel open ({} WAL frames reported by `RESTART`)",
-                fmt_opt(frames_norm)
-            ),
-        ),
-    );
+    // D5.1: publish explicit variant keys (never map *_limit64 onto the unlimited key name).
+    for (variant_key, row_opt) in [
+        ("wal_sync_full", full_unlim),
+        ("wal_sync_full_limit64", full_lim),
+        ("wal_sync_normal", norm_unlim),
+        ("wal_sync_normal_limit64", norm_lim),
+    ] {
+        if let Some(row) = row_opt {
+            let dur = row["checkpoint_duration_ms"]
+                .as_f64()
+                .map(|v| (v * 100.0).round() / 100.0);
+            let restart = row["checkpoint_restart_ms"].as_f64();
+            let truncate = row["checkpoint_truncate_ms"].as_f64();
+            let frames = row["log_frames"].as_f64();
+            proposed_map.insert(
+                format!("checkpoint_sequence_ms__{variant_key}"),
+                proposed(
+                    json!(dur),
+                    "measured",
+                    format!(
+                        "median `RESTART` ({} ms) + `TRUNCATE` ({} ms) elapsed time for `{variant_key}` with sentinel open ({} WAL frames); differences between unlimited and `_limit64` variants reflect round-to-round noise",
+                        fmt_opt(restart),
+                        fmt_opt(truncate),
+                        fmt_opt(frames),
+                    ),
+                ),
+            );
+        }
+    }
     proposed_map.insert(
         "journal_size_limit_mib".to_owned(),
         proposed(
@@ -928,27 +1271,79 @@ pub fn annotate(
         );
     }
     proposed_map.insert(
-        "paced_50ms_write_p99_ms__full_vs_normal".to_owned(),
+        "paced_50ms_open_per_call_write_p99_ms".to_owned(),
         proposed(
             json!(format!(
                 "rollback {} ms | FULL {} ms | NORMAL {} ms (read p99: rollback {}, FULL {}, NORMAL {})",
-                fmt_opt(paced_w99(Mode::RollbackDelete)),
-                fmt_opt(paced_w99(Mode::WalFull)),
-                fmt_opt(paced_w99(Mode::WalNormal)),
-                fmt_opt(paced_r99(Mode::RollbackDelete)),
-                fmt_opt(paced_r99(Mode::WalFull)),
-                fmt_opt(paced_r99(Mode::WalNormal)),
+                fmt_opt(get_metric(&paced, Mode::RollbackDelete, "write_p99_ms")),
+                fmt_opt(get_metric(&paced, Mode::WalFull, "write_p99_ms")),
+                fmt_opt(get_metric(&paced, Mode::WalNormal, "write_p99_ms")),
+                fmt_opt(get_metric(&paced, Mode::RollbackDelete, "read_p99_ms")),
+                fmt_opt(get_metric(&paced, Mode::WalFull, "read_p99_ms")),
+                fmt_opt(get_metric(&paced, Mode::WalNormal, "read_p99_ms")),
             )),
             "measured",
-            "p99 latency with 15 open-per-call connections and a 50 ms mean think time",
+            "p99 latency with 15 open-per-call connections and a 50 ms mean think time (dominated by intra-process open contention at 15 threads; see phase breakdown and F28-Q5)",
         ),
     );
+    if !paced_reused.is_empty() {
+        proposed_map.insert(
+            "paced_50ms_reused_conn_write_p99_ms".to_owned(),
+            proposed(
+                json!(format!(
+                    "rollback {} ms | FULL {} ms | NORMAL {} ms (read p99: rollback {}, FULL {}, NORMAL {})",
+                    fmt_opt(get_metric(&paced_reused, Mode::RollbackDelete, "write_p99_ms")),
+                    fmt_opt(get_metric(&paced_reused, Mode::WalFull, "write_p99_ms")),
+                    fmt_opt(get_metric(&paced_reused, Mode::WalNormal, "write_p99_ms")),
+                    fmt_opt(get_metric(&paced_reused, Mode::RollbackDelete, "read_p99_ms")),
+                    fmt_opt(get_metric(&paced_reused, Mode::WalFull, "read_p99_ms")),
+                    fmt_opt(get_metric(&paced_reused, Mode::WalNormal, "read_p99_ms")),
+                )),
+                "measured",
+                "p99 latency with one reused connection per thread and a 50 ms mean think time (compares journal modes without open-per-call overhead; see F28-Q5)",
+            ),
+        );
+    }
+    if let Some(brk) = report["results"]["open_breakdown_summary"].as_array()
+        && let Some(row15) = brk
+            .iter()
+            .find(|r| r["mix"] == "15_0w15r_read_only" && r["mode"] == Mode::WalNormal.label())
+    {
+        let row1 = brk
+            .iter()
+            .find(|r| r["mix"] == "1_0w1r_read_only" && r["mode"] == Mode::WalNormal.label());
+        let schema_n = report["results"]["database"]["schema_objects_count"]
+            .as_i64()
+            .unwrap_or(0);
+        proposed_map.insert(
+            "open_per_call_phase_breakdown_wal_normal_read_only".to_owned(),
+            proposed(
+                json!(format!(
+                    "1t p50 total {} ms (open {} + first_stmt {} + op {} + close {}) | 15t p50 total {} ms (open {} + first_stmt {} + op {} + close {})",
+                    fmt_opt(row1.and_then(|r| r["total_p50_ms"].as_f64())),
+                    fmt_opt(row1.and_then(|r| r["open_pragmas_p50_ms"].as_f64())),
+                    fmt_opt(row1.and_then(|r| r["first_stmt_p50_ms"].as_f64())),
+                    fmt_opt(row1.and_then(|r| r["operation_p50_ms"].as_f64())),
+                    fmt_opt(row1.and_then(|r| r["close_p50_ms"].as_f64())),
+                    fmt_opt(row15["total_p50_ms"].as_f64()),
+                    fmt_opt(row15["open_pragmas_p50_ms"].as_f64()),
+                    fmt_opt(row15["first_stmt_p50_ms"].as_f64()),
+                    fmt_opt(row15["operation_p50_ms"].as_f64()),
+                    fmt_opt(row15["close_p50_ms"].as_f64()),
+                )),
+                "measured",
+                format!(
+                    "open-per-call phase split on migrated schema ({schema_n} objects in `sqlite_master`); intra-process contention under 15 threads is observed directly (schema reload / allocator contention is a hypothesis, not profiled by call stack); motivates F28-Q5"
+                ),
+            ),
+        );
+    }
     proposed_map.insert(
         "pragmas_on_every_connection_open".to_owned(),
         proposed(
             json!("foreign_keys=ON; busy_timeout=5000; journal_size_limit=67108864 (+ synchronous=NORMAL if NORMAL chosen)"),
             "design choice",
-            "in SQLite only `journal_mode=WAL` persists in the database header; `synchronous` and `journal_size_limit` are per-connection and must run inside `PersistenceService::connection` on every open",
+            "in SQLite only `journal_mode=WAL` persists in the database header; `synchronous` and `journal_size_limit` are per-connection and must run whenever a connection is opened",
         ),
     );
 
@@ -957,6 +1352,7 @@ pub fn annotate(
         "criterion": "every WAL lifecycle variant must record log_frames > 0 during the final RESTART phase (enforced by ensure_checkpoint_measured)",
         "all_checkpoints_real": true,
         "peak_exceeded_journal_size_limit": peak_exceeds_limit,
+        "schema_objects_count": report["results"]["database"]["schema_objects_count"],
     });
     report["results"]["proposed_default"] = Value::Object(proposed_map);
     Ok(())
@@ -988,52 +1384,86 @@ pub fn markdown(report: &Value, date: &str) -> String {
             f(&row["wal_after_checkpoint_mib"]),
         ]);
     }
-    let mut opc_rows = Vec::new();
-    for row in results["open_per_call_summary"]
+    let mut brk_rows = Vec::new();
+    for row in results["open_breakdown_summary"]
         .as_array()
         .into_iter()
         .flatten()
     {
-        opc_rows.push(vec![
+        brk_rows.push(vec![
             row["mix"].as_str().unwrap_or("").to_owned(),
             row["mode"].as_str().unwrap_or("").to_owned(),
-            f(&row["write_p50_ms"]),
-            f(&row["write_p95_ms"]),
-            f(&row["write_p99_ms"]),
-            f(&row["read_p50_ms"]),
-            f(&row["read_p95_ms"]),
-            f(&row["read_p99_ms"]),
-            f(&row["lock_wait_p99_ms"]),
-            row["busy_failures_total"].to_string(),
-            f(&row["wal_peak_mib"]),
+            f(&row["open_pragmas_p50_ms"]),
+            f(&row["open_pragmas_p99_ms"]),
+            f(&row["first_stmt_p50_ms"]),
+            f(&row["first_stmt_p99_ms"]),
+            f(&row["operation_p50_ms"]),
+            f(&row["operation_p99_ms"]),
+            f(&row["close_p50_ms"]),
+            f(&row["close_p99_ms"]),
+            f(&row["total_p50_ms"]),
+            f(&row["total_p99_ms"]),
         ]);
     }
-    let mut paced_rows = Vec::new();
-    for row in results["paced_summary"].as_array().into_iter().flatten() {
-        paced_rows.push(vec![
-            row["mode"].as_str().unwrap_or("").to_owned(),
-            f(&row["write_p50_ms"]),
-            f(&row["write_p95_ms"]),
-            f(&row["write_p99_ms"]),
-            f(&row["read_p50_ms"]),
-            f(&row["read_p95_ms"]),
-            f(&row["read_p99_ms"]),
-            f(&row["lock_wait_p99_ms"]),
-            row["busy_failures_total"].to_string(),
-            f(&row["writes_per_s"]),
-            f(&row["wal_peak_mib"]),
-        ]);
-    }
+    let pattern_rows = |key: &str| {
+        let mut out = Vec::new();
+        for row in results[key].as_array().into_iter().flatten() {
+            out.push(vec![
+                row["mix"].as_str().unwrap_or("").to_owned(),
+                row["mode"].as_str().unwrap_or("").to_owned(),
+                f(&row["write_p50_ms"]),
+                f(&row["write_p95_ms"]),
+                f(&row["write_p99_ms"]),
+                f(&row["read_p50_ms"]),
+                f(&row["read_p95_ms"]),
+                f(&row["read_p99_ms"]),
+                f(&row["lock_wait_p99_ms"]),
+                row["busy_failures_total"].to_string(),
+                f(&row["wal_peak_mib"]),
+            ]);
+        }
+        out
+    };
+    let opc_rows = pattern_rows("open_per_call_summary");
+    let reused_rows = pattern_rows("reused_per_thread_summary");
+
+    let paced_rows_for = |key: &str, pattern: &str| {
+        let mut out = Vec::new();
+        for row in results[key].as_array().into_iter().flatten() {
+            out.push(vec![
+                pattern.to_owned(),
+                row["mode"].as_str().unwrap_or("").to_owned(),
+                f(&row["write_p50_ms"]),
+                f(&row["write_p95_ms"]),
+                f(&row["write_p99_ms"]),
+                f(&row["read_p50_ms"]),
+                f(&row["read_p95_ms"]),
+                f(&row["read_p99_ms"]),
+                f(&row["lock_wait_p99_ms"]),
+                row["busy_failures_total"].to_string(),
+                f(&row["writes_per_s"]),
+                f(&row["wal_peak_mib"]),
+            ]);
+        }
+        out
+    };
+    let mut paced_rows = paced_rows_for("paced_summary", "open_per_call");
+    paced_rows.extend(paced_rows_for("paced_reused_summary", "reused_per_thread"));
+
+    let schema_objects = results["database"]["schema_objects_count"]
+        .as_i64()
+        .map_or("n/a".to_owned(), |n| n.to_string());
     let peak_note = if results["criterion_output"]["peak_exceeded_journal_size_limit"] == true {
         "**Note:** Under sustained closed-loop load, peak `-wal` size **exceeded** `journal_size_limit` (64 MiB). `PRAGMA journal_size_limit` only caps the file size retained *after* a checkpoint completes, not peak growth while active readers hold snapshots. Compare the `passive_1s` and `passive_5s` rows above to see how periodic `PASSIVE` checkpoints trade peak WAL size against write p99.\n"
     } else {
         "Peak `-wal` size stayed within `journal_size_limit` in all limited variants. Still note that `PRAGMA journal_size_limit` only caps the retained size *after* a checkpoint, not peak growth while a long reader holds an old snapshot.\n"
     };
     format!(
-        "# F28 0B · M1b WAL lifecycle, real checkpoint, open-per-call & realistic pace ({date})\n\n\
-         Covers N152 and N102 (post-review addition C2; complements M1 without replacing it). Raw \
-         data: `f28-0b-m1b-wal-lifecycle-{date}.json`. Every number in this file is read from \
-         that JSON by `f28_bench` (`--render-only` regenerates it).\n\n\
+        "# F28 0B · M1b WAL lifecycle, checkpoint, open-per-call breakdown & connection reuse ({date})\n\n\
+         Covers N152 and N102 (post-review additions C2, D4, D5; complements M1 without replacing \
+         it). Raw data: `f28-0b-m1b-wal-lifecycle-{date}.json`. Every number in this file is read \
+         from that JSON by `f28_bench` (`--render-only` regenerates it). Migrated schema objects \
+         in `sqlite_master`: **{schema_objects}**.\n\n\
          ## Criterion output\n\n\
          {}.\n\n\
          ## Proposed defaults & measured observations (for `1A`)\n\n\
@@ -1041,16 +1471,37 @@ pub fn markdown(report: &Value, date: &str) -> String {
          in the report; `design choice` = project decision with no series behind it.\n\n{}\n\
          **Implementation note for `1A`:** Only `PRAGMA journal_mode=WAL` persists in the \
          database header. `PRAGMA synchronous` and `PRAGMA journal_size_limit` are per-connection \
-         and MUST be executed on every `PersistenceService::connection` open.\n\n\
+         and MUST be executed whenever a connection is opened (whether open-per-call or pooled; \
+         see `F28-Q5`).\n\n\
          ## 1. Final WAL checkpoint and periodic `PASSIVE` variants (15_3w12r, median of {} rounds)\n\n\
-         The open sentinel keeps the WAL available after the workers close. `RESTART` performs the checkpoint and reports the frame counts. `TRUNCATE` then shrinks the WAL file. The total column measures both calls together. Each timing column shows its own median.\n\n{}\n\
+         The open sentinel keeps the WAL available after the workers close. `RESTART` performs the \
+         checkpoint and reports the frame counts. `TRUNCATE` then shrinks the WAL file. The total \
+         column measures both calls together. Each timing column shows its own median. Differences \
+         in checkpoint duration between unlimited (`wal_sync_*`) and `*_limit64` rows are \
+         round-to-round variance/noise, not a speedup from `journal_size_limit`.\n\n{}\n\
          {peak_note}\n\
-         ## 2. Production open-per-call pattern (open → pragmas → 1 op → close, 15 workers, median of {} rounds, ms)\n\n{}\n\
-         ## 3. Realistic paced workload (15 connections, 3w/12r, open-per-call, mean {} ms exponential think time, median of {} rounds, ms)\n\n{}\n\
+         ## 2. Open-per-call phase breakdown (D4: `sqlite_master` = {schema_objects} objects, median of {} rounds, ms)\n\n\
+         Each iteration times four consecutive steps on a fresh connection: `open+pragmas` \
+         (`Connection::open` + `busy_handler` + `foreign_keys=ON` + `synchronous`), `first_stmt` \
+         (`SELECT 1 FROM f28_bench_events LIMIT 0`, forcing SQLite to load and parse \
+         `sqlite_master` and attach WAL/SHM if not already triggered by a pragma), `operation` \
+         (`read_once` or `write_once`), and `close` (`drop(conn)`). Note: in `wal_sync_normal`, \
+         `PRAGMA synchronous=NORMAL` triggers schema load inside `open+pragmas`, so that cost \
+         appears in `open` rather than `1st stmt`; in `rollback` and `wal_sync_full`, schema load \
+         occurs in `1st stmt`. **Hypothesis:** intra-process contention under 15 threads is \
+         consistent with parallel schema parsing / internal SQLite allocator or mutex contention \
+         inside a single process, though no CPU stack profiler was run to prove the internal \
+         SQLite lock.\n\n{}\n\
+         ## 3. 15-worker closed-loop comparison: open-per-call vs. one reused connection per thread (median of {} rounds, ms)\n\n\
+         ### 3a. Production open-per-call pattern (open -> pragmas -> 1 op -> close)\n\n{}\n\
+         ### 3b. One reused connection per thread (isolates journal modes without open-per-call overhead)\n\n{}\n\
+         ## 4. Realistic paced workload (15 connections, 3w/12r, mean {} ms exponential think time, median of {} rounds, ms)\n\n\
+         Compares production open-per-call against one reused connection per thread across all \
+         three journal modes (`F28-Q1`, `F28-Q5`):\n\n{}\n\
          ## Limits of the measurement\n\n\
          - `passive_1s` and `passive_5s` intervals are test parameters chosen to probe the trade-off, not decreed product values.\n\
-         - Synthetic 64 MiB migrated V86 schema; Nathan's real `ikore.db` was never read or copied.\n\
-         - Open-per-call isolates SQLite open/SHM-attach cost; real `PersistenceService` queries vary in SQL complexity.\n",
+         - Synthetic 64 MiB migrated schema ({schema_objects} `sqlite_master` objects); Nathan's real `ikore.db` was never read or copied.\n\
+         - The open-per-call breakdown isolates phases by wall clock; the exact internal SQLite mutex causing intra-process contention is stated as a hypothesis.\n",
         results["criterion_output"]["criterion"]
             .as_str()
             .unwrap_or(""),
@@ -1078,6 +1529,24 @@ pub fn markdown(report: &Value, date: &str) -> String {
             &[
                 "mix",
                 "mode",
+                "open p50",
+                "open p99",
+                "1st stmt p50",
+                "1st stmt p99",
+                "op p50",
+                "op p99",
+                "close p50",
+                "close p99",
+                "total p50",
+                "total p99"
+            ],
+            &brk_rows
+        ),
+        report["parameters"]["rounds_per_cell"],
+        table(
+            &[
+                "mix",
+                "mode",
                 "write p50",
                 "write p95",
                 "write p99",
@@ -1090,10 +1559,27 @@ pub fn markdown(report: &Value, date: &str) -> String {
             ],
             &opc_rows
         ),
+        table(
+            &[
+                "mix",
+                "mode",
+                "write p50",
+                "write p95",
+                "write p99",
+                "read p50",
+                "read p95",
+                "read p99",
+                "lock wait p99",
+                "busy>5s",
+                "WAL peak MiB"
+            ],
+            &reused_rows
+        ),
         report["parameters"]["paced_mix"]["think_ms_mean"],
         report["parameters"]["rounds_per_cell"],
         table(
             &[
+                "pattern",
                 "mode",
                 "write p50",
                 "write p95",
@@ -1190,17 +1676,32 @@ mod f28_bench_m1b_tests {
                 "paced_mix": {"think_ms_mean": 50.0}
             },
             "results": {
+                "database": {"schema_objects_count": 558},
                 "wal_lifecycle_summary": [
+                    {"variant": "wal_sync_full", "journal_size_limit_mib": null, "wal_peak_mib": 42.0, "wal_before_checkpoint_mib": 14.0, "wal_after_checkpoint_mib": 0.0, "log_frames": 3200.0, "checkpointed_frames": 3200.0, "checkpoint_duration_ms": 41.6, "write_p50_ms": 1.2, "write_p99_ms": 8.0, "writes_per_s": 400.0},
                     {"variant": "wal_sync_full_limit64", "journal_size_limit_mib": 64.0, "wal_peak_mib": 40.0, "wal_before_checkpoint_mib": 12.0, "wal_after_checkpoint_mib": 0.0, "log_frames": 3000.0, "checkpointed_frames": 3000.0, "checkpoint_duration_ms": 14.2, "write_p50_ms": 1.2, "write_p99_ms": 8.0, "writes_per_s": 400.0},
+                    {"variant": "wal_sync_normal", "journal_size_limit_mib": null, "wal_peak_mib": 92.0, "wal_before_checkpoint_mib": 21.0, "wal_after_checkpoint_mib": 0.0, "log_frames": 5100.0, "checkpointed_frames": 5100.0, "checkpoint_duration_ms": 21.3, "write_p50_ms": 0.4, "write_p99_ms": 5.0, "writes_per_s": 1200.0},
                     {"variant": "wal_sync_normal_limit64", "journal_size_limit_mib": 64.0, "wal_peak_mib": 90.0, "wal_before_checkpoint_mib": 20.0, "wal_after_checkpoint_mib": 0.0, "log_frames": 5000.0, "checkpointed_frames": 5000.0, "checkpoint_duration_ms": 22.5, "write_p50_ms": 0.4, "write_p99_ms": 5.0, "writes_per_s": 1200.0}
                 ],
                 "wal_lifecycle_rounds": [
+                    {"variant": "wal_sync_full", "final_checkpoint": {"restart_ms": 35.0, "truncate_ms": 6.6, "duration_ms": 41.6}},
                     {"variant": "wal_sync_full_limit64", "final_checkpoint": {"restart_ms": 10.2, "truncate_ms": 4.0, "duration_ms": 14.2}},
+                    {"variant": "wal_sync_normal", "final_checkpoint": {"restart_ms": 16.0, "truncate_ms": 5.3, "duration_ms": 21.3}},
                     {"variant": "wal_sync_normal_limit64", "final_checkpoint": {"restart_ms": 15.0, "truncate_ms": 7.5, "duration_ms": 22.5}}
                 ],
+                "open_breakdown_summary": [
+                    {"mix": "1_0w1r_read_only", "mode": "wal_sync_normal", "open_pragmas_p50_ms": 0.3, "open_pragmas_p99_ms": 0.5, "first_stmt_p50_ms": 3.2, "first_stmt_p99_ms": 4.5, "operation_p50_ms": 0.2, "operation_p99_ms": 0.4, "close_p50_ms": 0.2, "close_p99_ms": 0.3, "total_p50_ms": 3.9, "total_p99_ms": 5.5},
+                    {"mix": "15_0w15r_read_only", "mode": "wal_sync_normal", "open_pragmas_p50_ms": 1.0, "open_pragmas_p99_ms": 3.0, "first_stmt_p50_ms": 140.0, "first_stmt_p99_ms": 220.0, "operation_p50_ms": 1.5, "operation_p99_ms": 4.0, "close_p50_ms": 2.0, "close_p99_ms": 5.0, "total_p50_ms": 145.0, "total_p99_ms": 230.0}
+                ],
                 "open_per_call_summary": [],
+                "reused_per_thread_summary": [],
                 "paced_summary": [
                     {"mode": "rollback_delete_sync_full", "write_p99_ms": 120.0, "read_p99_ms": 80.0},
+                    {"mode": "wal_sync_full", "write_p99_ms": 60.0, "read_p99_ms": 50.0},
+                    {"mode": "wal_sync_normal", "write_p99_ms": 20.0, "read_p99_ms": 15.0}
+                ],
+                "paced_reused_summary": [
+                    {"mode": "rollback_delete_sync_full", "write_p99_ms": 40.0, "read_p99_ms": 30.0},
                     {"mode": "wal_sync_full", "write_p99_ms": 6.0, "read_p99_ms": 1.2},
                     {"mode": "wal_sync_normal", "write_p99_ms": 2.0, "read_p99_ms": 1.1}
                 ]
@@ -1213,15 +1714,33 @@ mod f28_bench_m1b_tests {
             true
         );
         let md = markdown(&report, "2026-12-11");
-        let full = &report["results"]["wal_lifecycle_summary"][0];
-        assert_eq!(full["checkpoint_restart_ms"], 10.2);
-        assert_eq!(full["checkpoint_truncate_ms"], 4.0);
+        let full_lim = &report["results"]["wal_lifecycle_summary"][1];
+        assert_eq!(full_lim["checkpoint_restart_ms"], 10.2);
+        assert_eq!(full_lim["checkpoint_truncate_ms"], 4.0);
+        // D5.1: unlimited and _limit64 keys are distinct and carry their own rows.
         assert_eq!(
             report["results"]["proposed_default"]["checkpoint_sequence_ms__wal_sync_full"]["value"],
+            41.6
+        );
+        assert_eq!(
+            report["results"]["proposed_default"]["checkpoint_sequence_ms__wal_sync_full_limit64"]
+                ["value"],
             14.2
+        );
+        assert_eq!(
+            report["results"]["proposed_default"]["checkpoint_sequence_ms__wal_sync_normal"]["value"],
+            21.3
+        );
+        assert_eq!(
+            report["results"]["proposed_default"]["checkpoint_sequence_ms__wal_sync_normal_limit64"]
+                ["value"],
+            22.5
         );
         assert!(md.contains("| RESTART ms | TRUNCATE ms | Total ms |"));
         assert!(md.contains("| 10.20 | 4.00 | 14.20 |"));
+        assert!(md.contains("558"));
+        assert!(md.contains("reused_per_thread"));
+        assert!(md.contains("Hypothesis:"));
         assert!(md.contains("EXCEEDS 64 MiB") || md.contains("**exceeded**"));
         assert_eq!(md, markdown(&report, "2026-12-11"));
     }

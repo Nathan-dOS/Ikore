@@ -757,11 +757,17 @@ pub fn annotate(
         .get("heavy_384mb_duty20")
         .cloned()
         .unwrap_or(Value::Null);
+    let cpu_warn_text = match amber_level {
+        Some(knee) => format!(
+            "{knee} active CPU-heavy units as the early CPU warning (measured {amber_factor}x foreground knee; max stable CPU-heavy ceiling = {cpu_ceiling})"
+        ),
+        None => format!("{cpu_ceiling} active CPU-heavy units as the CPU warning"),
+    };
     proposed_default.insert(
         "cli_ceiling_options".to_owned(),
         proposed(
             json!(format!(
-                "A: dynamic RAM admission only, with {cpu_ceiling} as a CPU warning | B: dynamic RAM admission plus an editable fixed cap of {fixed_cap}"
+                "A: dynamic RAM admission only, with {cpu_warn_text} | B: dynamic RAM admission plus an editable fixed cap of {fixed_cap}"
             )),
             "design choice",
             format!(

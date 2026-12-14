@@ -155,6 +155,7 @@ unsafe extern "system" {
         kernel: *mut FileTime,
         user: *mut FileTime,
     ) -> i32;
+    fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     fn GetCurrentProcess() -> RawHandle;
     fn SetPriorityClass(process: RawHandle, class: u32) -> i32;
     fn SetProcessInformation(process: RawHandle, class: i32, info: *const c_void, size: u32)
@@ -278,6 +279,59 @@ fn cpu_time_of(handle: RawHandle) -> io::Result<Duration> {
 pub fn own_cpu_time() -> io::Result<Duration> {
     // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing.
     cpu_time_of(unsafe { GetCurrentProcess() })
+}
+
+/// Snapshot of cumulative system CPU times from Win32 `GetSystemTimes` (in 100 ns ticks).
+/// Note that Win32 `kernel` includes `idle`, so total CPU time is `kernel + user` and busy CPU
+/// time is `(kernel + user) - idle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemCpuTimes {
+    pub idle_100ns: u64,
+    pub kernel_100ns: u64,
+    pub user_100ns: u64,
+}
+
+/// Reads cumulative system CPU times via Win32 `GetSystemTimes`.
+///
+/// # Errors
+/// The OS error of the call.
+pub fn system_cpu_times() -> io::Result<SystemCpuTimes> {
+    let mut idle = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    // SAFETY: all three out pointers refer to valid `FILETIME`-shaped values.
+    check(unsafe { GetSystemTimes(&raw mut idle, &raw mut kernel, &raw mut user) })?;
+    Ok(SystemCpuTimes {
+        idle_100ns: idle.as_100ns(),
+        kernel_100ns: kernel.as_100ns(),
+        user_100ns: user.as_100ns(),
+    })
+}
+
+/// Computes machine-wide busy CPU percentage (`0.0..=100.0`) between two `GetSystemTimes`
+/// snapshots.
+#[must_use]
+pub fn system_cpu_busy_pct(before: SystemCpuTimes, after: SystemCpuTimes) -> f64 {
+    let idle = after.idle_100ns.saturating_sub(before.idle_100ns);
+    let kernel = after.kernel_100ns.saturating_sub(before.kernel_100ns);
+    let user = after.user_100ns.saturating_sub(before.user_100ns);
+    let total = kernel.saturating_add(user);
+    if total == 0 {
+        return 0.0;
+    }
+    let busy = total.saturating_sub(idle);
+    (busy as f64 / total as f64 * 100.0).clamp(0.0, 100.0)
+}
+
+/// Samples machine-wide busy CPU percentage over `window` via Win32 `GetSystemTimes`.
+///
+/// # Errors
+/// The OS error of `GetSystemTimes`.
+pub fn sample_system_cpu_pct(window: Duration) -> io::Result<f64> {
+    let before = system_cpu_times()?;
+    std::thread::sleep(window);
+    let after = system_cpu_times()?;
+    Ok(system_cpu_busy_pct(before, after))
 }
 
 /// Windows priority classes used by the 0B background measurements.
@@ -495,5 +549,24 @@ mod f28_bench_win_tests {
         assert_eq!(job.accounting().expect("accounting").active_processes, 0);
         assert!(job.process_ids().expect("ids").is_empty());
         assert_eq!(job.extended_limits().expect("extended limits"), (0, 0));
+    }
+
+    #[test]
+    fn f28_bench_win_system_cpu_times_and_busy_pct_calculation() {
+        let snap = system_cpu_times().expect("GetSystemTimes");
+        assert!(snap.kernel_100ns + snap.user_100ns > 0);
+        let a = SystemCpuTimes {
+            idle_100ns: 100,
+            kernel_100ns: 200,
+            user_100ns: 100,
+        };
+        let b = SystemCpuTimes {
+            idle_100ns: 160,
+            kernel_100ns: 280,
+            user_100ns: 120,
+        };
+        // delta idle = 60, delta kernel = 80, delta user = 20 -> total = 100, busy = 40 -> 40%.
+        assert!((system_cpu_busy_pct(a, b) - 40.0).abs() < 1e-9);
+        assert!((system_cpu_busy_pct(a, a) - 0.0).abs() < 1e-9);
     }
 }

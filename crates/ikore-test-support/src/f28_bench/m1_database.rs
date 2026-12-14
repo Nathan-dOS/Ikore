@@ -167,6 +167,7 @@ fn db_error(error: &rusqlite::Error) -> String {
 
 pub(super) fn open_connection(path: &Path, mode: Mode) -> rusqlite::Result<Connection> {
     let mut connection = Connection::open(path)?;
+    reset_wait();
     connection.busy_handler(Some(accounting_busy_handler))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     if mode == Mode::WalNormal {
@@ -261,6 +262,7 @@ pub(super) fn write_once(
     rng: &mut SeededRng,
     payload: &str,
 ) -> rusqlite::Result<()> {
+    reset_wait();
     connection.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
         for _ in 0..3 {
@@ -285,6 +287,7 @@ pub(super) fn write_once(
 }
 
 pub(super) fn read_once(connection: &Connection, rng: &mut SeededRng) -> rusqlite::Result<()> {
+    reset_wait();
     let mut statement = connection
         .prepare_cached("SELECT id, payload FROM f28_bench_events WHERE topic=?1 LIMIT 50")?;
     let mut rows = statement.query(params![rng.below(TOPICS as u64) as i64])?;
@@ -991,8 +994,9 @@ pub fn markdown(report: &Value, date: &str) -> String {
          - `wal_sync_full` pays for a sync per commit. Its write p99 improved on rollback in both \
          15-worker mixes. The table shows the absolute gap to `wal_sync_normal` for each mix.\n\n\
          ### `wal_sync_full` x `wal_sync_normal` x rollback (write p99 / read p99, ms, median of rounds)\n\n{}\n\
-         [M1b's paced comparison](f28-0b-m1b-wal-lifecycle-{date}.md) uses open-per-call \
-         connections and reports the gap under a 50 ms mean think time.\n\n\
+         [M1b's paced comparison](f28-0b-m1b-wal-lifecycle-{date}.md) reports the 50 ms mean think \
+         time workload under both open-per-call connections and one reused connection per thread, \
+         together with the open/schema-load phase breakdown.\n\n\
          ## Load (median across {} alternating rounds, ms)\n\n{}\n\
          The checkpoint cost is **not** reported here: the final checkpoint of this run ran after \
          the last connection closed and did nothing (see `M1b`, which measures it with a sentinel \
@@ -1146,6 +1150,77 @@ mod f28_bench_m1_tests {
         assert!(
             !lost.acknowledged_commits_present,
             "an acknowledged commit that vanished is flagged"
+        );
+    }
+
+    #[test]
+    fn f28_bench_m1_write_and_read_reset_busy_wait_accumulator_above_5s() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("busy_reset.db");
+        let setup = Connection::open(&path).expect("setup open");
+        setup
+            .execute_batch(
+                "PRAGMA journal_mode=DELETE;\
+                 CREATE TABLE f28_bench_events(id INTEGER PRIMARY KEY, topic INTEGER NOT NULL, payload TEXT NOT NULL);\
+                 CREATE INDEX f28_bench_events_topic ON f28_bench_events(topic);\
+                 INSERT INTO f28_bench_events(topic, payload) VALUES (0, 'seed');",
+            )
+            .expect("setup schema");
+        drop(setup);
+
+        let conn = open_connection(&path, Mode::RollbackDelete).expect("worker open");
+        let mut rng = SeededRng::new(42);
+
+        // Regression D2: pre-saturate WAITED_NS > 5 s on this thread, hold an EXCLUSIVE lock
+        // from a second connection and release it shortly after. Without reset_wait() inside
+        // write_once, accounting_busy_handler returns false on attempt 0 and fails immediately.
+        let barrier = std::sync::Arc::new(Barrier::new(2));
+        let locker_barrier = std::sync::Arc::clone(&barrier);
+        let locker_path = path.clone();
+        let locker = thread::spawn(move || {
+            let lock_conn = Connection::open(&locker_path).expect("locker open");
+            lock_conn
+                .execute_batch(
+                    "BEGIN EXCLUSIVE; INSERT INTO f28_bench_events(topic, payload) VALUES (1, 'hold');",
+                )
+                .expect("acquire exclusive lock");
+            locker_barrier.wait();
+            thread::sleep(Duration::from_millis(40));
+            lock_conn.execute_batch("COMMIT").expect("release lock");
+        });
+        barrier.wait();
+        WAITED_NS.with(|cell| cell.set((BUSY_TIMEOUT_MS + 100) * 1_000_000));
+        write_once(&conn, &mut rng, "after-reset").expect("write_once must reset wait and succeed");
+        let write_waited = waited_ms();
+        locker.join().expect("join write locker");
+        assert!(
+            write_waited > 0.0 && write_waited < BUSY_TIMEOUT_MS as f64,
+            "expected busy handler to wait after reset, got {write_waited} ms"
+        );
+
+        // Same regression check for read_once (BEGIN EXCLUSIVE blocks readers in rollback mode).
+        let barrier2 = std::sync::Arc::new(Barrier::new(2));
+        let locker_barrier2 = std::sync::Arc::clone(&barrier2);
+        let locker_path2 = path.clone();
+        let locker2 = thread::spawn(move || {
+            let lock_conn = Connection::open(&locker_path2).expect("locker2 open");
+            lock_conn
+                .execute_batch(
+                    "BEGIN EXCLUSIVE; INSERT INTO f28_bench_events(topic, payload) VALUES (2, 'hold2');",
+                )
+                .expect("acquire exclusive lock 2");
+            locker_barrier2.wait();
+            thread::sleep(Duration::from_millis(40));
+            lock_conn.execute_batch("COMMIT").expect("release lock 2");
+        });
+        barrier2.wait();
+        WAITED_NS.with(|cell| cell.set((BUSY_TIMEOUT_MS + 100) * 1_000_000));
+        read_once(&conn, &mut rng).expect("read_once must reset wait and succeed");
+        let read_waited = waited_ms();
+        locker2.join().expect("join read locker");
+        assert!(
+            read_waited > 0.0 && read_waited < BUSY_TIMEOUT_MS as f64,
+            "expected busy handler to wait on read after reset, got {read_waited} ms"
         );
     }
 }

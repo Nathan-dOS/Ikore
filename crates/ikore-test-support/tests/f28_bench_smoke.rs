@@ -128,7 +128,14 @@ fn f28_bench_smoke_m4_bridge_queues() {
             .expect("fair comparison")
             .is_empty()
     );
+    assert_eq!(
+        results["criterion_output"]["invalid_cells"].as_u64(),
+        Some(0),
+        "smoke M4 must have 0 invalid cells after D2 fix"
+    );
     assert!(markdown.contains("Fair separate vs. shared comparison"));
+    assert!(markdown.contains("| s fail |"));
+    assert!(markdown.contains("| w fail |"));
 }
 
 #[test]
@@ -195,13 +202,42 @@ fn f28_bench_smoke_m1b_wal_lifecycle_measures_real_checkpoint_frames() {
         3
     );
     assert_eq!(
+        report["results"]["reused_per_thread_summary"]
+            .as_array()
+            .expect("reused")
+            .len(),
+        3
+    );
+    assert_eq!(
+        report["results"]["open_breakdown_summary"]
+            .as_array()
+            .expect("breakdown")
+            .len(),
+        6
+    );
+    assert!(
+        report["results"]["database"]["schema_objects_count"]
+            .as_i64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert_eq!(
         report["results"]["paced_summary"]
             .as_array()
             .expect("paced")
             .len(),
         3
     );
-    assert!(markdown.contains("PersistenceService::connection"));
+    assert_eq!(
+        report["results"]["paced_reused_summary"]
+            .as_array()
+            .expect("paced_reused")
+            .len(),
+        3
+    );
+    assert!(markdown.contains("reused_per_thread"));
+    assert!(markdown.contains("Hypothesis:"));
+    assert!(markdown.contains("sqlite_master"));
 }
 
 #[test]
@@ -216,18 +252,23 @@ fn f28_bench_smoke_m5_background_and_star_batch() {
             > 0.0
     );
     // 4 base + 3 variants per cap (normal_cap, below_normal_cap, below_normal_eco_qos_cap).
-    assert_eq!(
-        results["scenarios"].as_array().expect("scenarios").len(),
-        4 + 3
-    );
+    let scens = results["scenarios"].as_array().expect("scenarios");
+    assert_eq!(scens.len(), 4 + 3);
     assert!(
-        results["scenarios"]
-            .as_array()
-            .expect("scenarios")
-            .iter()
-            .any(|s| s["scenario"] == "below_normal_cap_50"),
+        scens.iter().any(|s| s["scenario"] == "below_normal_cap_50"),
         "C5 requires below_normal_cap_* without EcoQoS"
     );
+    assert!(
+        scens.iter().all(|s| {
+            matches!(
+                s["verdict"].as_str(),
+                Some("pass" | "fail" | "inconclusive")
+            ) && s["total_reps"].as_u64() == Some(2)
+        }),
+        "D3 requires per-scenario verdicts across repetitions"
+    );
+    assert!(results["criterion_output"]["pre_run_system_cpu_pct_max"].is_f64());
+    assert!(markdown.contains("GetSystemTimes"));
     assert!(
         results["star_repair_batch"]["status"]
             .as_str()

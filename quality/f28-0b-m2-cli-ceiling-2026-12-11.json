@@ -2794,7 +2794,7 @@
         "why": "reserve of the stability criterion, percent of TOTAL RAM = 3224 MiB of 32238 MiB; the sweep started with about 15038 MiB free (the rest of the RAM was already in use)"
       },
       "cli_ceiling_options": {
-        "value": "A: dynamic RAM admission only, with 15 as a CPU warning | B: dynamic RAM admission plus an editable fixed cap of 30",
+        "value": "A: dynamic RAM admission only, with 8 active CPU-heavy units as the early CPU warning (measured 1.5x foreground knee; max stable CPU-heavy ceiling = 15) | B: dynamic RAM admission plus an editable fixed cap of 30",
         "label": "design choice",
         "why": "the cap of 30 is the measured ceiling of ONE synthetic profile (`heavy_384mb_duty20` = 30) picked because its weights resemble a Node CLI, which is an assumption (real CLIs not measured, F28-Q2); the largest stable count of the other profiles is higher (see the measured lines), so a fixed cap is not the machine limit (N150 asks for the largest number the machine sustains)"
       },

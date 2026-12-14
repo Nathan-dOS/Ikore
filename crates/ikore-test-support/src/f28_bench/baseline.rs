@@ -60,8 +60,8 @@ fn find_m1<'a>(report: &'a Value, mix: &str, mode: &str) -> Option<&'a Value> {
         .find(|r| r["mix"] == mix && r["mode"] == mode)
 }
 
-fn find_m1b_paced<'a>(report: &'a Value, mode: &str) -> Option<&'a Value> {
-    report["results"]["paced_summary"]
+fn find_m1b_paced<'a>(report: &'a Value, key: &str, mode: &str) -> Option<&'a Value> {
+    report["results"][key]
         .as_array()?
         .iter()
         .find(|r| r["mode"] == mode)
@@ -105,17 +105,40 @@ pub fn render(bundle: &Bundle, date: &str) -> String {
             ],
             vec![
                 "M1b realistic pace (`15_3w12r`, 50 ms think, open-per-call)".to_owned(),
-                find_m1b_paced(&bundle.m1b, "rollback_delete_sync_full")
+                find_m1b_paced(&bundle.m1b, "paced_summary", "rollback_delete_sync_full")
                     .map_or("-".into(), |r| num(&r["write_p99_ms"])),
-                find_m1b_paced(&bundle.m1b, "wal_sync_full")
+                find_m1b_paced(&bundle.m1b, "paced_summary", "wal_sync_full")
                     .map_or("-".into(), |r| num(&r["write_p99_ms"])),
-                find_m1b_paced(&bundle.m1b, "wal_sync_normal")
+                find_m1b_paced(&bundle.m1b, "paced_summary", "wal_sync_normal")
                     .map_or("-".into(), |r| num(&r["write_p99_ms"])),
-                find_m1b_paced(&bundle.m1b, "rollback_delete_sync_full")
+                find_m1b_paced(&bundle.m1b, "paced_summary", "rollback_delete_sync_full")
                     .map_or("-".into(), |r| num(&r["read_p99_ms"])),
-                find_m1b_paced(&bundle.m1b, "wal_sync_full")
+                find_m1b_paced(&bundle.m1b, "paced_summary", "wal_sync_full")
                     .map_or("-".into(), |r| num(&r["read_p99_ms"])),
-                find_m1b_paced(&bundle.m1b, "wal_sync_normal")
+                find_m1b_paced(&bundle.m1b, "paced_summary", "wal_sync_normal")
+                    .map_or("-".into(), |r| num(&r["read_p99_ms"])),
+            ],
+            vec![
+                "M1b realistic pace (`15_3w12r`, 50 ms think, reused conn/thread)".to_owned(),
+                find_m1b_paced(
+                    &bundle.m1b,
+                    "paced_reused_summary",
+                    "rollback_delete_sync_full",
+                )
+                .map_or("-".into(), |r| num(&r["write_p99_ms"])),
+                find_m1b_paced(&bundle.m1b, "paced_reused_summary", "wal_sync_full")
+                    .map_or("-".into(), |r| num(&r["write_p99_ms"])),
+                find_m1b_paced(&bundle.m1b, "paced_reused_summary", "wal_sync_normal")
+                    .map_or("-".into(), |r| num(&r["write_p99_ms"])),
+                find_m1b_paced(
+                    &bundle.m1b,
+                    "paced_reused_summary",
+                    "rollback_delete_sync_full",
+                )
+                .map_or("-".into(), |r| num(&r["read_p99_ms"])),
+                find_m1b_paced(&bundle.m1b, "paced_reused_summary", "wal_sync_full")
+                    .map_or("-".into(), |r| num(&r["read_p99_ms"])),
+                find_m1b_paced(&bundle.m1b, "paced_reused_summary", "wal_sync_normal")
                     .map_or("-".into(), |r| num(&r["read_p99_ms"])),
             ],
             vec![
@@ -171,16 +194,18 @@ pub fn render(bundle: &Bundle, date: &str) -> String {
         &["Area", "Decision / Source", "Proposed / Confirmed Value & Origin", "Status", "Consumer"],
         &[
             vec![
-                "`ikore.db` journal mode".into(),
+                "`ikore.db` journal mode & connections".into(),
                 "N152, N102 (`M1`, `M1b`)".into(),
                 format!(
-                    "Mode: {}; `journal_size_limit`: {} MiB; `RESTART` + `TRUNCATE` FULL {} ms / NORMAL {} ms; per-open pragmas required",
+                    "Mode: {}; `journal_size_limit`: {} MiB; `RESTART`+`TRUNCATE` (unlim/limit64): FULL {} / {} ms, NORMAL {} / {} ms; per-open pragmas required",
                     prop_cell(&bundle.m1, "journal_mode"),
                     prop_cell(&bundle.m1b, "journal_size_limit_mib"),
                     prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_full"),
+                    prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_full_limit64"),
                     prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_normal"),
+                    prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_normal_limit64"),
                 ),
-                "Proposed (`F28-Q1`)".into(),
+                "Proposed (`F28-Q1`, `F28-Q5`)".into(),
                 "`1A`".into(),
             ],
             vec![
@@ -266,9 +291,11 @@ pub fn render(bundle: &Bundle, date: &str) -> String {
                 "C2 M1 WAL checkpoint & `journal_size_limit`".into(),
                 "Claimed `TRUNCATE` checkpoint took 0.07–8.94 ms (`log_frames=0` vacuous after last close); proposed `journal_size_limit=64 MiB` unmeasured; persistent connections only".into(),
                 format!(
-                    "Added `M1b` with open sentinel (`log_frames > 0` guard), `RESTART` + `TRUNCATE` total elapsed times (FULL {} ms, NORMAL {} ms), `journal_size_limit=64 MiB` retention and peak measurements, periodic `PASSIVE` at 1 s/5 s, open-per-call 15-worker mixes, and 50 ms paced load",
+                    "Added `M1b` with open sentinel (`log_frames > 0` guard), `RESTART` + `TRUNCATE` total elapsed times (unlim/limit64: FULL {} / {} ms, NORMAL {} / {} ms; variant variance is noise), `journal_size_limit=64 MiB` retention and peak measurements, periodic `PASSIVE` at 1 s/5 s, open-per-call & reused-per-thread mixes, and 50 ms paced load",
                     prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_full"),
+                    prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_full_limit64"),
                     prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_normal"),
+                    prop_cell(&bundle.m1b, "checkpoint_sequence_ms__wal_sync_normal_limit64"),
                 ),
             ],
             vec![
@@ -300,6 +327,43 @@ pub fn render(bundle: &Bundle, date: &str) -> String {
                 "C7 M2 ceiling framing".into(),
                 "Presented `30` as the machine ceiling without noting light/medium never degraded, ~15 GiB starting free RAM, and noisy rollback DB check".into(),
                 "Regenerated M2 via `--render-only` (sweep not re-run): listed measured max stable count and stop reason per profile, labelled `30` as `design choice`, documented starting RAM & rollback DB noise, and opened `F28-Q4` (Option A dynamic RAM only vs Option B dynamic + editable cap 30)".into(),
+            ],
+            vec![
+                "D1 Linux CI binary compilation".into(),
+                "`#![cfg(windows)]` at top of `src/bin/f28_bench.rs` broke Linux headless CI (`E0601: main function not found`)".into(),
+                "Moved Windows runner into `#[cfg(windows)] mod windows_runner` and added `#[cfg(not(windows))] fn main()` returning non-zero; Linux compilation verified by CI after push".into(),
+            ],
+            vec![
+                "D2 M4 Part B `WAITED_NS` leak & hidden failures".into(),
+                "`accounting_busy_handler` never reset `WAITED_NS` on reused Tokio blocking threads (44/48 rollback cells and WAL `2/16`, `4/0` failed with immediate `SQLITE_BUSY`); failures were hidden as `-`".into(),
+                format!(
+                    "Reset `WAITED_NS` inside `read_once`/`write_once` (regression test >5 s); added `s fail`/`w fail` columns, error code/message recording, and invalid-cell exclusion; re-ran Part B (`{}/{}` cells valid) and re-derived write limits from valid data",
+                    bundle.m4["results"]["criterion_output"]["valid_cells"],
+                    bundle.m4["results"]["criterion_output"]["total_cells"],
+                ),
+            ],
+            vec![
+                "D3 M5 contamination & prose contradiction".into(),
+                "Single repetition per scenario under external load (`below_normal` failed at 5.03x while `background_policy` prose still claimed it protected)".into(),
+                format!(
+                    "Upgraded M5 to {} alternating repetitions + pre-run `GetSystemTimes` host CPU probe (median {}%, max {}%); disagreeing reps marked `inconclusive` and excluded; `background_policy` prose generated strictly from measured verdicts",
+                    bundle.m5["parameters"]["repetitions"],
+                    num(&bundle.m5["results"]["criterion_output"]["pre_run_system_cpu_pct_median"]),
+                    num(&bundle.m5["results"]["criterion_output"]["pre_run_system_cpu_pct_max"]),
+                ),
+            ],
+            vec![
+                "D4 M1b open-per-call contention & connection reuse".into(),
+                "Open-per-call 15-thread contention (100–250 ms) dominated paced numbers; baseline exaggerated the `wal_sync_full` vs. rollback gap in that regime".into(),
+                format!(
+                    "Added 4-phase open-per-call breakdown (`sqlite_master` = {} objects) and reused-connection-per-thread variant on 15-worker and 50 ms paced mixes; toned down the paced claim to match measured open-per-call vs. reused-connection gaps; opened `F28-Q5` for `1A` connection reuse",
+                    bundle.m1b["results"]["database"]["schema_objects_count"],
+                ),
+            ],
+            vec![
+                "D5 Checkpoint variant keys & M2 Option A knee".into(),
+                "`checkpoint_sequence_ms__wal_sync_*` pointed at `*_limit64`; M2 Option A cited `15` while criterion knee was `8`".into(),
+                "Published explicit unlimited and `*_limit64` checkpoint keys (noting round-to-round variance is noise); aligned M2 Option A to cite the measured 1.5x foreground knee (`8`, with stable CPU ceiling `15`)".into(),
             ],
         ],
     );
@@ -333,16 +397,19 @@ pub fn render(bundle: &Bundle, date: &str) -> String {
          distinguish** `wal_sync_full` from `wal_sync_normal` (the OS keeps committed pages \
          across process death). `wal_sync_normal` risks losing the most recent un-checkpointed \
          commit only on sudden power loss or OS crash (database remains consistent); \
-         `wal_sync_full` pays one fsync per commit and already outperforms rollback dramatically. \
-         Nathan chooses in `F28-Q1`.\n\n\
+         `wal_sync_full` pays one fsync per commit. Compare the open-per-call and \
+         reused-connection paced rows above: under open-per-call at 15 threads, intra-process \
+         connection-open contention dominates total latency, whereas with one reused connection \
+         per thread the journal-mode gap appears without open overhead. Nathan chooses the \
+         journal mode in `F28-Q1` and connection reuse vs. open-per-call in `F28-Q5`.\n\n\
          ### M2 — Simultaneous CLI Ceiling (`N150`, `R12`)\n\n\
          - Reports: [M2 Summary](f28-0b-m2-cli-ceiling-{date}.md) ([JSON](f28-0b-m2-cli-ceiling-{date}.json)) *(sweep preserved unchanged; regenerated via `--render-only`)*\n\n{}\n\
          ### M3 — Cost of Measuring Resources (`N119`, `I39`)\n\n\
          - Reports: [M3 Summary](f28-0b-m3-resource-cost-{date}.md) ([JSON](f28-0b-m3-resource-cost-{date}.json)) *(measurements preserved unchanged; regenerated via `--render-only`)*\n\n{}\n\
          ### M4 — Bridge Queues with Writes (`N148`)\n\n\
-         - Reports: [M4 Summary](f28-0b-m4-bridge-queues-{date}.md) ([JSON](f28-0b-m4-bridge-queues-{date}.json)) *(Part A reused unchanged; Part B re-run with fair per-connection admission and 3x5 s rounds across 2/50/500 ms paces)*\n\n{}\n\
+         - Reports: [M4 Summary](f28-0b-m4-bridge-queues-{date}.md) ([JSON](f28-0b-m4-bridge-queues-{date}.json)) *(Part A reused unchanged; Part B re-run after D2 `WAITED_NS` fix with fair per-connection admission, failure reporting, and 3x5 s rounds across 2/50/500 ms paces)*\n\n{}\n\
          ### M5 — Background Priority, `EcoQoS`, CPU Cap (`N153`) & `star-repair` Batch (`N154`)\n\n\
-         - Reports: [M5 Summary](f28-0b-m5-background-{date}.md) ([JSON](f28-0b-m5-background-{date}.json)) *(expanded with `below_normal_cap_{{12,25,50,75}}` without `EcoQoS`)*\n\n{}\n\
+         - Reports: [M5 Summary](f28-0b-m5-background-{date}.md) ([JSON](f28-0b-m5-background-{date}.json)) *(D3: alternating multi-rep run with pre-run `GetSystemTimes` external CPU probes, inconclusive guard, and verdict-driven policy rationale)*\n\n{}\n\
          ## 3. Consolidation of the Agent Session Benchmark (`b2-p1` — `N213`, `N217`)\n\n\
          Source citation (private design archive, not duplicated here): \
          `Benchmark-F28-Sessao-do-Agente/resultados/relatorio.md` (final `b2-p1` run completed \
@@ -395,7 +462,7 @@ mod f28_bench_baseline_tests {
     #[test]
     fn f28_bench_baseline_render_copies_proposed_defaults_and_is_deterministic() {
         let env = json!({"commit": "9de6213", "cpu": "TestCPU", "logical_cpus": 8, "ram_total_mb": 32000, "windows": "Win", "build_profile": "release"});
-        let wrap = |m: &str, pd: Value| json!({"schema": "f28-0b/1", "measurement": m, "environment": env, "results": {"proposed_default": pd, "criterion_output": {}, "load_summary_median_of_rounds": [], "paced_summary": []}});
+        let wrap = |m: &str, pd: Value| json!({"schema": "f28-0b/1", "measurement": m, "environment": env, "parameters": {"repetitions": 3}, "results": {"database": {"schema_objects_count": 558}, "proposed_default": pd, "criterion_output": {"valid_cells": 96, "total_cells": 96, "pre_run_system_cpu_pct_median": 2.0, "pre_run_system_cpu_pct_max": 4.0}, "load_summary_median_of_rounds": [], "paced_summary": [], "paced_reused_summary": []}});
         let bundle = Bundle {
             m1: wrap(
                 "m1-database",
@@ -405,8 +472,10 @@ mod f28_bench_baseline_tests {
                 "m1b-wal-lifecycle",
                 json!({
                     "journal_size_limit_mib": proposed(json!(64), "design choice", "why"),
-                    "checkpoint_sequence_ms__wal_sync_full": proposed(json!(12.3), "measured", "why"),
-                    "checkpoint_sequence_ms__wal_sync_normal": proposed(json!(18.4), "measured", "why"),
+                    "checkpoint_sequence_ms__wal_sync_full": proposed(json!(41.6), "measured", "why"),
+                    "checkpoint_sequence_ms__wal_sync_full_limit64": proposed(json!(12.3), "measured", "why"),
+                    "checkpoint_sequence_ms__wal_sync_normal": proposed(json!(21.3), "measured", "why"),
+                    "checkpoint_sequence_ms__wal_sync_normal_limit64": proposed(json!(18.4), "measured", "why"),
                 }),
             ),
             m2: wrap(
@@ -454,6 +523,9 @@ mod f28_bench_baseline_tests {
         assert_eq!(first, second);
         assert!(first.contains("wal_sync_full"));
         assert!(first.contains("Post-review revision"));
+        assert!(first.contains("reused conn/thread"));
+        assert!(first.contains("F28-Q5"));
+        assert!(!first.contains("dramatically"));
         assert!(first.contains("1000"));
         assert!(first.contains("500"));
     }
