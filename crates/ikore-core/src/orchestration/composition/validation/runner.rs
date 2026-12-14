@@ -522,7 +522,7 @@ async fn run_check_in_environment(
     let readers = [stdout_task.abort_handle(), stderr_task.abort_handle()];
     let timeout = Duration::from_secs(u64::from(profile.timeout_seconds.clamp(1, 900)));
     let (status, exit_code) = tokio::select! {
-        result = tokio::time::timeout(timeout, child.wait()) => match result {
+        result = tokio::time::timeout(timeout, job.wait_guarded(&mut child)) => match result {
             Ok(Ok(exit)) => (None, exit.code()),
             Ok(Err(error)) => {
                 job.terminate();

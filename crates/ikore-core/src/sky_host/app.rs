@@ -831,7 +831,16 @@ impl SkyApp {
             bridge_binary,
             pipe_name: listener.pipe_name().to_owned(),
             token: token.plaintext_token.clone(),
-            announced_tools: ikore_sky::tools::announced_sky_tools(policy),
+            announced_tools: ikore_sky::tools::announced_sky_tools(policy)
+                .into_iter()
+                .chain(
+                    self.transport
+                        .toolbox
+                        .list(&token.execution_id)
+                        .into_iter()
+                        .filter_map(|tool| tool["name"].as_str().map(str::to_owned)),
+                )
+                .collect(),
         })
     }
 

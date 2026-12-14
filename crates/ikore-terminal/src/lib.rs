@@ -7,6 +7,7 @@ pub mod agent_timeout;
 pub mod awake;
 pub mod history;
 pub mod host;
+pub mod host_tools;
 pub mod http_client;
 pub mod quota;
 pub mod terminals;

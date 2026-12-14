@@ -79,6 +79,11 @@ impl AppModel {
         let Some(core) = &self.core else {
             return true;
         };
+        if let Some(q) = core.persistence().host().commands.current() {
+            core.persistence().host().commands.dismiss(q.id);
+            cx.notify();
+            return false;
+        }
         if self.safety.flow != CloseFlow::Open {
             return false;
         }
@@ -263,6 +268,72 @@ impl AppModel {
                                     m.disk_choice(stop.clone(), true, cx)
                                 }))),
                         ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(q) = host.commands.current() {
+            use ikore_core::toolbox::approval::Decision;
+            let id = q.id;
+            let answer = move |m: &mut Self, choice, cx: &mut Context<Self>| {
+                if let Some(core) = &m.core {
+                    core.persistence().host().commands.answer(id, choice);
+                }
+                cx.notify();
+            };
+            if let Some(cause) = q.interruption {
+                return Some(
+                    modal
+                        .child(
+                            frame
+                                .child(format!("Command stopped in project {}", q.project))
+                                .child(cause)
+                                .child(
+                                    div()
+                                        .id("stopped-command")
+                                        .max_h(px(200.))
+                                        .overflow_y_scroll()
+                                        .child(q.text),
+                                )
+                                .child(button("Acknowledge").on_click(
+                                    cx.listener(move |m, _, _, cx| answer(m, Decision::Refuse, cx)),
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+            return Some(
+                modal
+                    .child(
+                        frame
+                            .child("Review a repository command")
+                            .child(format!(
+                                "Project {} · {}",
+                                q.project,
+                                q.commit.unwrap_or_else(|| "Local change".into())
+                            ))
+                            .when(q.requested_only, |f| {
+                                f.child("Declared shell. Restrictions are requested only.")
+                            })
+                            .child(
+                                div()
+                                    .id("command-to-review")
+                                    .max_h(px(240.))
+                                    .overflow_y_scroll()
+                                    .child(q.text),
+                            )
+                            .child(
+                                buttons
+                                    .child(button("Run once").on_click(cx.listener(
+                                        move |m, _, _, cx| answer(m, Decision::Once, cx),
+                                    )))
+                                    .child(button("Approve command").on_click(cx.listener(
+                                        move |m, _, _, cx| answer(m, Decision::Approve, cx),
+                                    )))
+                                    .child(button("Do not run").on_click(cx.listener(
+                                        move |m, _, _, cx| answer(m, Decision::Refuse, cx),
+                                    ))),
+                            ),
                     )
                     .into_any_element(),
             );

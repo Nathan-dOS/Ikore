@@ -441,7 +441,7 @@ pub(crate) fn agents_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyE
                 ))
                 .child(action_button(
                     "agents-refresh".into(),
-                    if loading { "Checking…" } else { "Refresh" }.into(),
+                    if loading { "Checking…" } else { "Check again" }.into(),
                     !loading && !busy,
                     false,
                     cx,

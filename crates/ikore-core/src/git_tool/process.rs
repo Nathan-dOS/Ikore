@@ -272,7 +272,7 @@ pub async fn run_host_command_raw_stdout(
     let aborters = [stdout_task.abort_handle(), stderr_task.abort_handle()];
 
     let timeout = Duration::from_secs(timeout_secs.max(1));
-    let wait_outcome = tokio::time::timeout(timeout, child.wait()).await;
+    let wait_outcome = tokio::time::timeout(timeout, job.wait_guarded(&mut child)).await;
     let exit = match wait_outcome {
         Ok(Ok(status)) => status,
         Ok(Err(error)) => {

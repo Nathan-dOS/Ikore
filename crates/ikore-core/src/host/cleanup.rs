@@ -10,7 +10,6 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs, io,
     path::{Component, Path, PathBuf},
-    process::Stdio,
 };
 
 #[derive(Default)]
@@ -85,6 +84,15 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    fn declaration(&self) -> crate::toolbox::approval::Declaration {
+        crate::toolbox::approval::Declaration {
+            kind: crate::toolbox::approval::Kind::Cleanup,
+            command: ikore_contracts::pipeline_file::AllowedCommandV1 {
+                executable: self.executable.to_string_lossy().into_owned(),
+                args: self.args.clone(),
+            },
+        }
+    }
     pub fn suggestion(language: &str) -> Option<&'static str> {
         match language.to_ascii_lowercase().as_str() {
             "rust" => Some("Remove only target/debug/incremental and target/debug/deps"),
@@ -174,7 +182,7 @@ impl PersistenceService {
             .parent()
             .ok_or_else(|| invalid("Missing data root."))
     }
-    fn build_root(&self, project: &str) -> Result<PathBuf, Error> {
+    pub(crate) fn build_root(&self, project: &str) -> Result<PathBuf, Error> {
         Ok(PathBuf::from(self.connection()?.query_row(
             "SELECT workspace_path FROM projects WHERE id=?1 AND is_archived=0",
             [project],
@@ -394,6 +402,8 @@ impl PersistenceService {
     ) -> Result<(), Error> {
         recipe.validate(&self.build_root(project)?)?;
         recipe.executable = recipe.executable.canonicalize()?;
+        // This entry point is the developer's local edit. Imports never use it.
+        self.save_local_command(project, &recipe.declaration())?;
         let raw = serde_json::to_string(&recipe).map_err(|e| invalid(&e.to_string()))?;
         self.connection()?.execute(
             "INSERT OR REPLACE INTO host_cleanup(project_id,recipe,threshold) VALUES(?1,?2,?3)",
@@ -490,20 +500,10 @@ impl PersistenceService {
             return Err(invalid("Cleanup declaration changed."));
         }
         approved.validate(&root)?;
-        let mut command = tokio::process::Command::new(&approved.executable);
-        command
-            .args(&approved.args)
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let (mut child, tree) =
-            crate::terminals::ProcessTreeJob::spawn(&mut command).map_err(io::Error::from)?;
-        tokio::select! {
-            result=child.wait()=>Ok(result?.success()),
-            _=stop.cancelled()=>{tree.terminate();let _=child.wait().await;Ok(false)}
-        }
+        Ok(self
+            .run_declared(project, &approved.declaration(), None, stop)
+            .await?
+            .success)
     }
 }
 

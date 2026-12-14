@@ -58,6 +58,7 @@ pub use observation_report::{
 pub(crate) use plan_usage::read_codex_app_server_usage;
 pub use plan_usage::{CliConnectionStatus, CliConnectionsSnapshot};
 
+pub mod isolation;
 mod process_tree;
 pub use process_tree::{ProcessTreeJob, ProcessTreeSpawnError};
 
@@ -195,6 +196,12 @@ pub enum TerminalError {
     AuthRequired(String),
     #[error("{0} version is incompatible with the CLI contract")]
     VersionUnsupported(String),
+    #[error("Network certificate rejected. Contact IT or configure NODE_EXTRA_CA_CERTS.")]
+    Certificate,
+    #[error(
+        "Execution paused after creating {0} processes in 10 seconds. Review the command before resuming."
+    )]
+    ProcessGrowth(u32),
     #[error("{0} hit a temporary request limit")]
     RateLimited(String),
     #[error("invalid CLI run transition: {from} -> {to}")]
@@ -227,6 +234,8 @@ impl TerminalError {
             Self::AuthRequired(_) => "cli_auth_required",
             Self::VersionUnsupported(_) => "cli_version_unsupported",
             Self::RateLimited(_) => "cli_rate_limited",
+            Self::Certificate => "cli_certificate",
+            Self::ProcessGrowth(_) => "cli_process_growth",
             Self::InvalidTransition { .. } => "cli_invalid_state_transition",
             Self::Redaction(_) => "cli_redaction_failed",
             Self::Security(_) => "cli_security_failed",
@@ -3022,6 +3031,39 @@ impl TerminalRepository {
             .map_err(TerminalError::from)
     }
 
+    pub fn set_process_limit(
+        &self,
+        backend: CliBackend,
+        role: Option<AgentRole>,
+        limit: std::num::NonZeroU32,
+    ) -> Result<(), TerminalError> {
+        self.connection()?.execute(
+            "INSERT INTO runtime_settings (key,value,updated_at) VALUES (?1,?2,?3)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![
+                process_limit_key(backend, role),
+                limit.to_string(),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn select_cli_account(
+        &self,
+        backend: CliBackend,
+        account: Option<uuid::Uuid>,
+    ) -> Result<(), TerminalError> {
+        self.connection()?.execute(
+            "INSERT INTO runtime_settings (key,value,updated_at) VALUES (?1,?2,?3)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![
+                format!("cli.account.{}", backend.as_str()),
+                account.map(|id| id.to_string()).unwrap_or_default(),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
     pub fn record_validated_cli_version(
         &self,
         backend: CliBackend,
@@ -3826,8 +3868,14 @@ pub(crate) fn test_availability(
 }
 
 pub async fn discover_clis_with_probes(host: Arc<dyn TerminalHost>) -> Vec<CliAvailability> {
+    discover_in(host, None).await
+}
+async fn discover_in(
+    host: Arc<dyn TerminalHost>,
+    db_path: Option<PathBuf>,
+) -> Vec<CliAvailability> {
     let mut discovered = stream::iter(discover_clis())
-        .map(|item| probe_cli_availability(host.as_ref(), item))
+        .map(|item| probe_cli_availability(host.as_ref(), item, db_path.as_deref()))
         .buffer_unordered(4)
         .collect::<Vec<_>>()
         .await;
@@ -3876,13 +3924,14 @@ fn apply_version_verdict(availability: &mut CliAvailability) -> bool {
 async fn probe_cli_availability(
     host: &dyn TerminalHost,
     mut availability: CliAvailability,
+    db_path: Option<&Path>,
 ) -> CliAvailability {
     let Some(executable) = availability.executable_path.clone() else {
         return availability;
     };
     match tokio::time::timeout(
         CLI_VERSION_PROBE_TIMEOUT,
-        probe_version(host, availability.backend, &executable),
+        probe_version(host, availability.backend, &executable, db_path),
     )
     .await
     {
@@ -3911,7 +3960,12 @@ async fn probe_cli_availability(
     }
     if availability.capabilities.auth_probe {
         let timeout = auth_probe_timeout(availability.backend);
-        match tokio::time::timeout(timeout, probe_auth(availability.backend, &executable)).await {
+        match tokio::time::timeout(
+            timeout,
+            probe_auth(availability.backend, &executable, db_path),
+        )
+        .await
+        {
             Ok(Ok((true, quota))) => availability.quota = quota,
             Ok(Ok((false, _))) => {
                 availability.state = CliAvailabilityState::AuthRequired;
@@ -3952,9 +4006,12 @@ async fn probe_version(
     host: &dyn TerminalHost,
     backend: CliBackend,
     executable: &Path,
+    db_path: Option<&Path>,
 ) -> Result<String, std::io::Error> {
     let secured = secure_probe_spec(backend, executable, vec!["--version".into()]).await?;
-    let output = run_bounded_probe(secured).await?;
+    let output =
+        run_bounded_probe_in_with_limit(secured, None, MAX_PROBE_OUTPUT_BYTES, backend, db_path)
+            .await?;
     if !output.status.success() {
         let diagnostic = host
             .redact_secrets(&sanitize_terminal_text(&output.stderr))
@@ -3986,6 +4043,7 @@ async fn probe_version(
 async fn probe_auth(
     backend: CliBackend,
     executable: &Path,
+    db_path: Option<&Path>,
 ) -> Result<(bool, Vec<CliQuotaBucket>), std::io::Error> {
     let Some(args) = adapters::auth_probe_args(backend) else {
         return Ok((true, Vec::new()));
@@ -3996,7 +4054,9 @@ async fn probe_auth(
         args.iter().map(|value| (*value).to_string()).collect(),
     )
     .await?;
-    let output = run_bounded_probe(secured).await?;
+    let output =
+        run_bounded_probe_in_with_limit(secured, None, MAX_PROBE_OUTPUT_BYTES, backend, db_path)
+            .await?;
     if !output.status.success() {
         return Ok((false, Vec::new()));
     }
@@ -4066,7 +4126,7 @@ async fn run_contract_probe(
         None,
     ));
     let status = tokio::select! {
-        status = child.wait() => status?,
+        status = process_tree.wait_guarded(&mut child) => status?,
         _ = abort.cancelled() => {
             process_tree.terminate();
             let _ = child.kill().await;
@@ -4090,23 +4150,24 @@ async fn run_contract_probe(
     })
 }
 
-async fn run_bounded_probe(spec: CliProcessSpec) -> Result<ProbeOutput, std::io::Error> {
-    run_bounded_probe_in(spec, None).await
-}
-
-async fn run_bounded_probe_in(
-    spec: CliProcessSpec,
-    current_dir: Option<&Path>,
-) -> Result<ProbeOutput, std::io::Error> {
-    run_bounded_probe_in_with_limit(spec, current_dir, MAX_PROBE_OUTPUT_BYTES).await
-}
-
 async fn run_bounded_probe_in_with_limit(
     spec: CliProcessSpec,
     current_dir: Option<&Path>,
     max_output_bytes: usize,
+    backend: CliBackend,
+    db_path: Option<&Path>,
 ) -> Result<ProbeOutput, std::io::Error> {
+    let mut spec = spec;
+    let scratch;
+    let probe = if let Some(path) = db_path {
+        profile_directory(path, backend).map_err(std::io::Error::other)?
+    } else {
+        scratch = tempfile::Builder::new().prefix("ikore-probe-").tempdir()?;
+        isolation::RunDirectory::new(scratch.path(), None)?
+    };
+    probe.configure(&mut spec, backend)?;
     let mut command = Command::new(&spec.executable);
+    command.current_dir(probe.path());
     command
         .args(&spec.args)
         .stdin(Stdio::null())
@@ -4147,7 +4208,7 @@ async fn run_bounded_probe_in_with_limit(
         None,
     ));
     let status = tokio::select! {
-        status = child.wait() => status?,
+        status = process_tree.wait_guarded(&mut child) => status?,
         _ = abort.cancelled() => {
             process_tree.terminate();
             let _ = child.kill().await;
@@ -4268,7 +4329,15 @@ async fn secure_probe_spec(
 }
 
 fn cli_search_paths() -> Vec<PathBuf> {
-    cli_search_paths_from_environment(|name| env::var_os(name))
+    let mut paths = crate::host_tools::path::search();
+    paths.extend(cli_search_paths_from_environment(|name| {
+        if name == "PATH" {
+            None
+        } else {
+            env::var_os(name)
+        }
+    }));
+    crate::host_tools::path::unique(paths)
 }
 
 fn cli_search_paths_from_environment<F>(mut read_var: F) -> Vec<PathBuf>
@@ -4366,7 +4435,11 @@ fn native_executable_extensions() -> Vec<String> {
     }
 }
 
-fn find_executable(name: &str, paths: &[PathBuf], extensions: &[String]) -> Option<PathBuf> {
+pub(crate) fn find_executable(
+    name: &str,
+    paths: &[PathBuf],
+    extensions: &[String],
+) -> Option<PathBuf> {
     let mut seen = HashSet::new();
     for directory in paths {
         for extension in extensions {
@@ -4851,7 +4924,33 @@ pub struct TerminalService {
     live: Arc<LiveActivityRecorder>,
 }
 
+fn profile_directory(
+    db_path: &Path,
+    backend: CliBackend,
+) -> Result<isolation::RunDirectory, TerminalError> {
+    let selected: Option<String> = crate::history::open(db_path)?
+        .query_row(
+            "SELECT value FROM runtime_settings WHERE key=?1",
+            [format!("cli.account.{}", backend.as_str())],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let account = selected
+        .filter(|id| !id.is_empty())
+        .map(|id| uuid::Uuid::parse_str(&id).map_err(|e| TerminalError::Validation(e.to_string())))
+        .transpose()?;
+    Ok(isolation::RunDirectory::new(
+        db_path.parent().unwrap_or(Path::new(".")),
+        account,
+    )?)
+}
 impl TerminalService {
+    fn launch_directory(
+        &self,
+        backend: CliBackend,
+    ) -> Result<isolation::RunDirectory, TerminalError> {
+        profile_directory(&self.repository.db_path, backend)
+    }
     fn record_prepared_cli_input(
         &self,
         project: &str,
@@ -4873,6 +4972,7 @@ impl TerminalService {
         let repository =
             TerminalRepository::new(db_path.clone(), host.clone()).with_quota_meter(quota.clone());
         repository.recover_interrupted_runs()?;
+        isolation::RunDirectory::recover(db_path.parent().unwrap_or(Path::new(".")))?;
         let live = Arc::new(LiveActivityRecorder::new(event_sink));
         Ok(Self {
             repository,
@@ -5044,6 +5144,9 @@ impl TerminalService {
                 resume_session_id: None,
             },
         )?;
+        let directory = self.launch_directory(backend)?;
+        let mut spec = spec;
+        isolation::harden(&directory, backend, Hardening::Pipeline, &mut spec)?;
         let outcome =
             tokio::time::timeout(CLI_VALIDATION_TIMEOUT, run_contract_probe(spec, backend)).await;
         let (validated, diagnostic) = match outcome {
@@ -5161,7 +5264,11 @@ impl TerminalService {
 
     async fn discovery(&self, force: bool) -> Vec<CliAvailability> {
         self.discovery_with(force, || {
-            scan_cli_discovery(self.runtime.clone(), self.host.clone())
+            scan_cli_discovery(
+                self.runtime.clone(),
+                self.host.clone(),
+                self.repository.db_path.clone(),
+            )
         })
         .await
     }
@@ -5192,7 +5299,11 @@ impl TerminalService {
     /// effect on the next attempt. The launch re-verifies the binary either way.
     async fn discovery_for_launch(&self, backend: CliBackend) -> Vec<CliAvailability> {
         self.discovery_for_launch_with(backend, || {
-            scan_cli_discovery(self.runtime.clone(), self.host.clone())
+            scan_cli_discovery(
+                self.runtime.clone(),
+                self.host.clone(),
+                self.repository.db_path.clone(),
+            )
         })
         .await
     }
@@ -5258,14 +5369,16 @@ impl TerminalService {
         let refreshing = self.discovery_refreshing.clone();
         let runtime = self.runtime.clone();
         let host = self.host.clone();
+        let db_path = self.repository.db_path.clone();
         self.runtime.spawn(async move {
-            let items = scan_cli_discovery(runtime, host).await;
+            let items = scan_cli_discovery(runtime, host, db_path).await;
             store_cli_discovery(&cache, items);
             refreshing.store(false, Ordering::SeqCst);
         });
     }
 
     pub async fn refresh_discovery(&self) -> Vec<CliAvailability> {
+        crate::host_tools::path::invalidate();
         self.discovery(true).await
     }
 
@@ -5273,7 +5386,11 @@ impl TerminalService {
     /// Healthy selections keep the dispatch path free of additional CLI probes.
     pub async fn refresh_stage_discovery(&self, project_id: &str) -> Result<(), TerminalError> {
         self.refresh_stage_discovery_with(project_id, || {
-            scan_cli_discovery(self.runtime.clone(), self.host.clone())
+            scan_cli_discovery(
+                self.runtime.clone(),
+                self.host.clone(),
+                self.repository.db_path.clone(),
+            )
         })
         .await
     }
@@ -5398,9 +5515,10 @@ impl TerminalService {
         let executable = availability
             .executable_path
             .ok_or_else(|| TerminalError::NotFound(format!("{} CLI", request.backend.label())))?;
+        let hardening_guard = self.launch_directory(request.backend)?;
         let mut schema_guard = None;
         let schema_file = if request.backend == CliBackend::Codex {
-            let mut file = tempfile::NamedTempFile::new()?;
+            let mut file = tempfile::NamedTempFile::new_in(hardening_guard.path())?;
             serde_json::to_writer(file.as_file_mut(), &request.schema)?;
             let path = file.path().to_path_buf();
             schema_guard = Some(file);
@@ -5437,7 +5555,12 @@ impl TerminalService {
             custom_args: Vec::new(),
             resume_session_id: None,
         })?;
-        let hardening_guard = harden_spec(request.backend, Hardening::Companion, &mut spec)?;
+        isolation::harden(
+            &hardening_guard,
+            request.backend,
+            Hardening::Companion,
+            &mut spec,
+        )?;
         self.record_prepared_cli_input(
             &request.project_id,
             request.usage_context.pulsation_id.as_deref(),
@@ -6172,10 +6295,11 @@ impl TerminalService {
         let executable = availability
             .executable_path
             .ok_or_else(|| TerminalError::NotFound(format!("{} CLI", request.backend.label())))?;
+        let hardening_guard = self.launch_directory(request.backend)?;
         let mut schema_guard = None;
         let schema_file = match (&request.schema, request.backend) {
             (Some(schema), CliBackend::Codex) => {
-                let mut file = tempfile::NamedTempFile::new()?;
+                let mut file = tempfile::NamedTempFile::new_in(hardening_guard.path())?;
                 serde_json::to_writer(file.as_file_mut(), schema)?;
                 let path = file.path().to_path_buf();
                 schema_guard = Some(file);
@@ -6222,12 +6346,15 @@ impl TerminalService {
         })?;
         // A step reads the workspace and writes nothing (E2): the stages'
         // hardening, so no inherited MCP server or rule hands it write tools.
-        let hardening_guard = harden_spec(request.backend, Hardening::Pipeline, &mut spec)?;
+        isolation::harden_turn(
+            &hardening_guard,
+            request.backend,
+            Hardening::Pipeline,
+            &mut spec,
+            sky.agent.as_ref(),
+            sky.injection.as_ref(),
+        )?;
         sky_mcp::apply_observatory_read_block(&mut spec, request.backend, false);
-        if let Some(injection) = &sky.injection {
-            sky_mcp::apply_sky_mcp(&mut spec, request.backend, injection)
-                .map_err(|error| TerminalError::SkyMcpSetup(error.to_string()))?;
-        }
         self.repository.ensure_automation_slot(
             &request.project_id,
             &request.slot_id,
@@ -6332,6 +6459,7 @@ impl TerminalService {
                     Some("cli_version_unsupported") => {
                         TerminalError::VersionUnsupported(label.into())
                     }
+                    Some("cli_certificate") => TerminalError::Certificate,
                     Some("cli_rate_limited") => TerminalError::RateLimited(label.into()),
                     _ => TerminalError::Process(format!(
                         "{label} exited with code {:?}",
@@ -6607,6 +6735,7 @@ impl TerminalService {
                 )
             }
         };
+        let hardening_guard = self.launch_directory(config.backend)?;
         let mut schema_guard = None;
         let schema = match &request.response_format {
             ResponseFormat::JsonSchema { schema, .. } if !sky.path_c => {
@@ -6620,7 +6749,7 @@ impl TerminalService {
         };
         let schema_file = if config.backend == CliBackend::Codex {
             if let Some(schema) = schema.as_ref() {
-                let mut file = tempfile::NamedTempFile::new()?;
+                let mut file = tempfile::NamedTempFile::new_in(hardening_guard.path())?;
                 serde_json::to_writer(file.as_file_mut(), schema)?;
                 let path = file.path().to_path_buf();
                 schema_guard = Some(file);
@@ -6689,7 +6818,8 @@ impl TerminalService {
         // Every pulsation is hardened now, not only discovery: a stage that
         // inherits the developer's MCP servers or rules can be handed write and
         // shell tools back, contradicting the read-only contract in its prompt.
-        let hardening_guard = harden_spec(
+        isolation::harden_turn(
+            &hardening_guard,
             config.backend,
             if companion_scoped {
                 Hardening::HostContextOnly
@@ -6697,13 +6827,11 @@ impl TerminalService {
                 Hardening::Pipeline
             },
             &mut spec,
+            sky.agent.as_ref(),
+            sky.injection.as_ref(),
         )?;
         if request.pulsation_id.is_some() || request.job_chain.starts_with("pipeline:") {
             sky_mcp::apply_observatory_read_block(&mut spec, config.backend, companion_scoped);
-        }
-        if let Some(injection) = &sky.injection {
-            sky_mcp::apply_sky_mcp(&mut spec, config.backend, injection)
-                .map_err(|error| TerminalError::SkyMcpSetup(error.to_string()))?;
         }
         let origin = if notes_scribe {
             ExecutionOrigin::Notes
@@ -6871,6 +6999,7 @@ impl TerminalService {
                     Some("cli_version_unsupported") => {
                         TerminalError::VersionUnsupported(config.backend.label().into())
                     }
+                    Some("cli_certificate") => TerminalError::Certificate,
                     Some("cli_rate_limited") => {
                         TerminalError::RateLimited(config.backend.label().into())
                     }
@@ -6929,8 +7058,16 @@ impl TerminalService {
         deadline: Option<Instant>,
     ) {
         let mut spec = spec;
-        let result = match self.isolate_resumable_antigravity(&run, &mut spec) {
-            Ok(()) => {
+        let result = match self.launch_directory(spec_backend(&run)).and_then(|guard| {
+            if spec_backend(&run) == CliBackend::Antigravity {
+                guard.configure(&mut spec, CliBackend::Antigravity)?;
+                self.isolate_resumable_antigravity(&run, &mut spec)?;
+            } else {
+                isolation::harden(&guard, spec_backend(&run), Hardening::Pipeline, &mut spec)?;
+            }
+            Ok(guard)
+        }) {
+            Ok(_guard) => {
                 self.run_process_inner(&run, spec, workspace, &cancellation, deadline, None, None)
                     .await
             }
@@ -7097,8 +7234,11 @@ impl TerminalService {
             .env_clear();
         copy_safe_environment(&mut command);
         command.envs(spec.environment.iter().map(|(key, value)| (key, value)));
-        let (mut child, process_tree) =
-            ProcessTreeJob::spawn(&mut command).map_err(std::io::Error::from)?;
+        let (mut child, process_tree) = ProcessTreeJob::spawn_with_limit(
+            &mut command,
+            process_limit(&self.repository.db_path, spec_backend(run), run.agent_role)?,
+        )
+        .map_err(std::io::Error::from)?;
         let read_clock = Arc::new(TransportReadClock::new());
         let process_tree = Arc::new(process_tree);
         let observation_stop = CancellationToken::new();
@@ -7219,6 +7359,10 @@ impl TerminalService {
             output_ceiling,
             Some(Arc::clone(&output_completion)),
             vec![safe_workspace.path().to_path_buf(), original_workspace],
+            spec.environment
+                .iter()
+                .find(|(k, _)| k == "CODEX_HOME")
+                .map(|(_, v)| PathBuf::from(v).join("sessions")),
         ));
         let stdout_task = tokio::spawn(read_process_stream(
             "stdout",
@@ -7238,9 +7382,11 @@ impl TerminalService {
             Arc::clone(&read_clock),
             sky_token.clone(),
         ));
+        let mut breaker = None;
         let (status, termination) = if let Some(watchdog) = watchdog.as_ref() {
             tokio::select! {
                 status=child.wait()=>(status?,ProcessTermination::Exited),
+                error=crate::host_tools::breaker::watch(&process_tree)=>{breaker=Some(error); process_tree.terminate();let _=child.kill().await;(child.wait().await?,ProcessTermination::Exited)}
                 _=cancellation.cancelled()=>{ process_tree.terminate(); let _=child.kill().await; (child.wait().await?,ProcessTermination::Cancelled) }
                 reason=watchdog.wait_for_timeout()=>{ process_tree.terminate(); let _=child.kill().await; (child.wait().await?,ProcessTermination::TimedOut(reason)) }
                 _=abort_token.cancelled()=>{ process_tree.terminate(); let _=child.kill().await; (child.wait().await?,ProcessTermination::Exited) }
@@ -7248,6 +7394,7 @@ impl TerminalService {
         } else {
             tokio::select! {
                 status=child.wait()=>(status?,ProcessTermination::Exited),
+                error=crate::host_tools::breaker::watch(&process_tree)=>{breaker=Some(error); process_tree.terminate();let _=child.kill().await;(child.wait().await?,ProcessTermination::Exited)}
                 _=cancellation.cancelled()=>{ process_tree.terminate(); let _=child.kill().await; (child.wait().await?,ProcessTermination::Cancelled) }
                 _=abort_token.cancelled()=>{ process_tree.terminate(); let _=child.kill().await; (child.wait().await?,ProcessTermination::Exited) }
             }
@@ -7314,6 +7461,9 @@ impl TerminalService {
             )?;
         }
         let process_events = process_events??;
+        if let Some(error) = breaker {
+            return Err(error);
+        }
         if let Some(reason) = *abort_reason
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7399,6 +7549,17 @@ impl TerminalService {
                     TerminalEventKind::Completed,
                     "Run completed.",
                 ),
+                ProcessTermination::Exited
+                    if failure_kind == adapters::CliFailureKind::Certificate =>
+                {
+                    (
+                        TerminalRunStatus::Failed,
+                        Some(failure_kind.code()),
+                        Some(crate::host_tools::environment::CERTIFICATE_MESSAGE),
+                        TerminalEventKind::Error,
+                        crate::host_tools::environment::CERTIFICATE_MESSAGE,
+                    )
+                }
                 ProcessTermination::Exited => (
                     TerminalRunStatus::Failed,
                     Some(failure_kind.code()),
@@ -7712,6 +7873,7 @@ async fn coordinate_process_events(
         output_ceiling,
         None,
         Vec::new(),
+        None,
     )
     .await
 }
@@ -7755,6 +7917,7 @@ async fn coordinate_process_events_with_completion(
     output_ceiling: Option<u64>,
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
+    codex_sessions_root: Option<PathBuf>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let failure_token = abort_token.clone();
     let failure_reason = abort_reason.clone();
@@ -7767,7 +7930,7 @@ async fn coordinate_process_events_with_completion(
             receiver,
             abort_token,
             abort_reason,
-            None,
+            codex_sessions_root,
             output_ceiling,
             output_completion,
             workspace_roots,
@@ -8109,7 +8272,7 @@ fn coordinate_tracked(
                         &run.created_at,
                     )
                 } else {
-                    codex_model_provenance::current_session_model(session_id, &run.created_at)
+                    None
                 };
                 if let Some(evidence) = evidence {
                     observed_model = Some(evidence.latest_model);
@@ -8305,6 +8468,7 @@ fn coordinate_tracked(
                 adapters::CliFailureKind::VersionUnsupported => {
                     TerminalError::VersionUnsupported(backend.label().into())
                 }
+                adapters::CliFailureKind::Certificate => TerminalError::Certificate,
                 adapters::CliFailureKind::RateLimited => {
                     TerminalError::RateLimited(backend.label().into())
                 }
@@ -8350,6 +8514,7 @@ fn coordinate_tracked(
         summary.last_stderr = match failure {
             adapters::CliFailureKind::AuthenticationRequired => "authentication required",
             adapters::CliFailureKind::VersionUnsupported => "unsupported version",
+            adapters::CliFailureKind::Certificate => "certificate verify failed",
             adapters::CliFailureKind::RateLimited => "rate limit reached",
             adapters::CliFailureKind::ProcessFailed => {
                 "CLI output withheld after incomplete execution"
@@ -9201,7 +9366,36 @@ pub const SAFE_ENVIRONMENT: [&str; 12] = [
     "ProgramData",
 ];
 
+fn process_limit_key(backend: CliBackend, role: Option<AgentRole>) -> String {
+    format!(
+        "cli.process_limit.{}.{}",
+        backend.as_str(),
+        role.map_or("default", |r| r.as_str())
+    )
+}
+fn process_limit(
+    path: &Path,
+    backend: CliBackend,
+    role: Option<AgentRole>,
+) -> Result<u32, TerminalError> {
+    let db = crate::history::open(path)?;
+    let value:Option<String>=db.query_row("SELECT value FROM runtime_settings WHERE key IN (?1,?2) ORDER BY (key=?1) DESC LIMIT 1",
+        params![process_limit_key(backend,role),process_limit_key(backend,None)],|row|row.get(0)).optional()?;
+    Ok(value
+        .and_then(|s| s.parse::<std::num::NonZeroU32>().ok())
+        .map_or(crate::host_tools::breaker::DEFAULT_LIMIT, |v| v.get()))
+}
 fn copy_safe_environment(command: &mut Command) {
+    let go = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .to_lowercase()
+        .ends_with("agy.exe");
+    command.envs(crate::host_tools::environment::inherited_network(
+        &crate::host_tools::environment::configured_network(),
+        go,
+    ));
     for name in SAFE_ENVIRONMENT {
         if let Some(value) = env::var_os(name) {
             command.env(name, value);
@@ -9266,19 +9460,24 @@ impl Hardening {
     }
 }
 
-/// Keeps a hardening artefact on disk for as long as the process it configures runs.
-#[derive(Debug)]
-enum HardeningGuard {
-    SettingsFile(#[allow(dead_code)] tempfile::NamedTempFile),
-    ConfigDirectory(#[allow(dead_code)] tempfile::TempDir),
-}
-
+#[cfg(test)]
 fn harden_spec(
     backend: CliBackend,
     mode: Hardening,
     spec: &mut CliProcessSpec,
-) -> Result<Option<HardeningGuard>, TerminalError> {
-    let mut settings_guard = None;
+) -> Result<Option<(tempfile::TempDir, isolation::RunDirectory)>, TerminalError> {
+    let root = tempfile::tempdir()?;
+    let dir = isolation::RunDirectory::new(root.path(), None)?;
+    isolation::harden(&dir, backend, mode, spec)?;
+    Ok(Some((root, dir)))
+}
+
+fn harden_options(
+    root: &Path,
+    backend: CliBackend,
+    mode: Hardening,
+    spec: &mut CliProcessSpec,
+) -> Result<(), TerminalError> {
     match backend {
         CliBackend::Codex => {
             if let Some(exec_index) = spec.args.iter().position(|argument| argument == "exec") {
@@ -9338,9 +9537,10 @@ fn harden_spec(
                 // Stage agents keep the read tools; only user configuration goes.
                 serde_json::json!({ "allowed": [] })
             };
-            let mut settings = tempfile::NamedTempFile::new()?;
+            let path = root.join("gemini-settings.json");
+            let mut settings = fs::File::create_new(&path)?;
             serde_json::to_writer(
-                settings.as_file_mut(),
+                &mut settings,
                 &serde_json::json!({
                     "tools": tools,
                     "mcp": { "allowed": [] },
@@ -9351,10 +9551,9 @@ fn harden_spec(
             )?;
             spec.environment.push((
                 "GEMINI_CLI_SYSTEM_SETTINGS_PATH".into(),
-                settings.path().to_string_lossy().into_owned(),
+                path.to_string_lossy().into_owned(),
             ));
             spec.args.extend(["--extensions".into(), "none".into()]);
-            settings_guard = Some(HardeningGuard::SettingsFile(settings));
         }
         CliBackend::Antigravity => {
             // `agy` reads MCP servers, plugins, rules and permission grants from
@@ -9363,9 +9562,7 @@ fn harden_spec(
             // (verified with 1.3.5, 2026-10-14). The deny rules matter more than
             // the isolation: a headless `agy` refuses shell commands by default
             // but writes files without asking.
-            let directory = tempfile::Builder::new().prefix("ikore-agy-").tempdir()?;
-            isolate_antigravity(directory.path(), mode, spec)?;
-            settings_guard = Some(HardeningGuard::ConfigDirectory(directory));
+            isolate_antigravity(root, mode, spec)?;
         }
         CliBackend::Opencode => {
             if mode.disables_native_tools()
@@ -9394,7 +9591,7 @@ fn harden_spec(
                 .push(("HVC_STAGE_READ_ONLY".into(), "1".into()));
         }
     }
-    Ok(settings_guard)
+    Ok(())
 }
 
 /// Points `agy` at `directory` as its whole config root and writes the permission rules the
@@ -9558,7 +9755,8 @@ async fn run_companion_process(
         command.env(name, value);
     }
     let (mut child, process_tree) =
-        ProcessTreeJob::spawn(&mut command).map_err(std::io::Error::from)?;
+        ProcessTreeJob::spawn_with_limit(&mut command, process_limit(&usage_path, backend, None)?)
+            .map_err(std::io::Error::from)?;
     let diagnostic_call_id =
         (usage_context.source_kind == "chat_model_call").then(|| usage_context.source_id.clone());
     let usage = host.create_usage_recorder(&usage_path, usage_context, backend)?;
@@ -9597,7 +9795,9 @@ async fn run_companion_process(
         Some((watchdog.clone(), backend, "stderr")),
         None,
     ));
+    let mut breaker = None;
     let termination = tokio::select! {
+        error=crate::host_tools::breaker::watch(&process_tree)=>{breaker=Some(error);process_tree.terminate();let _=child.kill().await; let _=child.wait().await;(ProcessTermination::Exited,None,None)}
         status = child.wait() => (ProcessTermination::Exited, Some(status?), None),
         _ = cancellation.cancelled() => {
             process_tree.terminate();
@@ -9633,6 +9833,9 @@ async fn run_companion_process(
         || stderr.is_err()
     {
         usage.mark_partial()?;
+    }
+    if let Some(error) = breaker {
+        return Err(error);
     }
     if let (ProcessTermination::TimedOut(reason), Some(call_id), Some(diagnostic)) = (
         termination.0,
@@ -9705,6 +9908,7 @@ async fn run_companion_process(
                 adapters::CliFailureKind::VersionUnsupported => {
                     TerminalError::VersionUnsupported(backend.label().into())
                 }
+                adapters::CliFailureKind::Certificate => TerminalError::Certificate,
                 adapters::CliFailureKind::RateLimited => {
                     TerminalError::RateLimited(backend.label().into())
                 }
@@ -10017,8 +10221,15 @@ fn cli_mode_disabled() -> bool {
 }
 
 /// One full probe of every CLI, with the local kill switch applied.
-async fn scan_cli_discovery(runtime: Handle, host: Arc<dyn TerminalHost>) -> Vec<CliAvailability> {
-    let mut items = match runtime.spawn(discover_clis_with_probes(host.clone())).await {
+async fn scan_cli_discovery(
+    runtime: Handle,
+    host: Arc<dyn TerminalHost>,
+    db_path: PathBuf,
+) -> Vec<CliAvailability> {
+    let mut items = match runtime
+        .spawn(discover_in(host.clone(), Some(db_path)))
+        .await
+    {
         Ok(items) => items,
         Err(_) => discover_clis(),
     };
@@ -10159,7 +10370,7 @@ fn secure_launch_spec(
         .to_ascii_lowercase();
 
     #[cfg(windows)]
-    if matches!(extension.as_str(), "cmd" | "bat") {
+    if extension == "cmd" {
         if backend == CliBackend::Custom {
             return Err(TerminalError::Security(
                 "Custom cannot run shell wrappers".into(),
@@ -10361,7 +10572,7 @@ pub fn hash_launch_files(paths: &[&Path]) -> Result<String, TerminalError> {
     cached_launch_identity(paths, || hash_launch_files_uncached(paths))
 }
 
-fn hash_launch_files_uncached(paths: &[&Path]) -> Result<String, TerminalError> {
+pub(crate) fn hash_launch_files_uncached(paths: &[&Path]) -> Result<String, TerminalError> {
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     for path in paths {

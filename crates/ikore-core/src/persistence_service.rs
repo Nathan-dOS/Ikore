@@ -9748,6 +9748,8 @@ mod tests {
             "cli_cancelled",
             "cli_configuration_invalid",
             "cli_security_failed",
+            "cli_certificate",
+            "cli_process_growth",
             "cli_persistence_failed",
             "cli_redaction_failed",
             "cli_invalid_state_transition",

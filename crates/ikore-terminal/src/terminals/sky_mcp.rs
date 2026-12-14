@@ -76,6 +76,9 @@ pub fn sky_mcp_support(backend: CliBackend, version: Option<&str>) -> bool {
 /// Controls a single host-managed CLI invocation in a Sky-enabled step.
 #[derive(Clone, Default)]
 pub struct SkyCliTurn {
+    /// Optional host grant for a specific agent. Existing Sky-only turns
+    /// retain their existing policy. No subagents are implied by a grant.
+    pub agent: Option<super::isolation::AgentLaunch>,
     pub injection: Option<SkyMcpInjection>,
     pub resume_session_id: Option<String>,
     pub parent_run_id: Option<String>,

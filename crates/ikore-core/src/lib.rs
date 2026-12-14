@@ -42,6 +42,7 @@ pub mod stage_briefs;
 pub mod stage_verifiers;
 pub mod terminals;
 mod terminals_host;
+pub mod toolbox;
 pub mod usage;
 pub mod voice;
 pub mod workspace_service;

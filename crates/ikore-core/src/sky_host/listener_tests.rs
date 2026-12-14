@@ -353,3 +353,81 @@ mod pipe_tests {
         listener.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn toolbox_has_its_own_admission_and_dies_with_the_step() {
+    use crate::{
+        persistence_service::{CreateProjectRequest, PersistenceService},
+        toolbox::bridge::Grant,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        std::process::Command::new(
+            crate::git_tool::resolve_host_binary(crate::git_tool::HostBinary::Git)
+                .unwrap()
+                .path
+        )
+        .args(["init", "--quiet"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success()
+    );
+    std::fs::write(repo.join("visible.txt"), b"fixture").unwrap();
+    std::fs::create_dir(repo.join("observatory")).unwrap();
+    std::fs::write(repo.join("observatory/hidden.txt"), b"private").unwrap();
+    let s = PersistenceService::initialize(dir.path()).unwrap();
+    let project = s
+        .create_project(CreateProjectRequest {
+            workspace_path: repo.to_string_lossy().into_owned(),
+            name: None,
+        })
+        .unwrap()
+        .project
+        .id;
+    let host = SkyTransportHost::new(Arc::new(SkyToolHost::new()));
+    let mut ctx = context("one");
+    ctx.project_id = project.clone();
+    let id = ExecutionId("one".into());
+    let issued = host
+        .open_step(
+            StepRegistration::own_project(id.clone(), &project, 3, 3),
+            StepBinding {
+                context: ctx,
+                policy: policy(),
+            },
+        )
+        .unwrap();
+    let mut p = ikore_contracts::pipeline_file::AgentPermissionsV1::default();
+    p.read_files.folders.push(".".into());
+    assert!(!host.grant_tools("invalid", Grant::new(s.clone(), &project, &p, None)));
+    assert!(host.grant_tools(&issued.plaintext_token, Grant::new(s, &project, &p, None)));
+    let (results, _) = exchange(
+        host.clone(),
+        IpcListenerLimits {
+            max_in_flight_per_connection: 0,
+            ..default_listener_limits()
+        },
+        &issued.plaintext_token,
+        &[
+            request(1, "initialize", json!({})),
+            request(2, "tools/list", json!({})),
+            request(3, "tools/call", json!({"name":"git_status","arguments":{}})),
+            request(
+                4,
+                "tools/call",
+                json!({"name":"git_diff","arguments":{"argv":["push"]}}),
+            ),
+        ],
+    )
+    .await;
+    let by_id = |n: u64| results.iter().find(|v| v["id"] == n).unwrap()["result"].clone();
+    assert!(by_id(2).to_string().contains("git_diff"));
+    assert!(by_id(3).to_string().contains("visible.txt"), "{results:?}");
+    assert!(!by_id(3).to_string().contains("observatory"));
+    assert_eq!(by_id(4)["isError"], true);
+    host.pause_step(&id);
+    assert!(host.toolbox.list(&id).is_empty());
+}

@@ -1201,3 +1201,14 @@ cargo nt --profile strict -E 'binary_id(ikore-test-support::host_lifecycle) | te
 ```
 
 Run the full tier and workspace doctests for migration or process changes.
+
+
+## Feature 28 private CLI launches and host commands
+
+Run `cargo nt --profile strict -E 'binary_id(ikore-test-support::host_toolbox) | test(host_tools::) | test(process_tree::) | test(isolation::) | test(toolbox::) | test(toolbox_has_its_own_admission) | test(host_safety_interruptions) | test(full_mode_uses_the_host_queue)'` for the focused regressions. The full Windows tier and workspace doctests remain the publication gates.
+
+- The home fixture uses an executable positive control, planted configuration and a disposable profile. The per-run lock distinguishes an interrupted launch from another live host. Profiles under `cli-accounts/<primary or UUID>/<backend>` retain the CLI's own login. They are never populated from the developer's files. A real signed-in hook test requires an explicit opt-in and a separate profile.
+- The Git fixture imports two synthetic snapshots into a temporary bare repository and pulls over the file transport. It checks the command text, source commit and refusal. A separate fixture places a fake Git binary in the working directory. The offline Cargo fixture counts actual build script executions across two independent test launches.
+- Windows Job Object tests query the kernel's limits before resuming the initial thread. A pipe handshake separates two waves of short-lived processes and the test waits for zero active processes. A pure counter test checks the production threshold of 40 per second for two five-second samples.
+- The MCP duplex test exercises the execution token, tool listing, argument validation and read-only Git access when Sky has no available slots. The host queue test advances the Tokio clock through a deadline and drops a queued request. Write admission is measured separately with `f28_bench m4-host` in release mode. The calibration and manual CLI observations live in [quality](../quality/README.md).
+- CLI and build processes accept the five whitelisted proxy and CA settings. The application defaults use the same variable names with an `IKORE_` prefix. An inherited proxy has priority. The two bypass lists are combined.

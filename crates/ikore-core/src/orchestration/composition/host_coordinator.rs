@@ -302,6 +302,12 @@ fn classify_transport_error(error: &PersistenceServiceError) -> Option<UnitFailu
         });
     }
     let class = match error {
+        PersistenceServiceError::Cli { code, .. } if code == "cli_certificate" => {
+            FailureClass::ProviderConfiguration
+        }
+        PersistenceServiceError::Cli { code, .. } if code == "cli_process_growth" => {
+            FailureClass::CapacityExceeded
+        }
         PersistenceServiceError::Cli { .. } => FailureClass::ProviderTransport,
         other => crate::orchestration::classify_stage_failure(other)?,
     };
@@ -4875,6 +4881,19 @@ mod tests {
             (intake.backend.as_deref(), intake.requested_model.as_str()),
             (Some("claude"), "haiku")
         );
+    }
+
+    #[test]
+    fn host_safety_interruptions_cannot_be_repaired_by_another_model_turn() {
+        for code in ["cli_certificate", "cli_process_growth"] {
+            let failure = classify_transport_error(&PersistenceServiceError::Cli {
+                code: code.into(),
+                message: "Host stopped the run".into(),
+            })
+            .unwrap();
+            assert_eq!(failure.code, code);
+            assert!(!failure.repairable);
+        }
     }
 
     #[test]

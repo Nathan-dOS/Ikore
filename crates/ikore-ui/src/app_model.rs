@@ -8896,11 +8896,10 @@ impl AppModel {
                     model.flush_chat_queue(cx);
                     model.sync_sky_companion_fix_reply(cx);
                     model.tick_footer_clock(cx);
-                    if model
-                        .core
-                        .as_ref()
-                        .is_some_and(|core| !core.persistence().host().disk_alerts().is_empty())
-                    {
+                    if model.core.as_ref().is_some_and(|core| {
+                        !core.persistence().host().disk_alerts().is_empty()
+                            || core.persistence().host().commands.current().is_some()
+                    }) {
                         cx.notify();
                     }
                     true

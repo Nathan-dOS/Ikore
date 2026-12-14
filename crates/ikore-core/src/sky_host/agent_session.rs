@@ -631,6 +631,7 @@ impl AgentSkySession {
         let first = turn.context.as_deref().unwrap_or_default();
         turn.context = Some(format!("{guidance}\n\n{first}"));
         turn.path_c = true;
+        let agent = turn.agent.clone();
         for round in 1..=MAX_PATH_C_ROUNDS {
             let Some(completion) = call(turn).await? else {
                 return Ok(None);
@@ -649,6 +650,7 @@ impl AgentSkySession {
                 TerminalError::Process(ToolErrorCode::TransportUnavailable.message().to_owned())
             })?;
             turn = SkyCliTurn {
+                agent: agent.clone(),
                 injection: None,
                 resume_session_id: Some(session.to_owned()),
                 parent_run_id: Some(completion.run_id().to_owned()),

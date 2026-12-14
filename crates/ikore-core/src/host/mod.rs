@@ -39,6 +39,7 @@ impl Default for Limits {
 
 #[derive(Default)]
 pub struct Host {
+    pub commands: crate::toolbox::approval::Checkpoints,
     closing: AtomicBool,
     cancel_on_exit: AtomicBool,
     limits: RwLock<Limits>,
