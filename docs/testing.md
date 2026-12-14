@@ -1191,6 +1191,7 @@ exhaustion or provider login is needed.
 | Migration and durability | `single_backup_precedes_wal`, `backup_failure_blocks_wal_and_migration`, `flush_before_exit` and `history::tests` check the snapshot, WAL checkpoint and policy on concurrent and reused connections. |
 | Awake budgets | `awake::tests` and `watchdog_excludes_sleep` advance a paused Tokio clock and capture power request transitions. |
 | Closing the app | `host::close::tests` exercises default keys, countdown and cancellation. `checkpoint_survives_restart` reopens a persisted waiting checkpoint. These state tests do not assess rendering. |
+| Sky shutdown | `shutdown_releases_the_last_sky_owner_before_returning` checks the final owner on a current-thread runtime. `project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs` covers shutdown with a project on a multithreaded runtime. |
 | Volume pressure | `host::disk::tests` and `host_lifecycle` inject volume samples and native error codes, exercise grouped recovery and reopen the last-three-run forecast. |
 | Retention and cleanup | `host::cleanup::tests` checks ownership, edits, active cache leases, eviction order, history offers, command approval and on-demand build measurements. |
 

@@ -970,7 +970,14 @@ impl AppCore {
             self.terminals.cancel_all();
             let _ = self.terminals.wait_for_idle(Duration::from_secs(30)).await;
         }
-        let _ = crate::sky_host::app::close_sky_app(self.persistence.database_path());
+        // The last Sky owner joins watcher threads and drops the embedding
+        // provider's private Tokio runtime. Neither can run in an async context.
+        // Await teardown before the final checkpoint and data-directory unlock.
+        if let Some(sky) = crate::sky_host::app::close_sky_app(self.persistence.database_path()) {
+            tokio::task::spawn_blocking(move || drop(sky))
+                .await
+                .expect("Sky teardown must complete before shutdown");
+        }
         if let Err(e) = self.persistence.flush_history() {
             eprintln!("Final history flush: {e}");
         }
@@ -1076,6 +1083,32 @@ mod tests {
         );
         drop(core);
         runtime.shutdown_timeout(Duration::from_secs(1));
+    }
+
+    #[test]
+    fn shutdown_releases_the_last_sky_owner_before_returning() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let core = AppCore::initialize(
+            AppPaths::from_data_dir(temp.path()),
+            runtime.handle().clone(),
+        )
+        .unwrap();
+        let path = core.persistence().database_path();
+        // Create the normal host without opening a project or issuing any request.
+        let sky = crate::sky_host::app::sky_app(path);
+        let owner = Arc::downgrade(&sky);
+        drop(sky);
+        assert!(owner.upgrade().is_some());
+        runtime.block_on(core.shutdown());
+        assert!(crate::sky_host::app::existing_sky_app(path).is_none());
+        assert!(
+            owner.upgrade().is_none(),
+            "shutdown returned before Sky teardown"
+        );
     }
 
     #[test]
