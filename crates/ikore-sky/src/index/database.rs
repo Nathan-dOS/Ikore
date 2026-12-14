@@ -93,11 +93,70 @@ fn reject_invalid_path(path: &Path, expect_directory: bool) -> Result<(), IndexE
     }
 }
 
+#[test]
+fn rebuilds_corrupt_index() {
+    let root = tempfile::tempdir().unwrap();
+    let path = open_sky_index(root.path(), "test").unwrap().sqlite_path;
+    fs::write(&path, b"invalid cache").unwrap();
+    let rebuilt = open_sky_index(root.path(), "test").unwrap();
+    assert!(rebuilt.active_generation.is_none());
+    let db = Connection::open(rebuilt.sqlite_path).unwrap();
+    for name in ["stars", "star_embeddings", "constellation_embeddings"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT COUNT(*) FROM {name}"), [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
 pub fn open_sky_index(data_dir: &Path, project_id: &str) -> Result<SkyIndexHandle, IndexError> {
     let [sqlite_path, ..] = sky_index_artifact_paths(data_dir, project_id)?;
     let directory = sqlite_path.parent().ok_or_else(index_unavailable)?;
     fs::create_dir_all(directory).map_err(|_| index_unavailable())?;
-    sky_index_artifact_paths(data_dir, project_id)?;
+    let paths = sky_index_artifact_paths(data_dir, project_id)?;
+    if sqlite_path.exists() {
+        let probe = Connection::open_with_flags(
+            &sqlite_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        // Both embedding tables are derived, stored in the same per-project index.
+        // Only quarantine positively damaged caches. A lock or access error propagates.
+        let damaged = match probe.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+        {
+            Ok(status) => status != "ok",
+            Err(e)
+                if matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+                ) =>
+            {
+                true
+            }
+            Err(e) => return Err(e.into()),
+        };
+        drop(probe);
+        if damaged {
+            let dest = directory.join(format!(
+                "corrupt-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| index_unavailable())?
+                    .as_nanos()
+            ));
+            fs::create_dir(&dest).map_err(|_| index_unavailable())?;
+            for path in paths.iter().rev() {
+                if path.try_exists().map_err(|_| index_unavailable())? {
+                    fs::rename(
+                        path,
+                        dest.join(path.file_name().ok_or_else(index_unavailable)?),
+                    )
+                    .map_err(|_| index_unavailable())?;
+                }
+            }
+        }
+    }
     let connection = Connection::open_with_flags(
         &sqlite_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE

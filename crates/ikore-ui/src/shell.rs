@@ -425,6 +425,7 @@ impl Render for AppModel {
             })
             .children(self.settings_modal_overlay(window, cx))
             .children(crate::sky_view::branch_switcher_overlay(self, cx))
+            .children(self.safety_surface(cx))
     }
 }
 

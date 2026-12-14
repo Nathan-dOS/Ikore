@@ -144,7 +144,7 @@ impl PersistenceService {
         let relative_path = RelativeSourcePath::new(relative_path)
             .map_err(|error| coordination::invalid(error.to_string()))?;
         let project = self.active_project_by_id(&project_id)?;
-        if Self::read_runtime_setting(&self.connection()?, &brownfield_consent_key(&project_id))?
+        if Self::read_runtime_setting(&*self.connection()?, &brownfield_consent_key(&project_id))?
             .as_deref()
             != Some("true")
         {

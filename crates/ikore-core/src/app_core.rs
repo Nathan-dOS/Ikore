@@ -110,6 +110,11 @@ impl AppPaths {
 pub enum AppCoreError {
     #[error("could not resolve the application data directory")]
     DataDirectoryUnavailable,
+    #[error("{notice}")]
+    NewerHistory {
+        notice: String,
+        entries: Vec<String>,
+    },
     #[error("another Ikore instance is already using this data directory")]
     DataDirectoryInUse,
     #[error("I/O failure in the data directory: {0}")]
@@ -349,6 +354,19 @@ impl AppCore {
             dependencies.jitter,
             dependencies.http_client,
         )?;
+        // No writable service, background worker, provider, Sky watcher or recovery
+        // task may start against the next incompatible history format.
+        if persistence.history_is_read_only() {
+            let notice = persistence
+                .history_notice()
+                .unwrap_or("History opened read-only.")
+                .to_owned();
+            let entries=persistence.connection()?.prepare(
+                "SELECT updated_at,feature_name,stage,status FROM pulsations ORDER BY updated_at DESC"
+            ).and_then(|mut s|s.query_map([],|r|Ok(format!("{}   {}   {}   {}",r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>())
+             .unwrap_or_else(|_|vec!["Use a newer version of Ikore to view entries in this format.".into()]);
+            return Err(AppCoreError::NewerHistory { notice, entries });
+        }
         persistence.recover_interrupted_jobs()?;
         persistence.repair_state_version_drift()?;
         let chat_sink: Arc<dyn ChatEventSink> = events.clone();
@@ -898,7 +916,22 @@ impl AppCore {
         self.worker_cancellation.is_cancelled()
     }
 
+    pub fn running_executions(&self) -> usize {
+        self.persistence.active_execution_count()
+            + self.terminals.running_manual_count()
+            + self.chat.active_count()
+            + self.feature_agent.active_count()
+            + self.notes_scribe.active_count()
+    }
+
     pub async fn shutdown(&self) {
+        self.persistence.host().set_closing(true);
+        if let Err(e) = self.persistence.cancel_remaining_on_exit() {
+            eprintln!("Failed to persist execution cancellation: {e}");
+        }
+        if let Err(e) = self.persistence.flush_history() {
+            eprintln!("Initial history flush: {e}");
+        }
         // Primeiro bloqueia novos claims; em seguida, cancela jobs/LLM já registrados. O worker
         // continua vivo apenas o suficiente para persistir o estado terminal antes do join.
         self.worker_cancellation.cancel();
@@ -938,6 +971,9 @@ impl AppCore {
             let _ = self.terminals.wait_for_idle(Duration::from_secs(30)).await;
         }
         let _ = crate::sky_host::app::close_sky_app(self.persistence.database_path());
+        if let Err(e) = self.persistence.flush_history() {
+            eprintln!("Final history flush: {e}");
+        }
     }
 }
 

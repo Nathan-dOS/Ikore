@@ -497,6 +497,12 @@ impl FeatureAgentRuntime {
                 true
             })
     }
+    pub(crate) fn active_count(&self) -> usize {
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
     pub fn cancel_all(&self) {
         let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         self.closing

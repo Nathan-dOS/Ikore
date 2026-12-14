@@ -338,7 +338,7 @@ impl McpGateway {
     }
 
     fn connection(&self) -> Result<Connection, McpGatewayError> {
-        let connection = Connection::open(&self.db_path)?;
+        let connection = ikore_terminal::history::open(&self.db_path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         Ok(connection)

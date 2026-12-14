@@ -18,7 +18,7 @@ fn connection(path: &Path, read_only: bool) -> rusqlite::Result<Connection> {
     } else {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     };
-    let db = Connection::open_with_flags(path, flags)?;
+    let db = ikore_terminal::history::open_with_flags(path, flags)?;
     db.busy_timeout(Duration::from_secs(5))?;
     Ok(db)
 }

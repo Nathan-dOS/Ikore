@@ -160,7 +160,7 @@ impl TaskService {
         Ok(result)
     }
     pub fn list(&self, project: &str) -> Result<Vec<WorkTask>, Error> {
-        tasks(&self.persistence.connection()?, project)
+        tasks(&*self.persistence.connection()?, project)
     }
     pub fn revise(
         &self,
@@ -325,7 +325,7 @@ impl FeatureForgeService {
         Ok(result)
     }
     pub fn get(&self, project: &str, feature_id: &str) -> Result<Feature, Error> {
-        feature(&self.persistence.connection()?, project, feature_id)
+        feature(&*self.persistence.connection()?, project, feature_id)
     }
     pub fn save_navigation(
         &self,

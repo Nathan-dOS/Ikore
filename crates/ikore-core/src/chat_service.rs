@@ -600,7 +600,7 @@ impl ChatService {
     }
 
     fn connection(&self) -> Result<Connection, ChatCommandError> {
-        let connection = Connection::open(&self.db_path)?;
+        let connection = ikore_terminal::history::open(&self.db_path)?;
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .map_err(ChatCommandError::from)?;
@@ -1988,7 +1988,7 @@ impl ChatService {
         let result = tokio::select! {
             biased;
             _ = context.cancellation.cancelled() => Err(TurnOutcome::Cancelled),
-            timed = tokio::time::timeout(limit, self.run_model_loop(&context)) => {
+            timed = ikore_terminal::awake::timeout(limit, self.run_model_loop(&context)) => {
                 match timed {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(error)) => Err(TurnOutcome::Failed(error)),
@@ -3364,7 +3364,7 @@ fn execute_companion_tool_with(
 }
 
 fn companion_database(db_path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
+    let connection = ikore_terminal::history::open(db_path).map_err(|error| error.to_string())?;
     connection
         .pragma_update(None, "foreign_keys", "ON")
         .map_err(|error| error.to_string())?;
@@ -3391,8 +3391,11 @@ struct FeatureBriefReadArgs {
 }
 
 fn decision_tool(db_path: &Path, project: &str, name: &str, args: Value) -> Result<String, String> {
-    let mut db = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| error.to_string())?;
+    let mut db = ikore_terminal::history::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|error| error.to_string())?;
     db.busy_timeout(Duration::from_secs(5))
         .map_err(|error| error.to_string())?;
     let tx = db.transaction().map_err(|error| error.to_string())?;
@@ -6457,7 +6460,7 @@ mod tests {
     /// decision and one published file (ADR-037 M4).
     fn insert_cookie_pulsation(db_path: &Path) -> &'static str {
         let pulse = "00000000-0000-4000-8000-0000000000aa";
-        let db = Connection::open(db_path).unwrap();
+        let db = ikore_terminal::history::open(db_path).unwrap();
         db.execute_batch(&format!(
             "INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,pipeline_version,state_version)
                VALUES('{pulse}','project-a','Cookie rename','Integrator','done','2026-10-28T09:00:00Z','2026-10-28T10:00:00Z',4,5);

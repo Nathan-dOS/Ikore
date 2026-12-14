@@ -39,7 +39,7 @@ pub fn open_readonly(database: &Path) -> Result<Connection, AnalysisError> {
     if !database.exists() {
         return Err(format!("database not found: {}", database.display()).into());
     }
-    Ok(Connection::open_with_flags(
+    Ok(ikore_terminal::history::open_with_flags(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?)

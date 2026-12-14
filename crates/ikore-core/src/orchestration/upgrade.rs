@@ -10,39 +10,53 @@ pub(crate) fn backup_before_upgrade(db: &Connection, directory: &Path) -> Result
         [],
         |r| r.get(0),
     )?;
-    if !exists {
+    let version: i64 = if exists {
+        db.query_row(
+            "SELECT COALESCE(MAX(version),0) FROM refinery_schema_history",
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
+    let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    if version >= 87 && mode == "wal" {
         return Ok(());
     }
-    let version: i64 = db.query_row(
-        "SELECT COALESCE(MAX(version),0) FROM refinery_schema_history",
-        [],
-        |r| r.get(0),
-    )?;
-    if version >= 24 {
-        return Ok(());
-    }
-    // VACUUM INTO captures a consistent SQLite snapshot, including WAL contents.
-    // A unique destination never overwrites an earlier recovery point.
-    let backup = directory.join(format!(
-        "{}.pre-v24.{}.db",
-        crate::app_names::snapshot_prefix(),
-        uuid::Uuid::new_v4()
-    ));
-    db.execute("VACUUM INTO ?1", params![backup.to_string_lossy()])?;
+
+    // Publish a verified snapshot without replacing a previous recovery point.
+    // Identical retries reuse it. An unrelated or older snapshot cannot satisfy
+    // the backup requirement for a different history in the same directory.
+    let file = tempfile::NamedTempFile::new_in(directory)?;
+    db.execute("VACUUM INTO ?1", params![file.path().to_string_lossy()])?;
     {
-        let check = Connection::open(&backup)?;
+        let check =
+            Connection::open_with_flags(file.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let integrity: String = check.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         if integrity != "ok" {
-            return Err(Error::Validation(format!(
-                "The pre-V24 backup failed the integrity check: {integrity}"
-            )));
+            return Err(Error::Validation(
+                "The recovery snapshot is invalid.".into(),
+            ));
         }
     }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(backup)?
-        .sync_all()?;
+    file.as_file().sync_all()?;
+    let hash = crate::file_digest(file.path())?;
+    let id = uuid::Uuid::parse_str(&hash[..32]).expect("32 hexadecimal digits");
+    let target = if exists && version < 24 { 24 } else { 87 };
+    let backup = directory.join(format!(
+        "{}.pre-v{target}.{id}.db",
+        crate::app_names::snapshot_prefix()
+    ));
+    if backup.try_exists()? {
+        if backup.symlink_metadata()?.is_file() && crate::file_digest(&backup)? == hash {
+            return Ok(());
+        }
+        return Err(Error::Validation(
+            "The recovery snapshot path is occupied.".into(),
+        ));
+    }
+    file.persist_noclobber(backup)
+        .map_err(|e| Error::Io(e.error))?;
     Ok(())
 }
 

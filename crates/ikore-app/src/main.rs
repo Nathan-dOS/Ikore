@@ -17,13 +17,28 @@ fn main() -> anyhow::Result<()> {
     let runtime_handle = runtime.handle().clone();
     let core_initialization = std::thread::Builder::new()
         .name("ikore-core-init".into())
-        .spawn(move || AppCore::initialize(paths, runtime_handle).map_err(anyhow::Error::from))
+        .spawn(move || AppCore::initialize(paths, runtime_handle).map_err(Box::new))
         .context("failed to start the parallel core initialization")?;
 
     let application = Application::new().with_assets(ikore_ui::IkoreAssets);
-    let core = core_initialization
+    let initialized = core_initialization
         .join()
-        .map_err(|_| anyhow::anyhow!("the core initialization worker ended unexpectedly"))??;
+        .map_err(|_| anyhow::anyhow!("the core initialization worker ended unexpectedly"))?;
+    let core = match initialized {
+        Ok(core) => core,
+        Err(error) => match *error {
+            ikore_core::app_core::AppCoreError::NewerHistory { notice, entries } => {
+                application.run(move |cx| {
+                    ikore_ui::open_history_reader(notice, entries, cx)
+                        .expect("read-only history window")
+                });
+                return Ok(());
+            }
+            e => return Err(e.into()),
+        },
+    };
+    #[cfg(windows)]
+    let _power = ikore_core::host::power::PowerMonitor::start(&core)?;
     let ui_core = Arc::clone(&core);
 
     let _tokio_guard = runtime.enter();

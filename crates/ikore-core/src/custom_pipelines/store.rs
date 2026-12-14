@@ -832,7 +832,7 @@ impl PersistenceService {
         run_id: &str,
     ) -> Result<PipelineRunView, PersistenceServiceError> {
         load_run(
-            &self.connection()?,
+            &*self.connection()?,
             required(project_id, "Project")?,
             required(run_id, "Run")?,
         )
@@ -1037,7 +1037,7 @@ impl PersistenceService {
         super::custom_pipeline_scope::adopt_with_children(&tx, project_id, &id, &now)?;
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, &id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, &id)?),
         })
     }
 
@@ -1087,7 +1087,7 @@ impl PersistenceService {
         }
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, pipeline_id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, pipeline_id)?),
         })
     }
 
@@ -1395,7 +1395,7 @@ impl PersistenceService {
         )?;
         tx.commit()?;
         Ok(SaveCustomPipelineOutcome::Saved {
-            pipeline: Box::new(load_view(&self.connection()?, project_id, pipeline_id)?),
+            pipeline: Box::new(load_view(&*self.connection()?, project_id, pipeline_id)?),
         })
     }
 

@@ -555,11 +555,11 @@ impl PersistenceService {
         };
         if handoff.revision_feedback.is_some() {
             preparation.recovery_context =
-                Self::validation_failure_context_for_job(&self.connection()?, &job.id)?;
+                Self::validation_failure_context_for_job(&*self.connection()?, &job.id)?;
         }
         preparation.verification_findings =
             crate::stage_verifiers::prompt::load_latest_rejected_findings(
-                &self.connection()?,
+                &*self.connection()?,
                 &current.id,
                 stage,
                 fence.generation,
@@ -644,7 +644,7 @@ impl PersistenceService {
             // The review covers every stage's checks, so its level selects
             // among every enabled profile of the project, not only the
             // Integrator's own document/custom checks.
-            let enabled = Self::validation_profiles_for(&self.connection()?, &project.id)?
+            let enabled = Self::validation_profiles_for(&*self.connection()?, &project.id)?
                 .into_iter()
                 .filter_map(|(profile, enabled)| enabled.then_some(profile))
                 .collect::<Vec<_>>();
@@ -690,7 +690,7 @@ impl PersistenceService {
             return Ok(());
         };
         let requires_validation = settings.validation_enabled
-            || Self::frozen_validation_context(&self.connection()?, &execution.id)?.is_some();
+            || Self::frozen_validation_context(&*self.connection()?, &execution.id)?.is_some();
         if requires_validation
             && let Err(error) = self
                 .freeze_cargo_validation_context(
@@ -735,7 +735,7 @@ impl PersistenceService {
         // outcomes are applied in ordinal order, never in arrival order.
         let max_in_flight = execution.plan.budget.max_in_flight_units.max(1) as usize;
         loop {
-            let units = Self::load_units(&self.connection()?, &execution.id)?;
+            let units = Self::load_units(&*self.connection()?, &execution.id)?;
             let ready = next_ready_units(&units, max_in_flight);
             if ready.is_empty() {
                 if units.iter().all(|unit| unit.state == UnitState::Validated) {
@@ -803,7 +803,7 @@ impl PersistenceService {
                 return Ok(());
             }
         }
-        if let Some(failure) = Self::uncovered_criteria_failure(&self.connection()?, &execution)? {
+        if let Some(failure) = Self::uncovered_criteria_failure(&*self.connection()?, &execution)? {
             self.park_execution(job, parent_run_id, &execution, None, &failure)?;
             return Ok(());
         }
@@ -879,7 +879,7 @@ impl PersistenceService {
         preparation: &StagePreparation,
     ) -> Result<(), PersistenceServiceError> {
         let stage = comp::Stage::from_pulsation(execution.stage);
-        let units = Self::load_units(&self.connection()?, &execution.id)?;
+        let units = Self::load_units(&*self.connection()?, &execution.id)?;
         for unit in units.into_iter().filter(|u| u.state == UnitState::Pending) {
             let Some(response) =
                 recipes::zero_call_response(stage, inputs, preparation, &unit.spec)
@@ -1394,7 +1394,7 @@ impl PersistenceService {
         Ok(review_boundary::build(facts, &sanitize))
     }
 
-    fn project_of(&self, pulsation_id: &str) -> Result<String, PersistenceServiceError> {
+    pub(super) fn project_of(&self, pulsation_id: &str) -> Result<String, PersistenceServiceError> {
         Ok(self.connection()?.query_row(
             "SELECT project_id FROM pulsations WHERE id=?1",
             [pulsation_id],
@@ -1423,7 +1423,7 @@ impl PersistenceService {
         index: &PlanIndex<'_>,
         preparation: &StagePreparation,
     ) -> Result<Vec<(comp::RelPath, String)>, PersistenceServiceError> {
-        let units = Self::load_units(&self.connection()?, &execution.id)?;
+        let units = Self::load_units(&*self.connection()?, &execution.id)?;
         let mut staged = Vec::new();
         for unit in units
             .iter()
@@ -1572,6 +1572,17 @@ impl PersistenceService {
                 None => materialize_candidate(root, &staged, &build_dir),
             }
             .map_err(|e| composition_invalid(&e))?;
+            self.record_owned(
+                &project.id,
+                "pulsation",
+                &execution.pulsation_id,
+                false,
+                &build_dir,
+                candidate
+                    .manifest
+                    .keys()
+                    .map(|name| build_dir.join(name.replace('/', std::path::MAIN_SEPARATOR_STR))),
+            )?;
             let mut summaries = Vec::with_capacity(snapshots.len());
             let mut receipts = Vec::with_capacity(snapshots.len());
             for (snapshot_id, snapshot) in &snapshots {
@@ -1784,7 +1795,7 @@ impl PersistenceService {
         failing: &[&(ValidationProfileSnapshot, comp::ValidationReceiptV1)],
         stage: comp::Stage,
     ) -> Result<Option<UnitRow>, PersistenceServiceError> {
-        let units = Self::load_units(&self.connection()?, &execution.id)?;
+        let units = Self::load_units(&*self.connection()?, &execution.id)?;
         let mut owner: Option<String> = None;
         for (_, receipt) in failing {
             for diagnostic in receipt
@@ -1962,6 +1973,7 @@ impl PersistenceService {
         let frozen = Self::frozen_validation_context(&db, &execution.id)?;
         drop(db);
         let resolver = path_resolver(&candidate.dir, preparation);
+        let tracking = self.track_cache(&context.extra_environment).await;
         let receipt = if let Some(policy) = &snapshot.cargo_policy {
             let mut observed = snapshot.clone();
             if frozen
@@ -1991,9 +2003,11 @@ impl PersistenceService {
             receipt
         } else {
             let receipt = run_check(snapshot, candidate, &context, &resolver, cancellation).await;
-            Self::insert_validation_run(&self.connection()?, &receipt)?;
+            Self::insert_validation_run(&*self.connection()?, &receipt)?;
             receipt
         };
+        self.finish_cache(tracking, &project_id, &execution.pulsation_id)
+            .await;
         Ok(receipt)
     }
 
@@ -2019,7 +2033,7 @@ impl PersistenceService {
             return Ok("undetermined");
         };
         let baseline_dir = candidates_root.join(&execution.id).join("baseline_run");
-        let frozen = Self::frozen_validation_context(&self.connection()?, &execution.id)?;
+        let frozen = Self::frozen_validation_context(&*self.connection()?, &execution.id)?;
         let materialized = if frozen.is_some() {
             load_baseline(&candidates_root.join(&execution.id).join("baseline"))
                 .and_then(|baseline| materialize_from_baseline(&baseline, &[], &baseline_dir))
@@ -2067,6 +2081,7 @@ impl PersistenceService {
                     },
                 };
                 let resolver = |_: &str| -> Option<comp::Handle> { None };
+                let tracking = self.track_cache(&context.extra_environment).await;
                 let (mut baseline_receipt, details) = if let Some(policy) = &snapshot.cargo_policy {
                     let (receipt, details) = run_qualified_check(
                         snapshot,
@@ -2084,6 +2099,12 @@ impl PersistenceService {
                         None,
                     )
                 };
+                self.finish_cache(
+                    tracking,
+                    &self.project_of(&execution.pulsation_id)?,
+                    &execution.pulsation_id,
+                )
+                .await;
                 baseline_receipt.baseline_receipt_id = Some(receipt.receipt_id.clone());
                 let mut db = self.connection()?;
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2143,7 +2164,7 @@ impl PersistenceService {
             };
             let rows = match &units {
                 Some(rows) => rows,
-                None => units.insert(Self::load_units(&self.connection()?, &execution.id)?),
+                None => units.insert(Self::load_units(&*self.connection()?, &execution.id)?),
             };
             let producer = rows
                 .iter()
@@ -3334,7 +3355,7 @@ impl PersistenceService {
         // the first attempt carries why its last answer was rejected (never
         // the answer), or the Retry would resend the same prompt.
         let mut carried = if unit.generation == 1 {
-            Self::carried_rejection(&self.connection()?, execution, &unit)?
+            Self::carried_rejection(&*self.connection()?, execution, &unit)?
         } else {
             None
         };
@@ -3507,7 +3528,7 @@ impl PersistenceService {
                 ))
             })?;
         let profile: EffectiveProfile = serde_json::from_value(Self::policy_snapshot_json(
-            &self.connection()?,
+            &*self.connection()?,
             profile_binding.profile_snapshot_id.as_str(),
         )?)
         .map_err(|e| PersistenceServiceError::Runtime(e.to_string()))?;
@@ -3768,7 +3789,7 @@ impl PersistenceService {
                 record(handle, original, view)?;
             }
             Self::mark_attempt_started(
-                &self.connection()?,
+                &*self.connection()?,
                 &attempt,
                 request.execution_id.as_str(),
                 dispatch_sha.as_str(),

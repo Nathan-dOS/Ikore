@@ -98,7 +98,7 @@ impl PersistenceService {
                 "Type the exact project name to confirm permanent deletion.".into(),
             ));
         }
-        check_deletion_idle(&self.connection()?, id)?;
+        check_deletion_idle(&*self.connection()?, id)?;
         Ok(preview)
     }
 
@@ -637,7 +637,7 @@ fn finish_purged(db: &Connection, data_dir: &Path, id: &str) -> Result<(), Error
         }
         let name = entry.file_name().to_string_lossy().to_string();
         // Snapshots written before the rename to Ikore carry the legacy prefix.
-        let old = ["pre-v13", "pre-v24", "after-deletion"]
+        let old = ["pre-v13", "pre-v24", "pre-v87", "after-deletion"]
             .into_iter()
             .find_map(|kind| crate::app_names::snapshot_suffix(&name, kind));
         if let Some(suffix) = old.and_then(|s| s.strip_suffix(".db"))

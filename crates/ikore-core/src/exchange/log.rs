@@ -931,7 +931,7 @@ pub(crate) fn spawn_notifier(
         .name("ikore-exchange-doorbell".into())
         .spawn(move || {
             let open = || -> Result<Connection, rusqlite::Error> {
-                let db = Connection::open(&database_path)?;
+                let db = ikore_terminal::history::open(&database_path)?;
                 db.busy_timeout(std::time::Duration::from_secs(5))?;
                 Ok(db)
             };

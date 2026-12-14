@@ -1071,7 +1071,7 @@ impl TerminalRepository {
     }
 
     fn connection(&self) -> Result<Connection, TerminalError> {
-        let connection = Connection::open(&self.db_path)?;
+        let connection = crate::history::open(&self.db_path)?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(connection)
@@ -4838,6 +4838,7 @@ pub struct TerminalService {
     model_catalog: CliModelCatalogService,
     runtime: Handle,
     event_sink: Arc<dyn TerminalEventSink>,
+    manual_count: std::sync::atomic::AtomicUsize,
     active: Mutex<HashMap<String, CancellationToken>>,
     active_changed: Notify,
     discovery_cache: Arc<Mutex<Option<CliDiscoveryCache>>>,
@@ -4879,6 +4880,7 @@ impl TerminalService {
             host,
             runtime,
             event_sink: live.clone(),
+            manual_count: Default::default(),
             active: Mutex::new(HashMap::new()),
             active_changed: Notify::new(),
             discovery_cache: Arc::new(Mutex::new(None)),
@@ -5604,6 +5606,11 @@ impl TerminalService {
             })
     }
 
+    /// Automatic runs are counted by their owning host job or turn.
+    pub fn running_manual_count(&self) -> usize {
+        self.manual_count.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn cancel_all(&self) {
         for token in self
             .active
@@ -5761,6 +5768,8 @@ impl TerminalService {
             .insert(run.id.clone(), cancellation.clone());
         let service = Arc::clone(self);
         let run_for_task = run.clone();
+        self.manual_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.runtime.spawn(async move {
             service
                 .run_process(run_for_task, spec, workspace, cancellation, Some(deadline))
@@ -5854,6 +5863,8 @@ impl TerminalService {
             .insert(run.id.clone(), cancellation.clone());
         let service = Arc::clone(self);
         let run_for_task = run.clone();
+        self.manual_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.runtime.spawn(async move {
             service
                 .run_process(run_for_task, spec, workspace, cancellation, Some(deadline))
@@ -6060,6 +6071,8 @@ impl TerminalService {
             .insert(run.id.clone(), cancellation.clone());
         let service = Arc::clone(self);
         let run_for_task = run.clone();
+        self.manual_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.runtime.spawn(async move {
             service
                 .run_process(run_for_task, spec, workspace, cancellation, Some(deadline))
@@ -6930,6 +6943,8 @@ impl TerminalService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&run.id);
+        self.manual_count
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         self.active_changed.notify_waiters();
     }
 
@@ -9625,9 +9640,10 @@ async fn run_companion_process(
         termination.2.as_deref(),
     ) {
         // Diagnostics must never replace the original timeout if persistence fails.
-        if let Ok(connection) =
-            Connection::open_with_flags(&usage_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-        {
+        if let Ok(connection) = crate::history::open_with_flags(
+            &usage_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        ) {
             let _ = connection.busy_timeout(Duration::from_secs(2));
             let _ = record_companion_timeout_diagnostic(
                 &connection,

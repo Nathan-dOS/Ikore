@@ -318,6 +318,7 @@ pub struct AppModel {
     pub(crate) agents_canvas: crate::agents_canvas::AgentsCanvas,
     pub(crate) canvas_authoring: crate::canvas_authoring_ui::CanvasAuthoringUi,
     pending_canvas_workspace: Option<String>,
+    pub(crate) safety: crate::host_dialog::Safety,
     pub(crate) canvas_close_requested: bool,
     pub(crate) canvas_project_switching: bool,
     canvas_close_window: Option<gpui::AnyWindowHandle>,
@@ -944,6 +945,7 @@ impl AppModel {
             agents_canvas: crate::agents_canvas::AgentsCanvas::new(cx.focus_handle()),
             canvas_authoring: crate::canvas_authoring_ui::CanvasAuthoringUi::default(),
             pending_canvas_workspace: None,
+            safety: crate::host_dialog::Safety::new(cx.focus_handle()),
             canvas_close_requested: false,
             canvas_project_switching: false,
             canvas_close_window: None,
@@ -1604,7 +1606,7 @@ impl AppModel {
         if self.canvas_can_leave(cx) {
             self.canvas_close_requested = false;
             self.canvas_close_window = None;
-            return true;
+            return self.request_execution_close(window, cx);
         }
         self.canvas_close_requested = true;
         self.canvas_close_window = Some(window.window_handle());
@@ -1622,8 +1624,16 @@ impl AppModel {
         if self.canvas_close_requested {
             self.canvas_close_requested = false;
             if let Some(window) = self.canvas_close_window.take() {
+                let model = cx.entity().downgrade();
                 cx.defer(move |cx| {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    let _ = window.update(cx, |_, window, cx| {
+                        if model
+                            .update(cx, |m, cx| m.request_execution_close(window, cx))
+                            .unwrap_or(false)
+                        {
+                            window.remove_window();
+                        }
+                    });
                 });
             }
         }
@@ -8886,6 +8896,13 @@ impl AppModel {
                     model.flush_chat_queue(cx);
                     model.sync_sky_companion_fix_reply(cx);
                     model.tick_footer_clock(cx);
+                    if model
+                        .core
+                        .as_ref()
+                        .is_some_and(|core| !core.persistence().host().disk_alerts().is_empty())
+                    {
+                        cx.notify();
+                    }
                     true
                 });
                 if !matches!(state, Ok(true)) {

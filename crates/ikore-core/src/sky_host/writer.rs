@@ -64,7 +64,7 @@ impl std::fmt::Debug for SkyAuditWriter {
 }
 
 fn open(db_path: &PathBuf) -> rusqlite::Result<Connection> {
-    let connection = Connection::open(db_path)?;
+    let connection = ikore_terminal::history::open(db_path)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.busy_timeout(Duration::from_secs(5))?;
     Ok(connection)

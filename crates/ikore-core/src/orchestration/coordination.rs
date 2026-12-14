@@ -133,6 +133,27 @@ impl PersistenceService {
         }) {
             return Ok(None);
         }
+        let admission = if let Some(owner) = project.as_deref() {
+            let access = if crate::sky_host::branch::job_kind_writes_checkout(&job.kind) {
+                crate::host::disk::Access::Write
+            } else {
+                crate::host::disk::Access::Read
+            };
+            let Some(claim) = self.disk_admission(
+                &tx,
+                owner,
+                &job.kind,
+                &job.id,
+                access,
+                &Self::job_slot_token(&job),
+            )?
+            else {
+                return Ok(None);
+            };
+            Some(claim)
+        } else {
+            None
+        };
         if !Self::reserve_slot(
             &tx,
             JobClass::Background,
@@ -151,6 +172,9 @@ impl PersistenceService {
         if let Err(error) = tx.commit() {
             self.unregister_job_cancellation(id);
             return Err(error.into());
+        }
+        if let Some(claim) = admission {
+            claim.committed();
         }
         job.status = JobStatus::Running;
         Ok(Some(BackgroundClaim {
@@ -184,7 +208,7 @@ impl PersistenceService {
     pub(crate) fn release_runtime_slot(&self, token: &str) -> Result<(), PersistenceServiceError> {
         self.connection()?
             .execute("DELETE FROM runtime_slots WHERE token=?1", [token])?;
-        Ok(())
+        self.disk_finished(token)
     }
 
     pub(super) fn job_slot_token(job: &Job) -> String {
@@ -217,7 +241,7 @@ impl PersistenceService {
                    AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
                        WHERE o.job_class='main' AND o.pulsation_id=p.id AND a.acceptance='accepted' AND o.state NOT IN ('applied','cancelled'))
                    AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
-                       WHERE o.job_class='main' AND o.pulsation_id IN (SELECT id FROM coordinated_pulsations) AND a.acceptance='accepted' AND o.state IN ('pending','applying'))
+                       WHERE o.job_class='main' AND o.pulsation_id IN (SELECT id FROM coordinated_pulsations) AND a.acceptance='accepted' AND o.state IN ('pending','applying') AND NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=o.pulsation_id))
                  ORDER BY CASE WHEN s.active_pulsation_id=p.id THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
             )?;
             stmt.query_map([Self::now_iso()], |row| {
@@ -226,12 +250,29 @@ impl PersistenceService {
             })?
             .collect::<Result<Vec<_>, _>>()?
         };
-        let Some((mut job, project, stage)) = candidates.into_iter().find(|(job, project, _)| {
+        let mut selected = None;
+        for (mut job, project, stage) in candidates {
             let pulse = job.pulsation_id.as_deref().expect("stage pulse");
-            !self.user_cancellation_pending(pulse)
-                && !(crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
-                    && self.is_project_branch_switch_active(project))
-        }) else {
+            if self.user_cancellation_pending(pulse)
+                || self.is_project_branch_switch_active(&project)
+            {
+                continue;
+            }
+            job.attempts += 1;
+            let token = Self::job_slot_token(&job);
+            let access = if matches!(stage.as_str(), "Code" | "Test" | "Integrator") {
+                crate::host::disk::Access::Compile
+            } else {
+                crate::host::disk::Access::Write
+            };
+            if let Some(admission) =
+                self.disk_admission(&tx, &project, "pulsation", pulse, access, &token)?
+            {
+                selected = Some((job, project, stage, admission));
+                break;
+            }
+        }
+        let Some((mut job, project, stage, admission)) = selected else {
             return Ok(None);
         };
         let pulse = job.pulsation_id.as_deref().expect("stage pulse");
@@ -247,7 +288,6 @@ impl PersistenceService {
             cancelled = Self::invalidate_preparation(&tx, pulse, "base_released")?;
             tx.execute("UPDATE pulsation_preparation SET prespec_state='skipped',skip_reason='skipped_no_predecessor' WHERE pulsation_id=?1 AND prespec_state='not_scheduled'",[pulse])?;
         }
-        job.attempts += 1;
         let token = Self::job_slot_token(&job);
         if !Self::reserve_slot(&tx, JobClass::Main, &token, Some(&project), Some(&job.id))? {
             return Ok(None);
@@ -260,6 +300,7 @@ impl PersistenceService {
             self.unregister_job_cancellation(&job.id);
             return Err(error.into());
         }
+        admission.committed();
         self.signal_cancelled_jobs(&cancelled);
         job.status = JobStatus::Running;
         job.started_at = Some(now.clone());

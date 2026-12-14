@@ -496,9 +496,11 @@ impl ProviderRouter {
             return Err(error);
         }
 
-        let route_deadline = request
-            .deadline
-            .min(Instant::now() + Duration::from_millis(execution_route.route_timeout_ms));
+        let route_deadline = ikore_terminal::awake::now()
+            + request
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(execution_route.route_timeout_ms));
         // Background agents get one route attempt: Learning retries a rejected
         // report itself, and the Visualizer is allowed one corrective call
         // before its note is omitted.
@@ -523,7 +525,7 @@ impl ProviderRouter {
         let mut frozen_api_selection: Option<(String, String)> = None;
 
         for (index, target) in attempt_targets.into_iter().enumerate() {
-            if index >= max_attempts || Instant::now() >= route_deadline {
+            if index >= max_attempts || ikore_terminal::awake::now() >= route_deadline {
                 break;
             }
             let model = model_override
@@ -668,7 +670,7 @@ impl ProviderRouter {
                 effective_request.stream = false;
             }
             let started = Instant::now();
-            let remaining = route_deadline.saturating_duration_since(Instant::now());
+            let remaining = route_deadline.saturating_duration_since(ikore_terminal::awake::now());
             let attempt_budget =
                 Duration::from_millis(execution_route.attempt_timeout_ms).min(remaining);
             let recorder = UsageRecorder::new(
@@ -690,7 +692,7 @@ impl ProviderRouter {
             };
             let outcome = tokio::select! {
                 _=call_cancellation.cancelled()=>Ok(Err(LlmError::new(LlmErrorKind::Cancelled,"Chamada cancelada por prioridade ou encerramento."))),
-                result=timeout(
+                result=ikore_terminal::awake::timeout(
                 attempt_budget,
                 adapter.execute(
                     AdapterCall {

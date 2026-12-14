@@ -19,7 +19,6 @@ use ikore_sky::human_edits::HumanEditStore;
 use ikore_sky::index::{PersistedGitImportReport, open_sky_index, prune_retired_generations};
 use ikore_sky::tools::{ToolErrorCode, ToolErrorEnvelope};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use rusqlite::Connection;
 
 use super::app::SkyApp;
 use super::branch::project_execution_activity;
@@ -638,7 +637,7 @@ impl SkyApp {
             });
         }
 
-        let db = Connection::open(self.db_path()).map_err(|_| BranchSwitchError {
+        let db = ikore_terminal::history::open(self.db_path()).map_err(|_| BranchSwitchError {
             code: BranchSwitchErrorCode::IndexUnavailable,
             message: "The Sky index is not ready.".to_owned(),
         })?;
