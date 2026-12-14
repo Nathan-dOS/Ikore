@@ -219,6 +219,14 @@ impl SkyTransportHost {
     }
 
     /// The step behind a token, with its binding; `None` for an unknown or revoked token.
+    /// A missing token or transport error gives no evidence about process exit.
+    pub fn endpoint_liveness(
+        &self,
+        execution: &ExecutionId,
+        token: &str,
+    ) -> crate::mediated_writes::Liveness {
+        crate::mediated_writes::Liveness::pipe(self.still_valid(execution, token), false)
+    }
     fn authenticate(&self, token: &str) -> Option<(ExecutionId, StepBinding)> {
         let execution = self.registry().authenticate(token).ok()?;
         let binding = self.bindings().get(&execution).cloned()?;

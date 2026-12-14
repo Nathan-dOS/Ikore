@@ -44,25 +44,56 @@ pub fn unified(base: &str, candidate: &str, max_chars: usize) -> LineDiff {
     }
     let a = split_lines(base);
     let b = split_lines(candidate);
-    if a.len() > MAX_LINES || b.len() > MAX_LINES {
+    let Some(ops) = edit_script(&a, &b) else {
         return LineDiff::TooLarge;
+    };
+    let (text, truncated) = render_hunks(&ops, &a, &b, max_chars);
+    LineDiff::Unified { text, truncated }
+}
+
+/// Carry authorship across exact line matches. Refuse ambiguous oversized
+/// inputs under the same bounds as the displayed unified diff.
+pub fn line_authors<T: Clone>(
+    base: &str,
+    candidate: &str,
+    previous: &[T],
+    writer: T,
+) -> Option<Vec<T>> {
+    let a = split_lines(base);
+    let b = split_lines(candidate);
+    if previous.len() != a.len() {
+        return None;
     }
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut old = previous.iter();
+    let mut out = Vec::with_capacity(b.len());
+    for op in edit_script(&a, &b)? {
+        match op {
+            Op::Equal => out.push(old.next()?.clone()),
+            Op::Delete => {
+                old.next()?;
+            }
+            Op::Insert => out.push(writer.clone()),
+        }
+    }
+    Some(out)
+}
+
+fn edit_script(a: &[&str], b: &[&str]) -> Option<Vec<Op>> {
+    if a.len() > MAX_LINES || b.len() > MAX_LINES {
+        return None;
+    }
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let suffix = a[prefix..]
         .iter()
         .rev()
         .zip(b[prefix..].iter().rev())
         .take_while(|(x, y)| x == y)
         .count();
-    let Some(middle) = shortest_edit(&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix])
-    else {
-        return LineDiff::TooLarge;
-    };
+    let middle = shortest_edit(&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix])?;
     let mut ops = vec![Op::Equal; prefix];
     ops.extend(middle);
     ops.extend(std::iter::repeat_n(Op::Equal, suffix));
-    let (text, truncated) = render_hunks(&ops, &a, &b, max_chars);
-    LineDiff::Unified { text, truncated }
+    Some(ops)
 }
 
 /// Myers' greedy forward search with a stored trace for backtracking.
@@ -377,4 +408,19 @@ mod tests {
         let candidate = (0..1_200).map(|i| format!("b{i}\n")).collect::<String>();
         assert_eq!(unified(&base, &candidate, 100), LineDiff::TooLarge);
     }
+}
+
+#[test]
+fn last_edit_wins() {
+    let authors = line_authors(
+        "stable\nold\n",
+        "stable\nnew\n&\n",
+        &["base", "first"],
+        "second",
+    )
+    .unwrap();
+    assert_eq!(authors, ["base", "second", "second"]);
+    let authors = line_authors("stable\nnew\n&\n", "stable\nthird\n", &authors, "third").unwrap();
+    assert_eq!(authors, ["base", "third"]);
+    assert!(line_authors::<u8>("line\n", "", &[], 0).is_none());
 }

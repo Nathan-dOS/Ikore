@@ -25,6 +25,7 @@ mod history;
 pub mod host;
 pub mod llm;
 pub mod mcp;
+pub mod mediated_writes;
 pub mod orchestration;
 pub mod persistence_service;
 pub mod project_deletion;

@@ -515,6 +515,11 @@ pub enum PublicationPhaseEvent {
 
 /// Collaborator trait observing the exact order of short-guard publication phases (`E11`).
 pub trait PublicationProbe {
+    /// The host claims the complete batch before staging. A rejected batch
+    /// cannot reach the checkout guard. Standalone Sky has no host journal.
+    fn before_batch(&mut self, _paths: &[String]) -> Result<(), ToolErrorEnvelope> {
+        Ok(())
+    }
     fn record(&mut self, event: PublicationPhaseEvent);
 }
 

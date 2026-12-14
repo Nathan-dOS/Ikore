@@ -197,6 +197,11 @@ pub fn apply_grants(
     if let Some(injection) = injection {
         let mut scoped = injection.clone();
         scoped.announced_tools.retain(|name| match name.as_str() {
+            "read_file" => !permissions.read_files.folders.is_empty(),
+            "write_file" => {
+                !permissions.write_files.folders.is_empty()
+                    && !permissions.read_files.folders.is_empty()
+            }
             "run_command" => !permissions.run_commands.is_empty(),
             "git_status" | "git_diff" => {
                 permissions

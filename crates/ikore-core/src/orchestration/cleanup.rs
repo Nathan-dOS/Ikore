@@ -106,7 +106,32 @@ impl PersistenceService {
                         }
                     }
                     let target = publication::safe_target(root, &entry.relative_path, false)?;
-                    fs::remove_file(&target)?;
+                    use crate::mediated_writes::{Actor, Outcome, Publisher};
+                    let publisher = Publisher {
+                        db: &tx,
+                        project: &project_id,
+                        actor: Actor::developer(&format!("cleanup-{pulse}")),
+                    };
+                    if publisher.reserve(std::slice::from_ref(&entry.relative_path))?
+                        != Outcome::Applied
+                    {
+                        return Err(coordination::invalid("File in use."));
+                    }
+                    let before = crate::mediated_writes::current(root, &entry.relative_path)?;
+                    if !before.as_ref().is_some_and(|text| {
+                        written.contains(ContentSha256::of(text.as_bytes()).as_str())
+                    }) {
+                        return Err(coordination::invalid("File changed."));
+                    }
+                    publisher.record(&entry.relative_path, before.as_deref(), None, || {
+                        crate::mediated_writes::apply(
+                            root,
+                            &entry.relative_path,
+                            before.as_deref(),
+                            None,
+                        )
+                    })?;
+                    publisher.finish()?;
                     removed_directories += prune_empty_parents(root, &target);
                     knowledge_changed |= is_knowledge_note(&entry.relative_path);
                     removed_files.push(entry.relative_path.clone());

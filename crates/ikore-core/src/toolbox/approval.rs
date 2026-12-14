@@ -194,6 +194,21 @@ impl PersistenceService {
         source: Option<&Path>,
         stop: &CancellationToken,
     ) -> Result<Output, Error> {
+        if matches!(item.kind, Kind::Build | Kind::Format) {
+            return Err(Error::Validation(
+                "Declare and read all rewrite targets first.".into(),
+            ));
+        }
+        let resolved = self.authorize_command(project, item, source, stop).await?;
+        self.execute_command(project, item, resolved, stop).await
+    }
+    pub(crate) async fn authorize_command(
+        &self,
+        project: &str,
+        item: &Declaration,
+        source: Option<&Path>,
+        stop: &CancellationToken,
+    ) -> Result<Resolved, Error> {
         let root = self.build_root(project)?;
         let resolved = item.resolve(&root)?;
         if !self.command_approved(project, item)? {
@@ -222,6 +237,15 @@ impl PersistenceService {
         if self.host().closing() {
             return Err(Error::Cancelled("Closing".into()));
         }
+        Ok(resolved)
+    }
+    pub(crate) async fn execute_command(
+        &self,
+        project: &str,
+        item: &Declaration,
+        resolved: Resolved,
+        stop: &CancellationToken,
+    ) -> Result<Output, Error> {
         let outcome = resolved
             .run(stop, breaker::DEFAULT_LIMIT, &configured_network())
             .await;

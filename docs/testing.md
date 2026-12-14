@@ -1212,3 +1212,17 @@ Run `cargo nt --profile strict -E 'binary_id(ikore-test-support::host_toolbox) |
 - Windows Job Object tests query the kernel's limits before resuming the initial thread. A pipe handshake separates two waves of short-lived processes and the test waits for zero active processes. A pure counter test checks the production threshold of 40 per second for two five-second samples.
 - The MCP duplex test exercises the execution token, tool listing, argument validation and read-only Git access when Sky has no available slots. The host queue test advances the Tokio clock through a deadline and drops a queued request. Write admission is measured separately with `f28_bench m4-host` in release mode. The calibration and manual CLI observations live in [quality](../quality/README.md).
 - CLI and build processes accept the five whitelisted proxy and CA settings. The application defaults use the same variable names with an `IKORE_` prefix. An inherited proxy has priority. The two bypass lists are combined.
+
+## Feature 28 file mediation and authorship
+
+Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::mediated_writes) | test(mediated_writes::) | test(bridge_read_write) | test(last_edit_wins) | test(sqlite_runtime_tests::) | test(running_legacy_instance) | test(orchestration::serial_tests::) | test(orchestration::cleanup::tests::) | test(project_deletion::tests::) | test(host::cleanup::tests::) | binary_id(ikore-test-support::host_lifecycle)'` for the focused tests. Use the full tier and doctests before publication. All files and databases live in disposable directories.
+
+| Risk | Evidence |
+| --- | --- |
+| Torn or stale edits | `reader_sees_whole_versions` uses a competing reader. `receipt_is_bound`, `stale_version`, `retry_rechecks` and `bridge_read_write` exercise the host receipt, scopes and final byte comparison. |
+| Windows sharing and paths | `extended_paths`, `hard_link_keeps_permissions`, `replace_read_only`, `windows_handle_retry` and `windows_busy_message` exercise real files. The retry budget tests inject the wait function. |
+| Lost ownership | `waiting_order`, `pause_on_cycle`, `checkpoint_keeps_owner`, `release_needs_current_diff` and `revoked_writer` exercise durable leases, FIFO fairness, the developer decision and fencing. `formatter_all_or_none` runs a local fixture only after checking the full target set. |
+| Wrong author or unsafe undo | `developer_save_contributes_to_the_running_diff`, `alternating_authors`, `last_edit_wins`, `undo_checks_again` and `unverified_command_never_deletes_a_file` check exact line attribution and refusal to roll back uncertain changes. `deletion_lists_owners` tests the guard before quarantine. |
+| Existing pipelines | The serial recovery fixture checks the durable publication record after two restarts. The Forge, Canvas and Sky suites exercise the existing outboxes, validation and checkout journal. |
+
+A read receipt binds the host's original bytes to one project, execution, writer and path. A new caller supplies the agent identity from the host and the complete footprint of a rewriting command. The command remains an external process. Its own writes are outside the host rename protocol. The final content check narrows the race with external editors, but an external writer can still land between the comparison and the filesystem operation. The state tests do not check the rendered dialogs.

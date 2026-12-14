@@ -1,12 +1,12 @@
 //! Replayable one-way JSON/SVG mirrors under the registered project's managed directory.
 use super::service::SyncReport;
 use crate::feature_forge::service::{check_project, invalid};
+use crate::mediated_writes::{Actor, Outcome, Publisher};
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ pub(crate) fn sync_project(
     persistence: &PersistenceService,
     project: &str,
 ) -> Result<SyncReport, Error> {
-    let db = persistence.connection()?;
+    let mut db = persistence.connection()?;
     check_project(&db, project)?;
     let registered: String = db.query_row(
         "SELECT workspace_path FROM projects WHERE id=?1",
@@ -89,7 +89,31 @@ pub(crate) fn sync_project(
             "UPDATE companion_drawing_sync_jobs SET started=1 WHERE id=?1 AND project_id=?2",
             params![job.id, project],
         )?;
-        let result = mirror_job(Path::new(&registered), &job);
+        let result = {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let publisher = Publisher {
+                db: &tx,
+                project,
+                actor: Actor::agent(
+                    &format!("drawing-{}-{}", job.drawing, job.id),
+                    "canvas",
+                    "Companion Canvas",
+                    &job.revision.to_string(),
+                ),
+            };
+            let paths = ["ikore-canvas.json", "svg", "hvc-canvas.json"]
+                .map(|suffix| format!(".ikore/drawings/{}.{suffix}", job.basename));
+            if persistence.cleaning_project(project)
+                || publisher.reserve(&paths)? != Outcome::Applied
+            {
+                tx.commit()?;
+                continue;
+            }
+            let result = mirror_job(Path::new(&registered), &job, &publisher);
+            publisher.finish()?;
+            tx.commit()?;
+            result
+        };
         match result {
             Ok(()) => {
                 complete(&db, project, &job)?;
@@ -154,7 +178,7 @@ fn complete(db: &Connection, project: &str, job: &Job) -> Result<(), Error> {
     }
 }
 
-fn mirror_job(root: &Path, job: &Job) -> Result<(), SyncFailure> {
+fn mirror_job(root: &Path, job: &Job, publisher: &Publisher<'_>) -> Result<(), SyncFailure> {
     let directory = checked_directory(root)?;
     if !valid_basename(&job.basename) {
         return Err(SyncFailure::Unavailable);
@@ -163,11 +187,11 @@ fn mirror_job(root: &Path, job: &Job) -> Result<(), SyncFailure> {
     let legacy_json_path = directory.join(format!("{}.hvc-canvas.json", job.basename));
     let svg_path = directory.join(format!("{}.svg", job.basename));
     if job.operation == "delete" {
-        remove_owned(&json_path, job.expected_json.as_deref())?;
+        remove_owned(publisher, &json_path, job.expected_json.as_deref())?;
         if legacy_json_path.exists() {
-            let _ = remove_owned(&legacy_json_path, job.expected_json.as_deref());
+            let _ = remove_owned(publisher, &legacy_json_path, job.expected_json.as_deref());
         }
-        remove_owned(&svg_path, job.expected_svg.as_deref())?;
+        remove_owned(publisher, &svg_path, job.expected_svg.as_deref())?;
     } else {
         let json = job.json.as_deref().ok_or(SyncFailure::Unavailable)?;
         let svg = job.svg.as_deref().ok_or(SyncFailure::Unavailable)?;
@@ -180,15 +204,17 @@ fn mirror_job(root: &Path, job: &Job) -> Result<(), SyncFailure> {
             return Err(SyncFailure::Unavailable);
         }
         write_owned(
+            publisher,
             &json_path,
             json.as_bytes(),
             job.expected_json.as_deref(),
             json_hash,
         )?;
         if legacy_json_path.exists() {
-            let _ = fs::remove_file(&legacy_json_path);
+            let _ = remove_owned(publisher, &legacy_json_path, job.expected_json.as_deref());
         }
         write_owned(
+            publisher,
             &svg_path,
             svg.as_bytes(),
             job.expected_svg.as_deref(),
@@ -331,6 +357,7 @@ fn current_hash(path: &Path) -> Result<Option<String>, SyncFailure> {
 }
 
 fn write_owned(
+    publisher: &Publisher<'_>,
     path: &Path,
     content: &[u8],
     expected: Option<&str>,
@@ -343,29 +370,59 @@ fn write_owned(
     if current.is_some() && current.as_deref() != expected {
         return Err(SyncFailure::Conflict);
     }
-    let parent = path.parent().ok_or(SyncFailure::Unavailable)?;
-    checked_metadata(parent, true)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| SyncFailure::Unavailable)?;
-    file.write_all(content)
-        .map_err(|_| SyncFailure::Unavailable)?;
-    file.as_file()
-        .sync_all()
-        .map_err(|_| SyncFailure::Unavailable)?;
-    checked_metadata(parent, true)?;
-    if current_hash(path)? != current {
-        return Err(SyncFailure::Conflict);
-    }
-    if current.is_some() {
-        file.persist(path).map_err(|_| SyncFailure::Unavailable)?;
-    } else {
-        file.persist_noclobber(path)
-            .map_err(|_| SyncFailure::Conflict)?;
-    }
-    // The checks reduce accidental overwrite; they are not an OS-level compare-and-swap.
-    Ok(())
+    mirror_change(publisher, path, current, Some(content))
 }
 
-fn remove_owned(path: &Path, expected: Option<&str>) -> Result<(), SyncFailure> {
+fn mirror_change(
+    publisher: &Publisher<'_>,
+    path: &Path,
+    expected: Option<String>,
+    content: Option<&[u8]>,
+) -> Result<(), SyncFailure> {
+    let parent = path.parent().ok_or(SyncFailure::Unavailable)?;
+    checked_metadata(parent, true)?;
+    let before = match fs::read_to_string(path) {
+        Ok(value) => Some(value),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(SyncFailure::Unavailable),
+    };
+    if before.as_deref().map(|v| hash(v.as_bytes())) != expected {
+        return Err(SyncFailure::Conflict);
+    }
+    let relative = format!(
+        ".ikore/drawings/{}",
+        path.file_name()
+            .and_then(|v| v.to_str())
+            .ok_or(SyncFailure::Unavailable)?
+    );
+    let after = content
+        .map(std::str::from_utf8)
+        .transpose()
+        .map_err(|_| SyncFailure::Unavailable)?;
+    publisher
+        .record(&relative, before.as_deref(), after, || {
+            crate::mediated_writes::atomic::replace(
+                path,
+                before.as_deref().map(str::as_bytes),
+                content,
+                || {
+                    checked_metadata(parent, true)
+                        .map_err(|_| invalid("Changed drawing directory"))?;
+                    if current_hash(path).map_err(|_| invalid("Drawing unavailable"))? != expected {
+                        return Err(invalid("Drawing changed"));
+                    }
+                    Ok(())
+                },
+            )
+        })
+        .map_err(|_| SyncFailure::Unavailable)
+}
+
+fn remove_owned(
+    publisher: &Publisher<'_>,
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<(), SyncFailure> {
     let current = current_hash(path)?;
     if current.is_none() {
         return Ok(());
@@ -377,7 +434,7 @@ fn remove_owned(path: &Path, expected: Option<&str>) -> Result<(), SyncFailure> 
     if current_hash(path)? != current {
         return Err(SyncFailure::Conflict);
     }
-    fs::remove_file(path).map_err(|_| SyncFailure::Unavailable)
+    mirror_change(publisher, path, current, None)
 }
 
 /// Checks an existing registered root without creating it, useful to callers qualifying a workspace.

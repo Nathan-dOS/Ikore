@@ -1631,7 +1631,7 @@ impl PersistenceService {
             }
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let candidate=tx.query_row("SELECT o.artifact_id FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id JOIN pulsations p ON p.id=o.pulsation_id JOIN jobs j ON j.id=a.producer_job_id WHERE o.job_class='main' AND p.id IN (SELECT id FROM coordinated_pulsations) AND j.generation=a.generation AND j.status='done' AND o.state IN ('pending','applying') AND a.acceptance='accepted' AND a.input_revision=p.input_revision AND NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=p.id) ORDER BY p.created_at,p.project_id,p.queue_sequence,o.updated_at,o.artifact_id LIMIT 1",[],|r|r.get::<_,String>(0)).optional()?;
+            let candidate=tx.query_row("SELECT o.artifact_id FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id JOIN pulsations p ON p.id=o.pulsation_id JOIN jobs j ON j.id=a.producer_job_id WHERE o.job_class='main' AND p.id IN (SELECT id FROM coordinated_pulsations) AND j.generation=a.generation AND j.status='done' AND o.state IN ('pending','applying') AND a.acceptance='accepted' AND a.input_revision=p.input_revision AND NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=p.id) AND NOT EXISTS(SELECT 1 FROM write_waiters w WHERE w.project=p.project_id AND w.execution=p.id AND (w.paused=1 OR EXISTS(SELECT 1 FROM json_each(w.blockers) b JOIN write_owners wo ON wo.project=w.project AND wo.execution=b.value))) ORDER BY p.created_at,p.project_id,p.queue_sequence,o.updated_at,o.artifact_id LIMIT 1",[],|r|r.get::<_,String>(0)).optional()?;
             let Some(id) = candidate else {
                 tx.commit()?;
                 break;
@@ -1839,7 +1839,29 @@ impl PersistenceService {
                 "Durable hash/content mismatch; publication refused.",
             ))
         } else {
-            publication::publish(Path::new(&root), &path, &expected, &content)
+            use crate::mediated_writes::{Actor, Outcome, Publisher};
+            let (stage,name,version):(String,String,String)=tx.query_row(
+                "SELECT COALESCE(a.producer_stage,j.kind), COALESCE((SELECT agent_name FROM agent_runs WHERE job_id=j.id ORDER BY created_at DESC,id DESC LIMIT 1),a.producer_stage,j.kind),
+                CAST(u.pipeline_version AS TEXT) FROM artifacts a JOIN jobs j ON j.id=a.producer_job_id JOIN pulsations u ON u.id=j.pulsation_id WHERE a.id=?1",
+                [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            let publisher = Publisher {
+                db: &tx,
+                project: &project_id,
+                actor: Actor::agent(&pulse, &stage, &name, &version),
+            };
+            if self.cleaning_project(&project_id)
+                || publisher.reserve(std::slice::from_ref(&path))? != Outcome::Applied
+            {
+                tx.commit()?;
+                return Ok(());
+            }
+            publication::publish_mediated(
+                Some(&publisher),
+                Path::new(&root),
+                &path,
+                &expected,
+                &content,
+            )
         };
         match result {
             Err(ref error) if crate::host::disk::full_failure(error) => {

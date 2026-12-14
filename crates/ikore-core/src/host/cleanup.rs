@@ -459,6 +459,14 @@ impl PersistenceService {
         })
     }
 
+    pub(crate) fn cleaning_project(&self, p: &str) -> bool {
+        self.host()
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .busy
+            .contains(p)
+    }
     fn acquire_cleanup(&self, project: &str) -> Option<ProjectUse<'_>> {
         let mut state = self
             .host()
@@ -490,7 +498,9 @@ impl PersistenceService {
             if self.host().closing() || stop.is_cancelled() {
                 return Ok(false);
             }
-            if let Some(guard) = self.acquire_cleanup(project) {
+            if let Some(guard) = self.acquire_cleanup(project)
+                && self.cleanup_available(project)?
+            {
                 break guard;
             }
             tokio::select! {_=stop.cancelled()=>return Ok(false),_=tokio::time::sleep(std::time::Duration::from_millis(250))=>{}}

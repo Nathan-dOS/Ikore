@@ -4,11 +4,12 @@ use super::{
     approval::{Declaration, Kind},
     queues::Families,
 };
+use crate::mediated_writes::{Actor, Outcome, Receipt};
 use crate::{
     persistence_service::PersistenceService, secret_redactor::redact_secrets,
     sky_host::git_runner::CoreGitRunner,
 };
-use ikore_contracts::pipeline_file::AgentPermissionsV1;
+use ikore_contracts::pipeline_file::{AgentPermissionsV1, PathScopeV1};
 use ikore_sky::{git_branch::GitRunner, tools::ExecutionId};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +24,11 @@ pub struct Grant {
     service: PersistenceService,
     project: String,
     commands: Vec<Declaration>,
+    actor: Option<Actor>,
+    read: PathScopeV1,
+    write: PathScopeV1,
+    receipts: Mutex<HashMap<String, Receipt>>,
+    rewrites: HashMap<usize, Vec<Receipt>>,
     git: bool,
     definition: Option<PathBuf>,
     stop: CancellationToken,
@@ -37,6 +43,11 @@ impl Grant {
         Self {
             service,
             project: project.into(),
+            actor: None,
+            read: permissions.read_files.clone(),
+            write: permissions.write_files.clone(),
+            receipts: Mutex::default(),
+            rewrites: HashMap::new(),
             commands: permissions
                 .run_commands
                 .iter()
@@ -57,6 +68,24 @@ impl Grant {
             stop: CancellationToken::new(),
         }
     }
+    /// Only a host-created binding can specify the writer and the full command footprint.
+    pub fn with_writer(mut self, actor: Actor) -> Self {
+        self.actor = Some(actor);
+        self
+    }
+    pub fn bind_rewrites(&mut self, index: usize, reads: Vec<Receipt>) -> bool {
+        if self.actor.is_none()
+            || index >= self.commands.len()
+            || reads.is_empty()
+            || reads
+                .iter()
+                .any(|r| !in_scope(&self.write, r.path()) || !in_scope(&self.read, r.path()))
+        {
+            return false;
+        }
+        self.rewrites.insert(index, reads);
+        true
+    }
     pub fn classify(&mut self, index: usize, kind: Kind) -> bool {
         if matches!(kind, Kind::Cleanup) {
             return false;
@@ -69,6 +98,12 @@ impl Grant {
     }
     fn tools(&self) -> Vec<Value> {
         let mut list = vec![];
+        if self.actor.is_some() && !self.read.folders.is_empty() {
+            list.push(json!({"name":"read_file","description":"Read a project file or confirm its absence and issue a receipt.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}));
+            if !self.write.folders.is_empty() {
+                list.push(json!({"name":"write_file","description":"Replace the file bound to a read receipt. Null deletes that file.","inputSchema":{"type":"object","properties":{"receipt":{"type":"string"},"content":{"type":["string","null"]}},"required":["receipt","content"],"additionalProperties":false}}));
+            }
+        }
         if !self.commands.is_empty() {
             let names: Vec<_> = self
                 .commands
@@ -97,6 +132,29 @@ impl Grant {
     fn parse(&self, tool: &str, args: &Value) -> Result<Call, &'static str> {
         let obj = args.as_object().ok_or("invalid_arguments")?;
         match tool {
+            "read_file" if self.actor.is_some() && obj.len() == 1 => {
+                let path = args["path"].as_str().ok_or("invalid_arguments")?;
+                if !in_scope(&self.read, path) {
+                    return Err("tool_not_granted");
+                }
+                Ok(Call::Read(path.into()))
+            }
+            "write_file"
+                if self.actor.is_some() && obj.len() == 2 && obj.contains_key("content") =>
+            {
+                let token = args["receipt"].as_str().ok_or("invalid_arguments")?;
+                let content = if args["content"].is_null() {
+                    None
+                } else {
+                    Some(
+                        args["content"]
+                            .as_str()
+                            .ok_or("invalid_arguments")?
+                            .to_owned(),
+                    )
+                };
+                Ok(Call::Write(token.into(), content))
+            }
             "run_command" if obj.len() == 1 => {
                 let i = args["index"]
                     .as_u64()
@@ -105,7 +163,7 @@ impl Grant {
                 self.commands
                     .get(i)
                     .cloned()
-                    .map(Call::Command)
+                    .map(|cmd| Call::Command(i, cmd))
                     .ok_or("tool_not_granted")
             }
             "git_status" | "git_diff" if obj.is_empty() && self.git => {
@@ -115,8 +173,34 @@ impl Grant {
         }
     }
 }
+fn in_scope(scope: &PathScopeV1, path: &str) -> bool {
+    let Ok(relative) = crate::orchestration::RelativeSourcePath::new(path) else {
+        return false;
+    };
+    let path = relative.as_str();
+    !ikore_sky::observatory::is_root_observatory_path(path)
+        && scope.folders.iter().any(|f| {
+            f == "."
+                || f == "**"
+                || path
+                    .strip_prefix(f.trim_end_matches('/'))
+                    .is_some_and(|s| s.starts_with('/'))
+        })
+        && (scope.extensions.is_empty()
+            || std::path::Path::new(path)
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|ext| {
+                    scope
+                        .extensions
+                        .iter()
+                        .any(|e| ext.eq_ignore_ascii_case(e.trim_start_matches('.')))
+                }))
+}
 enum Call {
-    Command(Declaration),
+    Command(usize, Declaration),
+    Read(String),
+    Write(String, Option<String>),
     Git(bool),
 }
 #[derive(Default)]
@@ -162,7 +246,10 @@ impl Bridge {
         self.grant(id).map(|g| g.tools()).unwrap_or_default()
     }
     pub(crate) fn recognizes(name: &str) -> bool {
-        matches!(name, "run_command" | "git_status" | "git_diff")
+        matches!(
+            name,
+            "read_file" | "write_file" | "run_command" | "git_status" | "git_diff"
+        )
     }
     pub(crate) async fn dispatch(
         &self,
@@ -175,7 +262,9 @@ impl Bridge {
         let grant = self.grant(id).ok_or("tool_not_granted")?;
         let call = grant.parse(tool, args)?;
         let queue = match call {
-            Call::Command(_) => &self.queues.commands,
+            Call::Command(..) => &self.queues.commands,
+            Call::Read(_) => &self.queues.queries,
+            Call::Write(..) => &self.queues.writes,
             Call::Git(_) => &self.queues.queries,
         };
         let _permit = queue.enter().await.map_err(|_| "toolbox_busy")?;
@@ -184,16 +273,86 @@ impl Bridge {
         }
         let wait = started.elapsed().as_micros();
         let result = match call {
-            Call::Command(command) => {
-                let out = grant
+            Call::Read(path) => {
+                let actor = grant.actor.as_ref().ok_or("invalid_execution")?;
+                let receipt = grant
                     .service
-                    .run_declared(
-                        &grant.project,
-                        &command,
-                        grant.definition.as_deref(),
-                        &grant.stop,
-                    )
-                    .await
+                    .read_for_write(&grant.project, actor, &path)
+                    .map_err(|_| "file_unavailable")?;
+                if let Some(text) = receipt.content()
+                    && clean(text)? != text
+                {
+                    return Err("redaction_required");
+                }
+                let key = uuid::Uuid::new_v4().to_string();
+                let response = json!({"receipt":key,"content":receipt.content()});
+                let mut reads = grant
+                    .receipts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if reads.len() >= 32 {
+                    reads.clear();
+                }
+                reads.insert(key, receipt);
+                response
+            }
+            Call::Write(key, content) => {
+                let shared = grant.clone();
+                tokio::task::spawn_blocking(move || {
+                    let actor = shared.actor.as_ref().ok_or("invalid_execution")?;
+                    let receipt = shared
+                        .receipts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&key)
+                        .ok_or("read_first")?;
+                    if !in_scope(&shared.write, receipt.path()) || shared.stop.is_cancelled() {
+                        return Err("tool_not_granted");
+                    }
+                    match shared.service.write_read_version(
+                        &shared.project,
+                        actor,
+                        &receipt,
+                        content.as_deref(),
+                    ) {
+                        Ok(Outcome::Applied) => Ok(json!({"written":true})),
+                        Ok(Outcome::Waiting(owners)) => Ok(json!({"waiting":owners})),
+                        Ok(Outcome::Paused(owners)) => {
+                            Ok(json!({"paused":owners,"reason":"Developer intervention required"}))
+                        }
+                        Err(crate::persistence_service::PersistenceServiceError::Validation(
+                            msg,
+                        )) => Ok(json!({"written":false,"error":clean(&msg)?})),
+                        Err(_) => Err("write_failed"),
+                    }
+                })
+                .await
+                .map_err(|_| "write_failed")??
+            }
+            Call::Command(index, command) => {
+                let out =
+                    if let Some(reads) = grant.rewrites.get(&index) {
+                        grant
+                            .service
+                            .run_rewriter(
+                                &grant.project,
+                                grant.actor.as_ref().ok_or("invalid_execution")?,
+                                &command,
+                                reads,
+                                &grant.stop,
+                            )
+                            .await
+                    } else {
+                        grant
+                            .service
+                            .run_declared(
+                                &grant.project,
+                                &command,
+                                grant.definition.as_deref(),
+                                &grant.stop,
+                            )
+                            .await
+                    }
                     .map_err(|e| match e {
                         crate::persistence_service::PersistenceServiceError::Cli {
                             code, ..
@@ -322,4 +481,65 @@ mod tests {
         bridge.clear(&id);
         assert!(bridge.list(&id).is_empty());
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bridge_read_write() {
+    use crate::persistence_service::CreateProjectRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let service = PersistenceService::initialize(dir.path()).unwrap();
+    let project = service
+        .create_project(CreateProjectRequest {
+            workspace_path: root.to_string_lossy().into_owned(),
+            name: None,
+        })
+        .unwrap()
+        .project
+        .id;
+    let mut perms = AgentPermissionsV1::default();
+    perms.read_files.folders.push("src".into());
+    perms.read_files.extensions.push("rs".into());
+    perms.write_files = perms.read_files.clone();
+    let id = ExecutionId("writer".into());
+    let grant = Grant::new(service.clone(), &project, &perms, None)
+        .with_writer(Actor::agent("exec", "id", "Tester", "1"));
+    let b = Bridge::default();
+    assert!(b.install(&id, &project, grant));
+    assert_eq!(b.list(&id).len(), 2);
+    for path in [
+        "other.rs",
+        "src/../../outside.rs",
+        "src/password.txt",
+        "src/.git/config.rs",
+    ] {
+        assert!(
+            b.dispatch(&id, "read_file", &json!({"path":path}), || true)
+                .await
+                .is_err()
+        );
+    }
+    let path = "src/login.rs";
+    let read = b
+        .dispatch(&id, "read_file", &json!({"path":path}), || true)
+        .await
+        .unwrap();
+    let args = json!({"receipt":read["result"]["receipt"],"content":"edited"});
+    assert!(
+        b.dispatch(&id, "write_file", &args, || false)
+            .await
+            .is_err()
+    );
+    b.dispatch(&id, "write_file", &args, || true).await.unwrap();
+    assert!(b.dispatch(&id, "write_file", &args, || true).await.is_err());
+    assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), "edited");
+    assert_eq!(service.write_history(&project, "exec").unwrap().len(), 1);
+    b.clear(&id);
+    assert!(
+        b.dispatch(&id, "read_file", &json!({"path":path}), || true)
+            .await
+            .is_err()
+    );
 }

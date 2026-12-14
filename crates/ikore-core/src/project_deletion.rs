@@ -49,6 +49,7 @@ impl PersistenceService {
 
     pub fn preview_project_deletion(&self, id: &str) -> Result<ProjectDeletionPreview, Error> {
         let db = self.connection()?;
+        check_write_owners(&db, id)?;
         let project = project(&db, id)?;
         let root = checked_root(&db, &project, self.database_path())?;
         let mut files = 0_u64;
@@ -312,7 +313,22 @@ fn active_work(db: &Connection, id: &str) -> Result<bool, Error> {
     Ok(active)
 }
 
+fn check_write_owners(db: &Connection, id: &str) -> Result<(), Error> {
+    let mut executions = crate::mediated_writes::owners(db, id)?;
+    executions.extend(db.prepare("SELECT DISTINCT COALESCE(pulsation_id,id) FROM jobs WHERE project_id=?1 AND status='running' UNION SELECT pulsation_id FROM artifact_publications WHERE project_id=?1 AND state='applying'")?
+        .query_map([id],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?);
+    executions.sort();
+    executions.dedup();
+    if !executions.is_empty() {
+        return Err(Error::Validation(format!(
+            "The project has active executions. Stop before deletion: {}",
+            executions.join(", ")
+        )));
+    }
+    Ok(())
+}
 fn check_deletion_idle(db: &Connection, id: &str) -> Result<(), Error> {
+    check_write_owners(db, id)?;
     if active_work(db, id)? {
         return Err(Error::Validation("The project has an active Companion turn, agent, terminal or filesystem operation. Stop it before deletion.".into()));
     }

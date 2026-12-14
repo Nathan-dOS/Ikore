@@ -245,9 +245,8 @@ fn process_locks() -> &'static Mutex<HashSet<PathBuf>> {
 /// `WouldBlock` on Unix but `ERROR_LOCK_VIOLATION` on Windows; both mean the
 /// folder is in use.
 fn lock_error(error: std::io::Error) -> AppCoreError {
-    if error.kind() == std::io::ErrorKind::WouldBlock
-        || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
-    {
+    use crate::mediated_writes::Liveness;
+    if Liveness::failed_lock(&error) == Liveness::Alive {
         AppCoreError::DataDirectoryInUse
     } else {
         AppCoreError::Io(error)
@@ -255,19 +254,28 @@ fn lock_error(error: std::io::Error) -> AppCoreError {
 }
 
 /// Fails with [`AppCoreError::DataDirectoryInUse`] while an instance built before
-/// the rename to Ikore holds `legacy_lock`; removes the file when it is stale.
+/// the rename to Ikore holds `legacy_lock`; retires the old name only under its exclusive lease.
 fn release_legacy_lock(legacy_lock: &Path) -> Result<(), AppCoreError> {
-    if !legacy_lock.is_file() {
-        return Ok(());
+    match legacy_lock.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Err(AppCoreError::DataDirectoryInUse),
+        Err(e) => return Err(e.into()),
     }
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(legacy_lock)?;
-    file.try_lock_exclusive().map_err(lock_error)?;
-    let _ = FileExt::unlock(&file);
-    drop(file);
-    let _ = fs::remove_file(legacy_lock);
+    let result = file.try_lock_exclusive();
+    if !crate::mediated_writes::Liveness::lock(&result).permits_cleanup() {
+        return Err(lock_error(result.expect_err("exclusive access not proven")));
+    }
+    // Retire the old name under the lease. Preserve the other process's
+    // file and contents rather than unlinking a potentially reused name.
+    fs::rename(
+        legacy_lock,
+        legacy_lock.with_extension(format!("retired-{}", uuid::Uuid::new_v4())),
+    )?;
     Ok(())
 }
 
@@ -721,7 +729,9 @@ impl AppCore {
     ) -> Result<WriteWorkspaceFileAtomicResponse, WorkspaceCommandError> {
         let root = self.workspace_root()?;
         let path = request.relative_path.replace('\\', "/");
-        let response = workspace_service::write_workspace_file_atomic(&root, request)
+        let response = self
+            .persistence
+            .save_workspace_edit(&root, request)
             .map_err(WorkspaceCommandError::from)?;
         if (ikore_sky::observatory::is_root_observatory_path(&path)
             || crate::repository_context::RepositoryContext::is_code_relative_path(&path))
