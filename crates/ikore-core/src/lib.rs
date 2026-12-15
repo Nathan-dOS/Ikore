@@ -21,7 +21,7 @@ pub mod events;
 pub mod exchange;
 pub mod feature_forge;
 pub mod git_tool;
-mod history;
+pub mod history;
 pub mod host;
 pub mod llm;
 pub mod mcp;

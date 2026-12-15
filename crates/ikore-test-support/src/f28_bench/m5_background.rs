@@ -46,6 +46,8 @@ pub struct Params {
     pub batch_sizes: Vec<usize>,
     pub batch_repeats: usize,
     pub seed: u64,
+    /// Optional subset of scenario labels to execute (in addition to `no_background` baseline).
+    pub scenario_filter: Option<Vec<String>>,
 }
 
 impl Default for Params {
@@ -63,6 +65,7 @@ impl Default for Params {
             batch_sizes: vec![1, 5, 10, 25, 50, 100, 200],
             batch_repeats: 200,
             seed: 28_005,
+            scenario_filter: None,
         }
     }
 }
@@ -577,6 +580,35 @@ fn aggregate_baseline(rounds: &[Value]) -> Value {
     })
 }
 
+fn select_scenarios(
+    caps: &[u32],
+    filter: Option<&[String]>,
+) -> Result<Vec<(String, Scenario)>, String> {
+    let all = scenarios(caps);
+    let Some(wanted) = filter else {
+        return Ok(all);
+    };
+    let wanted: Vec<&str> = wanted
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return Err("empty --scenarios filter".to_owned());
+    }
+    let known: std::collections::HashSet<&str> = all.iter().map(|(l, _)| l.as_str()).collect();
+    for label in &wanted {
+        if !known.contains(label) {
+            return Err(format!("unknown M5 scenario '{label}'"));
+        }
+    }
+    let wanted_set: std::collections::HashSet<&str> = wanted.into_iter().collect();
+    Ok(all
+        .into_iter()
+        .filter(|(label, _)| wanted_set.contains(label.as_str()))
+        .collect())
+}
+
 /// Runs M5 with `params.repetitions` alternating repetitions and `GetSystemTimes` external CPU
 /// probes before each run, and returns the raw annotated report.
 ///
@@ -584,7 +616,7 @@ fn aggregate_baseline(rounds: &[Value]) -> Value {
 /// Text error when a scenario cannot be set up.
 pub fn run(params: &Params, fixture: &Path, repo_root: &Path) -> Result<Value, String> {
     let iterations = calibrate_work(params.event_ms);
-    let scenario_list = scenarios(&params.caps_percent);
+    let scenario_list = select_scenarios(&params.caps_percent, params.scenario_filter.as_deref())?;
     let total_items = 1 + scenario_list.len();
     let reps = params.repetitions.max(1);
 
@@ -1227,5 +1259,29 @@ mod f28_bench_m5_tests {
                 .map(|s| s.starts_with("provisional")),
             Some(true)
         );
+    }
+
+    #[test]
+    fn f28_bench_m5_scenario_filter_selects_requested_and_rejects_unknown() {
+        let wanted = vec![
+            "below_normal".to_owned(),
+            "below_normal_eco_qos".to_owned(),
+            "below_normal_cap_12".to_owned(),
+            "below_normal_cap_75".to_owned(),
+        ];
+        let filtered = select_scenarios(&[12, 25, 50, 75], Some(&wanted)).unwrap();
+        let labels: Vec<&str> = filtered.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "below_normal",
+                "below_normal_eco_qos",
+                "below_normal_cap_12",
+                "below_normal_cap_75",
+            ]
+        );
+        let err =
+            select_scenarios(&[12, 25, 50, 75], Some(&["nonexistent".to_owned()])).unwrap_err();
+        assert!(err.contains("unknown M5 scenario"));
     }
 }

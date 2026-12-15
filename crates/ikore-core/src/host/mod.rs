@@ -1,9 +1,15 @@
 //! Host safety controls shared across the pipelines and the native shell.
+pub mod admission;
 pub mod cleanup;
 pub mod close;
 pub mod disk;
+pub mod policy;
 #[cfg(windows)]
 pub mod power;
+pub mod resources;
+
+#[cfg(test)]
+mod admission_tests;
 
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use disk::GB;
@@ -23,6 +29,26 @@ pub struct Limits {
     pub yellow_bytes: u64,
     pub red_bytes: u64,
     pub cache_bytes: u64,
+    /// Global editable CLI ceiling (`F28-Q4` Option B; default 30 from M2 `heavy_384mb_duty20`).
+    pub max_concurrent_clis: u32,
+    /// Active CPU-heavy CLI threshold that triggers a non-blocking warning (M2 measured knee = 8).
+    pub cpu_warning_active_units: u32,
+    /// Free RAM reserve percent of total RAM (`M2` criterion = 10%, red edge).
+    pub ram_reserve_percent: u8,
+    /// Free RAM amber warning percent of total RAM (`M3` design choice = 25%).
+    pub ram_amber_percent: u8,
+    /// Load amber threshold as percent of global CLI cap (`M3` design choice = 60%).
+    pub load_amber_percent: u8,
+    /// Load red threshold as percent of global CLI cap (`M3` design choice = 90%).
+    pub load_red_percent: u8,
+    /// Continuous light resource sampling interval in ms (`M3` design choice = 1000 ms).
+    pub light_sample_interval_ms: u64,
+    /// Detailed per-process sampling interval in ms while `ResourceView` is open (`M3` = 500 ms).
+    pub detailed_sample_interval_ms: u64,
+    /// Editable machine-wide CPU hard cap percent shared by all background CLIs (`F28-Q3` = 50%).
+    pub background_cpu_cap_percent: u8,
+    /// Enable Windows `EcoQoS` (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) for background CLIs (`N153`).
+    pub background_eco_qos: bool,
 }
 
 impl Default for Limits {
@@ -34,7 +60,109 @@ impl Default for Limits {
             yellow_bytes: 50 * GB,
             red_bytes: 15 * GB,
             cache_bytes: 20 * GB,
+            max_concurrent_clis: 30,
+            cpu_warning_active_units: 8,
+            ram_reserve_percent: 10,
+            ram_amber_percent: 25,
+            load_amber_percent: 60,
+            load_red_percent: 90,
+            light_sample_interval_ms: 1_000,
+            detailed_sample_interval_ms: 500,
+            background_cpu_cap_percent: 50,
+            background_eco_qos: true,
         }
+    }
+}
+
+impl Limits {
+    fn sanitize_loaded(mut self) -> Self {
+        let defaults = Self::default();
+        if self.cache_bytes == 0 {
+            self.cache_bytes = defaults.cache_bytes;
+        }
+        if self.max_concurrent_clis == 0 || self.max_concurrent_clis > 256 {
+            self.max_concurrent_clis = defaults.max_concurrent_clis;
+        }
+        if self.cpu_warning_active_units == 0 || self.cpu_warning_active_units > 256 {
+            self.cpu_warning_active_units = defaults.cpu_warning_active_units;
+        }
+        if self.ram_reserve_percent == 0 || self.ram_reserve_percent >= 100 {
+            self.ram_reserve_percent = defaults.ram_reserve_percent;
+        }
+        if self.ram_amber_percent > 100 || self.ram_amber_percent < self.ram_reserve_percent {
+            self.ram_amber_percent = defaults.ram_amber_percent.max(self.ram_reserve_percent);
+        }
+        if self.load_amber_percent == 0
+            || self.load_amber_percent > 100
+            || self.load_red_percent == 0
+            || self.load_red_percent > 100
+            || self.load_amber_percent > self.load_red_percent
+        {
+            self.load_amber_percent = defaults.load_amber_percent;
+            self.load_red_percent = defaults.load_red_percent;
+        }
+        if !(250..=60_000).contains(&self.light_sample_interval_ms) {
+            self.light_sample_interval_ms = defaults.light_sample_interval_ms;
+        }
+        if !(250..=60_000).contains(&self.detailed_sample_interval_ms) {
+            self.detailed_sample_interval_ms = defaults.detailed_sample_interval_ms;
+        }
+        if self.background_cpu_cap_percent == 0 || self.background_cpu_cap_percent > 100 {
+            self.background_cpu_cap_percent = defaults.background_cpu_cap_percent;
+        }
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.cache_bytes == 0 {
+            return Err(Error::Validation(
+                "Cache size must be greater than zero.".into(),
+            ));
+        }
+        if self.yellow_percent > 100
+            || self.red_percent > self.yellow_percent
+            || self.red_bytes > self.yellow_bytes
+        {
+            return Err(Error::Validation("Invalid disk warning thresholds.".into()));
+        }
+        if self.max_concurrent_clis == 0 || self.max_concurrent_clis > 256 {
+            return Err(Error::Validation(
+                "Global CLI limit must be between 1 and 256.".into(),
+            ));
+        }
+        if self.cpu_warning_active_units == 0 || self.cpu_warning_active_units > 256 {
+            return Err(Error::Validation(
+                "CPU warning threshold must be between 1 and 256.".into(),
+            ));
+        }
+        if self.ram_reserve_percent == 0
+            || self.ram_reserve_percent >= 100
+            || self.ram_amber_percent > 100
+            || self.ram_amber_percent < self.ram_reserve_percent
+        {
+            return Err(Error::Validation("Invalid RAM warning thresholds.".into()));
+        }
+        if self.load_amber_percent == 0
+            || self.load_amber_percent > 100
+            || self.load_red_percent == 0
+            || self.load_red_percent > 100
+            || self.load_amber_percent > self.load_red_percent
+        {
+            return Err(Error::Validation("Invalid load warning thresholds.".into()));
+        }
+        if !(250..=60_000).contains(&self.light_sample_interval_ms)
+            || !(250..=60_000).contains(&self.detailed_sample_interval_ms)
+        {
+            return Err(Error::Validation(
+                "Resource sampling intervals must be between 250 ms and 60,000 ms.".into(),
+            ));
+        }
+        if self.background_cpu_cap_percent == 0 || self.background_cpu_cap_percent > 100 {
+            return Err(Error::Validation(
+                "Background CPU cap must be between 1% and 100%.".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -46,6 +174,8 @@ pub struct Host {
     limits: RwLock<Limits>,
     disk: Mutex<disk::State>,
     cleanup: Mutex<cleanup::State>,
+    pub(crate) admission: Mutex<admission::AdmissionState>,
+    pub(crate) resources: resources::ResourceMonitor,
 }
 
 impl Host {
@@ -57,14 +187,12 @@ impl Host {
                 |r| r.get(0),
             )
             .optional()?;
-        let mut limits: Limits = raw
-            .map(|s| serde_json::from_str(&s))
+        let limits: Limits = raw
+            .map(|s| serde_json::from_str::<Limits>(&s))
             .transpose()
             .map_err(|e| Error::Validation(e.to_string()))?
-            .unwrap_or_default();
-        if limits.cache_bytes == 0 {
-            limits.cache_bytes = Limits::default().cache_bytes;
-        }
+            .unwrap_or_default()
+            .sanitize_loaded();
         Ok(Self {
             limits: RwLock::new(limits),
             disk: Mutex::new(disk::State::load(db)?),
@@ -76,6 +204,9 @@ impl Host {
             .limits
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn resources(&self) -> &resources::ResourceMonitor {
+        &self.resources
     }
     pub fn closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
@@ -101,34 +232,27 @@ impl PersistenceService {
     }
 
     pub fn update_host_limits(&self, limits: Limits) -> Result<(), Error> {
-        if limits.cache_bytes == 0 {
-            return Err(Error::Validation(
-                "Cache size must be greater than zero.".into(),
-            ));
-        }
-        if limits.yellow_percent > 100
-            || limits.red_percent > limits.yellow_percent
-            || limits.red_bytes > limits.yellow_bytes
-        {
-            return Err(Error::Validation("Invalid disk warning thresholds.".into()));
-        }
+        limits.validate()?;
+        let serialized =
+            serde_json::to_string(&limits).map_err(|e| Error::Validation(e.to_string()))?;
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let mut current = self
-            .host
-            .limits
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         tx.execute(
             "INSERT INTO runtime_settings(key,value,updated_at) VALUES('host.limits.v1',?1,?2)
         ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-            [
-                serde_json::to_string(&limits).map_err(|e| Error::Validation(e.to_string()))?,
-                chrono::Utc::now().to_rfc3339(),
-            ],
+            [serialized, chrono::Utc::now().to_rfc3339()],
         )?;
         tx.commit()?;
-        *current = limits;
+        // Update in-memory limits AFTER SQLite commit so UI readers are never blocked on disk I/O (Lesson 9).
+        *self
+            .host
+            .limits
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = limits;
+        let _ = ikore_terminal::set_shared_background_cpu_cap(u32::from(
+            limits.background_cpu_cap_percent,
+        ));
+        self.wake_scheduler();
         Ok(())
     }
 }

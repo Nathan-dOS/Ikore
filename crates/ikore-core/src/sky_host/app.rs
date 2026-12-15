@@ -166,6 +166,16 @@ pub(crate) fn close_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
         .remove(db_path)
 }
 
+/// Restarts the host-owned Sky runtime for `db_path` by closing the previous instance and
+/// creating a fresh one attached to `service` (`I40`, `N120`).
+pub(crate) fn restart_sky_app(db_path: &Path, service: PersistenceService) -> Arc<SkyApp> {
+    let previous = close_sky_app(db_path);
+    drop(previous);
+    let fresh = sky_app(db_path);
+    fresh.attach_persistence(service);
+    fresh
+}
+
 impl PersistenceService {
     /// Resolves the Forge link for this pulsation, including completed and mixed-source batches.
     pub(crate) fn active_sky_feature(
@@ -807,6 +817,28 @@ impl SkyApp {
 
     pub fn writer(&self) -> &Arc<SkyAuditWriter> {
         &self.writer
+    }
+
+    /// Restarts the host-owned Sky MCP named-pipe listener on Windows (`I40`, `N120`).
+    /// Returns `Ok(true)` when restarted, `Ok(false)` on platforms without the named-pipe listener.
+    pub fn restart_listener(&self) -> std::io::Result<bool> {
+        #[cfg(windows)]
+        {
+            let mut listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+            let old = listener.take();
+            drop(old);
+            if tokio::runtime::Handle::try_current().is_ok() {
+                *listener = Some(super::listener::SkyListener::start(
+                    Arc::clone(&self.transport),
+                    super::listener::default_listener_limits(),
+                )?);
+            }
+            Ok(true)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(false)
+        }
     }
 
     #[cfg(windows)]

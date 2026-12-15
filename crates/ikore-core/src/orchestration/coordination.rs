@@ -131,7 +131,28 @@ impl PersistenceService {
             crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
                 && self.is_project_branch_switch_active(project_id)
         }) {
+            if let Some(owner) = project.as_deref() {
+                self.record_wait_reason(
+                    &job.id,
+                    crate::host::admission::WaitReason::BranchSwitch {
+                        project_id: owner.to_owned(),
+                    },
+                );
+            }
             return Ok(None);
+        }
+        if let Some(owner) = project.as_deref() {
+            let decision = self.admit_execution_in_tx(
+                &tx,
+                owner,
+                &job.id,
+                crate::host::admission::AdmissionPriority::Background,
+                None,
+            )?;
+            if !decision.is_admitted() {
+                tx.commit()?;
+                return Ok(None);
+            }
         }
         let admission = if let Some(owner) = project.as_deref() {
             let access = if crate::sky_host::branch::job_kind_writes_checkout(&job.kind) {
@@ -148,6 +169,16 @@ impl PersistenceService {
                 &Self::job_slot_token(&job),
             )?
             else {
+                let reason = if self.host().paused(&job.id) {
+                    crate::host::admission::WaitReason::DiskVolumePaused {
+                        volume: owner.to_owned(),
+                    }
+                } else {
+                    crate::host::admission::WaitReason::DiskSpaceRed {
+                        volume: owner.to_owned(),
+                    }
+                };
+                self.record_wait_reason(&job.id, reason);
                 tx.commit()?;
                 return Ok(None);
             };
@@ -206,7 +237,7 @@ impl PersistenceService {
         }
     }
 
-    pub(crate) fn release_runtime_slot(&self, token: &str) -> Result<(), PersistenceServiceError> {
+    pub fn release_runtime_slot(&self, token: &str) -> Result<(), PersistenceServiceError> {
         self.connection()?
             .execute("DELETE FROM runtime_slots WHERE token=?1", [token])?;
         self.disk_finished(token)
@@ -216,17 +247,27 @@ impl PersistenceService {
         format!("{}:{}", job.id, job.attempts)
     }
 
-    pub(crate) fn claim_next_pending_job(
+    pub fn claim_next_pending_job(
         &self,
     ) -> Result<Option<(Job, CancellationToken)>, PersistenceServiceError> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Publication has principal priority. Unavailable/fenced jobs never consume attempts.
-        // 4-Q93: iterate eligible candidates in priority order so a project undergoing a branch
-        // switch keeps its writing jobs queued without starving other projects.
-        let candidates: Vec<(Job, String, String)> = {
+        // Unified admission (F28 2A): removes the single global `job_class='main'` slot ceiling,
+        // orders eligible candidates by `Viewing > Developer > Background` (N78, N153), checks
+        // global/project/RAM/disk/branch-switch capacity, and records a visible WaitReason on
+        // every deferred execution while skipping poisoned items without stalling others.
+        struct Candidate {
+            job: Job,
+            project: String,
+            stage: String,
+            origin_raw: String,
+            active_rank: i64,
+            order_index: usize,
+        }
+        let mut candidates: Vec<Candidate> = {
             let mut stmt = tx.prepare(
-                "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at,p.project_id,p.stage
+                "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at,p.project_id,p.stage,COALESCE(j.origin,'developer'),CASE WHEN s.active_pulsation_id=p.id THEN 0 ELSE 1 END
                  FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id
                  JOIN projects owner ON owner.id=p.project_id AND owner.is_archived=0
                  JOIN project_pipeline_state s ON s.project_id=p.project_id
@@ -236,39 +277,127 @@ impl PersistenceService {
                    AND s.base_state='ready'
                    AND NOT EXISTS(SELECT 1 FROM pulsation_preparation r WHERE r.pulsation_id=p.id AND r.review_state='pending')
                    AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_id=j.id)
+                   AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE project_id=p.project_id AND job_class='main')
                    AND (j.kind='run_stage::'||p.stage OR (p.stage='SPECIFICATION' AND j.kind='run_stage::Specification'))
                    AND (j.available_at IS NULL OR j.available_at<=?1)
-                   AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='main')
                    AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
                        WHERE o.job_class='main' AND o.pulsation_id=p.id AND a.acceptance='accepted' AND o.state NOT IN ('applied','cancelled'))
                  ORDER BY CASE WHEN s.active_pulsation_id=p.id THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
             )?;
             stmt.query_map([Self::now_iso()], |row| {
                 let job = Self::map_job(row)?;
-                Ok((job, row.get::<_, String>(12)?, row.get::<_, String>(13)?))
+                Ok((
+                    job,
+                    row.get::<_, String>(12)?,
+                    row.get::<_, String>(13)?,
+                    row.get::<_, String>(14)?,
+                    row.get::<_, i64>(15)?,
+                ))
             })?
+            .enumerate()
+            .map(|(order_index, item)| {
+                let (job, project, stage, origin_raw, active_rank) = item?;
+                Ok::<_, rusqlite::Error>(Candidate {
+                    job,
+                    project,
+                    stage,
+                    origin_raw,
+                    active_rank,
+                    order_index,
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?
         };
+
+        let viewing = self.viewing_execution();
+        let default_policy = crate::host::policy::resolve_agent_runtime_policy(None, "stage");
+        candidates.sort_by_key(|candidate| {
+            let is_viewing = viewing.as_deref().is_some_and(|v| {
+                candidate.job.pulsation_id.as_deref() == Some(v) || candidate.job.id == v
+            });
+            let origin = crate::host::policy::JobOrigin::parse_db_value(&candidate.origin_raw)
+                .unwrap_or(crate::host::policy::JobOrigin::Background);
+            let priority = crate::host::admission::AdmissionPriority::classify(
+                origin,
+                &default_policy,
+                is_viewing,
+            );
+            (priority, candidate.active_rank, candidate.order_index)
+        });
+
         let mut selected = None;
-        for (mut job, project, stage) in candidates {
-            let pulse = job.pulsation_id.as_deref().expect("stage pulse");
-            if self.user_cancellation_pending(pulse)
-                || self.is_project_branch_switch_active(&project)
-            {
+        for mut candidate in candidates {
+            let Some(pulse) = candidate.job.pulsation_id.clone() else {
+                // Lesson 1: a poisoned row without a pulsation id gets a visible wait state
+                // and never crashes or blocks subsequent healthy candidates.
+                self.record_wait_reason(
+                    &candidate.job.id,
+                    crate::host::admission::WaitReason::PoisonedState {
+                        detail: "Missing pulsation link on stage job.".to_owned(),
+                    },
+                );
+                continue;
+            };
+            let Some(origin) =
+                crate::host::policy::JobOrigin::parse_db_value(&candidate.origin_raw)
+            else {
+                self.record_wait_reason(
+                    &pulse,
+                    crate::host::admission::WaitReason::PoisonedState {
+                        detail: format!("Invalid job origin '{}'.", candidate.origin_raw),
+                    },
+                );
+                continue;
+            };
+            if self.user_cancellation_pending(&pulse) {
+                self.clear_execution_admission_state(&pulse);
                 continue;
             }
-            job.attempts += 1;
-            let token = Self::job_slot_token(&job);
-            let access = if matches!(stage.as_str(), "Code" | "Test" | "Integrator") {
+            if self.is_project_branch_switch_active(&candidate.project) {
+                self.record_wait_reason(
+                    &pulse,
+                    crate::host::admission::WaitReason::BranchSwitch {
+                        project_id: candidate.project.clone(),
+                    },
+                );
+                continue;
+            }
+            let is_viewing = viewing
+                .as_deref()
+                .is_some_and(|v| v == pulse || v == candidate.job.id);
+            let priority = crate::host::admission::AdmissionPriority::classify(
+                origin,
+                &default_policy,
+                is_viewing,
+            );
+            let decision =
+                self.admit_execution_in_tx(&tx, &candidate.project, &pulse, priority, None)?;
+            if !decision.is_admitted() {
+                continue;
+            }
+            candidate.job.attempts += 1;
+            let token = Self::job_slot_token(&candidate.job);
+            let access = if matches!(candidate.stage.as_str(), "Code" | "Test" | "Integrator") {
                 crate::host::disk::Access::Compile
             } else {
                 crate::host::disk::Access::Write
             };
             if let Some(admission) =
-                self.disk_admission(&tx, &project, "pulsation", pulse, access, &token)?
+                self.disk_admission(&tx, &candidate.project, "pulsation", &pulse, access, &token)?
             {
-                selected = Some((job, project, stage, admission));
+                selected = Some((candidate.job, candidate.project, candidate.stage, admission));
                 break;
+            } else {
+                let reason = if self.host().paused(&pulse) {
+                    crate::host::admission::WaitReason::DiskVolumePaused {
+                        volume: candidate.project.clone(),
+                    }
+                } else {
+                    crate::host::admission::WaitReason::DiskSpaceRed {
+                        volume: candidate.project.clone(),
+                    }
+                };
+                self.record_wait_reason(&pulse, reason);
             }
         }
         let Some((mut job, project, stage, admission)) = selected else {

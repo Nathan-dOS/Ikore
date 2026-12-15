@@ -20,6 +20,10 @@ impl PersistenceService {
     }
 
     async fn run_execution_lane(&self, class: JobClass, shutdown: &CancellationToken) {
+        if class == JobClass::Main {
+            self.run_main_execution_lane(shutdown).await;
+            return;
+        }
         loop {
             // Register BEFORE inspection so a release between inspection and await is not lost.
             let notified = self.scheduler_wakeup().notified();
@@ -31,11 +35,7 @@ impl PersistenceService {
             if !self.host().can_claim() {
                 tokio::select! { _ = shutdown.cancelled()=>break, _=sleep(Duration::from_millis(250))=>continue }
             }
-            let result = match class {
-                JobClass::Main => self.process_next_pending_job_until(Some(shutdown)).await,
-                JobClass::Background => self.process_knowledge_background(shutdown).await,
-            };
-            match result {
+            match self.process_knowledge_background(shutdown).await {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => eprintln!("supervisor {:?}: {error}", class),
@@ -46,6 +46,129 @@ impl PersistenceService {
                 _ = sleep(Duration::from_secs(1)) => {},
             }
         }
+    }
+
+    /// Runs admitted main-lane jobs concurrently in a bounded `JoinSet` up to the unified
+    /// global/project/RAM ceiling (`N34`, `N78`, `N150`), while preserving publication priority
+    /// and joining every spawned future cleanly before returning on shutdown.
+    async fn run_main_execution_lane(&self, shutdown: &CancellationToken) {
+        let mut in_flight = tokio::task::JoinSet::new();
+        loop {
+            let notified = self.scheduler_wakeup().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if shutdown.is_cancelled() {
+                break;
+            }
+            if !self.host().can_claim() {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    Some(_) = in_flight.join_next(), if !in_flight.is_empty() => continue,
+                    _ = sleep(Duration::from_millis(250)) => continue,
+                }
+            }
+            // Publication always has principal priority before new jobs are claimed.
+            let service = self.clone();
+            let stop = shutdown.clone();
+            let published = match tokio::task::spawn_blocking(move || {
+                service.prune_disk_queue()?;
+                service.reconcile_publications_until(Some(&stop))
+            })
+            .await
+            {
+                Ok(Ok(progressed)) => progressed,
+                Ok(Err(error)) => {
+                    eprintln!("supervisor Main publication: {error}");
+                    false
+                }
+                Err(error) => {
+                    eprintln!("supervisor Main publication interrupted: {error}");
+                    false
+                }
+            };
+            if shutdown.is_cancelled() {
+                break;
+            }
+            let mut spawned_any = false;
+            loop {
+                if shutdown.is_cancelled() {
+                    break;
+                }
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.claim_next_pending_job()).await {
+                    Ok(Ok(Some((job, cancellation)))) => {
+                        spawned_any = true;
+                        let service = self.clone();
+                        let stop = shutdown.clone();
+                        in_flight.spawn(async move {
+                            if let Err(error) = service
+                                .execute_claimed_main_job(job, cancellation, Some(&stop))
+                                .await
+                            {
+                                eprintln!("supervisor Main job: {error}");
+                            }
+                        });
+                    }
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        eprintln!("supervisor Main claim: {error}");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("supervisor Main claim interrupted: {error}");
+                        break;
+                    }
+                }
+            }
+            if published || spawned_any {
+                continue;
+            }
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                Some(_) = in_flight.join_next(), if !in_flight.is_empty() => {},
+                _ = &mut notified => {},
+                _ = sleep(Duration::from_secs(1)) => {},
+            }
+        }
+        // Stop claiming new work on shutdown and drain every in-flight future cleanly
+        // (explicit cancellation continues to go through `cancel_all_active_jobs()`).
+        while in_flight.join_next().await.is_some() {}
+    }
+
+    async fn execute_claimed_main_job(
+        &self,
+        job: super::Job,
+        cancellation: CancellationToken,
+        shutdown: Option<&CancellationToken>,
+    ) -> Result<bool, PersistenceServiceError> {
+        let _slot = self.slot_guard(Self::job_slot_token(&job));
+        if shutdown.is_some_and(CancellationToken::is_cancelled) {
+            cancellation.cancel();
+        }
+        if let Some(pulse) = job.pulsation_id.clone() {
+            let s = self.clone();
+            if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
+                let project = s.project_of(&pulse)?;
+                s.retire_outputs(&project, "pulsation", &pulse)
+            })
+            .await
+            {
+                eprintln!("Deferred temporary file cleanup: {error}");
+            }
+        }
+        let result = self.process_claimed_job(&job, &cancellation).await;
+        self.unregister_job_cancellation(&job.id);
+        if let Err(error) = &result {
+            self.close_abandoned_claim(&job, error)?;
+            if job
+                .pulsation_id
+                .as_deref()
+                .is_some_and(|p| self.host().paused(p))
+            {
+                return Ok(true);
+            }
+        }
+        result.map(|_| true)
     }
 
     #[cfg(test)]
@@ -99,6 +222,7 @@ impl PersistenceService {
         self.process_brownfield_resolution(shutdown).await
     }
 
+    #[cfg(test)]
     async fn process_next_pending_job_until(
         &self,
         shutdown: Option<&CancellationToken>,
@@ -123,33 +247,7 @@ impl PersistenceService {
         let Some((job, cancellation)) = claim else {
             return Ok(published);
         };
-        let _slot = self.slot_guard(Self::job_slot_token(&job));
-        if shutdown.is_some_and(CancellationToken::is_cancelled) {
-            cancellation.cancel();
-        }
-        if let Some(pulse) = job.pulsation_id.clone() {
-            let s = self.clone();
-            if let Ok(Err(error)) = tokio::task::spawn_blocking(move || {
-                let project = s.project_of(&pulse)?;
-                s.retire_outputs(&project, "pulsation", &pulse)
-            })
+        self.execute_claimed_main_job(job, cancellation, shutdown)
             .await
-            {
-                eprintln!("Deferred temporary file cleanup: {error}");
-            }
-        }
-        let result = self.process_claimed_job(&job, &cancellation).await;
-        self.unregister_job_cancellation(&job.id);
-        if let Err(error) = &result {
-            self.close_abandoned_claim(&job, error)?;
-            if job
-                .pulsation_id
-                .as_deref()
-                .is_some_and(|p| self.host().paused(p))
-            {
-                return Ok(true);
-            }
-        }
-        result.map(|_| true)
     }
 }

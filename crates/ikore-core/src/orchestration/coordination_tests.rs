@@ -143,6 +143,13 @@ fn a_at_hitl_does_not_block_different_project() {
 #[test]
 fn concurrent_claims_share_one_global_slot_and_cancel_keeps_live_reservation() {
     let f = Fixture::new(PulsationStage::Specification);
+    // Explicitly configure global cap = 1 to verify cap enforcement and live reservation retention.
+    f.service
+        .update_host_limits(crate::host::Limits {
+            max_concurrent_clis: 1,
+            ..crate::host::Limits::default()
+        })
+        .unwrap();
     f.service
         .cancel_pulsation_jobs(CancelPulsationJobsRequest {
             pulsation_id: f.pulse.id.clone(),
@@ -274,8 +281,17 @@ fn optional_background_reservation_cannot_block_integration_or_next_specificatio
         .unwrap()
     );
     let _background = f.service.slot_guard("simulated-preparation".into());
+    // Under V91, `token` is the primary key so duplicate tokens are rejected while
+    // distinct slots coexist up to the unified ceiling.
     assert!(
-        !PersistenceService::reserve_slot(&db, JobClass::Background, "second", None, None).unwrap()
+        !PersistenceService::reserve_slot(
+            &db,
+            JobClass::Background,
+            "simulated-preparation",
+            None,
+            None
+        )
+        .unwrap()
     );
     f.service
         .apply_hitl_decision(f.decision(HitlDecision::Approve))
@@ -360,6 +376,12 @@ fn runtime_snapshot_names_the_work_holding_each_slot() {
 #[test]
 fn publication_waits_for_main_slot_but_not_for_optional_background() {
     let f = Fixture::new(PulsationStage::Integrator);
+    f.service
+        .update_host_limits(crate::host::Limits {
+            max_concurrent_clis: 1,
+            ..crate::host::Limits::default()
+        })
+        .unwrap();
     f.accept(&f.output("advance", Some("integrated.md"), "final"))
         .unwrap();
     let (_root, project) = other_project(&f);

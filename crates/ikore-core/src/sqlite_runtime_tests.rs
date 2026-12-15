@@ -107,7 +107,13 @@ fn migrated_wal_databases_preserve_snapshots_rollback_and_reopen_at_page_size_li
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(versions.last().unwrap().0, 90);
+        let latest_migration: i64 = super::embedded::migrations::runner()
+            .get_migrations()
+            .iter()
+            .map(|migration| i64::from(migration.version()))
+            .max()
+            .expect("embedded migrations must be non-empty");
+        assert_eq!(versions.last().unwrap().0, latest_migration);
         assert_eq!(read(&db), updated);
         drop((db, service, reader, writer));
         let reopened = PersistenceService::initialize(root.path()).unwrap();

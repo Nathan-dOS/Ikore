@@ -60,6 +60,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
         name: "Feature 28 Smoke".to_owned(),
         description: Some("End-to-end contract wiring check.".to_owned()),
         retrigger: RetriggerPolicy::Queue,
+        always_foreground: false,
         max_tokens_per_execution: Some(50_000),
         artifact_types: Vec::new(),
         agents: vec![
@@ -240,6 +241,7 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
         name: "Pipeline".to_owned(),
         description: Some("d".repeat(MAX_TEXT_BYTES + 1)),
         retrigger: RetriggerPolicy::Queue,
+        always_foreground: false,
         max_tokens_per_execution: Some(0),
         artifact_types: Vec::new(),
         agents: vec![AgentBlockV1 {
@@ -417,6 +419,7 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
         name: "All N98 Ceilings".to_owned(),
         description: Some("d".repeat(MAX_TEXT_BYTES + 1)),
         retrigger: RetriggerPolicy::Queue,
+        always_foreground: false,
         max_tokens_per_execution: None,
         artifact_types,
         agents,

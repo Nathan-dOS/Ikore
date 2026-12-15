@@ -650,6 +650,8 @@ impl PulsationsBackend for CorePulsationsBackend {
     ) -> PulsationsFuture<PulsationRuntimeSnapshot> {
         let core = Arc::clone(&self.core);
         let runtime = core.runtime_handle().clone();
+        core.persistence()
+            .set_viewing_execution(detail_pulsation_id.clone());
         Box::pin(async move {
             runtime
                 .spawn_blocking(move || {

@@ -596,6 +596,12 @@ controlled loopback providers. Opt-in tests requiring authenticated CLIs,
 external services or paid quota retain their documented manual prerequisites.
 Do not run ignored tests merely to increase the passing count.
 
+- `ikore-test-support::unified_admission::f28_q2_measure_real_cli_idle_memory`
+  (`#[ignore]`, Windows): measures zero-token idle Job-Object memory for installed
+  CLIs marked Ready (Claude Code, Codex, OpenCode) under `N140` pipeline hardening
+  with open stdin and zero bytes written (report in
+  `quality/f28-2a-cli-idle-memory-2026-12-15.md`).
+
 For manual application checks, use an isolated profile:
 
 ```powershell

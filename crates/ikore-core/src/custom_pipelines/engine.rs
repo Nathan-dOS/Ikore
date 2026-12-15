@@ -392,7 +392,7 @@ impl PersistenceService {
         // 4-Q93: inspect queued candidates in FIFO order and skip writing steps whose project is
         // actively switching branches (leaving them queued without starving read-only steps or
         // other projects).
-        let candidates: Vec<QueuedStepCandidate> = {
+        let mut candidates: Vec<(usize, QueuedStepCandidate)> = {
             let mut stmt = tx.prepare(
                 "SELECT s.run_id,s.step_index,s.attempt,r.project_id,r.pipeline_id,p.name,
                         r.resolved_definition_json,s.kind,s.step_id
@@ -418,17 +418,52 @@ impl PersistenceService {
                     step_id: row.get(8)?,
                 })
             })?
+            .enumerate()
+            .map(|(idx, item)| item.map(|candidate| (idx, candidate)))
             .collect::<Result<Vec<_>, _>>()?
         };
+        let viewing = self.viewing_execution();
+        let default_policy = crate::host::policy::resolve_agent_runtime_policy(None, "automation");
+        candidates.sort_by_key(|(idx, candidate)| {
+            let is_viewing = viewing.as_deref() == Some(candidate.run_id.as_str());
+            let priority = crate::host::admission::AdmissionPriority::classify(
+                crate::host::policy::JobOrigin::Background,
+                &default_policy,
+                is_viewing,
+            );
+            (priority, *idx)
+        });
         let token = Uuid::new_v4().to_string();
         let mut selected = None;
-        for candidate in candidates {
+        for (_, candidate) in candidates {
             let writes = crate::sky_host::branch::is_writing_pipeline_step(
                 &candidate.kind,
                 &candidate.step_id,
                 &candidate.json,
             );
             if writes && self.is_project_branch_switch_active(&candidate.project_id) {
+                self.record_wait_reason(
+                    &candidate.run_id,
+                    crate::host::admission::WaitReason::BranchSwitch {
+                        project_id: candidate.project_id.clone(),
+                    },
+                );
+                continue;
+            }
+            let is_viewing = viewing.as_deref() == Some(candidate.run_id.as_str());
+            let priority = crate::host::admission::AdmissionPriority::classify(
+                crate::host::policy::JobOrigin::Background,
+                &default_policy,
+                is_viewing,
+            );
+            let decision = self.admit_execution_in_tx(
+                &tx,
+                &candidate.project_id,
+                &candidate.run_id,
+                priority,
+                None,
+            )?;
+            if !decision.is_admitted() {
                 continue;
             }
             let access = if writes {
@@ -446,6 +481,17 @@ impl PersistenceService {
             )? {
                 selected = Some((candidate, admission));
                 break;
+            } else {
+                let reason = if self.host().paused(&candidate.run_id) {
+                    crate::host::admission::WaitReason::DiskVolumePaused {
+                        volume: candidate.project_id.clone(),
+                    }
+                } else {
+                    crate::host::admission::WaitReason::DiskSpaceRed {
+                        volume: candidate.project_id.clone(),
+                    }
+                };
+                self.record_wait_reason(&candidate.run_id, reason);
             }
         }
         let Some((
@@ -1461,6 +1507,7 @@ impl PersistenceService {
             }
         }
         tx.commit()?;
+        self.clear_execution_admission_state(&claim.run_id);
         Ok(())
     }
 }

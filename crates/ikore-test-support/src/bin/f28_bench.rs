@@ -284,6 +284,14 @@ mod windows_runner {
                 p.probe_secs = number(flags, "seconds", p.probe_secs);
                 p.proposed_bg_cap_pct = number(flags, "bg-cap-pct", p.proposed_bg_cap_pct);
                 p.seed = number(flags, "seed", p.seed);
+                if let Some(raw) = flags.get("scenarios") {
+                    p.scenario_filter = Some(
+                        raw.split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                    );
+                }
                 m5::run(&p, &fixture()?, &repo_root())?
             }
             other => return Err(format!("unknown measurement {other}")),

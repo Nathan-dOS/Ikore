@@ -27,6 +27,21 @@ pub fn upgrade_backup_prefix() -> String {
     format!("ikore.pre-v{target}.")
 }
 
+pub fn migrate_up_to(connection: &mut Connection, max_version: u32) {
+    connection
+        .pragma_update(None, "foreign_keys", "OFF")
+        .expect("disable foreign keys for fixture migration");
+    embedded::migrations::runner()
+        .set_target(Target::Version(
+            i32::try_from(max_version).expect("version fits i32"),
+        ))
+        .run(connection)
+        .expect("run fixture migrations up to target version");
+    connection
+        .pragma_update(None, "foreign_keys", "ON")
+        .expect("re-enable foreign keys");
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatabaseVersion(u32);
 
