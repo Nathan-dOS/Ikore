@@ -215,6 +215,9 @@ impl PersistenceService {
         let Some((project_id, _)) = project else {
             return Ok(());
         };
+        if self.is_host_version(&project_id, &event.relative_path)? {
+            return Ok(());
+        }
         let consented = Self::read_runtime_setting(&db, &brownfield_consent_key(&project_id))?
             .as_deref()
             == Some("true");

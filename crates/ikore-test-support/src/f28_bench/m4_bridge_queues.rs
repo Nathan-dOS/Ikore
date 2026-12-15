@@ -543,7 +543,15 @@ impl ConnPool {
     fn new(db: &Path, mode: Mode, size: usize) -> Result<Self, String> {
         let mut conns = Vec::with_capacity(size);
         for _ in 0..size {
-            conns.push(m1_database::open_connection(db, mode).map_err(|e| e.to_string())?);
+            let conn = m1_database::open_connection(db, mode).map_err(|e| e.to_string())?;
+            if mode == Mode::WalFull {
+                conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA journal_size_limit=67108864; PRAGMA busy_timeout=5000;").map_err(|e|e.to_string())?;
+                let actual:(String,i64)=conn.query_row("SELECT journal_mode,synchronous FROM pragma_journal_mode,pragma_synchronous",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
+                if actual != ("wal".into(), 2) {
+                    return Err("Expected WAL and FULL on every M4 host connection".into());
+                }
+            }
+            conns.push(conn);
         }
         Ok(Self {
             pool: Mutex::new(conns),
@@ -659,6 +667,7 @@ async fn queue_round(
         write_depth,
         Duration::from_millis(params.timeout_ms),
     ));
+    let real = host_queue(mode, write_limit, write_depth, params.timeout_ms);
     let payload: Arc<str> = Arc::from("w".repeat(512));
     let deadline = Instant::now() + Duration::from_secs(params.cell_secs);
     let mut tasks = Vec::with_capacity(clients * params.client_window);
@@ -669,6 +678,7 @@ async fn queue_round(
             let read_pool = Arc::clone(&read_pool);
             let write_pool = Arc::clone(&write_pool);
             let write_queue = Arc::clone(&write_queue);
+            let real = real.clone();
             let payload = Arc::clone(&payload);
             let seed = params
                 .seed
@@ -731,15 +741,41 @@ async fn queue_round(
                         let wq = Arc::clone(&write_queue);
                         let wp = Arc::clone(&write_pool);
                         let pay = Arc::clone(&payload);
+                        let permit = if let Some(queue) = &real {
+                            match queue.enter().await {
+                                Ok(permit) => Some(permit),
+                                Err(refusal) => {
+                                    conn_adm.release_write_on_connection();
+                                    match refusal {
+                                        ikore_core::toolbox::queues::Busy::Full => {
+                                            write.queue_full += 1
+                                        }
+                                        ikore_core::toolbox::queues::Busy::Timeout => {
+                                            write.timed_out += 1
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         let outcome = tokio::task::spawn_blocking(move || {
-                            let adm = wq.admit();
+                            let adm = if permit.is_some() {
+                                Admitted::Yes
+                            } else {
+                                wq.admit()
+                            };
                             if adm != Admitted::Yes {
                                 return (adm, 0.0, Ok(()));
                             }
                             let waited = started.elapsed().as_secs_f64() * 1000.0;
                             let mut r = SeededRng::new(op_seed);
                             let res = wp.run_write(&mut r, &pay);
-                            wq.release();
+                            if permit.is_none() {
+                                wq.release();
+                            }
+                            drop(permit);
                             (Admitted::Yes, waited, res)
                         })
                         .await;
@@ -1016,7 +1052,22 @@ pub fn run(
             "listener_finding": "serve_connection refuses immediately with sky_busy when the per-connection family counter is full; queue_timeout_ms exists in IpcListenerLimits (2000 ms) but listener.rs does not read it",
         }),
     );
-    annotate(&mut report, &std::collections::BTreeMap::new())?;
+    if params.journal_modes == [Mode::WalFull] {
+        report["measurement"] = json!("m4-host");
+        report["parameters"]["queue"] = json!("ikore_core::toolbox::queues::Queue");
+        report["results"]["listener_finding"] = json!(
+            "Part B only. Live host admission, pooled WAL FULL connections and an indexed SELECT as the search proxy."
+        );
+        let mut criterion = Vec::new();
+        for p in &params.paces {
+            for &n in &params.clients {
+                criterion.push(json!({"pace":p.label,"clients":n,"minimum":recommend_write_queue(&part_b_summary,Mode::WalFull.label(),&p.label,n as u64,params.max_refusal_pct)}));
+            }
+        }
+        report["results"]["criterion_output"] = json!(criterion);
+    } else {
+        annotate(&mut report, &std::collections::BTreeMap::new())?;
+    }
     Ok(report)
 }
 
@@ -1562,6 +1613,49 @@ pub fn markdown(report: &Value, date: &str) -> String {
             &b_rows
         ),
     )
+}
+
+fn host_queue(
+    mode: Mode,
+    limit: usize,
+    depth: usize,
+    ms: u64,
+) -> Option<ikore_core::toolbox::queues::Queue> {
+    (mode == Mode::WalFull)
+        .then(|| ikore_core::toolbox::queues::Queue::new(limit, depth, Duration::from_millis(ms)))
+}
+
+/// Repeat the original 48 Part B cells for one journal mode. Extra depths
+/// test whether a larger bounded queue helps at 30 overlapping clients.
+pub fn measure_host(path: &Path) -> Result<(), String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut p = Params {
+        journal_modes: vec![Mode::WalFull],
+        ..Params::default()
+    };
+    for pace in &mut p.paces {
+        if pace.think_ms <= 50.0 {
+            pace.separate_configs.extend([(1, 128), (1, 180)]);
+        } else {
+            pace.separate_configs.push((1, 64));
+        }
+    }
+    let report = run(&p, scratch.path(), Some(Vec::new()))?;
+    let raw = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(path, raw + "\n").map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn full_mode_uses_the_host_queue() {
+    assert!(host_queue(Mode::WalNormal, 1, 0, 2000).is_none());
+    let queue = host_queue(Mode::WalFull, 1, 0, 2000).unwrap();
+    let first = queue.enter().await.unwrap();
+    assert_eq!(
+        queue.enter().await.unwrap_err(),
+        ikore_core::toolbox::queues::Busy::Full
+    );
+    drop(first);
+    let _next = queue.enter().await.unwrap();
 }
 
 #[cfg(test)]

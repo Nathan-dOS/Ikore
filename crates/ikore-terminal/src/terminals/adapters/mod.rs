@@ -51,6 +51,7 @@ pub(super) struct NormalizedCliFrame {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CliFailureKind {
+    Certificate,
     AuthenticationRequired,
     VersionUnsupported,
     RateLimited,
@@ -81,6 +82,7 @@ impl CliFailureKind {
             Self::VersionUnsupported => "cli_version_unsupported",
             Self::RateLimited => "cli_rate_limited",
             Self::ProcessFailed => "non_zero_exit",
+            Self::Certificate => "cli_certificate",
         }
     }
 }
@@ -161,6 +163,9 @@ pub(super) fn classify_failure(
     exit_code: Option<i32>,
     stderr: &str,
 ) -> CliFailureKind {
+    if crate::host_tools::environment::certificate_error(stderr) {
+        return CliFailureKind::Certificate;
+    }
     adapter(backend).classify_failure(exit_code, stderr)
 }
 

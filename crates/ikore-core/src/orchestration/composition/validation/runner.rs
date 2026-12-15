@@ -522,7 +522,7 @@ async fn run_check_in_environment(
     let readers = [stdout_task.abort_handle(), stderr_task.abort_handle()];
     let timeout = Duration::from_secs(u64::from(profile.timeout_seconds.clamp(1, 900)));
     let (status, exit_code) = tokio::select! {
-        result = tokio::time::timeout(timeout, child.wait()) => match result {
+        result = execution_timeout(timeout, job.wait_guarded(&mut child)) => match result {
             Ok(Ok(exit)) => (None, exit.code()),
             Ok(Err(error)) => {
                 job.terminate();
@@ -730,7 +730,7 @@ pub async fn run_qualified_check(
         CheckResult, InterpretationStatus, RunEvidenceDetailsV1, ToolVersion, ValidationPhase,
     };
 
-    let started = tokio::time::Instant::now();
+    let started = ikore_terminal::awake::now();
     let limit = Duration::from_secs(u64::from(snapshot.profile.timeout_seconds.clamp(1, 900)));
     let environment = effective_environment(snapshot, context);
     let mut receipt = empty_receipt(
@@ -802,7 +802,8 @@ pub async fn run_qualified_check(
         ("rustc", &toolchain.rustc),
         ("rustdoc", &toolchain.rustdoc),
     ] {
-        let remaining = limit.saturating_sub(started.elapsed());
+        let remaining =
+            limit.saturating_sub(ikore_terminal::awake::now().saturating_duration_since(started));
         if remaining.is_zero() {
             receipt.status = ReceiptStatus::Error;
             receipt.diagnostics.push(error_diagnostic(
@@ -838,6 +839,11 @@ pub async fn run_qualified_check(
         });
         if result.status != ReceiptStatus::Passed || version.is_none() {
             details.preparation = Some(preparation_evidence(&result));
+            if crate::host::disk::full_message(&result.stderr.text) {
+                receipt
+                    .diagnostics
+                    .push(error_diagnostic("No space left on device"));
+            }
             receipt.diagnostics.push(error_diagnostic(
                 "A toolchain version probe failed or returned an unsupported response.",
             ));
@@ -848,7 +854,8 @@ pub async fn run_qualified_check(
         }
     }
 
-    let remaining = limit.saturating_sub(started.elapsed());
+    let remaining =
+        limit.saturating_sub(ikore_terminal::awake::now().saturating_duration_since(started));
     if remaining.is_zero() {
         receipt.status = ReceiptStatus::Error;
         receipt.diagnostics.push(error_diagnostic(
@@ -876,6 +883,11 @@ pub async fn run_qualified_check(
     .await;
     details.preparation = Some(preparation_evidence(&prepared));
     if prepared.status != ReceiptStatus::Passed {
+        if crate::host::disk::full_message(&prepared.stderr.text) {
+            receipt
+                .diagnostics
+                .push(error_diagnostic("No space left on device"));
+        }
         receipt.diagnostics.push(error_diagnostic("Cargo preparation did not complete: check the toolchain, lockfile, cached dependencies and declared inputs."));
         if cancellation.is_cancelled() {
             receipt.status = ReceiptStatus::NotRun;
@@ -894,7 +906,8 @@ pub async fn run_qualified_check(
         )));
         return (receipt, details);
     }
-    let remaining = limit.saturating_sub(started.elapsed());
+    let remaining =
+        limit.saturating_sub(ikore_terminal::awake::now().saturating_duration_since(started));
     if remaining.is_zero() {
         receipt.status = ReceiptStatus::Error;
         receipt.diagnostics.push(error_diagnostic(
@@ -986,6 +999,26 @@ pub async fn run_qualified_check(
     }
     receipt.diagnostics.truncate(diagnostics::MAX_DIAGNOSTICS);
     (receipt, details)
+}
+
+use ikore_terminal::awake::timeout as execution_timeout;
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn f18_cargo_excludes_suspension() {
+    let clock = ikore_terminal::awake::AwakeClock::install();
+    let budget = Duration::from_secs(900);
+    let timeout = execution_timeout(budget, std::future::pending::<()>());
+    tokio::pin!(timeout);
+    tokio::select! {biased; _=&mut timeout=>panic!("expired at start"), _=std::future::ready(())=>{}}
+    clock.suspend();
+    tokio::time::advance(std::time::Duration::from_secs(7200)).await;
+    clock.resume();
+    tokio::select! {biased; _=&mut timeout=>panic!("sleep consumed execution time"), _=std::future::ready(())=>{}}
+    for _ in 0..budget.as_secs() / 30 {
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        clock.now();
+    }
+    assert!(timeout.await.is_err());
 }
 
 fn parse_diagnostics(

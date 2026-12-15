@@ -831,7 +831,16 @@ impl SkyApp {
             bridge_binary,
             pipe_name: listener.pipe_name().to_owned(),
             token: token.plaintext_token.clone(),
-            announced_tools: ikore_sky::tools::announced_sky_tools(policy),
+            announced_tools: ikore_sky::tools::announced_sky_tools(policy)
+                .into_iter()
+                .chain(
+                    self.transport
+                        .toolbox
+                        .list(&token.execution_id)
+                        .into_iter()
+                        .filter_map(|tool| tool["name"].as_str().map(str::to_owned)),
+                )
+                .collect(),
         })
     }
 
@@ -1392,7 +1401,12 @@ impl SkyApp {
         ToolErrorEnvelope,
     > {
         let tools = self.transport.tools();
-        let report = publish_prepared_stage(tools, execution, &mut NoProbe)?;
+        let persistence = self.attached_persistence();
+        let mut journal =
+            crate::mediated_writes::SkyJournal::new(persistence.as_ref(), project_id, execution);
+        let result = publish_prepared_stage(tools, execution, &mut journal);
+        journal.finish(result.is_ok())?;
+        let report = result?;
         let source = crate::orchestration::mandate::guard::WriteSource::SkyPublication;
         if !report.published_paths.is_empty()
             && workspace_root
@@ -1497,12 +1511,6 @@ impl SkyApp {
             None => Ok(false),
         }
     }
-}
-
-struct NoProbe;
-
-impl ikore_sky::tools::PublicationProbe for NoProbe {
-    fn record(&mut self, _event: ikore_sky::tools::PublicationPhaseEvent) {}
 }
 
 /// The project's pulsations, newest first, ID ascending on ties (`ST-R02`).

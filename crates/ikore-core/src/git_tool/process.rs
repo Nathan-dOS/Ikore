@@ -209,6 +209,116 @@ pub async fn run_host_command_raw_stdout(
     extra_env: &[(&str, &OsStr)],
     redactor: &SecretRedactor,
 ) -> Result<RawCommandOutput, GitToolError> {
+    use super::{
+        admission::{Priority, for_checkout},
+        locks,
+    };
+    let git_dir = locks::directory(cwd);
+    if read_only
+        && args.iter().any(|a| *a == OsStr::new("status"))
+        && let Some(dir) = &git_dir
+    {
+        locks::wait_for_status(dir).await;
+    }
+    let queue = for_checkout(cwd);
+    let priority = super::admission::current(
+        if args
+            .iter()
+            .any(|v| *v == OsStr::new("commit-tree") || *v == OsStr::new("update-ref"))
+        {
+            Priority::Focused
+        } else {
+            Priority::Requested
+        },
+    );
+    let mut retries = 0;
+    loop {
+        let permit = queue.command(priority, read_only).await;
+        let output = run_once(
+            binary,
+            cwd,
+            args,
+            read_only,
+            timeout_secs,
+            stdin_bytes,
+            extra_env,
+            redactor,
+            permit,
+        )
+        .await?;
+        if read_only || output.success {
+            return Ok(output);
+        }
+        if crate::host::disk::full_message(&output.stderr) {
+            return Err(GitToolError::Process("No space left on device".into()));
+        }
+        if let Some(delay) = locks::backoff(&output.stderr, retries) {
+            retries += 1;
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        if retries > 0
+            && locks::backoff(&output.stderr, 0).is_some()
+            && let Some(dir) = &git_dir
+        {
+            locks::alert(&dir.join("index.lock"));
+        }
+        return Ok(output);
+    }
+}
+
+async fn command_deadline(budget: Duration) {
+    if budget < Duration::from_secs(60) {
+        tokio::time::sleep(budget).await;
+    } else {
+        let _ = ikore_terminal::awake::timeout(budget, std::future::pending::<()>()).await;
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn f18_commit_and_remote_exclude_suspension_but_status_is_bounded() {
+    let clock = ikore_terminal::awake::AwakeClock::install();
+    for seconds in [
+        STATUS_TIMEOUT_SECS,
+        COMMIT_TIMEOUT_SECS,
+        REMOTE_TIMEOUT_SECS,
+    ] {
+        let deadline = command_deadline(Duration::from_secs(seconds));
+        tokio::pin!(deadline);
+        tokio::select! {biased; ()=&mut deadline=>panic!("expired at start"), _=std::future::ready(())=>{}}
+        clock.suspend();
+        tokio::time::advance(Duration::from_secs(7200)).await;
+        clock.resume();
+        let expired =
+            tokio::select! {biased; ()=&mut deadline=>true,_=std::future::ready(())=>false};
+        assert_eq!(
+            expired,
+            seconds == STATUS_TIMEOUT_SECS,
+            "Git budget {seconds}"
+        );
+        if !expired {
+            for _ in 0..seconds / 30 {
+                tokio::time::advance(Duration::from_secs(30)).await;
+                clock.now();
+            }
+            deadline.await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_once(
+    binary: &ResolvedHostBinary,
+    cwd: &Path,
+    args: &[&OsStr],
+    read_only: bool,
+    timeout_secs: u64,
+    stdin_bytes: Option<&[u8]>,
+    extra_env: &[(&str, &OsStr)],
+    redactor: &SecretRedactor,
+    permit: Option<super::admission::Permit>,
+) -> Result<RawCommandOutput, GitToolError> {
     use tokio::io::AsyncWriteExt;
 
     let mut command = Command::new(&binary.path);
@@ -227,11 +337,11 @@ pub async fn run_host_command_raw_stdout(
         // while locking down prompts and interactive credential UI.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never");
-    if read_only {
-        command.env("GIT_OPTIONAL_LOCKS", "0");
-    }
     for (key, value) in extra_env {
         command.env(key, value);
+    }
+    if read_only {
+        command.env("GIT_OPTIONAL_LOCKS", "0");
     }
     #[cfg(windows)]
     {
@@ -271,27 +381,41 @@ pub async fn run_host_command_raw_stdout(
     let stderr_task = tokio::spawn(drain_limited(stderr_pipe, budget));
     let aborters = [stdout_task.abort_handle(), stderr_task.abort_handle()];
 
-    let timeout = Duration::from_secs(timeout_secs.max(1));
-    let wait_outcome = tokio::time::timeout(timeout, child.wait()).await;
-    let exit = match wait_outcome {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => {
-            job.terminate();
-            for handle in aborters {
-                handle.abort();
+    // A dropped caller requests cancellation. The detached waiter keeps
+    // the command slot until wait() reaps the child, including on timeout.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let cancel = stop.clone().drop_guard();
+    let waiter = tokio::spawn(async move {
+        let _permit = permit;
+        let timeout = Duration::from_secs(timeout_secs.max(1));
+        let status = tokio::select! {
+            result=job.wait_guarded(&mut child)=>result.map_err(|error|GitToolError::Process(error.to_string())),
+            ()=stop.cancelled()=>Err(GitToolError::Process("Git command cancelled.".into())),
+            ()=command_deadline(timeout)=>Err(GitToolError::TimedOut(timeout_secs)),
+        };
+        match status {
+            Ok(exit) => Ok((job, exit)),
+            Err(error) => {
+                job.terminate();
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                Err(error)
             }
-            return Err(GitToolError::Process(error.to_string()));
         }
-        Err(_) => {
-            job.terminate();
-            let _ = child.kill().await;
+    });
+    let result = waiter
+        .await
+        .map_err(|err| GitToolError::Process(err.to_string()))?;
+    cancel.disarm();
+    let (job, exit) = match result {
+        Ok(done) => done,
+        Err(error) => {
             for handle in aborters {
                 handle.abort();
             }
-            return Err(GitToolError::TimedOut(timeout_secs));
+            return Err(error);
         }
     };
-
     let streams = async { (stdout_task.await, stderr_task.await) };
     tokio::pin!(streams);
     let joined = match tokio::time::timeout(DRAIN_GRACE, &mut streams).await {

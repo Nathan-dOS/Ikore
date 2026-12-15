@@ -294,7 +294,7 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))

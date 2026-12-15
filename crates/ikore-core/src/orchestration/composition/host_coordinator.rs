@@ -302,6 +302,12 @@ fn classify_transport_error(error: &PersistenceServiceError) -> Option<UnitFailu
         });
     }
     let class = match error {
+        PersistenceServiceError::Cli { code, .. } if code == "cli_certificate" => {
+            FailureClass::ProviderConfiguration
+        }
+        PersistenceServiceError::Cli { code, .. } if code == "cli_process_growth" => {
+            FailureClass::CapacityExceeded
+        }
         PersistenceServiceError::Cli { .. } => FailureClass::ProviderTransport,
         other => crate::orchestration::classify_stage_failure(other)?,
     };
@@ -460,6 +466,24 @@ fn unreachable_script_findings(sources: &[SourceFile]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+// Never persist an infrastructure interruption as evidence against the
+// candidate or send it to the model for a repair turn.
+fn check_validation_storage(
+    receipt: &comp::ValidationReceiptV1,
+) -> Result<(), PersistenceServiceError> {
+    use crate::host::disk::full_message;
+    if receipt.status != comp::ReceiptStatus::Passed
+        && (full_message(&receipt.stderr.text)
+            || full_message(&receipt.stdout.text)
+            || receipt.diagnostics.iter().any(|d| full_message(&d.message)))
+    {
+        return Err(PersistenceServiceError::Io(
+            std::io::ErrorKind::StorageFull.into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Build caches live under the data directory, keyed by toolchain, so a
@@ -1145,8 +1169,13 @@ impl PersistenceService {
                         .join("stage_candidates")
                         .join(pulsation_id)
                         .join("integrator");
-                    materialize_candidate(root, &[], &dir)
-                        .map_err(|_| "the workspace could not be materialized".to_owned())
+                    materialize_candidate(root, &[], &dir).map_err(|error| {
+                        if crate::host::disk::full_message(&error.to_string()) {
+                            "No space left on device".to_owned()
+                        } else {
+                            "the workspace could not be materialized".to_owned()
+                        }
+                    })
                 });
                 match candidate {
                     Err(reason) => {
@@ -1992,6 +2021,7 @@ impl PersistenceService {
                 cancellation,
             )
             .await;
+            check_validation_storage(&receipt)?;
             receipt
                 .check_execution_semantics()
                 .map_err(|e| composition_invalid(&e))?;
@@ -2003,6 +2033,7 @@ impl PersistenceService {
             receipt
         } else {
             let receipt = run_check(snapshot, candidate, &context, &resolver, cancellation).await;
+            check_validation_storage(&receipt)?;
             Self::insert_validation_run(&*self.connection()?, &receipt)?;
             receipt
         };
@@ -2042,6 +2073,9 @@ impl PersistenceService {
         };
         let baseline = match materialized {
             Ok(candidate) => candidate,
+            Err(error) if crate::host::disk::full_message(&error.to_string()) => {
+                return Err(composition_invalid(&error));
+            }
             Err(_) => return Ok("undetermined"),
         };
         let db = self.connection()?;
@@ -2105,6 +2139,7 @@ impl PersistenceService {
                     &execution.pulsation_id,
                 )
                 .await;
+                check_validation_storage(&baseline_receipt)?;
                 baseline_receipt.baseline_receipt_id = Some(receipt.receipt_id.clone());
                 let mut db = self.connection()?;
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -3028,6 +3063,11 @@ impl PersistenceService {
         current: &Pulsation,
         failure: &UnitFailure,
     ) -> Result<bool, PersistenceServiceError> {
+        if crate::host::disk::full_message(&failure.diagnostic) {
+            return Err(PersistenceServiceError::Io(
+                std::io::ErrorKind::StorageFull.into(),
+            ));
+        }
         let parked = Self::record_stage_failure_checkpoint(
             tx,
             current,
@@ -3124,6 +3164,13 @@ impl PersistenceService {
         scope: Option<super::scope_persistence::ScopeRequestDraft>,
         validation_context: Option<&ValidationFailureContextV1>,
     ) -> Result<(), PersistenceServiceError> {
+        if crate::host::disk::full_message(&failure.diagnostic)
+            || self.host().paused(&execution.pulsation_id)
+        {
+            return Err(PersistenceServiceError::Io(
+                std::io::ErrorKind::StorageFull.into(),
+            ));
+        }
         self.flush_sky_stage();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -4875,6 +4922,19 @@ mod tests {
             (intake.backend.as_deref(), intake.requested_model.as_str()),
             (Some("claude"), "haiku")
         );
+    }
+
+    #[test]
+    fn host_safety_interruptions_cannot_be_repaired_by_another_model_turn() {
+        for code in ["cli_certificate", "cli_process_growth"] {
+            let failure = classify_transport_error(&PersistenceServiceError::Cli {
+                code: code.into(),
+                message: "Host stopped the run".into(),
+            })
+            .unwrap();
+            assert_eq!(failure.code, code);
+            assert!(!failure.repairable);
+        }
     }
 
     #[test]

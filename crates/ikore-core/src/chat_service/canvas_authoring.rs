@@ -27,7 +27,26 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const CANVAS_OFFER_CONTROL: &str = "complete_answer_with_canvas_offer";
+use ikore_terminal::awake::timeout as execution_timeout;
 const CANVAS_JOB_TIMEOUT: Duration = Duration::from_secs(300);
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn f18_canvas_excludes_suspension() {
+    let clock = ikore_terminal::awake::AwakeClock::install();
+    let budget = CANVAS_JOB_TIMEOUT;
+    let timeout = execution_timeout(budget, std::future::pending::<()>());
+    tokio::pin!(timeout);
+    tokio::select! {biased; _=&mut timeout=>panic!("expired at start"), _=std::future::ready(())=>{}}
+    clock.suspend();
+    tokio::time::advance(std::time::Duration::from_secs(7200)).await;
+    clock.resume();
+    tokio::select! {biased; _=&mut timeout=>panic!("sleep consumed execution time"), _=std::future::ready(())=>{}}
+    for _ in 0..budget.as_secs() / 30 {
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        clock.now();
+    }
+    assert!(timeout.await.is_err());
+}
 
 #[derive(Debug, Clone)]
 pub struct ListCanvasRequestsV1 {
@@ -614,7 +633,7 @@ impl ChatService {
             let _lease = lease;
             let result = tokio::select! {biased;
                 _=cancellation.cancelled()=>Err(ChatCommandError::new("cancelled","Canvas generation was cancelled.")),
-                timed=tokio::time::timeout(CANVAS_JOB_TIMEOUT,service.run_canvas_job(&store,&admission,&dispatch,&cancellation))=>
+                timed=execution_timeout(CANVAS_JOB_TIMEOUT,service.run_canvas_job(&store,&admission,&dispatch,&cancellation))=>
                     timed.unwrap_or_else(|_|Err(ChatCommandError::new("canvas_timeout","Canvas generation reached its time limit."))),
             };
             if let Err(error) = result

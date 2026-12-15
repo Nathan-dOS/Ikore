@@ -106,6 +106,22 @@ pub struct ProcessTreeJob {
 #[must_use = "keep this guard until the child process has exited"]
 pub struct ProcessTreeJob;
 
+impl ProcessTreeJob {
+    /// The common wait for host tools and short CLI probes. Interactive
+    /// transports also supervise their output readers and report typed errors.
+    pub async fn wait_guarded(&self, child: &mut Child) -> io::Result<std::process::ExitStatus> {
+        tokio::select! {
+            status=child.wait()=>status,
+            reason=crate::host_tools::breaker::watch(self)=>{
+                self.terminate();
+                let _=child.kill().await;
+                let _=child.wait().await;
+                Err(io::Error::other(reason.to_string()))
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::{
@@ -333,7 +349,7 @@ mod win {
     }
 
     impl ProcessTreeJob {
-        fn create() -> io::Result<Self> {
+        fn create(limit: u32) -> io::Result<Self> {
             // SAFETY: unnamed job, default security; returned handle is checked
             // before transferring unique ownership to OwnedHandle.
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -346,7 +362,9 @@ mod win {
                 handle: unsafe { OwnedHandle::from_raw_handle(handle.cast()) },
             };
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = limit;
             // SAFETY: exact initialized structure and size, with owned valid job.
             if unsafe {
                 SetInformationJobObject(
@@ -363,17 +381,31 @@ mod win {
         }
 
         pub fn spawn(command: &mut Command) -> Result<(Child, Self), ProcessTreeSpawnError> {
-            Self::spawn_inner(command, |_, _, _| Ok(()))
+            Self::spawn_with_limit(command, crate::host_tools::breaker::DEFAULT_LIMIT)
+        }
+        pub fn spawn_with_limit(
+            command: &mut Command,
+            limit: u32,
+        ) -> Result<(Child, Self), ProcessTreeSpawnError> {
+            Self::spawn_controlled(command, limit, |_, _, _| Ok(()))
+        }
+        #[cfg(test)]
+        fn spawn_inner(
+            command: &mut Command,
+            hook: impl FnOnce(&Child, &Self, &OwnedHandle) -> io::Result<()>,
+        ) -> Result<(Child, Self), ProcessTreeSpawnError> {
+            Self::spawn_controlled(command, crate::host_tools::breaker::DEFAULT_LIMIT, hook)
         }
 
         // Private synchronous seam: tests can inspect the actual suspended thread
         // and inject a pre-resume failure without adding authority to callers.
-        fn spawn_inner(
+        fn spawn_controlled(
             command: &mut Command,
+            limit: u32,
             before_resume: impl FnOnce(&Child, &Self, &OwnedHandle) -> io::Result<()>,
         ) -> Result<(Child, Self), ProcessTreeSpawnError> {
             // Create/configure the job first; failure cannot leave a child behind.
-            let job = Self::create().map_err(ProcessTreeSpawnError::Control)?;
+            let job = Self::create(limit).map_err(ProcessTreeSpawnError::Control)?;
             command.kill_on_drop(true);
             // Private host policy. Do not reconstruct argv, environment or stdio,
             // and do not preserve caller-provided breakaway/debug flags.
@@ -433,7 +465,15 @@ mod win {
             }
         }
 
-        pub(crate) fn observation(&self) -> io::Result<(u64, u64, u64, u64)> {
+        pub(crate) fn counts(&self) -> io::Result<(u32, u32)> {
+            let a = self.accounting()?;
+            Ok((a.TotalProcesses, a.ActiveProcesses))
+        }
+        fn accounting(
+            &self,
+        ) -> io::Result<
+            windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        > {
             use windows_sys::Win32::System::JobObjects::{
                 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
                 QueryInformationJobObject,
@@ -452,6 +492,11 @@ mod win {
             {
                 return Err(last_error("QueryInformationJobObject(accounting)"));
             }
+            Ok(accounting)
+        }
+        pub(crate) fn observation(&self) -> io::Result<(u64, u64, u64, u64)> {
+            use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+            let accounting = self.accounting()?;
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             // SAFETY: same owned job with correctly sized initialized output.
             if unsafe {
@@ -509,6 +554,12 @@ impl ProcessTreeJob {
     pub fn spawn(command: &mut Command) -> Result<(Child, Self), ProcessTreeSpawnError> {
         command.kill_on_drop(true);
         Ok((command.spawn().map_err(ProcessTreeSpawnError::Spawn)?, Self))
+    }
+    pub fn spawn_with_limit(
+        command: &mut Command,
+        _: u32,
+    ) -> Result<(Child, Self), ProcessTreeSpawnError> {
+        Self::spawn(command)
     }
     pub fn terminate(&self) {}
     pub(crate) fn observation(&self) -> io::Result<(u64, u64, u64, u64)> {

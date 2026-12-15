@@ -226,9 +226,8 @@ pub(crate) async fn inspect_repo_state(
         } else {
             workspace_root.join(raw_dir)
         };
-        probe.index_locked = git_dir.join("index.lock").exists();
+        probe.index_locked = !super::locks::wait_for_status(&git_dir).await;
         probe.operation_in_progress = git_dir.join("MERGE_HEAD").exists()
-            || git_dir.join("REBASE_HEAD").exists()
             || git_dir.join("CHERRY_PICK_HEAD").exists()
             || git_dir.join("REVERT_HEAD").exists()
             || git_dir.join("rebase-merge").exists()

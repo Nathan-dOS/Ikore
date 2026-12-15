@@ -153,6 +153,31 @@ pub async fn discover_clis_with_probes() -> Vec<CliAvailability> {
     ikore_terminal::discover_clis_with_probes(host()).await
 }
 
+/// Manual qualification only. Never print probe diagnostics, paths, quota
+/// data or raw output. agy's print-mode probe can become a model request.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires explicit permission to check installed CLI status"]
+async fn primary_cli_status_only() {
+    for entry in discover_clis() {
+        let backend = entry.backend;
+        if backend == CliBackend::Custom {
+            continue;
+        }
+        if backend == CliBackend::Antigravity {
+            println!("{} unchecked", backend.as_str());
+            continue;
+        }
+        let checked = probe_cli_availability(host().as_ref(), entry, None).await;
+        let status = match checked.state {
+            CliAvailabilityState::Available if checked.capabilities.auth_probe => "ready",
+            CliAvailabilityState::AuthRequired => "login unconfirmed",
+            _ => "unchecked",
+        };
+        println!("{} {status}", backend.as_str());
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompanionCliRoundRequest {
     pub usage_context: crate::usage::UsageContext,

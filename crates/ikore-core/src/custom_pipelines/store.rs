@@ -1220,6 +1220,7 @@ impl PersistenceService {
             crate::sky_host::step_state::delete_step_state(&tx, &execution)?;
         }
         tx.commit()?;
+        self.host().forget_disk_execution(run_id);
         if let Ok(tokens) = self.runtime_control.cancellations.lock()
             && let Some(token) = tokens.get(&automation_cancellation_key(run_id))
         {
@@ -1229,8 +1230,8 @@ impl PersistenceService {
         Ok(())
     }
 
-    /// `Resume` on a run the app's closing interrupted: its step runs again,
-    /// as a new attempt.
+    /// Resume an interrupted step as a new attempt. A developer accepting
+    /// a checkout change rebinds the run only after Git operations finish.
     pub fn resume_custom_pipeline_run(
         &self,
         project_id: &str,
@@ -1251,6 +1252,15 @@ impl PersistenceService {
             .ok_or_else(|| PersistenceServiceError::NotFound("pipeline run".into()))?;
         if status != PipelineRunStatus::Interrupted.as_str() {
             return Err(invalid("Only an interrupted run can be resumed."));
+        }
+        let parked: bool = tx.query_row(
+            "SELECT COALESCE(error GLOB 'base_changed:*' OR error GLOB 'branch_switch_required:*',0)
+               FROM custom_pipeline_runs WHERE id=?1",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        if parked {
+            crate::git_tool::base::resume(&tx, project_id, run_id)?;
         }
         let definition = stored_definition(&json)?;
         let now = now();

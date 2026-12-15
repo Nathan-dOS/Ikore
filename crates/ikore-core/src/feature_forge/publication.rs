@@ -85,12 +85,41 @@ impl FeatureForgeService {
         )?;
         let pending=tx.prepare("SELECT p.feature_id,p.revision,p.relative_path,p.content FROM forge_publications p JOIN forge_features f ON f.id=p.feature_id WHERE f.project_id=?1 AND p.state='pending' ORDER BY p.feature_id,p.revision LIMIT 10")?.query_map([project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<Result<Vec<_>,_>>()?;
         for (feature, revision, path, content) in pending {
-            match publication::publish(
+            use crate::mediated_writes::{Actor, Outcome, Publisher};
+            let publisher = Publisher {
+                db: &tx,
+                project,
+                actor: Actor::agent(
+                    &format!("forge-{feature}-{revision}"),
+                    "forge",
+                    "Forge",
+                    &revision.to_string(),
+                ),
+            };
+            if self.persistence.host().paused(&publisher.actor.execution)
+                || self.persistence.cleaning_project(project)
+                || publisher.reserve(std::slice::from_ref(&path))? != Outcome::Applied
+            {
+                continue;
+            }
+            let result = publication::publish_mediated(
+                Some(&publisher),
                 std::path::Path::new(&root),
                 &path,
                 &ExpectedFileContent::Absent,
                 &content,
-            ) {
+            );
+            if result.as_ref().is_err_and(crate::host::disk::full_failure) {
+                self.persistence.pause_volume(
+                    &tx,
+                    std::path::Path::new(&root),
+                    project,
+                    &publisher.actor.execution,
+                )?;
+                break;
+            }
+            publisher.finish()?;
+            match result {
                 Ok(()) => {
                     tx.execute("UPDATE forge_publications SET state='applied',error=NULL WHERE feature_id=?1 AND revision=?2",params![feature,revision])?;
                 }

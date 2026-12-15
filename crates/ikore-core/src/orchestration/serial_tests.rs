@@ -10,6 +10,12 @@ use std::fs;
 #[path = "sky_serial_tests.rs"]
 mod sky;
 
+#[path = "review_watcher_tests.rs"]
+mod review_watcher;
+
+#[path = "review_queue_tests.rs"]
+mod review_queue;
+
 pub(crate) struct Fixture {
     _data: tempfile::TempDir,
     pub(crate) workspace: tempfile::TempDir,
@@ -411,6 +417,13 @@ fn crash_after_acceptance_recovers_publication_without_reexecuting_stage() {
     assert_eq!(f.count("agent_runs"), 1);
     assert_eq!(f.count("stage_acceptances"), 1);
     assert_eq!(f.count("artifacts"), 1);
+    let history = f
+        .service
+        .write_history(&f.pulse.project_id, &f.pulse.id)
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].path, "src/new.rs");
+    assert_eq!(history[0].after.as_deref(), Some("pub fn new() {}\r\n"));
     assert_eq!(
         f.service.claim_next_pending_job().unwrap().unwrap().0.kind,
         "run_stage::Test"

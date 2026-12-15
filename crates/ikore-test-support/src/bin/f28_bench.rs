@@ -320,6 +320,24 @@ mod windows_runner {
             };
         }
         let flags = parse_flags(&args[1..]);
+        if first == "m4-host" {
+            let out = flags
+                .get("out")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("quality"));
+            let date = flags.get("date").cloned().unwrap_or_else(today);
+            let path = out.join(format!("f28-1b-m4-host-{date}.json"));
+            return match m4::measure_host(&path) {
+                Ok(()) => {
+                    println!("{}", path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("M4 host failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         if first == "baseline" {
             return match run_baseline(&flags) {
                 Ok(path) => {

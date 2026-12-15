@@ -18,11 +18,15 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE,
         MsgWaitForMultipleObjectsEx, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PM_REMOVE,
-        PeekMessageW, QS_ALLINPUT, RegisterClassW, UnregisterClassW, WM_POWERBROADCAST, WNDCLASSW,
+        PeekMessageW, QS_ALLINPUT, RegisterClassW, UnregisterClassW, WM_POWERBROADCAST,
+        WM_SETTINGCHANGE, WNDCLASSW,
     },
 };
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_SETTINGCHANGE {
+        ikore_terminal::host_tools::path::invalidate();
+    }
     if message == WM_POWERBROADCAST
         && let Some(clock) = AwakeClock::host()
     {

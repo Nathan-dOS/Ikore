@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
@@ -15,18 +14,6 @@ use super::MAX_MODEL_CHARS;
 pub(super) struct CodexModelEvidence {
     pub latest_model: String,
     pub turn_models: Vec<String>,
-}
-
-pub(super) fn current_session_model(
-    session_id: &str,
-    run_created_at: &str,
-) -> Option<CodexModelEvidence> {
-    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
-    read_session_model(
-        &PathBuf::from(home).join(".codex/sessions"),
-        session_id,
-        run_created_at,
-    )
 }
 
 pub(super) fn session_model_from_root(

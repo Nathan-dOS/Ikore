@@ -551,6 +551,24 @@ fn cancellation_finishes_started_file_unit_but_prevents_the_next_one() {
 }
 
 #[test]
+fn f20_back_wakes_the_registered_scheduler_immediately() {
+    use futures::FutureExt;
+    let f = Fixture::new(PulsationStage::Code);
+    f.service.request_window_close(|| 1);
+    let notified = f.service.runtime_control.wakeup.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    assert!(!f.service.host().can_claim());
+    assert!(notified.as_mut().now_or_never().is_none());
+    f.service.back_from_close();
+    assert!(f.service.host().can_claim());
+    assert!(
+        notified.as_mut().now_or_never().is_some(),
+        "scheduler still asleep after Back"
+    );
+}
+
+#[test]
 fn idle_reconciliation_does_not_self_wake_and_release_wakes_an_already_registered_waiter() {
     use futures::FutureExt;
     let f = Fixture::new(PulsationStage::Specification);

@@ -115,6 +115,20 @@ fn subprocess_fixture() {
     if mode == "immediate" {
         return;
     }
+    if mode=="growth"{
+        for wave in 0..2{
+            for _ in 0..5{
+                let status=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact",&fixture_name(),"--nocapture","--test-threads=1"])
+                .env(MODE,"immediate").env(MARKER,marker.with_extension("leaf"))
+                .creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+                assert!(status.success());
+            }
+            write_record(serde_json::json!({"wave":wave}));
+            await_release();
+        }
+        return;
+    }
     if mode == "tree" {
         let mut leaf =
             std::process::Command::new(std::env::current_exe().expect("test executable"));
@@ -406,4 +420,55 @@ async fn creation_failure_keeps_spawn_classification_and_io_conversion() {
             .and_then(|error| error.downcast_ref::<ProcessTreeSpawnError>()),
         Some(ProcessTreeSpawnError::Spawn(_))
     ));
+}
+
+
+#[tokio::test]
+async fn job_limits_are_applied_before_resume(){
+    use windows_sys::Win32::System::JobObjects::{QueryInformationJobObject,JOB_OBJECT_LIMIT_ACTIVE_PROCESS};
+    let dir=tempfile::tempdir().unwrap();
+    for limit in [1,crate::host_tools::breaker::DEFAULT_LIMIT]{
+        let marker=dir.path().join(limit.to_string());
+        let (mut child,_job)=ProcessTreeJob::spawn_controlled(&mut fixture_command("immediate",&marker),limit,|_,job,_|{
+            assert!(!marker.exists());
+            let mut info=JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            // SAFETY: owned live handle, initialized output of the exact requested size.
+            let ok=unsafe {QueryInformationJobObject(raw(&job.handle),JobObjectExtendedLimitInformation,(&raw mut info).cast(),size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,std::ptr::null_mut())};
+            assert_ne!(ok,0);
+            assert_eq!(info.BasicLimitInformation.ActiveProcessLimit,limit);
+            assert_eq!(info.BasicLimitInformation.LimitFlags,JOB_OBJECT_LIMIT_ACTIVE_PROCESS|JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+            Ok(())
+        }).unwrap();
+        assert!(child.wait().await.unwrap().success());
+    }
+}
+#[tokio::test]
+async fn process_growth_stops_tree(){
+    use crate::host_tools::breaker::Growth;
+    let dir=tempfile::tempdir().unwrap();
+    let (mut child,job)=ProcessTreeJob::spawn_with_limit(&mut fixture_command("growth",&dir.path().join("growth")),8).unwrap();
+    let process=duplicate_child(&child);
+    let mut output=BufReader::new(child.stdout.take().unwrap());
+    // The enrolled child creates two waves on a pipe handshake. Reduce only the
+    // test rate so the test need not create 400 processes on a shared runner.
+    let mut growth=Growth::new(1);
+    let mut previous=1;
+    for wave in 1..=2 {
+        let _=record(&mut output).await;
+        let (total,active)=job.counts().unwrap();
+        // Windows can also enroll a console host for each console process.
+        assert!(total-previous>=5,"each wave contributes at least the five fixture processes");
+        previous=total;
+        assert!(active>=1);
+        if let Some(created)=growth.sample(total,5){
+            assert_eq!((created,wave),(total-1,2));
+            job.terminate();
+        }else{
+            assert_eq!(wave,1);
+            child.stdin.as_mut().unwrap().write_all(b"next\n").await.unwrap();
+        }
+    }
+    assert_exited(&process);
+    assert!(!child.wait().await.unwrap().success());
+    tokio::time::timeout(DEADLINE,async{while job.counts().unwrap().1!=0{tokio::task::yield_now().await;}}).await.unwrap();
 }

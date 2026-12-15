@@ -157,6 +157,8 @@ impl TurnFailure {
         let kind = match error {
             TerminalError::Redaction(_) => TurnFailureKind::Sanitization,
             TerminalError::AuthRequired(_)
+            | TerminalError::Certificate
+            | TerminalError::ProcessGrowth(_)
             | TerminalError::VersionUnsupported(_)
             | TerminalError::NotFound(_)
             | TerminalError::Validation(_)

@@ -315,6 +315,26 @@ fn companion_drawings_partial_pair_replays_before_new_revision() {
 }
 
 #[test]
+fn f14_canvas_resumes_the_same_pending_mirror() {
+    let f = Fixture::new();
+    let drawing = f.service.create(&f.project, "Recover").unwrap();
+    let (json, svg) = f.paths(&drawing);
+    crate::mediated_writes::atomic::FAIL_NEXT_REPLACE.set(true);
+    let sync = || f.service.sync_project(&f.project).unwrap();
+    let report = sync();
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.pending, 1);
+    assert_eq!(sync().pending, 1);
+    let alerts = f.persistence.host().disk_alerts();
+    assert_eq!(alerts.len(), 1);
+    f.persistence
+        .resolve_volume(&alerts[0].volume, false)
+        .unwrap();
+    assert!(json.is_file() && svg.is_file());
+    assert_eq!(sync().pending, 0);
+}
+
+#[test]
 fn companion_drawings_svg_failure_keeps_json_and_recovers_on_retry() {
     let fixture = Fixture::new();
     let original = fixture.service.create(&fixture.project, "Retry").unwrap();

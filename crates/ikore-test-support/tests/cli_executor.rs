@@ -353,6 +353,11 @@ async fn official_adapters_capture_and_resume_the_exact_native_session() {
         )
         .unwrap();
     }
+    std::fs::write(
+        binaries.path().join("claude.fixture-state"),
+        "manual_session",
+    )
+    .unwrap();
     let original_path = std::env::var_os("PATH");
     let _restore = PathRestore(original_path.clone());
     let mut paths = vec![binaries.path().to_path_buf()];
@@ -421,6 +426,22 @@ async fn official_adapters_capture_and_resume_the_exact_native_session() {
             initial.native_session_id.as_deref(),
             Some("fixture-native-session")
         );
+        let claude_args = |file: &str| -> Vec<String> {
+            let args: Vec<String> =
+                serde_json::from_slice(&std::fs::read(binaries.path().join(file)).unwrap())
+                    .unwrap();
+            assert!(
+                !args.iter().any(|a| a == "--no-session-persistence"),
+                "manual Claude disabled session persistence"
+            );
+            assert!(args.windows(2).any(|w| w == ["--setting-sources", ""]));
+            assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+            args
+        };
+        if backend == CliBackend::Claude {
+            assert!(!claude_args("claude.start").iter().any(|a| a == "--resume"));
+            assert!(binaries.path().join("claude.session").is_file());
+        }
         let resumed = harness
             .terminals
             .resume_manual(ResumeManualRunRequest {
@@ -438,6 +459,13 @@ async fn official_adapters_capture_and_resume_the_exact_native_session() {
             Some("explicit_resume")
         );
         assert_eq!(resumed.native_session_id, initial.native_session_id);
+        if backend == CliBackend::Claude {
+            assert!(
+                claude_args("claude.resume")
+                    .windows(2)
+                    .any(|w| w == ["--resume", "fixture-native-session"])
+            );
+        }
     }
     let usage =
         ikore_core::usage::query_usage(&harness.database_path, &Default::default()).unwrap();

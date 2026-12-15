@@ -5,6 +5,7 @@ use gpui::{
     WindowOptions, div, prelude::*, px,
 };
 use ikore_core::host::close::CloseFlow;
+use ikore_core::mediated_writes::{Preview, Waiting};
 use std::time::Duration;
 
 struct HistoryReader {
@@ -58,6 +59,11 @@ pub(crate) struct Safety {
     flow: CloseFlow,
     dismissed: std::collections::BTreeSet<String>,
     busy: bool,
+    files: Vec<Waiting>,
+    files_project: String,
+    files_polling: bool,
+    files_review: Option<Preview>,
+    files_error: Option<String>,
 }
 impl Safety {
     pub(crate) fn new(focus: FocusHandle) -> Self {
@@ -66,6 +72,11 @@ impl Safety {
             flow: CloseFlow::Open,
             dismissed: Default::default(),
             busy: false,
+            files: vec![],
+            files_project: String::new(),
+            files_polling: false,
+            files_review: None,
+            files_error: None,
         }
     }
 }
@@ -82,8 +93,9 @@ impl AppModel {
         if self.safety.flow != CloseFlow::Open {
             return false;
         }
-        core.persistence().host().set_closing(true);
-        self.safety.flow = CloseFlow::request(core.running_executions());
+        self.safety.flow = core
+            .persistence()
+            .request_window_close(|| core.running_executions());
         if self.safety.flow == CloseFlow::Close {
             return true;
         }
@@ -93,7 +105,7 @@ impl AppModel {
     }
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(core) = &self.core {
-            core.persistence().host().set_closing(false);
+            core.persistence().back_from_close();
         }
         self.safety.flow = CloseFlow::Open;
         self.shell_focus.focus(window);
@@ -267,6 +279,209 @@ impl AppModel {
                     .into_any_element(),
             );
         }
+        if let Some(q) = host.commands.current() {
+            use ikore_core::toolbox::approval::Decision;
+            let id = q.id;
+            let answer = move |m: &mut Self, choice, cx: &mut Context<Self>| {
+                if let Some(core) = &m.core {
+                    core.persistence().host().commands.answer(id, choice);
+                }
+                cx.notify();
+            };
+            if let Some(cause) = q.interruption {
+                return Some(
+                    modal
+                        .child(
+                            frame
+                                .child(format!("Command stopped in project {}", q.project))
+                                .child(cause)
+                                .child(
+                                    div()
+                                        .id("stopped-command")
+                                        .max_h(px(200.))
+                                        .overflow_y_scroll()
+                                        .child(q.text),
+                                )
+                                .child(button("Acknowledge").on_click(
+                                    cx.listener(move |m, _, _, cx| answer(m, Decision::Refuse, cx)),
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+            return Some(
+                modal
+                    .child(
+                        frame
+                            .child("Review a repository command")
+                            .child(format!(
+                                "Project {} · {}",
+                                q.project,
+                                q.commit.unwrap_or_else(|| "Local change".into())
+                            ))
+                            .when(q.requested_only, |f| {
+                                f.child("Declared shell. Restrictions are requested only.")
+                            })
+                            .child(
+                                div()
+                                    .id("command-to-review")
+                                    .max_h(px(240.))
+                                    .overflow_y_scroll()
+                                    .child(q.text),
+                            )
+                            .child(
+                                buttons
+                                    .child(button("Run once").on_click(cx.listener(
+                                        move |m, _, _, cx| answer(m, Decision::Once, cx),
+                                    )))
+                                    .child(button("Approve command").on_click(cx.listener(
+                                        move |m, _, _, cx| answer(m, Decision::Approve, cx),
+                                    )))
+                                    .child(button("Do not run").on_click(cx.listener(
+                                        move |m, _, _, cx| answer(m, Decision::Refuse, cx),
+                                    ))),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(alert) = ikore_core::git_tool::locks::first_alert() {
+            let retry = if alert.lock {
+                "I removed it. Retry"
+            } else {
+                "Retry"
+            };
+            return Some(
+                frame
+                    .absolute()
+                    .right_4()
+                    .bottom_4()
+                    .occlude()
+                    .child(alert.message)
+                    .child(button(retry).on_click(cx.listener(move |m, _, _, cx| {
+                        if ikore_core::git_tool::locks::retry(&alert.path) {
+                            m.refresh_pulsations(cx);
+                        }
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
+        if let Some(msg) = &self.safety.files_error {
+            return Some(
+                modal
+                    .child(
+                        frame
+                            .child(msg.clone())
+                            .child(button("Close").on_click(cx.listener(|m, _, _, cx| {
+                                m.safety.files_error = None;
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(preview) = &self.safety.files_review {
+            let release = !preview.question.is_empty();
+            let heading = if release {
+                preview.question.clone()
+            } else {
+                "Cancel kept these files. Undo only verified edits?".to_owned()
+            };
+            let can_confirm = release || preview.can_undo();
+            let label = if release {
+                "Release ownership"
+            } else {
+                "Undo verified writes"
+            };
+            return Some(
+                modal
+                    .child(
+                        frame
+                            .child(heading)
+                            .child(
+                                div()
+                                    .id("file-diff")
+                                    .max_h(px(320.))
+                                    .overflow_y_scroll()
+                                    .child(preview.review_text()),
+                            )
+                            .child(
+                                buttons
+                                    .child(button("Back").on_click(cx.listener(|m, _, _, cx| {
+                                        m.safety.files_review = None;
+                                        cx.notify();
+                                    })))
+                                    .when(can_confirm, |bar| {
+                                        bar.child(button(label).on_click(cx.listener(
+                                            move |m, _, _, cx| m.file_decision(release, cx),
+                                        )))
+                                    }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if !self.safety.files.is_empty()
+            && self
+                .workspace
+                .read(cx)
+                .project_id
+                .as_ref()
+                .is_some_and(|p| p.as_ref() == self.safety.files_project)
+        {
+            let mut queue = div()
+                .id("waiting-files")
+                .max_h(px(240.))
+                .overflow_y_scroll();
+            for item in &self.safety.files {
+                let action = if item.paused {
+                    "Paused to avoid a cycle"
+                } else {
+                    "Waiting"
+                };
+                let project = self.safety.files_project.clone();
+                let run = item.execution.clone();
+                let owner = item.blockers.first().cloned();
+                let mut line = div().flex().flex_col().gap_1().child(format!(
+                    "{} · {} · {} · {}",
+                    run,
+                    action,
+                    item.paths.join(", "),
+                    item.blockers.join(", ")
+                ));
+                if let Some(id) = owner {
+                    let project = project.clone();
+                    line = line.child(
+                        button("Review owner")
+                            .id(SharedString::from(format!("owner-{run}")))
+                            .on_click(cx.listener(move |m, _, _, cx| {
+                                m.inspect_owner(project.clone(), id.clone(), cx)
+                            })),
+                    );
+                }
+                if item.paused {
+                    line = line.child(
+                        button("Resume")
+                            .id(SharedString::from(format!("resume-{run}")))
+                            .on_click(cx.listener(move |m, _, _, cx| {
+                                m.resume_file_queue(project.clone(), run.clone(), cx)
+                            })),
+                    );
+                }
+                queue = queue.child(line);
+            }
+            return Some(
+                frame
+                    .absolute()
+                    .right_4()
+                    .bottom_4()
+                    .occlude()
+                    .child("File queue")
+                    .child(queue)
+                    .into_any_element(),
+            );
+        }
         let message = core
             .persistence()
             .history_notice()
@@ -287,5 +502,103 @@ impl AppModel {
                 })))
                 .into_any_element(),
         )
+    }
+}
+
+impl AppModel {
+    pub(crate) fn poll_file_queue(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let Some(project) = self
+            .workspace
+            .read(cx)
+            .project_id
+            .as_ref()
+            .map(ToString::to_string)
+        else {
+            return;
+        };
+        if self.safety.files_polling {
+            return;
+        }
+        self.safety.files_polling = true;
+        let task = cx.background_executor().spawn(async move {
+            let result = core.persistence().write_queue(&project);
+            (project, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (project, result) = task.await;
+            let _ = this.update(cx, |m, cx| {
+                m.safety.files_polling = false;
+                if let Ok(queue) = result
+                    && (m.safety.files != queue || m.safety.files_project != project)
+                {
+                    m.safety.files = queue;
+                    m.safety.files_project = project;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn file_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(
+            &ikore_core::persistence_service::PersistenceService,
+        ) -> Result<
+            Option<Preview>,
+            ikore_core::persistence_service::PersistenceServiceError,
+        > + Send
+        + 'static,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { action(core.persistence()).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |m, cx| {
+                match result {
+                    Ok(review) => m.safety.files_review = review,
+                    Err(e) => m.safety.files_error = Some(e),
+                }
+                m.poll_file_queue(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn review_cancelled_edits(&mut self, run: String, cx: &mut Context<Self>) {
+        self.file_action(cx, move |s| s.preview_cancelled_writes(&run));
+    }
+    fn inspect_owner(&mut self, p: String, e: String, cx: &mut Context<Self>) {
+        self.file_action(cx, move |s| {
+            s.release_prompt(&p, &e, s.owner_liveness(&p, &e)?)
+                .map(Some)
+        });
+    }
+    fn resume_file_queue(&mut self, p: String, e: String, cx: &mut Context<Self>) {
+        self.file_action(cx, move |s| {
+            s.resume_writes(&p, &e)?;
+            Ok(None)
+        });
+    }
+    fn file_decision(&mut self, release: bool, cx: &mut Context<Self>) {
+        let Some(preview) = self.safety.files_review.take() else {
+            return;
+        };
+        self.file_action(cx, move |s| {
+            if release {
+                s.confirm_release(&preview)?;
+            } else {
+                s.undo_writes(&preview)?;
+            }
+            Ok(None)
+        });
+        cx.notify();
     }
 }

@@ -1189,8 +1189,16 @@ exhaustion or provider login is needed.
 | --- | --- |
 | Incompatible and damaged databases | `host_lifecycle` compares file bytes and WAL sidecars, rejects writes and checks preserved quarantine contents. `rebuilds_corrupt_index` exercises the disposable Sky cache separately. |
 | Migration and durability | `single_backup_precedes_wal`, `backup_failure_blocks_wal_and_migration`, `flush_before_exit` and `history::tests` check the snapshot, WAL checkpoint and policy on concurrent and reused connections. |
+| F10 and F11 | `persistence_service::review_upgrade` extends the real runner with V9999. It checks the pre-migration bytes, idempotent retries, forward-compatible writes, unknown data retention and rejection of an altered known checksum. |
+| F12 | The same suite checks a zero-length WAL on flush and launches a separate process with an unusable temp directory. `history::tests` traces one header query on a clean 32 MiB database, tests torn WAL tails, and reads the last committed version. A future WAL snapshot is deferred until an actual read-only query. |
+| F13 | Older host limits and cleanup recipes load missing fields from defaults. A zero cache budget cannot be saved. |
+| F14 | Injected atomic replacement failures exercise writes, undo, the serial outbox, Forge and Canvas. Additional cases cover a Sky journal notification, a Git step and a validation subprocess. A page limit on a disposable database forces real `SQLITE_FULL` during requeue. Check that ownership survives and a retry completes without charging another attempt or asking for repair. |
+| F15 and F16 | Vary reported space on one volume and cancel the waiting pulsations. A SQLite trace stops admission at the usage insert while another writer holds the database. The UI must return before that writer releases it. |
+| F17 | Measure existing and rewritten Cargo caches as whole directories, preserve leased roots and unmanaged files, and evict inactive raw terminal streams while keeping the event sequence and messages. |
+| F18 | Paused Tokio time advances by two hours in the Cargo, Canvas, CLI contract, Git commit and remote deadlines. Each deadline must still consume the full awake budget. The short Git status probe retains its wall-clock bound. |
 | Awake budgets | `awake::tests` and `watchdog_excludes_sleep` advance a paused Tokio clock and capture power request transitions. |
 | Closing the app | `host::close::tests` exercises default keys, countdown and cancellation. `checkpoint_survives_restart` reopens a persisted waiting checkpoint. These state tests do not assess rendering. |
+| F19 and F20 | `toolbox::approval::tests::f19_*` checks that the first window close counts executions and leaves the approval reply live through Back. Only shutdown refuses both outstanding and late questions. `f20_back_wakes_the_registered_scheduler_immediately` observes the registered waiter before the fallback timer can run. |
 | Sky shutdown | `shutdown_releases_the_last_sky_owner_before_returning` checks the final owner on a current-thread runtime. `project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs` covers shutdown with a project on a multithreaded runtime. |
 | Volume pressure | `host::disk::tests` and `host_lifecycle` inject volume samples and native error codes, exercise grouped recovery and reopen the last-three-run forecast. |
 | Retention and cleanup | `host::cleanup::tests` checks ownership, edits, active cache leases, eviction order, history offers, command approval and on-demand build measurements. |
@@ -1201,3 +1209,64 @@ cargo nt --profile strict -E 'binary_id(ikore-test-support::host_lifecycle) | te
 ```
 
 Run the full tier and workspace doctests for migration or process changes.
+
+Run the disk and awake deadline regressions with `cargo nt --profile strict --no-fail-fast -E 'test(f14_) | test(f15_) | test(f16_) | test(f17_) | test(f18_)'`.
+
+
+## Feature 28 private CLI launches and host commands
+
+Run `cargo nt --profile strict -E 'binary_id(ikore-test-support::host_toolbox) | test(host_tools::) | test(process_tree::) | test(isolation::) | test(toolbox::) | test(toolbox_has_its_own_admission) | test(host_safety_interruptions) | test(full_mode_uses_the_host_queue)'` for the focused regressions. The full Windows tier and workspace doctests remain the publication gates.
+
+- `isolated_home_and_hooks` runs a positive control per backend with a fake login and planted hooks, servers and plugins. It checks that a child can still read the login, the original bytes survive and no copy appears. The child interprets the actual launch settings. This models the CLI contract without executing untrusted configuration. `f6_primary_keeps_login_locators_and_per_run_configuration` and `f8_agy_keeps_login_and_isolates_gemini_dir` cover each adapter's environment and flags. Only extra accounts use `cli-accounts/<UUID>/<backend>`. A per-run lock protects temporary files.
+- `official_adapters_capture_and_resume_the_exact_native_session` requires the simulated Claude CLI to persist the manual session and reopen it using the supplied ID. Pipeline turns still disable persistence. `f9_approval_does_not_hold_command_permits` verifies that two concurrent approval prompts leave capacity for an approved command.
+- The ignored `terminals::primary_cli_status_only` needs explicit permission. It uses discovery and prints readiness only. It skips Antigravity because its auth check uses print mode. Without an auth probe, Gemini's login remains unverified.
+- The Git fixture imports two synthetic snapshots into a temporary bare repository and pulls over the file transport. It checks the command text, source commit and refusal. A separate fixture places a fake Git binary in the working directory. The offline Cargo fixture counts actual build script executions across two independent test launches.
+- Windows Job Object tests query the kernel's limits before resuming the initial thread. A pipe handshake separates two waves of short-lived processes and the test waits for zero active processes. A pure counter test checks the production threshold of 40 per second for two five-second samples.
+- The MCP duplex test exercises the execution token, tool listing, argument validation and read-only Git access when Sky has no available slots. The host queue test advances the Tokio clock through a deadline and drops a queued request. Write admission is measured separately with `f28_bench m4-host` in release mode. The calibration and manual CLI observations live in [quality](../quality/README.md).
+- CLI and build processes accept the five whitelisted proxy and CA settings. The application defaults use the same variable names with an `IKORE_` prefix. An inherited proxy has priority. The two bypass lists are combined.
+
+## Feature 28 file mediation and authorship
+
+### Post-delivery queue regression tests
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(review_queue::) | test(review_runs::) | test(f2_app_branch_commit) | test(=formatter_all_or_none)'`.
+
+| Failure | Observable result |
+|---|---|
+| F1 | A changed checkout parks the accepted publication. Retry publishes the original bytes once, including the final integration, or preserves a divergent file. A released writer ends with a reason. Recovery and another project's claim succeed during a stopped operation and after archival. |
+| F2 | A queued stage and a writing automation step expose Retry or Resume. Startup notices a changed ref. A local Git commit on a new branch parks another deferred writer before its scheduled time. |
+| F3 | Editing an owned file after a commit records the developer and rejects a stale second save. |
+| F4 | SQLite statement tracing bounds one scheduler cycle behind a ticket. Cancelling the waiter permits the next write, cleanup and deletion. An unsuccessful formatter leaves no ticket. |
+| F5 | A custom run retains reservations while waiting for a decision and through recovery. Completion and cancellation clear owners, tickets, command reservations and checkout pins together. |
+
+Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::mediated_writes) | test(mediated_writes::) | test(bridge_read_write) | test(last_edit_wins) | test(sqlite_runtime_tests::) | test(running_legacy_instance) | test(orchestration::serial_tests::) | test(orchestration::cleanup::tests::) | test(project_deletion::tests::) | test(host::cleanup::tests::) | binary_id(ikore-test-support::host_lifecycle)'` for the focused tests. Use the full tier and doctests before publication. All files and databases live in disposable directories.
+
+| Risk | Evidence |
+| --- | --- |
+| Torn or stale edits | `reader_sees_whole_versions` uses a competing reader. `receipt_is_bound`, `stale_version`, `retry_rechecks` and `bridge_read_write` exercise the host receipt, scopes and final byte comparison. |
+| Windows sharing and paths | `extended_paths`, `hard_link_keeps_permissions`, `replace_read_only`, `windows_handle_retry` and `windows_busy_message` exercise real files. The retry budget tests inject the wait function. |
+| Lost ownership | `waiting_order`, `pause_on_cycle`, `checkpoint_keeps_owner`, `release_needs_current_diff` and `revoked_writer` exercise durable leases, FIFO fairness, the developer decision and fencing. `formatter_all_or_none` runs a local fixture only after checking the full target set. |
+| Wrong author or unsafe undo | `developer_save_contributes_to_the_running_diff`, `alternating_authors`, `last_edit_wins`, `undo_checks_again` and `unverified_command_never_deletes_a_file` check exact line attribution and refusal to roll back uncertain changes. `deletion_lists_owners` tests the guard before quarantine. |
+| Existing pipelines | The serial recovery fixture checks the durable publication record after two restarts. The Forge, Canvas and Sky suites exercise the existing outboxes, validation and checkout journal. |
+
+A read receipt binds the host's original bytes to one project, execution, writer and path. A new caller supplies the agent identity from the host and the complete footprint of a rewriting command. The command remains an external process. Its own writes are outside the host rename protocol. The final content check narrows the race with external editors, but an external writer can still land between the comparison and the filesystem operation. The state tests do not check the rendered dialogs.
+
+## Feature 28 workspace events and Git
+
+Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::git_host) | test(git_tool::) | test(workspace_watcher) | test(f21_) | test(sky_host::branch::tests::) | test(sky_host::head_watcher::tests::) | test(a_branch_switch_revokes_tokens_of_that_branch_and_keeps_other_branches)'` in disposable repositories. Include the full Windows tier and workspace doctests for publication.
+
+| Risk | Evidence |
+| --- | --- |
+| Event storms and duplicate notifications | `first_batch`, `fixed_cadence` and `overflow_boundary` use injected millisecond values. `checkout_burst` sends 8,000 simulated changes and checks a fresh HEAD, index digest, owned file and writer state. `cargo_build_noise` injects build paths under target. `self_write_is_exact` compares the published bytes with an external edit. |
+| F21 native overflow | `f21_physical_checkout_overflow_parks_a_pending_writer` holds one delivery while a local Git checkout changes one tracked file and four threads create 6,000 files. The native watcher must overflow and the production maintenance sink must rescan before the runtime snapshot exposes a retryable `base_changed` decision. Retry must claim the pending Test stage. |
+| F21 build noise and same-branch updates | `f21_native_build_events_never_reach_the_sink` brackets 512 generated files under `target/debug/deps` with two observed writes outside it. `f21_same_branch_advance_is_visible_to_the_panel` changes a fixture ref and calls the maintenance overflow handler directly to check the same decision and retry path. |
+| Watcher recovery | `third_failure`, `backoff_ceiling` and `stable_reset` cover the restart window. `moved_root` exercises a directory move on Windows. |
+| Contention | `status_budget` uses paused Tokio time. `cache_identity`, `cache_capacity`, `lock_messages`, `ref_changed` and `write_backoff` test identity, eviction and selective retries. `persistent_lock` and `project_deletion_preserves_git_lock` check that the lock survives. |
+| Ordering and cancellation | `focused_first` queues six background operations. `age_after_fifteen`, `automation_priority_is_scoped_to_the_pipeline`, `independent_projects`, `optional_reads_bypass` and `timeout_keeps_slot` check promotion, priority scope, independent queues, non-locking reads and a simulated delayed exit. |
+| Stale confirmation and branch changes | `changed_undo`, `changed_release`, `commit_ownership`, `operation_blocks_writers`, `pipeline_commit_requires_developer_branch_switch` and `durable_owner_blocks_switch_even_without_a_running_job` cover edits, operation markers and outstanding ownership. The Sky integration tests use local Git repositories to check cancellation, checkpoint retry, branch tokens and app commits. |
+
+`workspace_watcher_write_close_preserves_the_batched_modification` reproduces the Linux modify and close-write sequence on every platform. The native watcher test requires a modified event while ignoring read access. Run `cargo clippy -p ikore-test-support --features sky-baseline --all-targets --locked -- -D warnings` to check that the lock test can pause time without feature unification from other workspace tests.
+
+The automation test `host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_git_operation` exercises two stacked commits. It checks each branch request, verifies that automation left the checkout alone, simulates the developer's switch, resumes the interrupted step and verifies both commit ancestry and the remote tip in a local bare repository.
+
+The lock matcher and backoff follow the MIT-licensed Orca implementation. The license and source revision are in [locks.rs](../crates/ikore-core/src/git_tool/locks.rs). A retry probes the file again. No test asks the host to remove it.

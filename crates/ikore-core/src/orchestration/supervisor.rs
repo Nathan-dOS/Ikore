@@ -108,6 +108,7 @@ impl PersistenceService {
         let service = self.clone();
         let stop = shutdown.cloned();
         let published = tokio::task::spawn_blocking(move || {
+            service.prune_disk_queue()?;
             service.reconcile_publications_until(stop.as_ref())
         })
         .await
@@ -140,7 +141,14 @@ impl PersistenceService {
         let result = self.process_claimed_job(&job, &cancellation).await;
         self.unregister_job_cancellation(&job.id);
         if let Err(error) = &result {
-            self.close_abandoned_claim(&job, &error.to_string())?;
+            self.close_abandoned_claim(&job, error)?;
+            if job
+                .pulsation_id
+                .as_deref()
+                .is_some_and(|p| self.host().paused(p))
+            {
+                return Ok(true);
+            }
         }
         result.map(|_| true)
     }

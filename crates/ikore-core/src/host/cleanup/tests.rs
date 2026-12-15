@@ -1,4 +1,6 @@
 use super::*;
+#[path = "review_disk.rs"]
+mod review_disk;
 use crate::persistence_service::CreateProjectRequest;
 struct Fixture {
     s: PersistenceService,
@@ -105,7 +107,7 @@ fn protected_cache_survives() {
             .is_err()
     );
     f.s.update_host_limits(super::super::Limits {
-        cache_bytes: 0,
+        cache_bytes: 1,
         ..Default::default()
     })
     .unwrap();
@@ -237,7 +239,10 @@ async fn unknown_cache_entries_are_never_adopted() {
             .unwrap()
             .join("stage_candidates/cache/build");
     fs::create_dir_all(&dir).unwrap();
-    let user = dir.join("existing");
+    let outside = f.s.data_root().unwrap().join("stage_candidates/unmanaged");
+    fs::create_dir_all(&outside).unwrap();
+    let user = outside.join("existing");
+    fs::write(dir.join("existing"), "preexisting cache").unwrap();
     fs::write(&user, "existing file").unwrap();
     let env = vec![(
         "CARGO_TARGET_DIR".into(),
@@ -250,15 +255,18 @@ async fn unknown_cache_entries_are_never_adopted() {
     let tracking = f.s.track_cache(&env).await.unwrap();
     let added = dir.join("added");
     fs::write(&added, "added").unwrap();
-    fs::write(&new, "user edit").unwrap();
+    fs::write(&new, "cargo rewrite").unwrap();
+    let edited = outside.join("owned");
+    fs::write(&edited, "user edit").unwrap();
     f.s.finish_cache(Some(tracking), &f.p, "next").await;
     f.s.update_host_limits(super::super::Limits {
-        cache_bytes: 0,
+        cache_bytes: 1,
         ..Default::default()
     })
     .unwrap();
     f.s.retire_outputs(&f.p, "pulse", "next").unwrap();
     assert_eq!(fs::read_to_string(user).unwrap(), "existing file");
-    assert_eq!(fs::read_to_string(new).unwrap(), "user edit");
+    assert_eq!(fs::read_to_string(edited).unwrap(), "user edit");
+    assert!(!dir.exists() && !new.exists());
     assert!(!added.exists());
 }

@@ -41,6 +41,13 @@ fn main() {
             eprintln!("error: fixture failure");
             std::process::exit(2);
         }
+        "disk-full" => {
+            if std::path::Path::new(&args[1]).is_file() {
+                eprintln!("rustc: failed to write output (os error 112)");
+                std::process::exit(1);
+            }
+            println!("fixture ok");
+        }
         "sleep" => {
             let seconds: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(30);
             std::thread::sleep(Duration::from_secs(seconds));

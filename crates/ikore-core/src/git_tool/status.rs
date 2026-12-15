@@ -103,6 +103,9 @@ async fn inspect_with_resolved(
             }
 
             if git_status.available && workspace_path.is_dir() {
+                if let Some(dir) = super::locks::directory(workspace_path) {
+                    super::locks::wait_for_status(&dir).await;
+                }
                 if let Ok(top) = run_host_command(
                     &binary,
                     workspace_path,

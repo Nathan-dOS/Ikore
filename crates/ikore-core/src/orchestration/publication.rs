@@ -6,7 +6,7 @@ use super::{
 use crate::persistence_service::PersistenceServiceError as Error;
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -122,7 +122,18 @@ pub(crate) fn observed_hash(root: &Path, relative: &str) -> Result<Option<Conten
     hash_file(&safe_target(root, relative, false)?)
 }
 
+#[cfg(test)]
 pub(crate) fn publish(
+    root: &Path,
+    relative: &str,
+    expected: &ExpectedFileContent,
+    content: &str,
+) -> Result<(), Error> {
+    publish_mediated(None, root, relative, expected, content)
+}
+
+pub(crate) fn publish_mediated(
+    journal: Option<&crate::mediated_writes::Publisher<'_>>,
     root: &Path,
     relative: &str,
     expected: &ExpectedFileContent,
@@ -148,35 +159,20 @@ pub(crate) fn publish(
         }
         PublicationReplayDecision::Apply => {}
     }
-    let target = safe_target(root, relative, true)?;
-    let parent = target
-        .parent()
-        .ok_or_else(|| forbidden("Invalid target."))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(content.as_bytes())?;
-    temp.as_file().sync_all()?;
-    // Recheck immediately before replacement. External editors do not share the host lock;
-    // this is optimistic conflict detection, not an OS-wide filesystem transaction.
-    safe_target(root, relative, false)?;
-    match publication_replay_decision(expected, &desired, hash_file(&target)?.as_ref()) {
-        PublicationReplayDecision::AcknowledgeAlreadyApplied => return Ok(()),
-        PublicationReplayDecision::Conflict => {
-            return Err(forbidden("Conflict detected before the atomic replace."));
+    // The outbox and the record share the host's existing IMMEDIATE
+    // transaction. Check the exact input again after staging, on every retry.
+    let before = crate::mediated_writes::current(root, relative)?;
+    if before.as_deref().map(|s| ContentSha256::of(s.as_bytes()))
+        != match expected {
+            ExpectedFileContent::Absent => None,
+            ExpectedFileContent::Present(h) => Some(h.clone()),
         }
-        PublicationReplayDecision::Apply => {}
+    {
+        return Err(forbidden("Conflict detected before the atomic replace."));
     }
-    if matches!(expected, ExpectedFileContent::Absent) {
-        temp.persist_noclobber(&target)
-            .map_err(|e| Error::Io(e.error))?;
-    } else {
-        temp.persist(&target).map_err(|e| Error::Io(e.error))?;
+    let write = || crate::mediated_writes::apply(root, relative, before.as_deref(), Some(content));
+    match journal {
+        Some(journal) => journal.record(relative, before.as_deref(), Some(content), write),
+        None => write(),
     }
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&target)?
-        .sync_all()?;
-    #[cfg(unix)]
-    fs::File::open(parent)?.sync_all()?;
-    Ok(())
 }

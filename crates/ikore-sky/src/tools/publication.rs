@@ -476,10 +476,29 @@ pub fn publish_prepared_stage(
             let text = String::from_utf8_lossy(&write.bytes);
             embedding_inputs(&text, &project)?;
         }
+        let mut paths = BTreeSet::new();
+        for write in &plan.writes {
+            paths.insert(format!("{OBSERVATORY_DIR}/{}", write.relative_path));
+        }
+        for (star_id, _) in &plan.metadata {
+            paths.insert(format!("{OBSERVATORY_DIR}/.sky/stars/{}.md", star_id.0));
+        }
+        if !paths.is_empty()
+            && !checkout_root
+                .join(OBSERVATORY_DIR)
+                .join("sky.toml")
+                .exists()
+        {
+            paths.insert(format!("{OBSERVATORY_DIR}/sky.toml"));
+        }
+        probe.before_batch(&paths.into_iter().collect::<Vec<_>>())?;
         // E11: pre-stage fsynced temp files and Preparing journal OUTSIDE checkout_guard so the
         // guarded section only verifies unchanged bytes and performs atomic renames (p95 <= 50 ms).
         let staged = stage_stage_writes_outside_guard(&checkout_root, &plan.writes, &plan.metadata)
-            .map_err(|failure| observatory_tool_error(&failure))?;
+            .map_err(|failure| {
+                probe.write_failure(&failure.message);
+                observatory_tool_error(&failure)
+            })?;
         let guard = checkout_guard(&checkout_root);
         let locked = guard
             .lock()
@@ -503,7 +522,10 @@ pub fn publish_prepared_stage(
                 );
                 probe.record(PublicationPhaseEvent::GuardRelease);
                 drop(locked);
-                committed.map_err(|failure| observatory_tool_error(&failure))?;
+                committed.map_err(|failure| {
+                    probe.write_failure(&failure.message);
+                    observatory_tool_error(&failure)
+                })?;
                 let mut repo_paths = BTreeSet::new();
                 if !manifest_existed
                     && checkout_root

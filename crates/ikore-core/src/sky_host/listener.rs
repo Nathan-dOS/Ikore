@@ -54,6 +54,7 @@ pub struct StepBinding {
 /// The execution tokens, the tool host, and the context of every open step (`E2`, `E3`).
 #[derive(Debug)]
 pub struct SkyTransportHost {
+    pub toolbox: crate::toolbox::bridge::Bridge,
     registry: Mutex<ExecutionRegistry>,
     tools: Arc<SkyToolHost>,
     bindings: Mutex<HashMap<ExecutionId, StepBinding>>,
@@ -64,11 +65,32 @@ impl SkyTransportHost {
     /// A transport host over `tools`; the registry shares the tools' step states (`E3`).
     pub fn new(tools: Arc<SkyToolHost>) -> Arc<Self> {
         Arc::new(Self {
+            toolbox: crate::toolbox::bridge::Bridge::default(),
             registry: Mutex::new(ExecutionRegistry::with_states(tools.states().clone())),
             tools,
             bindings: Mutex::new(HashMap::new()),
             pinned: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// A host grant is scoped to an already authenticated execution. Existing
+    /// steps have no additional privileges until the caller supplies it.
+    pub fn grant_tools(&self, token: &str, grant: crate::toolbox::bridge::Grant) -> bool {
+        let Some((id, binding)) = self.authenticate(token) else {
+            return false;
+        };
+        if binding.policy.host_context_only
+            || !self
+                .toolbox
+                .install(&id, &binding.context.project_id, grant)
+        {
+            return false;
+        }
+        if !self.still_valid(&id, token) {
+            self.toolbox.clear(&id);
+            return false;
+        }
+        true
     }
 
     pub fn tools(&self) -> &Arc<SkyToolHost> {
@@ -121,6 +143,7 @@ impl SkyTransportHost {
         if !revoked.is_empty() {
             let mut pinned = self.pinned();
             for execution in &revoked {
+                self.toolbox.clear(execution);
                 pinned.remove(execution);
             }
         }
@@ -168,6 +191,7 @@ impl SkyTransportHost {
 
     /// Pauses a step: its token dies and its state comes back for the caller to save (`FD2`, `4-Q82`).
     pub fn pause_step(&self, execution: &ExecutionId) -> Option<StepStateSnapshot> {
+        self.toolbox.clear(execution);
         self.pinned().remove(execution);
         self.registry().pause_step(execution)
     }
@@ -187,6 +211,7 @@ impl SkyTransportHost {
 
     /// Ends a step: token, state, `F8` counts, and path reservations go (`E2`, `E3`).
     pub fn end_step(&self, execution: &ExecutionId) {
+        self.toolbox.clear(execution);
         self.pinned().remove(execution);
         self.registry().end_step(execution);
         self.bindings().remove(execution);
@@ -194,6 +219,14 @@ impl SkyTransportHost {
     }
 
     /// The step behind a token, with its binding; `None` for an unknown or revoked token.
+    /// A missing token or transport error gives no evidence about process exit.
+    pub fn endpoint_liveness(
+        &self,
+        execution: &ExecutionId,
+        token: &str,
+    ) -> crate::mediated_writes::Liveness {
+        crate::mediated_writes::Liveness::pipe(self.still_valid(execution, token), false)
+    }
     fn authenticate(&self, token: &str) -> Option<(ExecutionId, StepBinding)> {
         let execution = self.registry().authenticate(token).ok()?;
         let binding = self.bindings().get(&execution).cloned()?;
@@ -379,7 +412,14 @@ pub async fn serve_connection<S>(
         let frame = String::from_utf8_lossy(&frame).into_owned();
         match session.handle(&frame, &binding.policy) {
             McpAction::Ignore => {}
-            McpAction::Reply(reply) => {
+            McpAction::Reply(mut reply) => {
+                if shared_host.still_valid(&execution, &token)
+                    && let Some(list) = reply
+                        .pointer_mut("/result/tools")
+                        .and_then(Value::as_array_mut)
+                {
+                    list.extend(shared_host.toolbox.list(&execution));
+                }
                 if let Some(negotiated) = session.negotiated_version
                     && frame.contains("\"initialize\"")
                 {
@@ -401,6 +441,39 @@ pub async fn serve_connection<S>(
                 tool,
                 arguments,
             } => {
+                if crate::toolbox::bridge::Bridge::recognizes(&tool) {
+                    let host = Arc::clone(&shared_host);
+                    let execution = execution.clone();
+                    let token = token.clone();
+                    let replies = replies.clone();
+                    let events = Arc::clone(&events);
+                    tokio::spawn(async move {
+                        let live = || host.still_valid(&execution, &token);
+                        let result = if live() {
+                            host.toolbox
+                                .dispatch(&execution, &tool, &arguments, live)
+                                .await
+                        } else {
+                            Err("invalid_execution")
+                        };
+                        record_listener_event(
+                            &events,
+                            ListenerEvent::CallServed {
+                                execution: execution.0,
+                                tool,
+                                ok: result.is_ok(),
+                            },
+                        );
+                        let reply = match result {
+                            Ok(value) => call_result(id, &Ok(value)),
+                            Err(code) => {
+                                serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,"content":[{"type":"text","text":code}]}})
+                            }
+                        };
+                        let _ = replies.send(reply).await;
+                    });
+                    continue;
+                }
                 let refusal = if !shared_host.still_valid(&execution, &token) {
                     Some(ToolErrorCode::InvalidExecution)
                 } else if !is_announced(&binding.policy, &tool) {

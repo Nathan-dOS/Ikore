@@ -1036,7 +1036,7 @@ pub fn delete_star_to_tombstone(
     })?;
     let (updated_note, tombstone) = plan_star_tombstone_text(raw_text, star_id, expected_base)?;
     let stars_dir = observatory_dir.join(".sky").join("stars");
-    fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
+    fs::create_dir_all(&stars_dir).map_err(write_io_error)?;
 
     let meta_path = stars_dir.join(format!("{}.md", star_id.0));
     write_constellation_and_metadata_with_rollback(
@@ -1152,7 +1152,7 @@ pub fn publish_star_mutations(
     }
 
     let stars_dir = observatory_dir.join(".sky").join("stars");
-    fs::create_dir_all(&stars_dir).map_err(|_| observatory_io_error())?;
+    fs::create_dir_all(&stars_dir).map_err(write_io_error)?;
 
     let meta_writes: Vec<(StarId, Vec<u8>)> = pending_meta_records
         .into_iter()
@@ -1904,6 +1904,23 @@ pub(crate) fn observatory_error(code: ObservatoryErrorCode, message: &str) -> Ob
     }
 }
 
+/// An exhausted device or handle, including both Win32 disk-full codes.
+pub fn storage_full(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(112 | 39))
+        || error.kind() == std::io::ErrorKind::StorageFull
+}
+
+fn write_io_error(error: std::io::Error) -> ObservatoryError {
+    if storage_full(&error) {
+        observatory_error(
+            ObservatoryErrorCode::ObservatoryIoError,
+            "No space left on device",
+        )
+    } else {
+        observatory_io_error()
+    }
+}
+
 pub(crate) fn observatory_io_error() -> ObservatoryError {
     observatory_error(
         ObservatoryErrorCode::ObservatoryIoError,
@@ -2049,12 +2066,12 @@ fn write_file_atomically_checked(
             .write(true)
             .create_new(true)
             .open(&tmp_path)
-            .map_err(|_| observatory_io_error())?;
-        file.write_all(bytes).map_err(|_| observatory_io_error())?;
-        file.sync_all().map_err(|_| observatory_io_error())?;
+            .map_err(write_io_error)?;
+        file.write_all(bytes).map_err(write_io_error)?;
+        file.sync_all().map_err(write_io_error)?;
         drop(file);
         before_rename()?;
-        fs::rename(&tmp_path, path).map_err(|_| observatory_io_error())
+        fs::rename(&tmp_path, path).map_err(write_io_error)
     })();
 
     if write_res.is_err() {
@@ -2125,7 +2142,7 @@ pub(crate) fn init_manifest_unlocked(
             }
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            fs::create_dir_all(&observatory_dir).map_err(|_| observatory_io_error())?;
+            fs::create_dir_all(&observatory_dir).map_err(write_io_error)?;
             let manifest_path = observatory_dir.join("sky.toml");
             write_file_atomically(&manifest_path, b"format_version = 1\n")?;
             return Ok(ObservatoryManifest {
@@ -2478,7 +2495,7 @@ fn ensure_constellation_inner(
     }
 
     if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+        fs::create_dir_all(parent).map_err(write_io_error)?;
     }
 
     let id = issue_constellation_id();
@@ -4984,7 +5001,7 @@ fn ensure_sky_recovery_dir_safe(observatory_dir: &Path) -> Result<(), Observator
 fn ensure_recovery_dir_and_gitignore(observatory_dir: &Path) -> Result<PathBuf, ObservatoryError> {
     ensure_sky_recovery_dir_safe(observatory_dir)?;
     let recovery_dir = observatory_dir.join(".sky").join("recovery");
-    fs::create_dir_all(&recovery_dir).map_err(|_| observatory_io_error())?;
+    fs::create_dir_all(&recovery_dir).map_err(write_io_error)?;
 
     let gitignore_path = recovery_dir.join(".gitignore");
     match fs::symlink_metadata(&gitignore_path) {
@@ -5219,7 +5236,7 @@ fn recover_pending_publications_inner(
                     }
                     if current.as_deref() != Some(target_bytes.as_slice()) {
                         if let Some(parent) = path.parent() {
-                            fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+                            fs::create_dir_all(parent).map_err(write_io_error)?;
                         }
                         write_file_atomically_checked(path, target_bytes, || {
                             if read_optional_file_bytes(path)? != current {
@@ -5275,7 +5292,7 @@ fn recover_pending_publications_inner(
             }
         }
 
-        fs::remove_file(&journal_path).map_err(|_| observatory_io_error())?;
+        fs::remove_file(&journal_path).map_err(write_io_error)?;
     }
 
     Ok(())
@@ -5288,7 +5305,7 @@ fn write_synced_temp_file(
     prefix: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, ObservatoryError> {
-    fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+    fs::create_dir_all(parent).map_err(write_io_error)?;
     let tmp_name = format!("{prefix}{}", generate_canonical_ulid());
     let tmp_path = parent.join(tmp_name);
     let write_res = (|| -> Result<(), ObservatoryError> {
@@ -5296,9 +5313,9 @@ fn write_synced_temp_file(
             .write(true)
             .create_new(true)
             .open(&tmp_path)
-            .map_err(|_| observatory_io_error())?;
-        file.write_all(bytes).map_err(|_| observatory_io_error())?;
-        file.sync_all().map_err(|_| observatory_io_error())?;
+            .map_err(write_io_error)?;
+        file.write_all(bytes).map_err(write_io_error)?;
+        file.sync_all().map_err(write_io_error)?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -5430,9 +5447,9 @@ pub(crate) fn commit_staged_recoverable_writes(
     }
 
     let journal_tmp = batch.journal_tmp.take().ok_or_else(observatory_io_error)?;
-    if fs::rename(&journal_tmp, &batch.journal_path).is_err() {
+    if let Err(error) = fs::rename(&journal_tmp, &batch.journal_path) {
         let _ = fs::remove_file(&journal_tmp);
-        return Err(observatory_io_error());
+        return Err(write_io_error(error));
     }
 
     let resolved_ops: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)> = batch
@@ -5444,9 +5461,9 @@ pub(crate) fn commit_staged_recoverable_writes(
     for idx in 0..batch.ops.len() {
         let target_path = batch.ops[idx].0.clone();
         let tmp_path = batch.ops[idx].1.take().ok_or_else(observatory_io_error)?;
-        let rename_res = fs::rename(&tmp_path, &target_path).map_err(|_| {
+        let rename_res = fs::rename(&tmp_path, &target_path).map_err(|error| {
             let _ = fs::remove_file(&tmp_path);
-            observatory_io_error()
+            write_io_error(error)
         });
         if let Err(err) = rename_res {
             abort_and_rollback_transaction(
@@ -5460,7 +5477,7 @@ pub(crate) fn commit_staged_recoverable_writes(
         }
     }
 
-    if let Err(err) = fs::remove_file(&batch.journal_path).map_err(|_| observatory_io_error()) {
+    if let Err(err) = fs::remove_file(&batch.journal_path).map_err(write_io_error) {
         abort_and_rollback_transaction(
             &batch.journal_path,
             &mut batch.journal,
@@ -5742,7 +5759,7 @@ fn execute_recoverable_writes_inner(
                 return Err(observatory_io_error());
             }
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+                fs::create_dir_all(parent).map_err(write_io_error)?;
             }
             write_file_atomically_checked(path, target_bytes, || {
                 if read_optional_file_bytes(path)?.as_deref() != prev_opt.as_deref() {
@@ -5769,8 +5786,8 @@ fn execute_recoverable_writes_inner(
     #[cfg(not(test))]
     let remove_hook_res: Result<(), ObservatoryError> = Ok(());
 
-    let remove_res = remove_hook_res
-        .and_then(|()| fs::remove_file(&journal_path).map_err(|_| observatory_io_error()));
+    let remove_res =
+        remove_hook_res.and_then(|()| fs::remove_file(&journal_path).map_err(write_io_error));
     if let Err(err) = remove_res {
         abort_and_rollback_transaction(
             &journal_path,

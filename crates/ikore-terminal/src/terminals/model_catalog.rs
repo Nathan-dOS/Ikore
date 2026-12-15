@@ -318,7 +318,13 @@ impl CliModelCatalogService {
         };
         let output = tokio::time::timeout(
             timeout,
-            run_bounded_probe_in_with_limit(spec, Some(workspace), MAX_MODEL_CATALOG_OUTPUT_BYTES),
+            run_bounded_probe_in_with_limit(
+                spec,
+                Some(workspace),
+                MAX_MODEL_CATALOG_OUTPUT_BYTES,
+                backend,
+                Some(&self.db_path),
+            ),
         )
         .await;
         let output = match output {

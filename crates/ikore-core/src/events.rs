@@ -156,6 +156,14 @@ impl MaintenanceWorkspaceEventSink {
 }
 
 impl WorkspaceEventSink for MaintenanceWorkspaceEventSink {
+    fn overflow(&self) {
+        if let Err(error) = self
+            .persistence
+            .rescan_workspace_checkout(&self.workspace_root)
+        {
+            eprintln!("Workspace rescan failed: {error}");
+        }
+    }
     fn emit(&self, event: WorkspaceChangedEvent) {
         if let Err(error) = self
             .persistence

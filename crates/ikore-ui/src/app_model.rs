@@ -3452,6 +3452,7 @@ impl AppModel {
             };
             let _ = this.update(cx, |model, cx| match result {
                 Ok((cancelled, snapshot)) => {
+                    model.review_cancelled_edits(pulsation_id.clone(), cx);
                     let active_id = model.apply_pulsation_snapshot(
                         project_id,
                         snapshot,
@@ -7069,10 +7070,11 @@ impl AppModel {
         };
         let generation = self.agents.update(cx, |agents, _| agents.begin(false));
         self.agents_task = Some(cx.spawn(async move |this, cx| {
-            let result = backend.cancel_jobs(pulsation_id).await;
+            let result = backend.cancel_jobs(pulsation_id.clone()).await;
             let _ = this.update(cx, |model, cx| {
                 match result {
                     Ok(cancelled) => {
+                        model.review_cancelled_edits(pulsation_id.clone(), cx);
                         model.agents.update(cx, |agents, _| {
                             if generation == agents.generation {
                                 agents.busy = false;
@@ -8889,6 +8891,7 @@ impl AppModel {
                         model.refresh_resolution_chips(cx);
                         model.poll_resolution_turn_if_pending(cx);
                         model.refresh_sky_notices(cx);
+                        model.poll_file_queue(cx);
                     }
                     model.refresh_projects_sidebar(cx);
                     // A queued message whose conversation came free without an event (an error
@@ -8896,11 +8899,11 @@ impl AppModel {
                     model.flush_chat_queue(cx);
                     model.sync_sky_companion_fix_reply(cx);
                     model.tick_footer_clock(cx);
-                    if model
-                        .core
-                        .as_ref()
-                        .is_some_and(|core| !core.persistence().host().disk_alerts().is_empty())
-                    {
+                    if model.core.as_ref().is_some_and(|core| {
+                        !core.persistence().host().disk_alerts().is_empty()
+                            || core.persistence().host().commands.current().is_some()
+                            || ikore_core::git_tool::locks::first_alert().is_some()
+                    }) {
                         cx.notify();
                     }
                     true

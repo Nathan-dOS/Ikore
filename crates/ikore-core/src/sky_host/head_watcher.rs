@@ -279,6 +279,7 @@ impl BranchNotifier for CollectingBranchNotifier {
 }
 
 struct ReadyWatchedProject {
+    overflow: bool,
     project_id: String,
     token: u64,
     workspace_root: PathBuf,
@@ -309,8 +310,9 @@ fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
                 {
                     continue;
                 }
-                if entry.watcher.poll_ready_or_mark_idle(now_ms).is_some() {
+                if let Some(batch) = entry.watcher.poll_ready_or_mark_idle(now_ms) {
                     batch_ready.push(ReadyWatchedProject {
+                        overflow: batch.overflow,
                         project_id: project_id.clone(),
                         token: entry.token,
                         workspace_root: entry.workspace_root.clone(),
@@ -359,6 +361,11 @@ fn run_head_watcher_loop(db_path: PathBuf, runtime: Arc<HeadWatcherRuntime>) {
                 continue;
             };
             if observed_branch == last_branch && observed_oid == last_oid {
+                if item.overflow
+                    && let Some(service) = app.attached_persistence()
+                {
+                    let _ = service.rescan_checkout(&item.project_id);
+                }
                 continue;
             }
 
@@ -610,6 +617,14 @@ impl SkyApp {
             && self.consume_app_commit_marker(project_id, &new_branch, &new_oid)
         {
             self.acknowledge_app_commit_head(project_id, &new_branch, &new_oid);
+            if let Some(service) = self.attached_persistence() {
+                service
+                    .acknowledge_checkout_commit(project_id, &new_branch, &new_oid)
+                    .map_err(|err| BranchSwitchError {
+                        code: BranchSwitchErrorCode::IndexUnavailable,
+                        message: err.to_string(),
+                    })?;
+            }
             let _ = self.migrate_human_edit_incidents_across_head(
                 project_id,
                 workspace_root,
@@ -690,6 +705,14 @@ impl SkyApp {
             notifier,
         )?;
 
+        if let Some(service) = self.attached_persistence() {
+            service
+                .observe_checkout_change(project_id, false)
+                .map_err(|err| BranchSwitchError {
+                    code: BranchSwitchErrorCode::IndexUnavailable,
+                    message: err.to_string(),
+                })?;
+        }
         // Emit `sky_events` before pruning (`4-Q82`).
         self.emit_generation_events(&handle, &result.generation)
             .map_err(|_| BranchSwitchError {

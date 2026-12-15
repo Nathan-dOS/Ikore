@@ -737,7 +737,7 @@ fn v9_upgrade_preserves_outputs_checkpoints_and_restorable_wal_backup() {
         .filter(|p| {
             p.file_name()
                 .to_string_lossy()
-                .starts_with("ikore.pre-v24.")
+                .starts_with(&ikore_test_support::upgrade_backup_prefix())
         })
         .collect::<Vec<_>>();
     assert_eq!(backups.len(), 1);
@@ -795,7 +795,7 @@ fn v9_upgrade_preserves_outputs_checkpoints_and_restorable_wal_backup() {
             .filter(|p| p
                 .file_name()
                 .to_string_lossy()
-                .starts_with("ikore.pre-v24."))
+                .starts_with(&ikore_test_support::upgrade_backup_prefix()))
             .count(),
         1
     );
@@ -1001,7 +1001,7 @@ fn v12_upgrade_backs_up_and_never_replays_historical_learning_intents() {
         .filter(|p| {
             p.file_name()
                 .to_string_lossy()
-                .starts_with("ikore.pre-v24.")
+                .starts_with(&ikore_test_support::upgrade_backup_prefix())
         })
         .collect::<Vec<_>>();
     assert_eq!(backups.len(), 1);

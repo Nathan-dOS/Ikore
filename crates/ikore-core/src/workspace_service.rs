@@ -525,70 +525,166 @@ impl TreeBuilder {
 }
 
 pub struct WorkspaceWatcher {
-    _watcher: RecommendedWatcher,
+    stop: std::sync::mpsc::Sender<()>,
+    closed: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 pub trait WorkspaceEventSink: Send + Sync {
     fn emit(&self, event: WorkspaceChangedEvent);
+    fn overflow(&self) {}
 }
 
 #[derive(Debug, Default)]
 pub struct NoopWorkspaceEventSink;
-
 impl WorkspaceEventSink for NoopWorkspaceEventSink {
     fn emit(&self, _event: WorkspaceChangedEvent) {}
 }
 
+#[derive(Default)]
+struct WorkspaceBatch {
+    pending: crate::git_tool::watch::Batcher,
+    failed: bool,
+    lost: bool,
+}
+type SharedBatch = Arc<std::sync::Mutex<WorkspaceBatch>>;
+fn elapsed_ms(start: std::time::Instant) -> u64 {
+    start.elapsed().as_millis() as u64
+}
+
+fn native_workspace_watcher(
+    root: &Path,
+    state: SharedBatch,
+    start: std::time::Instant,
+    signal: std::sync::mpsc::SyncSender<()>,
+) -> notify::Result<RecommendedWatcher> {
+    let watch_root = root.to_owned();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(event) = result {
+            if event.need_rescan() {
+                guard.lost = true;
+            }
+            if let EventKind::Access(access) = &event.kind
+                && !matches!(access, AccessKind::Close(AccessMode::Write))
+            {
+                return;
+            }
+            let now = elapsed_ms(start);
+            for path in &event.paths {
+                if let Some(relative) = to_relative_event_path(&watch_root, path)
+                    && !relative.is_empty()
+                {
+                    guard
+                        .pending
+                        .push(now, &relative, map_event_kind(&event.kind));
+                }
+            }
+        } else {
+            guard.failed = true;
+        }
+        let _ = signal.try_send(());
+    })?;
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    Ok(watcher)
+}
 impl WorkspaceWatcher {
     pub fn start(
         root: PathBuf,
         event_sink: Arc<dyn WorkspaceEventSink>,
     ) -> Result<Self, WorkspaceServiceError> {
-        let watch_root = root.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                let event = match result {
-                    Ok(event) => event,
-                    Err(error) => {
-                        eprintln!("workspace watcher error: {error}");
-                        return;
-                    }
-                };
-
-                // Reads by the mapper must not feed back into workspace maintenance.
-                if let EventKind::Access(access) = &event.kind
-                    && !matches!(access, AccessKind::Close(AccessMode::Write))
+        use std::{
+            sync::{PoisonError, mpsc},
+            time::{Duration, Instant},
+        };
+        let state = SharedBatch::default();
+        let start = Instant::now();
+        let (signal, wake) = mpsc::sync_channel(1);
+        let watcher = native_workspace_watcher(&root, state.clone(), start, signal.clone())
+            .map_err(WorkspaceServiceError::Notify)?;
+        let (stop, shutdown) = mpsc::channel();
+        let (finish, closed) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("workspace-batches".into())
+            .spawn(move || {
+                let mut active = Some(watcher);
+                let mut breaker = crate::git_tool::watch::Breaker::default();
+                while matches!(shutdown.try_recv(), Err(mpsc::TryRecvError::Empty)) && root.is_dir()
                 {
-                    return;
-                }
-                let kind = map_event_kind(&event.kind).to_string();
-                let timestamp = Utc::now().to_rfc3339();
-
-                for path in event.paths {
-                    let Some(relative_path) = to_relative_event_path(&watch_root, &path) else {
-                        continue;
+                    let now = elapsed_ms(start);
+                    let (batch, failed, lost, wait) = {
+                        let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        let batch = guard.pending.poll(now);
+                        let delay = guard
+                            .pending
+                            .deadline()
+                            .map_or(150, |at| at.saturating_sub(now));
+                        (
+                            batch,
+                            std::mem::take(&mut guard.failed),
+                            std::mem::take(&mut guard.lost),
+                            delay,
+                        )
                     };
-
-                    if !is_watched_path(Path::new(&relative_path)) {
-                        continue;
+                    if failed {
+                        active = None;
+                        breaker.failure(now);
                     }
-
-                    let payload = WorkspaceChangedEvent {
-                        kind: kind.clone(),
-                        relative_path,
-                        timestamp: timestamp.clone(),
-                    };
-
-                    event_sink.emit(payload);
+                    if active.is_none() && breaker.ready(now) {
+                        match native_workspace_watcher(&root, state.clone(), start, signal.clone())
+                        {
+                            Ok(w) => {
+                                active = Some(w);
+                                event_sink.overflow();
+                            }
+                            Err(_) => breaker.failure(now),
+                        }
+                    }
+                    if lost || batch.as_ref().is_some_and(|b| b.overflow) {
+                        event_sink.overflow();
+                    }
+                    if let Some(batch) = batch {
+                        let timestamp = Utc::now().to_rfc3339();
+                        for (relative_path, kind) in batch.events {
+                            if is_watched_path(Path::new(&relative_path)) {
+                                event_sink.emit(WorkspaceChangedEvent {
+                                    relative_path,
+                                    kind,
+                                    timestamp: timestamp.clone(),
+                                });
+                            }
+                        }
+                    }
+                    let _ = wake.recv_timeout(Duration::from_millis(wait));
                 }
+                drop(active);
+                let _ = finish.send(());
             })
-            .map_err(WorkspaceServiceError::Notify)?;
-
-        watcher
-            .watch(&root, RecursiveMode::Recursive)
-            .map_err(WorkspaceServiceError::Notify)?;
-
-        Ok(Self { _watcher: watcher })
+            .map_err(WorkspaceServiceError::Io)?;
+        Ok(Self {
+            stop,
+            closed: std::sync::Mutex::new(closed),
+            worker: Some(worker),
+        })
+    }
+    pub fn wait_closed(&self, limit: std::time::Duration) -> bool {
+        !matches!(
+            self.closed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recv_timeout(limit),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        )
+    }
+}
+impl Drop for WorkspaceWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -2032,7 +2128,10 @@ fn map_event_kind(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::Create(_) => "created",
         EventKind::Modify(ModifyKind::Name(_)) => "renamed",
-        EventKind::Modify(_) => "modified",
+        // On Linux, CLOSE_WRITE can be the final event for a path in a batch.
+        EventKind::Modify(_) | EventKind::Access(AccessKind::Close(AccessMode::Write)) => {
+            "modified"
+        }
         EventKind::Remove(_) => "removed",
         _ => "other",
     }
@@ -2066,6 +2165,18 @@ mod tests {
             content: content.to_string(),
             expected_revision: expected_revision.to_string(),
         }
+    }
+
+    #[test]
+    fn workspace_watcher_write_close_preserves_the_batched_modification() {
+        let mut batch = crate::git_tool::watch::Batcher::default();
+        let write = EventKind::Modify(ModifyKind::Any);
+        let close = EventKind::Access(AccessKind::Close(AccessMode::Write));
+        batch.push(0, "edited.rs", map_event_kind(&write));
+        batch.push(1, "edited.rs", map_event_kind(&close));
+        let events = batch.poll(75).unwrap().events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events["edited.rs"], "modified");
     }
 
     #[test]

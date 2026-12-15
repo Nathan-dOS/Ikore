@@ -97,6 +97,8 @@ mod risk_persistence;
 pub use risk_persistence::{
     CheckpointRiskStatus, MAX_ACKNOWLEDGEMENT_CHARS, RiskAcknowledgement, RiskAcknowledgementRecord,
 };
+#[path = "orchestration/checkout.rs"]
+mod checkout;
 #[path = "orchestration/coordination.rs"]
 mod coordination;
 #[path = "feature_forge/persistence.rs"]
@@ -176,6 +178,10 @@ mod embedded {
     use refinery::embed_migrations;
     embed_migrations!("migrations");
 }
+
+#[cfg(test)]
+#[path = "orchestration/review_upgrade.rs"]
+mod review_upgrade;
 
 // Test builds only (never the desktop binary): a brand-new test database is
 // copied from a migrated template instead of running every migration again.
@@ -1532,8 +1538,16 @@ pub struct ListAgentRunsResponse {
     pub runs: Vec<AgentRunListItem>,
 }
 
+// If even the pause transition hits SQLITE_FULL, hold the claim until
+// Retry can write again. Normal crash recovery still owns process restarts.
+#[derive(Debug, Clone)]
+enum PendingDiskClaim {
+    Stage(Box<Job>),
+    Automation(Box<custom_pipeline_engine::AutomationClaim>),
+}
 #[derive(Debug, Default)]
 struct RuntimeControl {
+    pending_disk_claims: Mutex<HashMap<String, PendingDiskClaim>>,
     cancellations: Mutex<HashMap<String, CancellationToken>>,
     manual_api_cancellations: Mutex<HashMap<String, CancellationToken>>,
     /// In-memory `base_changed` pause reasons for running pulsation/learning jobs (`4-Q91`),
@@ -1629,9 +1643,15 @@ impl PersistenceService {
                     "History changed while opening. Reopen Ikore.".into(),
                 ));
             }
-            let runner = embedded::migrations::runner();
+            let runner = embedded::migrations::runner()
+                .set_abort_missing(false)
+                .set_abort_divergent(true);
             if existed {
-                crate::orchestration::upgrade::backup_before_upgrade(&connection, app_data_dir)?;
+                crate::orchestration::upgrade::backup_before_upgrade(
+                    &connection,
+                    app_data_dir,
+                    &runner,
+                )?;
             }
             let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
             if mode != "wal" {
@@ -1643,16 +1663,19 @@ impl PersistenceService {
             crate::orchestration::upgrade::reconcile_migration_checksums(&connection, &runner)?;
             // V24 rebuilds CHECK-constrained tables without cascading into their history.
             connection.pragma_update(None, "foreign_keys", "OFF")?;
-            runner
+            let report = runner
                 .run(&mut connection)
                 .map_err(PersistenceServiceError::Migration)?;
-            let broken_references: i64 = connection.query_row(
-                "SELECT count(*) FROM pragma_foreign_key_check",
-                [],
-                |row| row.get(0),
-            )?;
             connection.pragma_update(None, "foreign_keys", "ON")?;
-            if broken_references != 0 {
+            // A foreign key walk is part of migration validation. It would
+            // scan the entire history even on a clean, unchanged startup.
+            if !report.applied_migrations().is_empty()
+                && connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
                 return Err(PersistenceServiceError::Validation(
                     "Migration left invalid foreign keys".into(),
                 ));
@@ -3029,6 +3052,7 @@ impl PersistenceService {
         }
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
+        self.rescan_checkout(&project.id)?;
         self.adopt_custom_pipelines(&project.id)?;
         self.activate_project_sky(&project.id, &project.workspace_path);
 
@@ -4251,7 +4275,35 @@ impl PersistenceService {
                 updated
             }
             StageFailureDecision::RetryStage => {
-                if class == crate::orchestration::FailureClass::VerificationRejected {
+                if error_code == "base_changed" {
+                    crate::git_tool::base::resume(transaction, &current.project_id, &pulsation_id)?;
+                    transaction.execute(
+                        "UPDATE artifact_publications SET last_error=NULL WHERE pulsation_id=?1 AND last_error='base_changed'",
+                        [&pulsation_id],
+                    )?;
+                }
+                if error_code == "base_changed"
+                    && transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND status='done')",
+                        [&producer_job_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    let updated = Self::transition_pulsation(
+                        transaction,
+                        &current,
+                        PulsationStatus::Running,
+                        stage,
+                        "integration_publication_pending",
+                        Some("Retrying the accepted publication."),
+                    )?;
+                    transaction.execute(
+                        "UPDATE pulsations SET integration_state_version=state_version
+                        WHERE id=?1 AND integration_checkpoint_id IS NOT NULL",
+                        [&pulsation_id],
+                    )?;
+                    updated
+                } else if class == crate::orchestration::FailureClass::VerificationRejected {
                     Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {
                     Self::resume_failed_stage(transaction, &current, stage, &producer_job_id, &now)?
@@ -5199,6 +5251,7 @@ impl PersistenceService {
         let cancelled_verifiers = Self::cancel_stage_verifiers_in_tx(&tx, &pulse, &now)?;
         Self::enqueue_learning(&tx, &pulse)?;
         tx.commit()?;
+        self.host().forget_disk_execution(&pulse);
         for id in &ids {
             self.request_job_cancellation(id);
         }
@@ -5492,6 +5545,13 @@ impl PersistenceService {
         tx.execute("UPDATE jobs SET status='failed',cancellation_reason='superseded',last_error='Preparation interrupted by a restart; context is gathered on demand.' WHERE kind='prepare_context' AND status IN ('pending','running','interrupted')",[])?;
         tx.execute("UPDATE pulsation_preparation SET prespec_state='cancelled',diagnostic='Preparation interrupted by a restart; context is gathered on demand.' WHERE prespec_state IN ('pending','running')",[])?;
         tx.commit()?;
+        let projects = db
+            .prepare("SELECT id FROM projects WHERE is_archived=0")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for project in projects {
+            self.rescan_checkout(&project)?;
+        }
         self.reconcile_publications()
     }
 
@@ -6649,8 +6709,8 @@ impl PersistenceService {
         transaction.execute(
             "UPDATE jobs SET status='interrupted',last_error=?2,cancellation_reason=NULL,
                cancel_requested_at=NULL,available_at=NULL,finished_at=?3,updated_at=?3
-             WHERE id=?1 AND status='running'",
-            params![job_id, diagnostic, now],
+             WHERE id=?1 AND (status='running' OR (status='pending' AND ?4='base_changed'))",
+            params![job_id, diagnostic, now, error_code],
         )?;
         if let Some(run_id) = agent_run_id {
             transaction.execute(
@@ -7155,6 +7215,15 @@ impl PersistenceService {
                     tx.execute("UPDATE jobs SET status='failed',cancellation_reason='superseded' WHERE id=?1 AND status='running' AND attempts=?2",params![job.id,job.attempts])?;
                     self.close_sky_stage_in_tx(&tx, &job.id, false)?;
                     tx.commit()?;
+                    return Err(error);
+                }
+                if crate::host::disk::full_failure(&error)
+                    || job
+                        .pulsation_id
+                        .as_deref()
+                        .is_some_and(|p| self.host().paused(p))
+                {
+                    // The supervisor parks this claim without charging a failure.
                     return Err(error);
                 }
                 let can_retry = self.should_retry(&error, job.attempts, &runtime_config);
@@ -9748,6 +9817,8 @@ mod tests {
             "cli_cancelled",
             "cli_configuration_invalid",
             "cli_security_failed",
+            "cli_certificate",
+            "cli_process_growth",
             "cli_persistence_failed",
             "cli_redaction_failed",
             "cli_invalid_state_transition",
