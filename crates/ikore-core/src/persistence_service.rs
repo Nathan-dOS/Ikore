@@ -97,6 +97,8 @@ mod risk_persistence;
 pub use risk_persistence::{
     CheckpointRiskStatus, MAX_ACKNOWLEDGEMENT_CHARS, RiskAcknowledgement, RiskAcknowledgementRecord,
 };
+#[path = "orchestration/checkout.rs"]
+mod checkout;
 #[path = "orchestration/coordination.rs"]
 mod coordination;
 #[path = "feature_forge/persistence.rs"]
@@ -3029,6 +3031,7 @@ impl PersistenceService {
         }
         // Feature 25 (P2): the boxes adopt the pipelines' new versions.
         drop(connection);
+        self.rescan_checkout(&project.id)?;
         self.adopt_custom_pipelines(&project.id)?;
         self.activate_project_sky(&project.id, &project.workspace_path);
 
@@ -4253,8 +4256,33 @@ impl PersistenceService {
             StageFailureDecision::RetryStage => {
                 if error_code == "base_changed" {
                     crate::git_tool::base::resume(transaction, &current.project_id, &pulsation_id)?;
+                    transaction.execute(
+                        "UPDATE artifact_publications SET last_error=NULL WHERE pulsation_id=?1 AND last_error='base_changed'",
+                        [&pulsation_id],
+                    )?;
                 }
-                if class == crate::orchestration::FailureClass::VerificationRejected {
+                if error_code == "base_changed"
+                    && transaction.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND status='done')",
+                        [&producer_job_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    let updated = Self::transition_pulsation(
+                        transaction,
+                        &current,
+                        PulsationStatus::Running,
+                        stage,
+                        "integration_publication_pending",
+                        Some("Retrying the accepted publication."),
+                    )?;
+                    transaction.execute(
+                        "UPDATE pulsations SET integration_state_version=state_version
+                        WHERE id=?1 AND integration_checkpoint_id IS NOT NULL",
+                        [&pulsation_id],
+                    )?;
+                    updated
+                } else if class == crate::orchestration::FailureClass::VerificationRejected {
                     Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {
                     Self::resume_failed_stage(transaction, &current, stage, &producer_job_id, &now)?
@@ -5495,6 +5523,13 @@ impl PersistenceService {
         tx.execute("UPDATE jobs SET status='failed',cancellation_reason='superseded',last_error='Preparation interrupted by a restart; context is gathered on demand.' WHERE kind='prepare_context' AND status IN ('pending','running','interrupted')",[])?;
         tx.execute("UPDATE pulsation_preparation SET prespec_state='cancelled',diagnostic='Preparation interrupted by a restart; context is gathered on demand.' WHERE prespec_state IN ('pending','running')",[])?;
         tx.commit()?;
+        let projects = db
+            .prepare("SELECT id FROM projects WHERE is_archived=0")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for project in projects {
+            self.rescan_checkout(&project)?;
+        }
         self.reconcile_publications()
     }
 
@@ -6652,8 +6687,8 @@ impl PersistenceService {
         transaction.execute(
             "UPDATE jobs SET status='interrupted',last_error=?2,cancellation_reason=NULL,
                cancel_requested_at=NULL,available_at=NULL,finished_at=?3,updated_at=?3
-             WHERE id=?1 AND status='running'",
-            params![job_id, diagnostic, now],
+             WHERE id=?1 AND (status='running' OR (status='pending' AND ?4='base_changed'))",
+            params![job_id, diagnostic, now, error_code],
         )?;
         if let Some(run_id) = agent_run_id {
             transaction.execute(

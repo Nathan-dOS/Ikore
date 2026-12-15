@@ -27,7 +27,6 @@ impl PersistenceService {
                 r.check(p, a, &root)?;
             }
             if ownership::claim(&tx, p, &a.execution, &paths)? != Outcome::Applied {
-                tx.commit()?;
                 return Err(invalid(
                     "Waiting for all rewrite targets. Check the file queue.",
                 ));

@@ -382,6 +382,10 @@ async fn formatter_all_or_none() {
         "fixture before A"
     );
     assert!(p.db.owned_paths(&p.id, "formatter").unwrap().is_empty());
+    assert!(
+        p.db.write_queue(&p.id).unwrap().is_empty(),
+        "failed formatter left a ticket"
+    );
     p.db.finish_writes(&p.id, "other").unwrap();
     assert!(
         p.db.run_rewriter(&p.id, &actor, &cmd, &reads, &stop)

@@ -19,6 +19,9 @@ pub(super) struct Fixture {
     pub(super) project: String,
 }
 
+#[path = "review_run_tests.rs"]
+mod review_runs;
+
 pub(super) fn fixture() -> Fixture {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();

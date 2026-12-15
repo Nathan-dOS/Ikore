@@ -65,7 +65,7 @@ pub(crate) fn owners(db: &Connection, p: &str) -> Result<Vec<String>, Error> {
     Ok(db.prepare("SELECT execution FROM write_owners WHERE project=?1 UNION SELECT execution FROM write_waiters WHERE project=?1 ORDER BY execution")?
         .query_map([p],|r|r.get(0))?.collect::<Result<_,_>>()?)
 }
-pub(super) fn active(db: &Connection, p: &str, e: &str) -> Result<(), Error> {
+pub(super) fn is_active(db: &Connection, p: &str, e: &str) -> Result<bool, Error> {
     let valid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND is_archived=0)
         AND NOT EXISTS(SELECT 1 FROM retired_writers WHERE project=?1 AND execution=?2)
@@ -73,7 +73,10 @@ pub(super) fn active(db: &Connection, p: &str, e: &str) -> Result<(), Error> {
         [p, e],
         |r| r.get(0),
     )?;
-    if !valid || e.trim().is_empty() {
+    Ok(valid && !e.trim().is_empty())
+}
+pub(super) fn active(db: &Connection, p: &str, e: &str) -> Result<(), Error> {
+    if !is_active(db, p, e)? {
         return Err(invalid("Retired execution or inactive project."));
     }
     Ok(())
@@ -106,6 +109,15 @@ fn graph(db: &Connection, p: &str, queue: &[Waiting]) -> Result<Graph, Error> {
 pub(super) fn claim(db: &Connection, p: &str, e: &str, paths: &[String]) -> Result<Outcome, Error> {
     active(db, p, e)?;
     crate::git_tool::base::guard(db, p, e)?;
+    claim_pinned(db, p, e, paths)
+}
+
+pub(super) fn claim_pinned(
+    db: &Connection,
+    p: &str,
+    e: &str,
+    paths: &[String],
+) -> Result<Outcome, Error> {
     let set: BTreeSet<_> = paths.iter().map(|s| key(s)).collect();
     if set.is_empty() || set.len() != paths.len() {
         return Err(invalid("Choose distinct write targets."));
@@ -150,7 +162,7 @@ pub(super) fn claim(db: &Connection, p: &str, e: &str, paths: &[String]) -> Resu
 }
 pub(super) fn end(db: &Connection, p: &str, e: &str, retire: bool) -> Result<(), Error> {
     db.execute(
-        "DELETE FROM checkout_bases WHERE project=?1 AND execution=?2",
+        "INSERT INTO finish_execution_writes(project,execution) VALUES(?1,?2)",
         [p, e],
     )?;
     if retire {
@@ -159,14 +171,6 @@ pub(super) fn end(db: &Connection, p: &str, e: &str, retire: bool) -> Result<(),
             [p, e],
         )?;
     }
-    db.execute(
-        "DELETE FROM write_owners WHERE project=?1 AND execution=?2",
-        [p, e],
-    )?;
-    db.execute(
-        "DELETE FROM write_waiters WHERE project=?1 AND execution=?2",
-        [p, e],
-    )?;
     Ok(())
 }
 impl PersistenceService {

@@ -106,7 +106,6 @@ pub(crate) fn sync_project(
             if persistence.cleaning_project(project)
                 || publisher.reserve(&paths)? != Outcome::Applied
             {
-                tx.commit()?;
                 continue;
             }
             let result = mirror_job(Path::new(&registered), &job, &publisher);

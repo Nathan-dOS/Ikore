@@ -20,7 +20,7 @@ pub(crate) fn backup_before_upgrade(db: &Connection, directory: &Path) -> Result
         0
     };
     let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if version >= 89 && mode == "wal" {
+    if version >= 90 && mode == "wal" {
         return Ok(());
     }
 
@@ -42,7 +42,7 @@ pub(crate) fn backup_before_upgrade(db: &Connection, directory: &Path) -> Result
     file.as_file().sync_all()?;
     let hash = crate::file_digest(file.path())?;
     let id = uuid::Uuid::parse_str(&hash[..32]).expect("32 hexadecimal digits");
-    let target = if exists && version < 24 { 24 } else { 89 };
+    let target = if exists && version < 24 { 24 } else { 90 };
     let backup = directory.join(format!(
         "{}.pre-v{target}.{id}.db",
         crate::app_names::snapshot_prefix()

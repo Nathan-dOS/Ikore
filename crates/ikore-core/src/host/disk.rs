@@ -317,7 +317,7 @@ impl Drop for Admission<'_> {
 impl PersistenceService {
     pub(crate) fn disk_admission(
         &self,
-        db: &Connection,
+        db: &rusqlite::Transaction<'_>,
         project: &str,
         pipeline: &str,
         execution: &str,
@@ -332,11 +332,16 @@ impl PersistenceService {
             [project],
             |r| r.get::<_, String>(0),
         )?);
-        if access != Access::Read
-            && crate::git_tool::base::pin(db, project, execution, &path)?
-                != crate::git_tool::base::State::Ready
-        {
-            return Ok(None);
+        if access != Access::Read {
+            use crate::git_tool::base::{State, pin};
+            match pin(db, project, execution, &path)? {
+                State::Ready => {}
+                State::Stopped(_) => return Ok(None),
+                State::BaseChanged => {
+                    Self::park_pending_checkout(db, project, execution)?;
+                    return Ok(None);
+                }
+            }
         }
         let (volume, space) = match self.host().sample(&path) {
             Ok(sample) => sample,
@@ -519,14 +524,10 @@ impl PersistenceService {
         execution: &str,
         access: Access,
     ) -> Result<bool, Error> {
-        let claim = self.disk_admission(
-            &*self.connection()?,
-            project,
-            "pulse",
-            execution,
-            access,
-            execution,
-        )?;
+        let mut db = self.connection()?;
+        let tx = db.transaction()?;
+        let claim = self.disk_admission(&tx, project, "pulse", execution, access, execution)?;
+        tx.commit()?;
         Ok(claim.map(Admission::committed).is_some())
     }
     #[cfg(any(test, feature = "test-db-template"))]

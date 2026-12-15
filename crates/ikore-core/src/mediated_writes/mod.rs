@@ -247,7 +247,36 @@ pub(crate) struct Publisher<'a> {
     pub project: &'a str,
     pub actor: Actor,
 }
+pub(crate) enum PublicationAdmission {
+    Inactive,
+    Changed,
+    Stopped(String),
+    Waiting,
+    Ready,
+}
+
 impl Publisher<'_> {
+    /// The serial outbox is retried with the same identity and path. Only
+    /// that caller may persist a ticket when admission is deferred.
+    pub(crate) fn admit_outbox(
+        &self,
+        root: &std::path::Path,
+        path: &String,
+    ) -> Result<PublicationAdmission, Error> {
+        use crate::git_tool::base::{State, pin};
+        let (db, p, e) = (self.db, self.project, self.actor.execution.as_str());
+        if !ownership::is_active(db, p, e)? {
+            return Ok(PublicationAdmission::Inactive);
+        }
+        Ok(match pin(db, p, e, root)? {
+            State::BaseChanged => PublicationAdmission::Changed,
+            State::Stopped(message) => PublicationAdmission::Stopped(message),
+            State::Ready => match ownership::claim_pinned(db, p, e, std::slice::from_ref(path))? {
+                Outcome::Applied => PublicationAdmission::Ready,
+                _ => PublicationAdmission::Waiting,
+            },
+        })
+    }
     pub fn reserve(&self, paths: &[String]) -> Result<Outcome, Error> {
         ownership::claim(self.db, self.project, &self.actor.execution, paths)
     }

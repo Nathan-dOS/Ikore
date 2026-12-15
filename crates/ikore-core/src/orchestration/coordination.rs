@@ -148,6 +148,7 @@ impl PersistenceService {
                 &Self::job_slot_token(&job),
             )?
             else {
+                tx.commit()?;
                 return Ok(None);
             };
             Some(claim)
@@ -240,8 +241,6 @@ impl PersistenceService {
                    AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='main')
                    AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
                        WHERE o.job_class='main' AND o.pulsation_id=p.id AND a.acceptance='accepted' AND o.state NOT IN ('applied','cancelled'))
-                   AND NOT EXISTS(SELECT 1 FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id
-                       WHERE o.job_class='main' AND o.pulsation_id IN (SELECT id FROM coordinated_pulsations) AND a.acceptance='accepted' AND o.state IN ('pending','applying') AND NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=o.pulsation_id))
                  ORDER BY CASE WHEN s.active_pulsation_id=p.id THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
             )?;
             stmt.query_map([Self::now_iso()], |row| {
@@ -273,6 +272,7 @@ impl PersistenceService {
             }
         }
         let Some((mut job, project, stage, admission)) = selected else {
+            tx.commit()?;
             return Ok(None);
         };
         let pulse = job.pulsation_id.as_deref().expect("stage pulse");

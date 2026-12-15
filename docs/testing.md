@@ -1215,6 +1215,18 @@ Run `cargo nt --profile strict -E 'binary_id(ikore-test-support::host_toolbox) |
 
 ## Feature 28 file mediation and authorship
 
+### Post-delivery queue regression tests
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(review_queue::) | test(review_runs::) | test(f2_app_branch_commit) | test(=formatter_all_or_none)'`.
+
+| Failure | Observable result |
+|---|---|
+| F1 | A changed checkout parks the accepted publication. Retry publishes the original bytes once, including the final integration, or preserves a divergent file. A released writer ends with a reason. Recovery and another project's claim succeed during a stopped operation and after archival. |
+| F2 | A queued stage and a writing automation step expose Retry or Resume. Startup notices a changed ref. A local Git commit on a new branch parks another deferred writer before its scheduled time. |
+| F3 | Editing an owned file after a commit records the developer and rejects a stale second save. |
+| F4 | SQLite statement tracing bounds one scheduler cycle behind a ticket. Cancelling the waiter permits the next write, cleanup and deletion. An unsuccessful formatter leaves no ticket. |
+| F5 | A custom run retains reservations while waiting for a decision and through recovery. Completion and cancellation clear owners, tickets, command reservations and checkout pins together. |
+
 Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::mediated_writes) | test(mediated_writes::) | test(bridge_read_write) | test(last_edit_wins) | test(sqlite_runtime_tests::) | test(running_legacy_instance) | test(orchestration::serial_tests::) | test(orchestration::cleanup::tests::) | test(project_deletion::tests::) | test(host::cleanup::tests::) | binary_id(ikore-test-support::host_lifecycle)'` for the focused tests. Use the full tier and doctests before publication. All files and databases live in disposable directories.
 
 | Risk | Evidence |

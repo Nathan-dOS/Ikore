@@ -256,6 +256,9 @@ impl PersistenceService {
     > {
         use crate::workspace_service::{WorkspaceServiceError as W, write_workspace_file_atomic};
         let io = |e: Error| W::Io(std::io::Error::other(e.to_string()));
+        if self.host().closing() {
+            return Err(W::Io(std::io::Error::other("The app is closing.")));
+        }
         let mut db = self.connection().map_err(io)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -272,8 +275,8 @@ impl PersistenceService {
         let mut journal = None;
         if let Some((project, execution, _)) = held {
             let actor = Actor::developer(&execution);
-            self.check_writer_available(&tx, &project, &actor)
-                .map_err(io)?;
+            // Ownership attributes this edit. The editor's revision check
+            // protects the bytes even while the owning pipeline is parked.
             let before = current(folder, &path).map_err(io)?;
             journal = Some(
                 prepare(

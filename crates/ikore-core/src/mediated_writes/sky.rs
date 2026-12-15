@@ -49,7 +49,6 @@ impl<'a> SkyJournal<'a> {
         service.check_writer_available(&tx, self.project, &self.actor)?;
         let root = root(&tx, self.project)?;
         if ownership::claim(&tx, self.project, &self.actor.execution, paths)? != Outcome::Applied {
-            tx.commit()?;
             return Err(invalid("Waiting for Sky publication targets."));
         }
         let mut pending = vec![];

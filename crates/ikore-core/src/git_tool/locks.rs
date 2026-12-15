@@ -71,12 +71,10 @@ pub(crate) fn report(path: &Path, message: String, lock: bool) {
         );
 }
 pub fn first_alert() -> Option<Alert> {
-    ALERTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .next()
-        .cloned()
+    let mut alerts = ALERTS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Git operations clear themselves. Keep explicit lock confirmations.
+    alerts.retain(|path, alert| alert.lock || path.try_exists().unwrap_or(true));
+    alerts.values().next().cloned()
 }
 pub fn retry(path: &Path) -> bool {
     if !matches!(path.try_exists(), Ok(false)) {

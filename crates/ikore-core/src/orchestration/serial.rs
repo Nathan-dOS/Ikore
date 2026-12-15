@@ -1624,6 +1624,7 @@ impl PersistenceService {
         }
         let _slot = self.slot_guard(token.clone()).quiet();
         let mut progressed = false;
+        let mut deferred = Vec::<String>::new();
         // Bounded reconciliation; supervisor notifications/timer continue any remaining work.
         for _ in 0..8 {
             if shutdown.is_some_and(CancellationToken::is_cancelled) {
@@ -1631,21 +1632,35 @@ impl PersistenceService {
             }
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let candidate=tx.query_row("SELECT o.artifact_id FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id JOIN pulsations p ON p.id=o.pulsation_id JOIN jobs j ON j.id=a.producer_job_id WHERE o.job_class='main' AND p.id IN (SELECT id FROM coordinated_pulsations) AND j.generation=a.generation AND j.status='done' AND o.state IN ('pending','applying') AND a.acceptance='accepted' AND a.input_revision=p.input_revision AND NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=p.id) AND NOT EXISTS(SELECT 1 FROM write_waiters w WHERE w.project=p.project_id AND w.execution=p.id AND (w.paused=1 OR EXISTS(SELECT 1 FROM json_each(w.blockers) b JOIN write_owners wo ON wo.project=w.project AND wo.execution=b.value))) ORDER BY p.created_at,p.project_id,p.queue_sequence,o.updated_at,o.artifact_id LIMIT 1",[],|r|r.get::<_,String>(0)).optional()?;
-            let Some(id) = candidate else {
+            let candidate = tx.query_row(
+                "SELECT o.artifact_id,p.id FROM artifact_publications o
+                 JOIN artifacts a ON a.id=o.artifact_id JOIN pulsations p ON p.id=o.pulsation_id
+                 JOIN jobs j ON j.id=a.producer_job_id JOIN projects owner ON owner.id=p.project_id
+                 WHERE o.job_class='main' AND p.id IN (SELECT id FROM coordinated_pulsations)
+                   AND j.generation=a.generation AND j.status='done' AND o.state IN ('pending','applying')
+                   AND a.acceptance='accepted' AND a.input_revision=p.input_revision
+                   AND p.id NOT IN (SELECT value FROM json_each(?1))
+                   AND (owner.is_archived=1 OR EXISTS(SELECT 1 FROM retired_writers WHERE project=p.project_id AND execution=p.id)
+                     OR (NOT EXISTS(SELECT 1 FROM host_pauses h WHERE h.execution=p.id)
+                       AND NOT EXISTS(SELECT 1 FROM stage_failure_requests f WHERE f.pulsation_id=p.id
+                           AND f.error_code='base_changed' AND f.decision IS NULL)
+                       AND NOT EXISTS(SELECT 1 FROM write_waiters w WHERE w.project=p.project_id AND w.execution=p.id
+                         AND (w.paused=1 OR EXISTS(SELECT 1 FROM json_each(w.blockers) b JOIN write_owners wo
+                           ON wo.project=w.project AND wo.execution=b.value)
+                           OR EXISTS(SELECT 1 FROM json_each(w.blockers) b JOIN write_waiters ahead
+                           ON ahead.project=w.project AND ahead.execution=b.value AND ahead.ticket<w.ticket)))))
+                 ORDER BY p.created_at,p.project_id,p.queue_sequence,o.updated_at,o.artifact_id LIMIT 1",
+                [serde_json::json!(deferred).to_string()], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+            let Some((id, pulse)) = candidate else {
                 tx.commit()?;
                 break;
             };
-            let pulse: String = tx.query_row(
-                "SELECT pulsation_id FROM artifact_publications WHERE artifact_id=?1",
-                [&id],
-                |r| r.get(0),
-            )?;
-            if self.user_cancellation_pending(&pulse)
-                || self.host().paused(&pulse)
-                || self.host().closing()
-            {
+            if self.host().closing() {
                 break;
+            }
+            if self.user_cancellation_pending(&pulse) || self.host().paused(&pulse) {
+                deferred.push(pulse);
+                continue;
             }
             tx.execute("UPDATE runtime_slots SET project_id=(SELECT project_id FROM artifact_publications WHERE artifact_id=?2) WHERE token=?1",params![token,id])?;
             tx.execute("UPDATE project_pipeline_state SET base_state='publishing',state_version=state_version+1 WHERE base_state='ready' AND project_id=(SELECT project_id FROM artifact_publications WHERE artifact_id=?1)",[&id])?;
@@ -1658,17 +1673,20 @@ impl PersistenceService {
                 [&id],
             )?;
             tx.commit()?;
-            progressed = true;
-            if let Err(error) = self.apply_publication_unit(&id) {
-                // A recorded terminal conflict must not prevent AppCore from opening its UI.
-                // Uncommitted database/I/O errors still abort recovery and preserve the outbox.
-                let recorded: bool = db.query_row(
-                    "SELECT state='conflict' FROM artifact_publications WHERE artifact_id=?1",
-                    [&id],
-                    |r| r.get(0),
-                )?;
-                if !recorded {
-                    return Err(error);
+            match self.apply_publication_unit(&id) {
+                Ok(true) => progressed = true,
+                Ok(false) => deferred.push(pulse),
+                Err(error) => {
+                    // Only an already committed terminal conflict is recoverable.
+                    let recorded: bool = db.query_row(
+                        "SELECT state='conflict' FROM artifact_publications WHERE artifact_id=?1",
+                        [&id],
+                        |r| r.get(0),
+                    )?;
+                    if !recorded {
+                        return Err(error);
+                    }
+                    progressed = true;
                 }
             }
         }
@@ -1717,32 +1735,78 @@ impl PersistenceService {
         Ok(())
     }
 
-    pub(super) fn apply_publication_unit(&self, id: &str) -> Result<(), PersistenceServiceError> {
+    pub(super) fn apply_publication_unit(&self, id: &str) -> Result<bool, PersistenceServiceError> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row=tx.query_row("SELECT p.workspace_path,o.relative_path,o.expected_sha256,a.content,o.pulsation_id,o.desired_sha256,a.content_sha256,o.job_class,a.kind FROM artifact_publications o JOIN artifacts a ON a.id=o.artifact_id JOIN projects p ON p.id=o.project_id JOIN pulsations u ON u.id=o.pulsation_id JOIN jobs j ON j.id=a.producer_job_id WHERE j.generation=a.generation AND j.status='done' AND o.artifact_id=?1 AND o.state='applying' AND a.acceptance='accepted' AND a.input_revision=u.input_revision AND (u.status<>'failed' OR (o.job_class='background' AND a.kind IN ('learning_report','knowledge_graph_patch'))) ",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?))).optional()?;
         let Some((root, path, expected, content, pulse, desired, artifact_hash, class, kind)) = row
         else {
             tx.commit()?;
-            return Ok(());
+            return Ok(false);
         };
         if class == "background" {
             // Background disk publications (legacy Learning vault notes, graph patches,
             // and brownfield component notes) are retired in slice 4i; leave any leftover
             // rows unapplied without touching user files.
             tx.commit()?;
-            return Ok(());
+            return Ok(false);
         } else {
             Self::check_project_admission(&tx, &pulse)?;
         }
         if class != "background" && self.user_cancellation_pending(&pulse) {
-            return Ok(());
+            return Ok(false);
         }
         let project_id: String = tx.query_row(
             "SELECT project_id FROM pulsations WHERE id=?1",
             [&pulse],
             |row| row.get(0),
         )?;
+        use crate::mediated_writes::{Actor, PublicationAdmission, Publisher};
+        let (stage,name,version):(String,String,String)=tx.query_row(
+                "SELECT COALESCE(a.producer_stage,j.kind), COALESCE((SELECT agent_name FROM agent_runs WHERE job_id=j.id ORDER BY created_at DESC,id DESC LIMIT 1),a.producer_stage,j.kind),
+                CAST(u.pipeline_version AS TEXT) FROM artifacts a JOIN jobs j ON j.id=a.producer_job_id JOIN pulsations u ON u.id=j.pulsation_id WHERE a.id=?1",
+                [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let publisher = Publisher {
+            db: &tx,
+            project: &project_id,
+            actor: Actor::agent(&pulse, &stage, &name, &version),
+        };
+        if self.cleaning_project(&project_id) || self.is_project_branch_switch_active(&project_id) {
+            return Ok(false);
+        }
+        match publisher.admit_outbox(Path::new(&root), &path)? {
+            PublicationAdmission::Ready => {}
+            PublicationAdmission::Waiting => {
+                tx.commit()?;
+                return Ok(false);
+            }
+            PublicationAdmission::Inactive => {
+                let released: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM retired_writers WHERE project=?1 AND execution=?2)",
+                        [&project_id,&pulse], |r| r.get(0))?;
+                let reason = if released {
+                    "ownership_released"
+                } else {
+                    "project_inactive"
+                };
+                Self::cancel_inactive_publication(&tx, &pulse, reason)?;
+                let cancelled = Self::cancel_stage_verifiers_in_tx(&tx, &pulse, &Self::now_iso())?;
+                tx.commit()?;
+                self.cancel_verifier_tokens(&cancelled);
+                return Ok(true);
+            }
+            PublicationAdmission::Changed => {
+                let parked = Self::park_pending_checkout(&tx, &project_id, &pulse)?;
+                tx.commit()?;
+                return Ok(parked);
+            }
+            PublicationAdmission::Stopped(message) => {
+                tx.execute("UPDATE artifact_publications SET last_error=?2 WHERE artifact_id=?1 AND last_error IS NOT ?2",
+                        params![id,message])?;
+                tx.commit()?;
+                return Ok(false);
+            }
+        }
+
         let sanitization_guard = (|| -> Result<(), String> {
             let existing = crate::sanitization::SanitizationStore::assert_publication_safe_on(
                 &tx,
@@ -1839,22 +1903,6 @@ impl PersistenceService {
                 "Durable hash/content mismatch; publication refused.",
             ))
         } else {
-            use crate::mediated_writes::{Actor, Outcome, Publisher};
-            let (stage,name,version):(String,String,String)=tx.query_row(
-                "SELECT COALESCE(a.producer_stage,j.kind), COALESCE((SELECT agent_name FROM agent_runs WHERE job_id=j.id ORDER BY created_at DESC,id DESC LIMIT 1),a.producer_stage,j.kind),
-                CAST(u.pipeline_version AS TEXT) FROM artifacts a JOIN jobs j ON j.id=a.producer_job_id JOIN pulsations u ON u.id=j.pulsation_id WHERE a.id=?1",
-                [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-            let publisher = Publisher {
-                db: &tx,
-                project: &project_id,
-                actor: Actor::agent(&pulse, &stage, &name, &version),
-            };
-            if self.cleaning_project(&project_id)
-                || publisher.reserve(std::slice::from_ref(&path))? != Outcome::Applied
-            {
-                tx.commit()?;
-                return Ok(());
-            }
             publication::publish_mediated(
                 Some(&publisher),
                 Path::new(&root),
@@ -1869,7 +1917,7 @@ impl PersistenceService {
                 // exact desired bytes, including a replace that failed during fsync.
                 self.pause_volume(&tx, Path::new(&root), &project_id, &pulse)?;
                 tx.commit()?;
-                return Ok(());
+                return Ok(false);
             }
             Ok(()) => {
                 #[cfg(test)]
@@ -1887,7 +1935,7 @@ impl PersistenceService {
                 if class == "background" {
                     super::preimages::record(&tx, &replaced, &Self::now_iso())?;
                     tx.commit()?;
-                    return Ok(());
+                    return Ok(false);
                 }
                 Self::record_publication_outcome(&tx, &project_id, &pulse, id, "applied")?;
                 tx.execute("INSERT INTO project_file_baselines(project_id,relative_path,content_sha256,updated_at) SELECT project_id,relative_path,desired_sha256,?2 FROM artifact_publications WHERE artifact_id=?1 ON CONFLICT(project_id,relative_path) DO UPDATE SET content_sha256=excluded.content_sha256,updated_at=excluded.updated_at",params![id,Self::now_iso()])?;
@@ -1969,6 +2017,6 @@ impl PersistenceService {
         }
         tx.commit()?;
         self.wake_scheduler();
-        Ok(())
+        Ok(true)
     }
 }

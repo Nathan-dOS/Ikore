@@ -181,6 +181,9 @@ impl PersistenceService {
                 "UPDATE checkout_bases SET oid=?3 WHERE project=?1 AND branch=?2 AND changed=0",
                 params![p, branch, oid],
             )?;
+            // A commit made on a new branch only advances pins on that branch.
+            drop(db);
+            self.observe_checkout_change(p, false)?;
         }
         Ok(())
     }
@@ -230,6 +233,15 @@ impl PersistenceService {
             "UPDATE checkout_bases SET changed=1 WHERE project=?1 AND (branch<>?2 OR oid<>?3)",
             params![p, head.branch, head.oid],
         )?;
+        if blocked_operation(&root).is_none() {
+            let pending = tx
+                .prepare("SELECT execution FROM checkout_bases WHERE project=?1 AND changed=1")?
+                .query_map([p], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for execution in pending {
+                Self::park_pending_checkout(&tx, p, &execution)?;
+            }
+        }
         tx.commit()?;
         let mut owned = BTreeMap::new();
         for rel in paths {

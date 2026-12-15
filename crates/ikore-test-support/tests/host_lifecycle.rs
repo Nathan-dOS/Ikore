@@ -70,7 +70,7 @@ fn additive_schema_keeps_user_version() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        89
+        90
     );
 }
 
@@ -78,7 +78,7 @@ fn backup_name(dir: &Path) -> std::ffi::OsString {
     let entries: Vec<_> = fs::read_dir(dir)
         .expect("backup name fixture")
         .map(|e| e.expect("backup name fixture").file_name())
-        .filter(|name| name.to_string_lossy().starts_with("ikore.pre-v89."))
+        .filter(|name| name.to_string_lossy().starts_with("ikore.pre-v90."))
         .collect();
     assert_eq!(entries.len(), 1);
     entries.into_iter().next().expect("backup name fixture")

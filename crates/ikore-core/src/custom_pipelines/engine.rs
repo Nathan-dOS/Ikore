@@ -462,6 +462,7 @@ impl PersistenceService {
             admission,
         )) = selected
         else {
+            tx.commit()?;
             return Ok(None);
         };
         let now = now();
