@@ -1585,12 +1585,12 @@ pub struct PersistenceService {
     credentials: Arc<dyn CredentialStore>,
     llm_router: Arc<ProviderRouter>,
     api_model_catalog: ApiModelCatalogService,
-    terminal_service: Arc<Mutex<Option<Arc<TerminalService>>>>,
+    pub(crate) terminal_service: Arc<Mutex<Option<Arc<TerminalService>>>>,
     // Attached post-construction (not a constructor param) purely to avoid changing the
     // signature of `initialize_with_dependencies`, which many tests call directly.
     model_pull_events: Arc<Mutex<Option<Arc<dyn ModelPullEventSink>>>>,
     pub(crate) document_cache: crate::document_cache::SharedDocumentCache,
-    clock: Arc<dyn Clock>,
+    pub(crate) clock: Arc<dyn Clock>,
     /// ADR-037 M4: pulsations whose digest failed in this process. The
     /// background lane skips them until the app restarts.
     digest_failures: Arc<Mutex<HashSet<String>>>,
@@ -5252,7 +5252,9 @@ impl PersistenceService {
         Self::enqueue_learning(&tx, &pulse)?;
         tx.commit()?;
         self.host().forget_disk_execution(&pulse);
+        self.clear_execution_admission_state(&pulse);
         for id in &ids {
+            self.clear_execution_admission_state(id);
             self.request_job_cancellation(id);
         }
         self.cancel_verifier_tokens(&cancelled_verifiers);

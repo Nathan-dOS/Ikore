@@ -34,13 +34,13 @@ impl PersistenceService {
                 tx.execute("UPDATE pulsation_preparation SET prespec_state='skipped',skip_reason='ambiguous_request' WHERE pulsation_id=?1",[pulse])?;
             } else {
                 let job = Uuid::new_v4().to_string();
-                tx.execute("INSERT INTO jobs(id,pulsation_id,kind,status,attempts,created_at,updated_at,project_id,input_revision,state_version,job_class,idempotency_key) SELECT ?2,p.id,'prepare_context','pending',0,?3,?3,p.project_id,p.input_revision,p.state_version,'background',p.id||':'||p.input_revision||':prepare_context' FROM pulsations p WHERE p.id=?1",params![pulse,job,Self::now_iso()])?;
+                tx.execute("INSERT INTO jobs(id,pulsation_id,kind,status,attempts,created_at,updated_at,project_id,input_revision,state_version,job_class,origin,idempotency_key) SELECT ?2,p.id,'prepare_context','pending',0,?3,?3,p.project_id,p.input_revision,p.state_version,'background','background',p.id||':'||p.input_revision||':prepare_context' FROM pulsations p WHERE p.id=?1",params![pulse,job,Self::now_iso()])?;
                 tx.execute("UPDATE pulsation_preparation SET job_id=?2,prespec_state='pending',predecessor_id=(SELECT s.active_pulsation_id FROM project_pipeline_state s JOIN pulsations p ON p.project_id=s.project_id WHERE p.id=?1) WHERE pulsation_id=?1",params![pulse,job])?;
             }
         }
         let candidates: Vec<(Job, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at,p.project_id FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id JOIN pulsation_preparation r ON r.pulsation_id=p.id WHERE p.id IN (SELECT id FROM anticipatable_pulsations) AND j.status='pending' AND j.cancellation_reason IS NULL AND j.input_revision=p.input_revision AND j.state_version=p.state_version AND r.review_state!='pending' AND (j.kind='run_stage::Intake' AND p.stage='Intake' OR j.kind='prepare_context' AND p.stage='SPECIFICATION' AND r.prespec_state='pending') AND (j.available_at IS NULL OR j.available_at<=?1) AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_class='background' OR job_id=j.id) ORDER BY CASE j.kind WHEN 'run_stage::Intake' THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
+                "SELECT j.id,j.pulsation_id,j.kind,j.status,j.attempts,j.last_error,j.created_at,j.updated_at,j.started_at,j.finished_at,j.cancel_requested_at,j.available_at,p.project_id FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id JOIN pulsation_preparation r ON r.pulsation_id=p.id WHERE p.id IN (SELECT id FROM anticipatable_pulsations) AND j.status='pending' AND j.cancellation_reason IS NULL AND j.input_revision=p.input_revision AND j.state_version=p.state_version AND r.review_state!='pending' AND (j.kind='run_stage::Intake' AND p.stage='Intake' OR j.kind='prepare_context' AND p.stage='SPECIFICATION' AND r.prespec_state='pending') AND (j.available_at IS NULL OR j.available_at<=?1) AND NOT EXISTS(SELECT 1 FROM runtime_slots WHERE job_id=j.id OR (job_class='background' AND project_id=p.project_id)) ORDER BY CASE j.kind WHEN 'run_stage::Intake' THEN 0 ELSE 1 END,p.created_at,p.project_id,p.queue_sequence,j.id",
             )?;
             stmt.query_map([Self::now_iso()], |row| {
                 let job = Self::map_job(row)?;
@@ -48,12 +48,38 @@ impl PersistenceService {
             })?
             .collect::<Result<Vec<_>, _>>()?
         };
-        let Some((mut job, project)) = candidates.into_iter().find(|(job, project)| {
-            let pulse = job.pulsation_id.as_deref().expect("pulse job");
-            !self.user_cancellation_pending(pulse)
-                && !(crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
-                    && self.is_project_branch_switch_active(project))
-        }) else {
+        let mut selected = None;
+        for (job, project) in candidates {
+            let Some(pulse) = job.pulsation_id.as_deref() else {
+                continue;
+            };
+            if self.user_cancellation_pending(pulse) {
+                continue;
+            }
+            if crate::sky_host::branch::job_kind_writes_checkout(&job.kind)
+                && self.is_project_branch_switch_active(&project)
+            {
+                self.record_wait_reason(
+                    &job.id,
+                    crate::host::admission::WaitReason::BranchSwitch {
+                        project_id: project.clone(),
+                    },
+                );
+                continue;
+            }
+            let decision = self.admit_execution_in_tx(
+                &tx,
+                &project,
+                &job.id,
+                crate::host::admission::AdmissionPriority::Background,
+                None,
+            )?;
+            if decision.is_admitted() {
+                selected = Some((job, project));
+                break;
+            }
+        }
+        let Some((mut job, project)) = selected else {
             tx.commit()?;
             return Ok(None);
         };

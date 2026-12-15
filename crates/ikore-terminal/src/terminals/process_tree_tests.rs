@@ -472,3 +472,83 @@ async fn process_growth_stops_tree(){
     assert!(!child.wait().await.unwrap().success());
     tokio::time::timeout(DEADLINE,async{while job.counts().unwrap().1!=0{tokio::task::yield_now().await;}}).await.unwrap();
 }
+
+#[tokio::test]
+async fn background_spawn_applies_below_normal_eco_qos_and_shared_cpu_cap() {
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+    };
+    use windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS;
+
+    let dir = tempfile::tempdir().unwrap();
+    let group = BackgroundJobGroup::new(50).expect("shared background group");
+    let options = ProcessSpawnOptions {
+        active_process_limit: crate::host_tools::breaker::DEFAULT_LIMIT,
+        background: Some(BackgroundControl {
+            cpu_cap_percent: 50,
+            eco_qos: true,
+            below_normal_priority: true,
+        }),
+    };
+
+    let (mut child_a, job_a) = ProcessTreeJob::spawn_with_options_and_group(
+        &mut fixture_command("tree", &dir.path().join("bg_a")),
+        options,
+        &group,
+    )
+    .expect("spawn bg_a");
+    let (mut child_b, job_b) = ProcessTreeJob::spawn_with_options_and_group(
+        &mut fixture_command("tree", &dir.path().join("bg_b")),
+        options,
+        &group,
+    )
+    .expect("spawn bg_b");
+
+    let proc_a = duplicate_child(&child_a);
+    let proc_b = duplicate_child(&child_b);
+    let mut out_a = BufReader::new(child_a.stdout.take().expect("stdout a"));
+    let mut out_b = BufReader::new(child_b.stdout.take().expect("stdout b"));
+    let _ = record(&mut out_a).await;
+    let _ = record(&mut out_b).await;
+
+    for job in [&job_a, &job_b] {
+        let applied = job
+            .query_applied_background_control(Some(&group))
+            .expect("query applied background control");
+        assert_eq!(applied.priority_class, BELOW_NORMAL_PRIORITY_CLASS);
+        assert!(applied.eco_qos_enabled, "EcoQoS must be enabled on read-back");
+        assert_eq!(applied.job_priority_class, Some(BELOW_NORMAL_PRIORITY_CLASS));
+        assert_eq!(
+            applied.cpu_rate_control_flags,
+            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+        );
+        if applied.shared_group_used {
+            assert_eq!(applied.cpu_rate_basis_points, 5_000);
+        } else {
+            assert!(applied.cpu_rate_basis_points > 0 && applied.cpu_rate_basis_points <= 5_000);
+        }
+        assert!(job.is_root_alive());
+        assert!(job.root_pid() > 0);
+        assert!(job.root_creation_time_100ns() > 0);
+        let pids = job.process_ids().expect("JobObjectBasicProcessIdList");
+        assert!(pids.contains(&job.root_pid()));
+    }
+
+    // Dynamic update of the shared background CPU cap is reflected immediately on read-back.
+    group.set_cpu_cap_percent(25).expect("update cap to 25%");
+    let (flags, rate) = group
+        .query_cpu_rate_control()
+        .expect("read back updated group cap");
+    assert_eq!(
+        flags,
+        JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+    );
+    assert_eq!(rate, 2_500);
+
+    job_a.terminate();
+    job_b.terminate();
+    assert_exited(&proc_a);
+    assert_exited(&proc_b);
+    let _ = tokio::time::timeout(DEADLINE, child_a.wait()).await;
+    let _ = tokio::time::timeout(DEADLINE, child_b.wait()).await;
+}

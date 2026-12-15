@@ -60,7 +60,17 @@ pub use plan_usage::{CliConnectionStatus, CliConnectionsSnapshot};
 
 pub mod isolation;
 mod process_tree;
-pub use process_tree::{ProcessTreeJob, ProcessTreeSpawnError};
+pub mod resources;
+pub use process_tree::{
+    AppliedBackgroundControl, BackgroundControl, BackgroundJobGroup, JobBasicAccounting,
+    ProcessSpawnOptions, ProcessTreeJob, ProcessTreeSpawnError,
+    query_shared_background_cpu_rate_control, set_shared_background_cpu_cap,
+};
+pub use resources::{
+    JobDetailedSample, JobLightSample, MemoryMetric, NativeResourceProbe, OsProcessIdentity,
+    OsResourceProbe, ProcessIdentity, RawProcessEntry, SystemCpuTimes, SystemMemory,
+    compute_cpu_percent, filter_descendants_by_creation_time, read_system_cpu_times,
+};
 
 /// Lowercase hexadecimal of a digest. sha2 0.11 digests no longer implement `LowerHex`.
 pub(crate) fn lower_hex(bytes: &[u8]) -> String {
@@ -4925,6 +4935,34 @@ impl Drop for SafeCliWorkspace {
     }
 }
 
+/// A live CLI process tracked by its Job Object and OS creation identity (`I38`, `I40`).
+#[derive(Clone)]
+pub struct TrackedRunJob {
+    pub run_id: String,
+    pub project_id: String,
+    pub execution_id: String,
+    pub agent_id: Option<String>,
+    pub backend: Option<CliBackend>,
+    pub identity: ProcessIdentity,
+    pub job: Arc<ProcessTreeJob>,
+    pub cancellation: CancellationToken,
+    pub background: bool,
+}
+
+struct TrackedJobGuard {
+    registry: Arc<Mutex<HashMap<String, TrackedRunJob>>>,
+    run_id: String,
+}
+
+impl Drop for TrackedJobGuard {
+    fn drop(&mut self) {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.run_id);
+    }
+}
+
 pub struct TerminalService {
     host: Arc<dyn TerminalHost>,
     repository: TerminalRepository,
@@ -4933,6 +4971,7 @@ pub struct TerminalService {
     event_sink: Arc<dyn TerminalEventSink>,
     manual_count: std::sync::atomic::AtomicUsize,
     active: Mutex<HashMap<String, CancellationToken>>,
+    tracked_jobs: Arc<Mutex<HashMap<String, TrackedRunJob>>>,
     active_changed: Notify,
     discovery_cache: Arc<Mutex<Option<CliDiscoveryCache>>>,
     /// Single-flight guard of the background rescan `discovery_for_launch`
@@ -5002,6 +5041,7 @@ impl TerminalService {
             event_sink: live.clone(),
             manual_count: Default::default(),
             active: Mutex::new(HashMap::new()),
+            tracked_jobs: Arc::new(Mutex::new(HashMap::new())),
             active_changed: Notify::new(),
             discovery_cache: Arc::new(Mutex::new(None)),
             discovery_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -5012,6 +5052,46 @@ impl TerminalService {
 
     pub fn repository(&self) -> &TerminalRepository {
         &self.repository
+    }
+
+    /// Snapshot of currently live CLI Job Objects for resource telemetry and safe termination (`I38`, `I40`).
+    pub fn active_tracked_jobs(&self) -> Vec<TrackedRunJob> {
+        self.tracked_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Active manual runs started directly by the developer (`F28-Q27`).
+    pub fn manual_run_count(&self) -> usize {
+        self.manual_count.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Revalidates `target` against live tracked Job Objects and terminates strictly by Job Object (`I40`).
+    /// Returns `None` if no live process matches `execution_id`, `Some(false)` if identity diverged,
+    /// and `Some(true)` if terminated via `ProcessTreeJob::terminate()`.
+    pub fn terminate_tracked_job_by_identity(&self, target: &ProcessIdentity) -> Option<bool> {
+        let matched = self
+            .tracked_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .find(|entry| {
+                entry.execution_id == target.execution_id
+                    && (target.agent_id.is_none() || entry.agent_id == target.agent_id)
+            })
+            .cloned()?;
+        if !matched.job.is_root_alive() {
+            return None;
+        }
+        if matched.identity != *target {
+            return Some(false);
+        }
+        matched.cancellation.cancel();
+        matched.job.terminate();
+        Some(true)
     }
 
     /// What each live run of `project_id` is doing, as its last pulse said (ADR-040 M5).
@@ -7254,13 +7334,49 @@ impl TerminalService {
             .env_clear();
         copy_safe_environment(&mut command);
         command.envs(spec.environment.iter().map(|(key, value)| (key, value)));
-        let (mut child, process_tree) = ProcessTreeJob::spawn_with_limit(
+        let active_process_limit =
+            process_limit(&self.repository.db_path, spec_backend(run), run.agent_role)?;
+        let background = background_control_for_run(&self.repository.db_path, run)?;
+        let is_background = background.is_some();
+        let (mut child, process_tree) = ProcessTreeJob::spawn_with_options(
             &mut command,
-            process_limit(&self.repository.db_path, spec_backend(run), run.agent_role)?,
+            ProcessSpawnOptions {
+                active_process_limit,
+                background,
+            },
         )
         .map_err(std::io::Error::from)?;
         let read_clock = Arc::new(TransportReadClock::new());
         let process_tree = Arc::new(process_tree);
+        let execution_id = run.pulsation_id.clone().unwrap_or_else(|| run.id.clone());
+        let agent_id = run.agent_role.map(|role| role.as_str().to_owned());
+        let tracked_identity = ProcessIdentity {
+            pid: process_tree.root_pid(),
+            creation_time_100ns: process_tree.root_creation_time_100ns(),
+            execution_id: execution_id.clone(),
+            agent_id: agent_id.clone(),
+        };
+        self.tracked_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                run.id.clone(),
+                TrackedRunJob {
+                    run_id: run.id.clone(),
+                    project_id: run.project_id.clone(),
+                    execution_id,
+                    agent_id,
+                    backend: run.backend,
+                    identity: tracked_identity,
+                    job: Arc::clone(&process_tree),
+                    cancellation: cancellation.clone(),
+                    background: is_background,
+                },
+            );
+        let _tracked_job_guard = TrackedJobGuard {
+            registry: Arc::clone(&self.tracked_jobs),
+            run_id: run.id.clone(),
+        };
         let observation_stop = CancellationToken::new();
         let observation_started = Instant::now();
         let observation_task = if run.observation_trial_id.is_some() {
@@ -9404,6 +9520,44 @@ fn process_limit(
     Ok(value
         .and_then(|s| s.parse::<std::num::NonZeroU32>().ok())
         .map_or(crate::host_tools::breaker::DEFAULT_LIMIT, |v| v.get()))
+}
+
+fn background_control_for_run(
+    path: &Path,
+    run: &TerminalRun,
+) -> Result<Option<BackgroundControl>, TerminalError> {
+    let is_background = run.agent_role == Some(AgentRole::LearningAgent)
+        || matches!(run.origin, ExecutionOrigin::Automation);
+    if !is_background {
+        return Ok(None);
+    }
+    let db = crate::history::open(path)?;
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM runtime_settings WHERE key='host.limits.v1'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut control = BackgroundControl::default();
+    if let Some(json) = raw
+        && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&json)
+    {
+        if let Some(cap) = parsed
+            .get("background_cpu_cap_percent")
+            .and_then(serde_json::Value::as_u64)
+            && (1..=100).contains(&cap)
+        {
+            control.cpu_cap_percent = cap as u32;
+        }
+        if let Some(eco) = parsed
+            .get("background_eco_qos")
+            .and_then(serde_json::Value::as_bool)
+        {
+            control.eco_qos = eco;
+        }
+    }
+    Ok(Some(control))
 }
 fn copy_safe_environment(command: &mut Command) {
     let go = command

@@ -488,6 +488,10 @@ pub struct PipelineOutputPort {
     pub message: OutputMessageContractV1,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Strict logical definition of a repository-resident pipeline (`N49`, `N98`, `N182`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -498,6 +502,11 @@ pub struct PipelineFileV1 {
     pub description: Option<String>,
     #[serde(default)]
     pub retrigger: RetriggerPolicy,
+    /// When true, executions of this pipeline stay in foreground priority and do not run under
+    /// background `EcoQoS`/CPU throttling (`N153`). Consumed by unified admission (`2A`) and wired
+    /// directly from repository definitions in `3A`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_foreground: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens_per_execution: Option<u64>,
     #[serde(default)]
@@ -1211,6 +1220,7 @@ mod tests {
             name: "Minimal".to_owned(),
             description: None,
             retrigger: RetriggerPolicy::Queue,
+            always_foreground: false,
             max_tokens_per_execution: None,
             artifact_types: Vec::new(),
             agents: vec![AgentBlockV1 {
@@ -1255,6 +1265,7 @@ mod tests {
             name: "Review Flow".to_owned(),
             description: Some("Drafts, reviews, and exports a concise summary.".to_owned()),
             retrigger: RetriggerPolicy::CancelPrevious,
+            always_foreground: false,
             max_tokens_per_execution: Some(120_000),
             artifact_types: vec![ArtifactTypeV1 {
                 name: "draft_plan".to_owned(),
@@ -2825,6 +2836,7 @@ mod tests {
             name: "Implementação".to_owned(),
             description: Some("Default implementation pipeline ports (N231).".to_owned()),
             retrigger: RetriggerPolicy::Queue,
+            always_foreground: false,
             max_tokens_per_execution: None,
             artifact_types: Vec::new(),
             agents,
@@ -2873,5 +2885,44 @@ mod tests {
             stage: Some("Test".to_owned()),
         };
         assert!(domain_trigger.validate().is_empty());
+    }
+
+    #[test]
+    fn always_foreground_is_additive_and_legacy_files_round_trip_identically() {
+        // Legacy JSON produced before 2A (no `alwaysForeground` key).
+        let base = minimal_pipeline();
+        let encoded_without_flag = serde_json::to_string(&base).unwrap();
+        assert!(
+            !encoded_without_flag.contains("alwaysForeground"),
+            "default false must be omitted to keep existing files byte-identical: {encoded_without_flag}"
+        );
+        let decoded_legacy: PipelineFileV1 = serde_json::from_str(&encoded_without_flag).unwrap();
+        assert!(!decoded_legacy.always_foreground);
+        assert_eq!(
+            serde_json::to_string(&decoded_legacy).unwrap(),
+            encoded_without_flag
+        );
+        assert!(decoded_legacy.validate().is_empty());
+
+        // Additive opt-in: `alwaysForeground: true` serializes, parses, and validates cleanly.
+        let mut foreground = minimal_pipeline();
+        foreground.always_foreground = true;
+        let encoded_with_flag = serde_json::to_string(&foreground).unwrap();
+        assert!(encoded_with_flag.contains(r#""alwaysForeground":true"#));
+        let decoded_foreground: PipelineFileV1 = serde_json::from_str(&encoded_with_flag).unwrap();
+        assert!(decoded_foreground.always_foreground);
+        assert_eq!(decoded_foreground, foreground);
+        assert!(decoded_foreground.validate().is_empty());
+
+        // Explicit `alwaysForeground: false` in input deserializes cleanly and normalizes away.
+        let mut explicit_false_value: serde_json::Value =
+            serde_json::from_str(&encoded_without_flag).unwrap();
+        explicit_false_value["alwaysForeground"] = serde_json::Value::Bool(false);
+        let decoded_false: PipelineFileV1 = serde_json::from_value(explicit_false_value).unwrap();
+        assert!(!decoded_false.always_foreground);
+        assert_eq!(
+            serde_json::to_string(&decoded_false).unwrap(),
+            encoded_without_flag
+        );
     }
 }

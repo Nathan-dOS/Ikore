@@ -1619,8 +1619,30 @@ impl PersistenceService {
         if shutdown.is_some_and(CancellationToken::is_cancelled) {
             return Ok(false);
         }
-        if !Self::reserve_slot(&*self.connection()?, JobClass::Main, &token, None, None)? {
-            return Ok(false);
+        {
+            let mut db = self.connection()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let reconciler_running: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_slots WHERE token LIKE 'publication:%')",
+                [],
+                |r| r.get(0),
+            )?;
+            if reconciler_running {
+                return Ok(false);
+            }
+            let active_main: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM runtime_slots WHERE job_class='main' AND token NOT LIKE 'publication:%'",
+                [],
+                |r| r.get(0),
+            )?;
+            let cap = i64::from(self.host().limits().max_concurrent_clis);
+            if active_main >= cap {
+                return Ok(false);
+            }
+            if !Self::reserve_slot(&tx, JobClass::Main, &token, None, None)? {
+                return Ok(false);
+            }
+            tx.commit()?;
         }
         let _slot = self.slot_guard(token.clone()).quiet();
         let mut progressed = false;

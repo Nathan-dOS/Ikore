@@ -1221,6 +1221,7 @@ impl PersistenceService {
         }
         tx.commit()?;
         self.host().forget_disk_execution(run_id);
+        self.clear_execution_admission_state(run_id);
         if let Ok(tokens) = self.runtime_control.cancellations.lock()
             && let Some(token) = tokens.get(&automation_cancellation_key(run_id))
         {

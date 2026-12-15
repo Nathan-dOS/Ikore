@@ -27,7 +27,7 @@ fn latest_migration_version() -> i64 {
 /// (no rebuild, no row rewritten), but SQLite writes it into the table's
 /// stored definition: a test of an earlier migration compares the table as
 /// that migration left it.
-const LATER_COLUMNS: [(&str, &str); 3] = [
+const LATER_COLUMNS: [(&str, &str); 4] = [
     (
         "CREATE TABLE terminal_events (",
         // V67, ADR-040 M1.
@@ -42,6 +42,11 @@ const LATER_COLUMNS: [(&str, &str); 3] = [
         "CREATE TABLE custom_pipelines (",
         // V79, Feature 27.
         ", template_key TEXT",
+    ),
+    (
+        "CREATE TABLE jobs (",
+        // V91, Feature 28 Sublayer 2A job origin.
+        ", origin TEXT NOT NULL DEFAULT 'developer' CHECK(origin IN ('developer','background'))",
     ),
 ];
 
@@ -90,6 +95,7 @@ fn v65_to_v66_preserves_legacy_failures_without_inventing_validation_evidence() 
         !REBUILT_BY_V70.contains(&table.as_str())
             && !REBUILT_BY_V75.contains(&table.as_str())
             && !REBUILT_BY_V79.contains(&table.as_str())
+            && !REBUILT_BY_V91.contains(&table.as_str())
             && !DROPPED_BY_V85.contains(&table.as_str())
     }) {
         assert_eq!(
@@ -355,6 +361,19 @@ const REBUILT_BY_V79: [&str; 2] = ["custom_pipeline_runs", "custom_pipeline_step
 
 fn rebuilt_by_v79(sql: &str) -> bool {
     REBUILT_BY_V79.iter().any(|table| {
+        sql.starts_with(&format!("CREATE TABLE \"{table}\" "))
+            || sql.starts_with(&format!("CREATE TABLE {table} "))
+    })
+}
+
+/// V91 rebuilds `runtime_slots` to drop the single-slot `job_class TEXT PRIMARY KEY`
+/// constraint for unified multi-project admission (Feature 28 Sublayer 2A, `I21`);
+/// `host_lifecycle::v91_migration_backups_bumps_user_version_and_old_format_rejects_writes`
+/// verifies row preservation and `user_version` enforcement directly.
+const REBUILT_BY_V91: [&str; 1] = ["runtime_slots"];
+
+fn rebuilt_by_v91(sql: &str) -> bool {
+    REBUILT_BY_V91.iter().any(|table| {
         sql.starts_with(&format!("CREATE TABLE \"{table}\" "))
             || sql.starts_with(&format!("CREATE TABLE {table} "))
     })
@@ -2057,6 +2076,7 @@ fn v50_to_v51_adds_the_review_boundary_tables_without_rebuilding_existing_ones()
             && !rebuilt_by_v70(sql)
             && !rebuilt_by_v75(sql)
             && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
             && !dropped_by_v85(sql)
     }) {
         assert!(
@@ -2182,6 +2202,7 @@ fn v51_to_v52_adds_the_risk_scrutiny_tables_without_rebuilding_existing_ones() {
             && !rebuilt_by_v70(sql)
             && !rebuilt_by_v75(sql)
             && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
             && !dropped_by_v85(sql)
     }) {
         assert!(
@@ -2297,6 +2318,7 @@ fn v52_to_v53_adds_the_forge_preflight_findings_without_rebuilding_existing_ones
             && !rebuilt_by_v70(sql)
             && !rebuilt_by_v75(sql)
             && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
             && !dropped_by_v85(sql)
     }) {
         assert!(
@@ -2418,6 +2440,7 @@ fn v54_to_v55_adds_cargo_evidence_without_rewriting_or_enabling_legacy_profiles(
         !REBUILT_BY_V70.contains(&name.as_str())
             && !REBUILT_BY_V75.contains(&name.as_str())
             && !REBUILT_BY_V79.contains(&name.as_str())
+            && !REBUILT_BY_V91.contains(&name.as_str())
             && !DROPPED_BY_V85.contains(&name.as_str())
     }) {
         let after: String = db
@@ -2549,6 +2572,7 @@ fn v55_to_v57_adds_canvas_tables_without_rewriting_legacy_data() {
         !REBUILT_BY_V70.contains(&name.as_str())
             && !REBUILT_BY_V75.contains(&name.as_str())
             && !REBUILT_BY_V79.contains(&name.as_str())
+            && !REBUILT_BY_V91.contains(&name.as_str())
             && !DROPPED_BY_V85.contains(&name.as_str())
     }) {
         let after: String = db
@@ -2764,7 +2788,11 @@ fn v58_to_v59_adds_mandates_and_receipts_without_touching_running_pulsations() {
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+        !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -2888,7 +2916,11 @@ fn v59_to_v60_adds_attestations_without_sealing_pulsations_that_already_ended() 
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+        !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -3023,7 +3055,11 @@ fn v60_to_v61_adds_scope_requests_without_touching_parked_failures() {
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+        !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -3138,7 +3174,11 @@ fn v61_to_v62_adds_the_exchange_log_without_backfilling_history() {
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+        !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -3246,7 +3286,11 @@ fn v62_to_v63_keeps_earlier_runs_strict_and_adds_the_resume_manifest() {
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+        !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -3368,7 +3412,11 @@ fn v63_to_v64_adds_pulsation_digests_without_backfilling_them() {
     db.pragma_update(None, "foreign_keys", "ON").unwrap();
     let after = tables(&db);
     for table in before.iter().filter(|sql| {
-        !rebuilt_by_v70(sql) && !rebuilt_by_v75(sql) && !rebuilt_by_v79(sql) && !dropped_by_v85(sql)
+        !rebuilt_by_v70(sql)
+            && !rebuilt_by_v75(sql)
+            && !rebuilt_by_v79(sql)
+            && !rebuilt_by_v91(sql)
+            && !dropped_by_v85(sql)
     }) {
         assert!(
             after.iter().any(|sql| without_later_columns(sql) == *table),
@@ -3495,6 +3543,7 @@ fn v64_and_v65_to_v67_add_event_details_without_touching_old_events() {
                 && !REBUILT_BY_V70.contains(&name.as_str())
                 && !REBUILT_BY_V75.contains(&name.as_str())
                 && !REBUILT_BY_V79.contains(&name.as_str())
+                && !REBUILT_BY_V91.contains(&name.as_str())
                 && !DROPPED_BY_V85.contains(&name.as_str())
         }) {
             assert!(
@@ -3633,6 +3682,7 @@ fn v74_to_v75_rebuilds_checkpoint_tables_and_adds_stage_verifiers() {
     for table in before.iter().filter(|(name, _)| {
         !REBUILT_BY_V75.contains(&name.as_str())
             && !REBUILT_BY_V79.contains(&name.as_str())
+            && !REBUILT_BY_V91.contains(&name.as_str())
             && !DROPPED_BY_V85.contains(&name.as_str())
     }) {
         let expected_sql = without_later_columns(&table.1);

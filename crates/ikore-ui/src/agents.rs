@@ -595,9 +595,18 @@ impl AgentsBackend for CoreAgentsBackend {
     }
 
     fn start_manual(&self, request: StartManualRunRequest) -> AgentsFuture<TerminalRun> {
+        let persistence = self.core.persistence().clone();
         let terminals = self.core.terminals();
         let runtime = self.core.runtime_handle().clone();
+        let project_id = request.project_id.clone();
         Box::pin(async move {
+            let _guard = persistence
+                .admit_manual_execution(
+                    &project_id,
+                    &format!("manual-preflight:{project_id}"),
+                    None,
+                )
+                .ok();
             runtime
                 .spawn(async move { terminals.start_manual(request).await })
                 .await
@@ -607,9 +616,18 @@ impl AgentsBackend for CoreAgentsBackend {
     }
 
     fn start_free_form(&self, request: StartFreeFormRunRequest) -> AgentsFuture<TerminalRun> {
+        let persistence = self.core.persistence().clone();
         let terminals = self.core.terminals();
         let runtime = self.core.runtime_handle().clone();
+        let project_id = request.project_id.clone();
         Box::pin(async move {
+            let _guard = persistence
+                .admit_manual_execution(
+                    &project_id,
+                    &format!("manual-preflight:{project_id}"),
+                    None,
+                )
+                .ok();
             runtime
                 .spawn(async move { terminals.start_free_form(request).await })
                 .await

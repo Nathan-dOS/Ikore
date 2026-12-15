@@ -2,8 +2,9 @@
 use rusqlite::{Connection, OpenFlags, Result};
 use std::path::Path;
 
-// The first incompatible format change must bump this (not an additive migration).
-pub const FORMAT: i64 = 0;
+// V91 recreates `runtime_slots` with `token TEXT PRIMARY KEY` (dropping the single-slot
+// `job_class TEXT PRIMARY KEY` shape), bumping the incompatible file format from 0 to 1 (I21).
+pub const FORMAT: i64 = 1;
 
 pub fn version(db: &Connection) -> Result<i64> {
     db.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -21,8 +22,16 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
 }
 
 pub fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection> {
+    open_with_flags_for_format(path, flags, FORMAT)
+}
+
+pub fn open_with_flags_for_format(
+    path: impl AsRef<Path>,
+    flags: OpenFlags,
+    max_format: i64,
+) -> Result<Connection> {
     let db = Connection::open_with_flags(&path, flags)?;
-    if version(&db)? > FORMAT {
+    if version(&db)? > max_format {
         drop(db);
         return Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
     }

@@ -167,7 +167,7 @@ CREATE TABLE jobs (
   status TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, started_at TEXT, finished_at TEXT, cancel_requested_at TEXT, available_at TEXT, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, input_revision INTEGER, generation INTEGER NOT NULL DEFAULT 0, state_version INTEGER NOT NULL DEFAULT 1, job_class TEXT NOT NULL DEFAULT 'main' CHECK(job_class IN ('main','background')), cancellation_reason TEXT CHECK(cancellation_reason IN ('user_cancel','shutdown','preempted','superseded')), idempotency_key TEXT, maintenance_metrics_json TEXT
-  CHECK(maintenance_metrics_json IS NULL OR json_valid(maintenance_metrics_json)),
+  CHECK(maintenance_metrics_json IS NULL OR json_valid(maintenance_metrics_json)), origin TEXT NOT NULL DEFAULT 'developer' CHECK(origin IN ('developer','background')),
   FOREIGN KEY(pulsation_id) REFERENCES pulsations(id) ON DELETE SET NULL
 );
 

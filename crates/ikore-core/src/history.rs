@@ -4,7 +4,8 @@ use crate::{
     persistence_service::{PersistenceService, PersistenceServiceError as Error},
 };
 mod wal;
-use ikore_terminal::history::{self as policy, FORMAT};
+use ikore_terminal::history as policy;
+pub use ikore_terminal::history::{FORMAT, open_with_flags_for_format, version};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::{
     fs,
@@ -34,6 +35,12 @@ impl PersistenceService {
     }
     pub fn quarantined_history(&self) -> Option<&Path> {
         self.history.quarantine.as_deref()
+    }
+
+    /// Probes whether an older build supporting up to `max_format` would admit `dir` read-only (`I21`).
+    pub fn history_read_only_for_format(dir: &Path, max_format: i64) -> Result<bool, Error> {
+        let (history, _, _) = History::admit_for_format(dir, max_format)?;
+        Ok(history.read_only)
     }
 
     pub fn flush_history(&self) -> Result<(), Error> {
@@ -105,12 +112,17 @@ impl History {
         )?)
     }
 
-    fn inspect(&mut self, path: &Path) -> Result<bool, Error> {
+    fn inspect(&mut self, path: &Path, max_format: i64) -> Result<bool, Error> {
         let db = immutable(path)?;
-        self.inspect_header(path, &db)
+        self.inspect_header(path, &db, max_format)
     }
 
-    fn inspect_header(&mut self, path: &Path, db: &Connection) -> Result<bool, Error> {
+    fn inspect_header(
+        &mut self,
+        path: &Path,
+        db: &Connection,
+        max_format: i64,
+    ) -> Result<bool, Error> {
         let wal = sidecar(path, "-wal");
         let dirty = wal.try_exists()? && wal.metadata()?.len() != 0;
         let version = if dirty {
@@ -122,7 +134,7 @@ impl History {
             Some(version) => version,
             None => policy::version(db)?,
         };
-        if version > FORMAT {
+        if version > max_format {
             self.read_only = true;
             self.future_wal = dirty;
             self.notice = Some(
@@ -169,6 +181,13 @@ impl History {
     }
 
     pub(crate) fn admit(dir: &Path) -> Result<(Arc<Self>, PathBuf, bool), Error> {
+        Self::admit_for_format(dir, FORMAT)
+    }
+
+    pub fn admit_for_format(
+        dir: &Path,
+        max_format: i64,
+    ) -> Result<(Arc<Self>, PathBuf, bool), Error> {
         fs::create_dir_all(dir)?;
         let current = dir.join(DATABASE_FILE_NAME);
         let legacy = dir.join(LEGACY_DATABASE_FILE_NAME);
@@ -179,7 +198,7 @@ impl History {
         };
         let mut h = Self::default();
         if path.try_exists()? {
-            let corrupt = match h.inspect(path) {
+            let corrupt = match h.inspect(path, max_format) {
                 Err(Error::Db(e)) if damaged(&e) => true,
                 other => other?,
             };
@@ -279,7 +298,7 @@ mod tests {
             .unwrap();
         let start = std::time::Instant::now();
         let mut history = History::default();
-        assert!(!history.inspect_header(&path, &reader).unwrap());
+        assert!(!history.inspect_header(&path, &reader, FORMAT).unwrap());
         eprintln!("32 MiB clean history admission {:?}", start.elapsed());
         assert_eq!(statements.load(Ordering::Relaxed), 1);
         assert!(history.snapshot.get().is_none());

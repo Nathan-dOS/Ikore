@@ -61,16 +61,102 @@ fn additive_schema_keeps_user_version() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        0
+        ikore_core::history::FORMAT
     );
-    assert_eq!(
-        db.query_row(
+    let max_version: i64 = db
+        .query_row(
             "SELECT max(version) FROM refinery_schema_history",
             [],
-            |r| r.get::<_, i64>(0)
+            |r| r.get(0),
         )
-        .unwrap(),
+        .unwrap();
+    assert!(
+        max_version >= 91,
+        "expected V91+ migration to be applied, got {max_version}"
+    );
+}
+
+#[test]
+fn v91_migration_backups_bumps_user_version_and_old_format_rejects_writes() {
+    // 1. Create a pre-V91 database (V1..V90, `user_version = 0`, single-slot `runtime_slots`
+    //    with `job_class TEXT PRIMARY KEY` and one row to verify row preservation across rebuild).
+    let root = tempfile::tempdir().unwrap();
+    let db_path = root.path().join("ikore.db");
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        ikore_test_support::migrate_up_to(&mut conn, 90);
+        conn.execute(
+            "INSERT INTO runtime_slots(job_class,token,project_id,job_id,acquired_at) VALUES('main','pre-v91-slot',NULL,NULL,'2026-12-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(ikore_core::history::version(&conn).unwrap(), 0);
+    }
+
+    // 2. Initializing on the V91 build creates a pre-upgrade backup BEFORE migrating,
+    //    recreates `runtime_slots` without `job_class TEXT PRIMARY KEY`, preserves existing rows,
+    //    and bumps `user_version` to 1 (`ikore_terminal::history::FORMAT`).
+    let service = PersistenceService::initialize(root.path()).unwrap();
+    assert!(!service.history_is_read_only());
+    let backup = backup_name(root.path());
+    let backup_conn = Connection::open_with_flags(
+        root.path().join(&backup),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(ikore_core::history::version(&backup_conn).unwrap(), 0);
+    assert_eq!(
+        backup_conn
+            .query_row(
+                "SELECT max(version) FROM refinery_schema_history",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
         90
+    );
+    drop(backup_conn);
+
+    let db = Connection::open(service.database_path()).unwrap();
+    assert_eq!(
+        ikore_core::history::version(&db).unwrap(),
+        ikore_core::history::FORMAT
+    );
+    assert_eq!(ikore_core::history::FORMAT, 1);
+    // Preserved row survived the table rebuild AND a second 'main' row now succeeds (no PK on job_class).
+    let preserved: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM runtime_slots WHERE token='pre-v91-slot'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(preserved, 1);
+    db.execute(
+        "INSERT INTO runtime_slots(job_class,token,project_id,job_id,acquired_at) VALUES('main','second-main-slot',NULL,NULL,'2026-12-15T00:01:00Z')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    drop(service);
+
+    // 3. An older build whose max supported format is 0 opens the migrated DB read-only and rejects writes (I21).
+    assert!(
+        PersistenceService::history_read_only_for_format(root.path(), 0).unwrap(),
+        "an older build (FORMAT=0) must open a V91 (user_version=1) database read-only"
+    );
+    let old_conn = ikore_core::history::open_with_flags_for_format(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        0,
+    )
+    .unwrap();
+    let write_err = old_conn
+        .execute("DELETE FROM runtime_slots", [])
+        .unwrap_err();
+    assert!(
+        write_err.to_string().to_lowercase().contains("readonly"),
+        "expected readonly refusal from older format reader, got: {write_err}"
     );
 }
 

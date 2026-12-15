@@ -22,7 +22,7 @@ pub mod sky_bench;
 
 pub use controlled_gateway::ControlledLlmGateway;
 pub use core_harness::{
-    CoreTestHarness, DatabaseVersion, IsolatedTestEnvironment, upgrade_backup_prefix,
+    CoreTestHarness, DatabaseVersion, IsolatedTestEnvironment, migrate_up_to, upgrade_backup_prefix,
 };
 pub use doubles::{
     FixedEmbeddingGateway, FixedJitter, ManualClock, MemoryClipboard, MemoryCredentialSetPause,

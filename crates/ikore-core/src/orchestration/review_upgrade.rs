@@ -56,7 +56,10 @@ fn f11_additive_future_is_preserved_and_writable() {
     })
     .unwrap();
     let db = s.connection().unwrap();
-    assert_eq!(ikore_terminal::history::version(&db).unwrap(), 0);
+    assert_eq!(
+        ikore_terminal::history::version(&db).unwrap(),
+        ikore_terminal::history::FORMAT
+    );
     assert_eq!(
         db.query_row("SELECT value FROM future_additive", [], |r| r
             .get::<_, String>(0))
