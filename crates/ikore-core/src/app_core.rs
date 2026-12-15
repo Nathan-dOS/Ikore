@@ -935,7 +935,7 @@ impl AppCore {
     }
 
     pub async fn shutdown(&self) {
-        self.persistence.host().set_closing(true);
+        self.persistence.begin_host_shutdown();
         if let Err(e) = self.persistence.cancel_remaining_on_exit() {
             eprintln!("Failed to persist execution cancellation: {e}");
         }

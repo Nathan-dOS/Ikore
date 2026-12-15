@@ -1198,6 +1198,7 @@ exhaustion or provider login is needed.
 | F18 | Paused Tokio time advances by two hours in the Cargo, Canvas, CLI contract, Git commit and remote deadlines. Each deadline must still consume the full awake budget. The short Git status probe retains its wall-clock bound. |
 | Awake budgets | `awake::tests` and `watchdog_excludes_sleep` advance a paused Tokio clock and capture power request transitions. |
 | Closing the app | `host::close::tests` exercises default keys, countdown and cancellation. `checkpoint_survives_restart` reopens a persisted waiting checkpoint. These state tests do not assess rendering. |
+| F19 and F20 | `toolbox::approval::tests::f19_*` checks that the first window close counts executions and leaves the approval reply live through Back. Only shutdown refuses both outstanding and late questions. `f20_back_wakes_the_registered_scheduler_immediately` observes the registered waiter before the fallback timer can run. |
 | Sky shutdown | `shutdown_releases_the_last_sky_owner_before_returning` checks the final owner on a current-thread runtime. `project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs` covers shutdown with a project on a multithreaded runtime. |
 | Volume pressure | `host::disk::tests` and `host_lifecycle` inject volume samples and native error codes, exercise grouped recovery and reopen the last-three-run forecast. |
 | Retention and cleanup | `host::cleanup::tests` checks ownership, edits, active cache leases, eviction order, history offers, command approval and on-demand build measurements. |

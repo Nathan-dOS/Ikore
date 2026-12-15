@@ -1,6 +1,22 @@
 use std::time::Duration;
 use tokio::time::Instant;
 
+impl crate::persistence_service::PersistenceService {
+    pub fn request_window_close(&self, running: impl FnOnce() -> usize) -> CloseFlow {
+        // Freeze admissions before counting. A close prompt is reversible.
+        self.host().set_closing(true);
+        CloseFlow::request(running())
+    }
+    pub fn back_from_close(&self) {
+        self.host().set_closing(false);
+        self.wake_scheduler();
+    }
+    pub(crate) fn begin_host_shutdown(&self) {
+        self.host().set_closing(true);
+        self.host().commands.shutdown();
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CloseFlow {
     #[default]

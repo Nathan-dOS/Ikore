@@ -99,6 +99,7 @@ struct Pending {
 struct State {
     last: u64,
     pending: VecDeque<Pending>,
+    shutdown: bool,
 }
 #[derive(Default)]
 pub struct Checkpoints(Mutex<State>);
@@ -115,8 +116,26 @@ impl Checkpoints {
         state.last += 1;
         question.id = state.last;
         let (reply, rx) = oneshot::channel();
-        state.pending.push_back(Pending { question, reply });
+        if state.shutdown {
+            let _ = reply.send(Decision::Refuse);
+        } else {
+            state.pending.push_back(Pending { question, reply });
+        }
         rx
+    }
+    pub(crate) fn shutdown(&self) {
+        // A command may still be resolving its origin when shutdown starts.
+        let pending = {
+            let mut state = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.shutdown = true;
+            std::mem::take(&mut state.pending)
+        };
+        for item in pending {
+            let _ = item.reply.send(Decision::Refuse);
+        }
     }
     pub fn current(&self) -> Option<Question> {
         let mut state = self
@@ -345,6 +364,39 @@ mod tests {
             requested_only: false,
             interruption: None,
         }
+    }
+    #[test]
+    fn f19_close_counts_work_and_back_preserves_the_pending_question() {
+        use crate::host::close::CloseFlow;
+        let (_dir, s, _, _) = fixture();
+        let queue = &s.host().commands;
+        let mut reply = queue.ask(question());
+        let id = queue.current().unwrap().id;
+        let flow = s.request_window_close(|| 3);
+        assert_eq!(flow, CloseFlow::Confirm(3));
+        assert!(s.host().closing());
+        assert_eq!(flow.cancel(), CloseFlow::Cancel);
+        assert_eq!(queue.current().unwrap().id, id);
+        s.back_from_close();
+        assert!(!s.host().closing());
+        assert_eq!(queue.current().unwrap().id, id);
+        assert!(queue.answer(id, Decision::Once));
+        assert_eq!(reply.try_recv().unwrap(), Decision::Once);
+    }
+    #[test]
+    fn f19_only_final_shutdown_refuses_all_questions() {
+        use crate::host::close::CloseFlow;
+        let (_dir, s, _, _) = fixture();
+        let queue = &s.host().commands;
+        let mut first = queue.ask(question());
+        let mut second = queue.ask(question());
+        assert_eq!(s.request_window_close(|| 0), CloseFlow::Close);
+        assert_eq!(queue.pending_count(), 2);
+        s.begin_host_shutdown();
+        assert_eq!(first.try_recv().unwrap(), Decision::Refuse);
+        assert_eq!(second.try_recv().unwrap(), Decision::Refuse);
+        assert!(queue.current().is_none());
+        assert_eq!(queue.ask(question()).try_recv().unwrap(), Decision::Refuse);
     }
     #[test]
     fn closing_rejects_and_advances() {

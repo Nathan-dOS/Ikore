@@ -90,16 +90,12 @@ impl AppModel {
         let Some(core) = &self.core else {
             return true;
         };
-        if let Some(q) = core.persistence().host().commands.current() {
-            core.persistence().host().commands.dismiss(q.id);
-            cx.notify();
-            return false;
-        }
         if self.safety.flow != CloseFlow::Open {
             return false;
         }
-        core.persistence().host().set_closing(true);
-        self.safety.flow = CloseFlow::request(core.running_executions());
+        self.safety.flow = core
+            .persistence()
+            .request_window_close(|| core.running_executions());
         if self.safety.flow == CloseFlow::Close {
             return true;
         }
@@ -109,7 +105,7 @@ impl AppModel {
     }
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(core) = &self.core {
-            core.persistence().host().set_closing(false);
+            core.persistence().back_from_close();
         }
         self.safety.flow = CloseFlow::Open;
         self.shell_focus.focus(window);
