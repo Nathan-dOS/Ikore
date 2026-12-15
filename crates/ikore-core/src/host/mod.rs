@@ -15,6 +15,7 @@ use std::sync::{
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Limits {
     pub prevent_idle_sleep: bool,
     pub yellow_percent: u8,
@@ -56,11 +57,14 @@ impl Host {
                 |r| r.get(0),
             )
             .optional()?;
-        let limits = raw
+        let mut limits: Limits = raw
             .map(|s| serde_json::from_str(&s))
             .transpose()
             .map_err(|e| Error::Validation(e.to_string()))?
             .unwrap_or_default();
+        if limits.cache_bytes == 0 {
+            limits.cache_bytes = Limits::default().cache_bytes;
+        }
         Ok(Self {
             limits: RwLock::new(limits),
             disk: Mutex::new(disk::State::load(db)?),
@@ -97,6 +101,11 @@ impl PersistenceService {
     }
 
     pub fn update_host_limits(&self, limits: Limits) -> Result<(), Error> {
+        if limits.cache_bytes == 0 {
+            return Err(Error::Validation(
+                "Cache size must be greater than zero.".into(),
+            ));
+        }
         if limits.yellow_percent > 100
             || limits.red_percent > limits.yellow_percent
             || limits.red_bytes > limits.yellow_bytes

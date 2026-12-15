@@ -3,6 +3,7 @@ use crate::{
     app_names::{DATABASE_FILE_NAME, LEGACY_DATABASE_FILE_NAME},
     persistence_service::{PersistenceService, PersistenceServiceError as Error},
 };
+mod wal;
 use ikore_terminal::history::{self as policy, FORMAT};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::{
@@ -18,10 +19,10 @@ pub(crate) struct History {
     pub(crate) read_only: bool,
     notice: Option<String>,
     quarantine: Option<PathBuf>,
-    // An uncheckpointed WAL must be read together with the main file. SQLite may
-    // rebuild its shared-memory index even on a read-only handle. Keep that activity
-    // off the original directory until we know the format.
-    snapshot: Option<tempfile::TempDir>,
+    // Only explicit queries against a newer format with outstanding WAL
+    // pages need a private reader. Admission never materializes a snapshot.
+    future_wal: bool,
+    snapshot: std::sync::OnceLock<tempfile::TempDir>,
 }
 
 impl PersistenceService {
@@ -42,7 +43,7 @@ impl PersistenceService {
         let db = self.connection()?;
         db.cache_flush()?;
         let (busy, frames, copied): (i64, i64, i64) =
-            db.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| {
+            db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?;
         if busy != 0 || frames != copied {
@@ -85,43 +86,57 @@ fn immutable(path: &Path) -> Result<Connection, Error> {
 }
 
 impl History {
-    fn probe(&mut self, path: &Path) -> Result<Connection, Error> {
-        let wal = sidecar(path, "-wal");
-        if wal.try_exists()? && wal.metadata()?.len() > 0 {
+    fn reader(&self, path: &Path) -> Result<Connection, Error> {
+        if !self.future_wal {
+            return immutable(path);
+        }
+        if self.snapshot.get().is_none() {
             let tmp = tempfile::tempdir()?;
             let copy = tmp.path().join(DATABASE_FILE_NAME);
             fs::copy(path, &copy)?;
-            fs::copy(wal, sidecar(&copy, "-wal"))?;
-            self.snapshot = Some(tmp);
+            fs::copy(sidecar(path, "-wal"), sidecar(&copy, "-wal"))?;
+            // A concurrent first reader may have installed its snapshot.
+            let _ = self.snapshot.set(tmp);
         }
-        self.reader(path)
-    }
-
-    fn reader(&self, path: &Path) -> Result<Connection, Error> {
-        if let Some(tmp) = &self.snapshot {
-            Ok(Connection::open_with_flags(
-                tmp.path().join(DATABASE_FILE_NAME),
-                OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )?)
-        } else {
-            immutable(path)
-        }
+        let snapshot = self.snapshot.get().expect("installed reader snapshot");
+        Ok(Connection::open_with_flags(
+            snapshot.path().join(DATABASE_FILE_NAME),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)
     }
 
     fn inspect(&mut self, path: &Path) -> Result<bool, Error> {
-        let db = self.probe(path)?;
-        if policy::version(&db)? > FORMAT {
+        let db = immutable(path)?;
+        self.inspect_header(path, &db)
+    }
+
+    fn inspect_header(&mut self, path: &Path, db: &Connection) -> Result<bool, Error> {
+        let wal = sidecar(path, "-wal");
+        let dirty = wal.try_exists()? && wal.metadata()?.len() != 0;
+        let version = if dirty {
+            wal::committed_version(&wal)?
+        } else {
+            None
+        };
+        let version = match version {
+            Some(version) => version,
+            None => policy::version(db)?,
+        };
+        if version > FORMAT {
             self.read_only = true;
+            self.future_wal = dirty;
             self.notice = Some(
                 "This history was created by a newer version of Ikore. Opening read-only.".into(),
             );
             return Ok(false);
         }
-        // A hot rollback journal needs normal SQLite recovery first.
-        if sidecar(path, "-journal").try_exists()? {
+        // A hot rollback journal needs normal SQLite recovery first. A clean
+        // TRUNCATE leaves no WAL work and only the header was read.
+        if !dirty || sidecar(path, "-journal").try_exists()? {
             return Ok(false);
         }
-        let result: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        let recovered = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let result: String = recovered.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         Ok(result != "ok")
     }
 
@@ -171,7 +186,6 @@ impl History {
             if h.read_only {
                 return Ok((Arc::new(h), path.clone(), false));
             }
-            h.snapshot = None;
             if corrupt {
                 h.quarantine(path, dir)?;
             }
@@ -238,6 +252,65 @@ impl Drop for Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn f12_clean_large_history_reads_header_without_copy_or_scan() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE large_history(x BLOB);
+            INSERT INTO large_history VALUES(zeroblob(33554432)); PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+        drop(db);
+        assert!(path.metadata().unwrap().len() > 32 * 1024 * 1024);
+        let statements = Arc::new(AtomicUsize::new(0));
+        let count = statements.clone();
+        let mut reader = immutable(&path).unwrap();
+        reader
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |_: TraceEvent<'_>| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }),
+            )
+            .unwrap();
+        let start = std::time::Instant::now();
+        let mut history = History::default();
+        assert!(!history.inspect_header(&path, &reader).unwrap());
+        eprintln!("32 MiB clean history admission {:?}", start.elapsed());
+        assert_eq!(statements.load(Ordering::Relaxed), 1);
+        assert!(history.snapshot.get().is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn f12_wal_uses_only_the_last_committed_page_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE t(x);
+            PRAGMA wal_checkpoint(TRUNCATE); PRAGMA user_version=11; PRAGMA user_version=22;",
+        )
+        .unwrap();
+        let wal = sidecar(&path, "-wal");
+        assert_eq!(wal::committed_version(&wal).unwrap(), Some(22));
+        let mut bytes = fs::read(&wal).unwrap();
+        let torn = dir.path().join("torn");
+        fs::write(&torn, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(wal::committed_version(&torn).unwrap(), Some(11));
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&torn, bytes).unwrap();
+        assert_eq!(wal::committed_version(&torn).unwrap(), Some(11));
+        let (history, _, _) = History::admit(dir.path()).unwrap();
+        assert!(history.read_only);
+        assert!(history.snapshot.get().is_none());
+        assert_eq!(policy::version(&history.lease(&path).unwrap()).unwrap(), 22);
+    }
+
     #[test]
     fn corruption_signals() {
         for code in [rusqlite::ffi::SQLITE_CORRUPT, rusqlite::ffi::SQLITE_NOTADB] {

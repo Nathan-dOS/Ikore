@@ -1189,6 +1189,9 @@ exhaustion or provider login is needed.
 | --- | --- |
 | Incompatible and damaged databases | `host_lifecycle` compares file bytes and WAL sidecars, rejects writes and checks preserved quarantine contents. `rebuilds_corrupt_index` exercises the disposable Sky cache separately. |
 | Migration and durability | `single_backup_precedes_wal`, `backup_failure_blocks_wal_and_migration`, `flush_before_exit` and `history::tests` check the snapshot, WAL checkpoint and policy on concurrent and reused connections. |
+| F10 and F11 | `persistence_service::review_upgrade` extends the real runner with V9999. It checks the pre-migration bytes, idempotent retries, forward-compatible writes, unknown data retention and rejection of an altered known checksum. |
+| F12 | The same suite checks a zero-length WAL on flush and launches a separate process with an unusable temp directory. `history::tests` traces one header query on a clean 32 MiB database, tests torn WAL tails, and reads the last committed version. A future WAL snapshot is deferred until an actual read-only query. |
+| F13 | Older host limits and cleanup recipes load missing fields from defaults. A zero cache budget cannot be saved. |
 | Awake budgets | `awake::tests` and `watchdog_excludes_sleep` advance a paused Tokio clock and capture power request transitions. |
 | Closing the app | `host::close::tests` exercises default keys, countdown and cancellation. `checkpoint_survives_restart` reopens a persisted waiting checkpoint. These state tests do not assess rendering. |
 | Sky shutdown | `shutdown_releases_the_last_sky_owner_before_returning` checks the final owner on a current-thread runtime. `project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs` covers shutdown with a project on a multithreaded runtime. |

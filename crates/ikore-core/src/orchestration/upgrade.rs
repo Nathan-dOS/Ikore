@@ -4,7 +4,11 @@ use crate::persistence_service::PersistenceServiceError as Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
-pub(crate) fn backup_before_upgrade(db: &Connection, directory: &Path) -> Result<(), Error> {
+pub(crate) fn backup_before_upgrade(
+    db: &Connection,
+    directory: &Path,
+    runner: &refinery::Runner,
+) -> Result<(), Error> {
     let exists: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='refinery_schema_history')",
         [],
@@ -20,7 +24,13 @@ pub(crate) fn backup_before_upgrade(db: &Connection, directory: &Path) -> Result
         0
     };
     let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    if version >= 90 && mode == "wal" {
+    let target = runner
+        .get_migrations()
+        .iter()
+        .map(|m| i64::from(m.version()))
+        .max()
+        .unwrap_or_default();
+    if version >= target && mode == "wal" {
         return Ok(());
     }
 
@@ -42,7 +52,6 @@ pub(crate) fn backup_before_upgrade(db: &Connection, directory: &Path) -> Result
     file.as_file().sync_all()?;
     let hash = crate::file_digest(file.path())?;
     let id = uuid::Uuid::parse_str(&hash[..32]).expect("32 hexadecimal digits");
-    let target = if exists && version < 24 { 24 } else { 90 };
     let backup = directory.join(format!(
         "{}.pre-v{target}.{id}.db",
         crate::app_names::snapshot_prefix()
@@ -227,7 +236,11 @@ mod tests {
         )
         .unwrap();
 
-        let result = backup_before_upgrade(&conn, temp.path());
+        let runner =
+            refinery::Runner::new(&[
+                refinery::Migration::unapplied("V24__fixture", "SELECT 1;").unwrap()
+            ]);
+        let result = backup_before_upgrade(&conn, temp.path(), &runner);
         assert!(result.is_ok(), "Backup failed: {:?}", result);
     }
 }

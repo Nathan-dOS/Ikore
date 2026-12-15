@@ -76,7 +76,8 @@ pub struct HistoryOffer {
     pub eligible: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Recipe {
     pub directory: String,
     pub executable: PathBuf,

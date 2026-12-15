@@ -17,6 +17,16 @@ mod embedded {
     embed_migrations!("../ikore-core/migrations");
 }
 
+pub fn upgrade_backup_prefix() -> String {
+    let target = embedded::migrations::runner()
+        .get_migrations()
+        .iter()
+        .map(|m| m.version())
+        .max()
+        .expect("embedded migrations");
+    format!("ikore.pre-v{target}.")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatabaseVersion(u32);
 

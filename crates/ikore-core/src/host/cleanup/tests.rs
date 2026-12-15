@@ -105,7 +105,7 @@ fn protected_cache_survives() {
             .is_err()
     );
     f.s.update_host_limits(super::super::Limits {
-        cache_bytes: 0,
+        cache_bytes: 1,
         ..Default::default()
     })
     .unwrap();
@@ -253,7 +253,7 @@ async fn unknown_cache_entries_are_never_adopted() {
     fs::write(&new, "user edit").unwrap();
     f.s.finish_cache(Some(tracking), &f.p, "next").await;
     f.s.update_host_limits(super::super::Limits {
-        cache_bytes: 0,
+        cache_bytes: 1,
         ..Default::default()
     })
     .unwrap();

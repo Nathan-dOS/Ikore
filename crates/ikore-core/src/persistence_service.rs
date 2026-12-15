@@ -179,6 +179,10 @@ mod embedded {
     embed_migrations!("migrations");
 }
 
+#[cfg(test)]
+#[path = "orchestration/review_upgrade.rs"]
+mod review_upgrade;
+
 // Test builds only (never the desktop binary): a brand-new test database is
 // copied from a migrated template instead of running every migration again.
 #[cfg(any(test, feature = "test-db-template"))]
@@ -1631,9 +1635,15 @@ impl PersistenceService {
                     "History changed while opening. Reopen Ikore.".into(),
                 ));
             }
-            let runner = embedded::migrations::runner();
+            let runner = embedded::migrations::runner()
+                .set_abort_missing(false)
+                .set_abort_divergent(true);
             if existed {
-                crate::orchestration::upgrade::backup_before_upgrade(&connection, app_data_dir)?;
+                crate::orchestration::upgrade::backup_before_upgrade(
+                    &connection,
+                    app_data_dir,
+                    &runner,
+                )?;
             }
             let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
             if mode != "wal" {
@@ -1645,16 +1655,19 @@ impl PersistenceService {
             crate::orchestration::upgrade::reconcile_migration_checksums(&connection, &runner)?;
             // V24 rebuilds CHECK-constrained tables without cascading into their history.
             connection.pragma_update(None, "foreign_keys", "OFF")?;
-            runner
+            let report = runner
                 .run(&mut connection)
                 .map_err(PersistenceServiceError::Migration)?;
-            let broken_references: i64 = connection.query_row(
-                "SELECT count(*) FROM pragma_foreign_key_check",
-                [],
-                |row| row.get(0),
-            )?;
             connection.pragma_update(None, "foreign_keys", "ON")?;
-            if broken_references != 0 {
+            // A foreign key walk is part of migration validation. It would
+            // scan the entire history even on a clean, unchanged startup.
+            if !report.applied_migrations().is_empty()
+                && connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
                 return Err(PersistenceServiceError::Validation(
                     "Migration left invalid foreign keys".into(),
                 ));
