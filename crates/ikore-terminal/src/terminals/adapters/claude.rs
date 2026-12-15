@@ -2,8 +2,9 @@ use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
     CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
     TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
-    classify_failure_text, event_type, extract_visible_text, normalize_json_frame_with,
-    sanitize_cli_frame_text, version_supports_contract,
+    classify_failure_text, classify_structured_error, event_type, extract_visible_text,
+    normalize_json_frame_with, parse_timestamp_value, sanitize_cli_frame_text,
+    version_supports_contract,
 };
 
 pub(super) struct ClaudeAdapter;
@@ -142,9 +143,11 @@ impl CliAdapter for ClaudeAdapter {
     }
 }
 
-/// Reads the tool calls and results a frame carries and marks its thinking
-/// (ADR-040, M1). A failure frame stays as the classification left it.
+/// Reads the tool calls and results a frame carries, marks its thinking
+/// (ADR-040, M1), and extracts structured failure, quota-reset, retry, and
+/// compaction signals directly from Claude's JSON fields (`I24`, `I29`, `I32`).
 fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
+    refine_structured_signal(value, frame);
     if frame.kind == TerminalEventKind::Error {
         return;
     }
@@ -167,6 +170,109 @@ fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
             frame.is_reasoning = true;
         }
         _ => {}
+    }
+}
+
+fn refine_structured_signal(value: &Value, frame: &mut NormalizedCliFrame) {
+    let kind = event_type(value);
+    if kind == "rate_limit_event" {
+        if let Some(info) = value.get("rate_limit_info") {
+            let status = info
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let window = info
+                .get("rateLimitType")
+                .or_else(|| info.get("rate_limit_type"))
+                .or_else(|| info.get("window"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let reset_at = info
+                .get("resetsAt")
+                .or_else(|| info.get("resets_at"))
+                .or_else(|| info.get("reset_at"))
+                .and_then(parse_timestamp_value);
+            if !matches!(status, "allowed" | "allowed_warning" | "") {
+                frame.is_waiting = true;
+                frame.signal.failure_kind = Some(CliFailureKind::QuotaExhausted);
+                frame.signal.quota_window = window;
+                frame.signal.quota_reset_at = reset_at;
+                frame.signal.provider_code = Some(status.to_owned());
+            }
+        }
+        return;
+    }
+    if kind == "system" {
+        let subtype = value
+            .get("subtype")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if subtype == "api_retry" {
+            frame.is_waiting = true;
+            frame.signal.failure_kind = Some(CliFailureKind::CliRetrying);
+            frame.signal.http_status = value
+                .get("error_status")
+                .or_else(|| value.get("status"))
+                .and_then(Value::as_u64)
+                .and_then(|s| u16::try_from(s).ok());
+            frame.signal.retry_attempt = value
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .and_then(|a| u32::try_from(a).ok());
+            frame.signal.provider_code = value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return;
+        }
+        if matches!(
+            subtype,
+            "compact_boundary" | "compaction" | "context_compacted" | "auto_compact"
+        ) {
+            frame.signal.is_compaction = true;
+            frame.signal.compacted_at = value.get("timestamp").and_then(parse_timestamp_value);
+            return;
+        }
+    }
+    if kind == "api_retry" {
+        frame.is_waiting = true;
+        frame.signal.failure_kind = Some(CliFailureKind::CliRetrying);
+        frame.signal.http_status = value
+            .get("error_status")
+            .or_else(|| value.get("api_error_status"))
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok());
+        frame.signal.retry_attempt = value
+            .get("attempt")
+            .and_then(Value::as_u64)
+            .and_then(|a| u32::try_from(a).ok());
+        return;
+    }
+    if frame.kind == TerminalEventKind::Error
+        || value.get("api_error_status").is_some()
+        || value.get("api_error_type").is_some()
+        || value.get("error").is_some()
+    {
+        let status = value
+            .get("api_error_status")
+            .or_else(|| value.pointer("/error/status"))
+            .or_else(|| value.get("status"))
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok());
+        let code = value
+            .get("api_error_type")
+            .or_else(|| value.get("error"))
+            .or_else(|| value.pointer("/error/type"))
+            .or_else(|| value.pointer("/error/code"))
+            .and_then(Value::as_str);
+        let msg = error_message(value);
+        if let Some(failure) =
+            classify_structured_error(status, code, false, msg.as_deref().or(Some(&frame.content)))
+        {
+            frame.signal.failure_kind = Some(failure);
+            frame.signal.http_status = status;
+            frame.signal.provider_code = code.map(str::to_owned);
+        }
     }
 }
 

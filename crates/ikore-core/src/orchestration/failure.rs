@@ -210,6 +210,7 @@ pub fn classify_stage_failure(error: &PersistenceServiceError) -> Option<Failure
             | LlmErrorKind::Authentication
             | LlmErrorKind::Billing
             | LlmErrorKind::Permission
+            | LlmErrorKind::Certificate
             | LlmErrorKind::ModelNotFound
             | LlmErrorKind::RouteConflict => FailureClass::ProviderConfiguration,
             LlmErrorKind::ModelMismatch

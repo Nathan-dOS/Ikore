@@ -317,7 +317,15 @@ async fn non_setup_failures_preserve_the_discovery_cache() {
                 produced_chars: 10,
             },
             TerminalError::Cancelled,
-            TerminalError::RateLimited(backend.label().into()),
+            TerminalError::PermissionDenied(backend.label().into()),
+            TerminalError::CliRetrying(backend.label().into()),
+            TerminalError::QuotaExhausted {
+                backend: backend.label().into(),
+                window: None,
+                reset_at: None,
+            },
+            TerminalError::ProviderUnavailable(backend.label().into()),
+            TerminalError::ContextFull(backend.label().into()),
             TerminalError::InvalidTransition {
                 from: "failed".into(),
                 to: "running".into(),

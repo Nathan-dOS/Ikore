@@ -2,8 +2,8 @@ use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
     CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
     TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
-    classify_failure_text, event_type, normalize_json_frame_with, sanitize_cli_frame_text,
-    version_supports_contract,
+    classify_failure_text, classify_structured_error, event_type, normalize_json_frame_with,
+    parse_timestamp_value, sanitize_cli_frame_text, version_supports_contract,
 };
 
 pub(super) struct OpenCodeAdapter;
@@ -100,6 +100,45 @@ impl CliAdapter for OpenCodeAdapter {
 /// part still `pending` or `running` opens the call; the finished one closes
 /// it under the same `callID`.
 fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
+    if event_type(value).contains("error") || frame.kind == TerminalEventKind::Error {
+        let data = value
+            .pointer("/error/data")
+            .or_else(|| value.get("error"))
+            .unwrap_or(value);
+        let status = data
+            .get("statusCode")
+            .or_else(|| data.get("status"))
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok());
+        let retryable = data
+            .get("isRetryable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let msg = data.get("message").and_then(Value::as_str);
+        let inner_code = data
+            .get("responseBody")
+            .and_then(Value::as_str)
+            .and_then(|body| serde_json::from_str::<Value>(body).ok())
+            .and_then(|v| {
+                v.pointer("/error/code")
+                    .or_else(|| v.pointer("/error/type"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        let code = inner_code
+            .as_deref()
+            .or_else(|| value.pointer("/error/name").and_then(Value::as_str));
+        if let Some(failure) = classify_structured_error(status, code, retryable, msg) {
+            frame.signal.failure_kind = Some(failure);
+            frame.signal.http_status = status;
+            frame.signal.provider_code = code.map(str::to_owned);
+            frame.signal.quota_reset_at = data
+                .get("resetsAt")
+                .or_else(|| data.get("resets_at"))
+                .and_then(parse_timestamp_value);
+        }
+        return;
+    }
     let Some(part) = value.get("part") else {
         return;
     };

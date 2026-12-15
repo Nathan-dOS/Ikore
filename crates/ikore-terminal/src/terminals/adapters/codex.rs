@@ -2,8 +2,8 @@ use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
     CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
     TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
-    classify_failure_text, event_type, normalize_json_frame_with, reported_status,
-    sanitize_cli_frame_text, version_supports_contract,
+    classify_failure_text, classify_structured_error, event_type, normalize_json_frame_with,
+    parse_timestamp_value, reported_status, sanitize_cli_frame_text, version_supports_contract,
 };
 use crate::terminals::actions::mcp_display_name;
 
@@ -129,6 +129,58 @@ fn item_type(value: &Value) -> &str {
 /// the phase. A reasoning item is never text.
 fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
     let event = event_type(value);
+    if event.contains("error") || event.contains("failed") || frame.kind == TerminalEventKind::Error
+    {
+        let err_obj = value
+            .get("error")
+            .filter(|v| v.is_object())
+            .unwrap_or(value);
+        let status = err_obj
+            .get("status")
+            .or_else(|| err_obj.get("statusCode"))
+            .or_else(|| value.get("status"))
+            .and_then(Value::as_u64)
+            .and_then(|s| u16::try_from(s).ok());
+        let code = err_obj
+            .get("code")
+            .or_else(|| err_obj.get("type"))
+            .or_else(|| value.get("code"))
+            .and_then(Value::as_str);
+        let retryable = err_obj
+            .get("retryable")
+            .or_else(|| err_obj.get("isRetryable"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let msg = err_obj
+            .get("message")
+            .or_else(|| value.get("message"))
+            .and_then(Value::as_str);
+        if let Some(failure) = classify_structured_error(status, code, retryable, msg) {
+            frame.signal.failure_kind = Some(failure);
+            frame.signal.http_status = status;
+            frame.signal.provider_code = code.map(str::to_owned);
+            if failure == CliFailureKind::CliRetrying {
+                frame.is_waiting = true;
+            }
+            if failure == CliFailureKind::QuotaExhausted {
+                let rl = value
+                    .get("rate_limit")
+                    .or_else(|| err_obj.get("rate_limit"))
+                    .unwrap_or(err_obj);
+                frame.signal.quota_window = rl
+                    .get("window")
+                    .or_else(|| rl.get("rate_limit_type"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                frame.signal.quota_reset_at = rl
+                    .get("resets_at")
+                    .or_else(|| rl.get("resetsAt"))
+                    .or_else(|| rl.get("reset_at"))
+                    .and_then(parse_timestamp_value);
+            }
+        }
+        return;
+    }
     let Some(item) = value.get("item").filter(|_| event.starts_with("item.")) else {
         return;
     };

@@ -1,9 +1,10 @@
 use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
-    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
-    TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
-    classify_failure_text, event_type, extract_visible_text, normalize_json_frame_with,
-    reported_status, sanitize_cli_frame_text, version_supports_contract,
+    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame,
+    StructuredFrameSignal, TerminalError, TerminalEventKind, ThinkingLevel, Value, append_model,
+    base_capabilities, classify_failure_text, classify_structured_error, event_type,
+    extract_visible_text, normalize_json_frame_with, parse_timestamp_value, reported_status,
+    sanitize_cli_frame_text, version_supports_contract,
 };
 
 pub(super) struct GeminiAdapter;
@@ -79,7 +80,7 @@ impl CliAdapter for GeminiAdapter {
             // generic text classifier so this is never mis-classified.
             let lower = stderr.to_ascii_lowercase();
             if lower.contains("503") || lower.contains("service unavailable") {
-                CliFailureKind::RateLimited
+                CliFailureKind::ProviderUnavailable
             } else {
                 classify_failure_text(stderr)
             }
@@ -127,6 +128,59 @@ fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
             }
             frame.actions.push(action);
             frame.is_text = false;
+        }
+        "error" => {
+            let err = value.get("error").unwrap_or(value);
+            let status = err
+                .get("statusCode")
+                .or_else(|| err.get("status_code"))
+                .or_else(|| err.get("code"))
+                .and_then(Value::as_u64)
+                .and_then(|code| u16::try_from(code).ok());
+            let code = err
+                .get("reason")
+                .or_else(|| err.get("status"))
+                .or_else(|| err.get("type"))
+                .or_else(|| err.get("code"))
+                .and_then(Value::as_str);
+            let message = err
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("message").and_then(Value::as_str));
+            let retryable = err
+                .get("retryable")
+                .or_else(|| value.get("retryable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reset_at = err
+                .get("resetsAt")
+                .or_else(|| err.get("reset_at"))
+                .or_else(|| err.get("resets_at"))
+                .or_else(|| err.get("resetAt"))
+                .or_else(|| value.get("reset_at"))
+                .and_then(parse_timestamp_value);
+            let window = err
+                .get("window")
+                .or_else(|| err.get("quota_window"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let failure_kind = classify_structured_error(status, code, retryable, message);
+            if failure_kind == Some(CliFailureKind::CliRetrying) {
+                frame.is_waiting = true;
+            }
+            frame.signal = StructuredFrameSignal {
+                failure_kind,
+                http_status: status,
+                quota_window: window,
+                quota_reset_at: reset_at,
+                retry_attempt: err
+                    .get("attempt")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok()),
+                is_compaction: false,
+                compacted_at: None,
+                provider_code: code.map(str::to_owned),
+            };
         }
         _ => {}
     }

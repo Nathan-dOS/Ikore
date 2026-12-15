@@ -1,3 +1,5 @@
+use chrono::{DateTime, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::actions::{ActionFrame, ActionStatus};
@@ -47,15 +49,167 @@ pub(super) struct NormalizedCliFrame {
     /// The CLI says it waits: a rate limit it hit, or a backoff between
     /// retries (ADR-040, M5: the `Waiting` phase).
     pub is_waiting: bool,
+    /// Structured failure, quota reset, or context compaction telemetry read directly
+    /// from the CLI's JSON stream (`N104`, `N105`, `N109`, `N112`, `I24`, `I29`, `I32`).
+    pub signal: StructuredFrameSignal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CliFailureKind {
+/// Structured telemetry extracted from one CLI JSON frame (`I24`, `I29`, `I32`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructuredFrameSignal {
+    pub failure_kind: Option<CliFailureKind>,
+    pub http_status: Option<u16>,
+    pub quota_window: Option<String>,
+    #[serde(default, with = "opt_rfc3339")]
+    pub quota_reset_at: Option<DateTime<Utc>>,
+    pub retry_attempt: Option<u32>,
+    pub is_compaction: bool,
+    #[serde(default, with = "opt_rfc3339")]
+    pub compacted_at: Option<DateTime<Utc>>,
+    pub provider_code: Option<String>,
+}
+
+mod opt_rfc3339 {
+    use chrono::{DateTime, Utc};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Option<DateTime<Utc>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(dt) => serializer.serialize_some(&dt.to_rfc3339()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        raw.map(|text| {
+            DateTime::parse_from_rfc3339(&text)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(serde::de::Error::custom)
+        })
+        .transpose()
+    }
+}
+
+impl StructuredFrameSignal {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.failure_kind.is_none()
+            && self.http_status.is_none()
+            && self.quota_window.is_none()
+            && self.quota_reset_at.is_none()
+            && self.retry_attempt.is_none()
+            && !self.is_compaction
+            && self.provider_code.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliFailureKind {
     Certificate,
     AuthenticationRequired,
+    PermissionDenied,
     VersionUnsupported,
-    RateLimited,
+    /// The CLI is retrying internally (e.g. `api_retry` / transient 429 backoff).
+    CliRetrying,
+    /// Account/plan quota exhausted, with optional window and reset timestamp (`I24`, `I25`).
+    QuotaExhausted,
+    /// Upstream provider unavailable / overloaded (503/529/`overloaded_error`).
+    ProviderUnavailable,
+    /// Input exceeded context window after compaction failed or was unavailable (`I29`).
+    ContextFull,
     ProcessFailed,
+}
+
+/// Maps historical `cli_rate_limited` error codes to the new structured `quota_exhausted` code
+/// so persisted rows and reports from earlier builds remain readable (`I24`).
+#[must_use]
+pub fn normalize_legacy_failure_code(code: &str) -> &str {
+    match code {
+        "cli_rate_limited" => "quota_exhausted",
+        other => other,
+    }
+}
+
+/// Resume matrix entry per CLI backend (`I25`, `N105`, `F28-Q18`, `F28-Q29`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliResumeCapability {
+    pub backend: CliBackend,
+    /// Whether the CLI supports a native `--resume` / `resume` / `--session` flag.
+    pub supports_resume_flag: bool,
+    /// Whether pipeline executions under `N140` + `F28-Q18` currently persist a session file
+    /// that can be resumed later.
+    pub pipeline_persists_session: bool,
+    /// True only when both flag and persisted session are available on pipeline runs.
+    pub can_resume_pipeline_session: bool,
+    pub notes: &'static str,
+}
+
+/// Authoritative resume matrix for the five supported CLI backends (`I25`, `F28-Q29`).
+///
+/// Pipeline runs keep Claude's `--no-session-persistence` and Codex's `--ephemeral` flags
+/// intact (`F28-Q18`) so Ikore never writes pipeline history into the developer's real home
+/// profile; non-resumable backends cleanly restart the agent step on quota wake (`N105`).
+#[must_use]
+pub const fn backend_resume_matrix() -> [CliResumeCapability; 5] {
+    [
+        CliResumeCapability {
+            backend: CliBackend::Claude,
+            supports_resume_flag: true,
+            pipeline_persists_session: false,
+            can_resume_pipeline_session: false,
+            notes: "Supports `--resume <id>`, but pipeline runs pass `--no-session-persistence` (F28-Q18); restarts step by default (F28-Q29).",
+        },
+        CliResumeCapability {
+            backend: CliBackend::Codex,
+            supports_resume_flag: true,
+            pipeline_persists_session: false,
+            can_resume_pipeline_session: false,
+            notes: "Supports `exec resume <id>`, but pipeline runs pass `--ephemeral` (1B); restarts step by default (F28-Q29).",
+        },
+        CliResumeCapability {
+            backend: CliBackend::Opencode,
+            supports_resume_flag: true,
+            pipeline_persists_session: true,
+            can_resume_pipeline_session: true,
+            notes: "Supports `--session <id>` and stores state inside the run's isolated XDG state directory.",
+        },
+        CliResumeCapability {
+            backend: CliBackend::Gemini,
+            supports_resume_flag: true,
+            pipeline_persists_session: false,
+            can_resume_pipeline_session: false,
+            notes: "Supports `--resume <id>`, but pipeline persistence is unverified in 0.60.0; restarts step by default.",
+        },
+        CliResumeCapability {
+            backend: CliBackend::Antigravity,
+            supports_resume_flag: true,
+            pipeline_persists_session: false,
+            can_resume_pipeline_session: false,
+            notes: "Print-mode session persistence is unverified; restarts step by default.",
+        },
+    ]
+}
+
+#[must_use]
+pub fn resume_capability(backend: CliBackend) -> CliResumeCapability {
+    backend_resume_matrix()
+        .into_iter()
+        .find(|entry| entry.backend == backend)
+        .unwrap_or(CliResumeCapability {
+            backend,
+            supports_resume_flag: false,
+            pipeline_persists_session: false,
+            can_resume_pipeline_session: false,
+            notes: "Custom backend; restarts step by default.",
+        })
 }
 
 /// Only the minimum is a gate. A version above the last one this adapter was validated against
@@ -79,8 +233,12 @@ impl CliFailureKind {
     pub const fn code(self) -> &'static str {
         match self {
             Self::AuthenticationRequired => "cli_auth_required",
+            Self::PermissionDenied => "cli_permission_denied",
             Self::VersionUnsupported => "cli_version_unsupported",
-            Self::RateLimited => "cli_rate_limited",
+            Self::CliRetrying => "cli_retrying",
+            Self::QuotaExhausted => "quota_exhausted",
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::ContextFull => "cli_context_full",
             Self::ProcessFailed => "non_zero_exit",
             Self::Certificate => "cli_certificate",
         }
@@ -156,6 +314,107 @@ pub(super) fn normalize_frame(
     bytes: &[u8],
 ) -> NormalizedCliFrame {
     adapter(backend).normalize_frame(stream, bytes)
+}
+
+/// Extracts structured failure, quota-reset, and compaction telemetry from one CLI frame (`I24`, `I29`, `I32`).
+#[must_use]
+pub fn parse_structured_frame(
+    backend: CliBackend,
+    stream: &str,
+    bytes: &[u8],
+) -> StructuredFrameSignal {
+    normalize_frame(backend, stream, bytes).signal
+}
+
+pub(super) fn parse_timestamp_value(value: &Value) -> Option<DateTime<Utc>> {
+    if let Some(text) = value.as_str() {
+        let trimmed = text.trim();
+        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+            return Some(dt.with_timezone(&Utc));
+        }
+        if let Ok(num) = trimmed.parse::<i64>() {
+            return timestamp_from_epoch(num);
+        }
+        return None;
+    }
+    if let Some(num) = value.as_i64() {
+        return timestamp_from_epoch(num);
+    }
+    if let Some(num) = value.as_f64() {
+        return timestamp_from_epoch(num as i64);
+    }
+    None
+}
+
+fn timestamp_from_epoch(value: i64) -> Option<DateTime<Utc>> {
+    if value <= 0 {
+        return None;
+    }
+    // Epoch milliseconds (>= 10^12) vs seconds.
+    if value >= 1_000_000_000_000 {
+        Utc.timestamp_millis_opt(value).single()
+    } else {
+        Utc.timestamp_opt(value, 0).single()
+    }
+}
+
+pub(super) fn classify_structured_error(
+    status: Option<u16>,
+    code: Option<&str>,
+    retryable: bool,
+    message: Option<&str>,
+) -> Option<CliFailureKind> {
+    let code_lower = code.unwrap_or_default().to_ascii_lowercase();
+    let msg_lower = message.unwrap_or_default().to_ascii_lowercase();
+
+    if code_lower.contains("context_length")
+        || code_lower.contains("context_window")
+        || code_lower.contains("prompt_too_long")
+        || code_lower.contains("max_prompt_tokens")
+        || msg_lower.contains("context length")
+        || msg_lower.contains("prompt is too long")
+        || msg_lower.contains("exceeds the maximum number of tokens")
+        || msg_lower.contains("context window")
+    {
+        return Some(CliFailureKind::ContextFull);
+    }
+    if status == Some(403) || code_lower.contains("permission") || code_lower == "forbidden" {
+        return Some(CliFailureKind::PermissionDenied);
+    }
+    if status == Some(401)
+        || code_lower.contains("auth")
+        || code_lower.contains("invalid_api_key")
+        || code_lower == "unauthenticated"
+    {
+        return Some(CliFailureKind::AuthenticationRequired);
+    }
+    if code_lower.contains("usagelimitexceeded")
+        || code_lower.contains("usage_limit")
+        || code_lower.contains("quota")
+        || code_lower == "resource_exhausted"
+        || code_lower == "rate_limit_exceeded"
+        || (code_lower == "rate_limit_error" && !retryable)
+    {
+        return Some(CliFailureKind::QuotaExhausted);
+    }
+    if retryable
+        && (status == Some(429)
+            || code_lower.contains("retry")
+            || code_lower.contains("rate_limit"))
+    {
+        return Some(CliFailureKind::CliRetrying);
+    }
+    if status == Some(429) {
+        return Some(CliFailureKind::QuotaExhausted);
+    }
+    if matches!(status, Some(500 | 502 | 503 | 504 | 529))
+        || code_lower.contains("overloaded")
+        || code_lower.contains("unavailable")
+        || code_lower.contains("server_error")
+    {
+        return Some(CliFailureKind::ProviderUnavailable);
+    }
+    None
 }
 
 pub(super) fn classify_failure(
@@ -344,6 +603,7 @@ fn normalize_json_frame_with(
             is_reasoning: false,
             actions: Vec::new(),
             is_waiting,
+            signal: StructuredFrameSignal::default(),
         };
     }
     let Ok(value) = serde_json::from_str::<Value>(&sanitized) else {
@@ -362,6 +622,7 @@ fn normalize_json_frame_with(
             is_reasoning: false,
             actions: Vec::new(),
             is_waiting: false,
+            signal: StructuredFrameSignal::default(),
         };
     };
     let kind = classify(&value);
@@ -397,6 +658,7 @@ fn normalize_json_frame_with(
         is_reasoning,
         actions: Vec::new(),
         is_waiting: is_rate_limited(backend, &value),
+        signal: StructuredFrameSignal::default(),
     };
     refine(&value, &mut frame);
     if frame.is_reasoning {
@@ -606,6 +868,17 @@ fn find_model_id(value: &Value) -> Option<String> {
 fn classify_failure_text(stderr: &str) -> CliFailureKind {
     let stderr = stderr.to_ascii_lowercase();
     if [
+        "permission denied",
+        "forbidden",
+        "http 403",
+        "status 403",
+        "403 forbidden",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+    {
+        CliFailureKind::PermissionDenied
+    } else if [
         "not logged in",
         "login required",
         "authentication required",
@@ -617,6 +890,16 @@ fn classify_failure_text(stderr: &str) -> CliFailureKind {
     {
         CliFailureKind::AuthenticationRequired
     } else if [
+        "context length",
+        "prompt is too long",
+        "context window",
+        "maximum number of tokens",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+    {
+        CliFailureKind::ContextFull
+    } else if [
         "unknown option",
         "unknown argument",
         "unrecognized option",
@@ -627,10 +910,8 @@ fn classify_failure_text(stderr: &str) -> CliFailureKind {
     {
         CliFailureKind::VersionUnsupported
     } else if [
-        "rate limit",
-        "too many requests",
-        "resource exhausted",
         "503",
+        "529",
         "service unavailable",
         "overloaded",
         "model is overloaded",
@@ -638,7 +919,18 @@ fn classify_failure_text(stderr: &str) -> CliFailureKind {
     .iter()
     .any(|needle| stderr.contains(needle))
     {
-        CliFailureKind::RateLimited
+        CliFailureKind::ProviderUnavailable
+    } else if [
+        "usage limit",
+        "quota exceeded",
+        "rate limit",
+        "too many requests",
+        "resource exhausted",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+    {
+        CliFailureKind::QuotaExhausted
     } else {
         CliFailureKind::ProcessFailed
     }

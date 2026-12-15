@@ -643,6 +643,7 @@ fn deduplicate(mut entries: Vec<ApiModelCatalogEntry>) -> Vec<ApiModelCatalogEnt
 fn safe_diagnostic(error: &LlmError) -> String {
     match error.kind {
         LlmErrorKind::MissingApiKey => "No API key is stored for this connection.".into(),
+        LlmErrorKind::Certificate => crate::llm::error::API_CERTIFICATE_MESSAGE.into(),
         LlmErrorKind::Network => "Catalog request could not reach the provider.".into(),
         _ => error.message.chars().take(240).collect(),
     }

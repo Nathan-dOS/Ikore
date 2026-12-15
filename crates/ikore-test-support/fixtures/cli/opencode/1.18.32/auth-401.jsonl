@@ -1,0 +1,4 @@
+# provenance: recorded
+# cli: opencode 1.18.32
+# captured: 2026-12-15 (isolated empty temp home, invalid OPENAI_API_KEY, 0 tokens, cookies/headers sanitized)
+{"type":"error","timestamp":1797362333581,"sessionID":"ses_d84db5d3effef4Oh1WlmNMU4VZ","error":{"name":"APIError","data":{"message":"Incorrect API key provided: sk-inval***********robe.","statusCode":401,"isRetryable":false,"responseBody":"{\"error\":{\"message\":\"Incorrect API key provided\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"},\"status\":401}"}}}

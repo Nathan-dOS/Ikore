@@ -4,7 +4,7 @@
 //! admission (`2A`), quota/fallback (`2B`), and permissions/subagents/summary (`2C`) all read
 //! their per-pipeline and per-agent flags through this single resolver.
 
-use ikore_contracts::pipeline_file::PipelineFileV1;
+use ikore_contracts::pipeline_file::{AgentFallbackConfigV1, PipelineFileV1};
 use serde::{Deserialize, Serialize};
 
 /// Origin of a queued or running unit of work (`N78`, `N153`).
@@ -42,6 +42,11 @@ pub struct AgentRuntimePolicy {
     /// When true, executions stay in foreground priority and bypass background
     /// `BelowNormal` / `EcoQoS` / CPU cap throttling (`N153`).
     pub always_foreground: bool,
+    /// When true, executions may start even when the selected account has reached the
+    /// configured account quota cap (`N106`, `I26`).
+    pub may_exceed_quota: bool,
+    /// Optional automatic quota fallback reserves for this agent (`N108`, `I28`).
+    pub fallback: AgentFallbackConfigV1,
 }
 
 /// Resolves the effective [`AgentRuntimePolicy`] for a `(pipeline, agent)` pair.
@@ -52,12 +57,22 @@ pub struct AgentRuntimePolicy {
 #[must_use]
 pub fn resolve_agent_runtime_policy(
     pipeline_file: Option<&PipelineFileV1>,
-    _agent_id: &str,
+    agent_id: &str,
 ) -> AgentRuntimePolicy {
     match pipeline_file {
-        Some(file) => AgentRuntimePolicy {
-            always_foreground: file.always_foreground,
-        },
+        Some(file) => {
+            let fallback = file
+                .agents
+                .iter()
+                .find(|agent| agent.id.as_str() == agent_id)
+                .map(|agent| agent.fallback.clone())
+                .unwrap_or_default();
+            AgentRuntimePolicy {
+                always_foreground: file.always_foreground,
+                may_exceed_quota: file.may_exceed_quota,
+                fallback,
+            }
+        }
         None => AgentRuntimePolicy::default(),
     }
 }
@@ -82,6 +97,8 @@ mod tests {
     fn background_classification_respects_origin_viewing_and_always_foreground() {
         let default_policy = resolve_agent_runtime_policy(None, "code");
         assert!(!default_policy.always_foreground);
+        assert!(!default_policy.may_exceed_quota);
+        assert!(default_policy.fallback.is_default());
         assert!(is_background_work(
             JobOrigin::Background,
             &default_policy,
@@ -100,6 +117,7 @@ mod tests {
 
         let foreground_policy = AgentRuntimePolicy {
             always_foreground: true,
+            ..AgentRuntimePolicy::default()
         };
         assert!(!is_background_work(
             JobOrigin::Background,

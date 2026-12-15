@@ -131,7 +131,7 @@ impl TurnFailure {
     pub(crate) fn from_llm(error: &LlmError) -> Self {
         use LlmErrorKind::*;
         let kind = match error.kind {
-            MissingApiKey | Authentication | Billing | Permission | ModelNotFound
+            MissingApiKey | Authentication | Billing | Permission | Certificate | ModelNotFound
             | RouteConflict | ModelMismatch | ModelUnverified => TurnFailureKind::ProviderSetup,
             Timeout | Network | RateLimited | ProviderUnavailable | StreamFailed
             | BackgroundDeferred | AllTargetsExhausted | InvalidResponse => {
@@ -157,6 +157,7 @@ impl TurnFailure {
         let kind = match error {
             TerminalError::Redaction(_) => TurnFailureKind::Sanitization,
             TerminalError::AuthRequired(_)
+            | TerminalError::PermissionDenied(_)
             | TerminalError::Certificate
             | TerminalError::ProcessGrowth(_)
             | TerminalError::VersionUnsupported(_)
@@ -164,10 +165,13 @@ impl TurnFailure {
             | TerminalError::Validation(_)
             | TerminalError::ModelMismatch { .. }
             | TerminalError::ModelUnverified { .. } => TurnFailureKind::ProviderSetup,
+            TerminalError::ContextFull(_) => TurnFailureKind::ContextTooLarge,
             TerminalError::Timeout
             | TerminalError::InactivityTimeout
             | TerminalError::Process(_)
-            | TerminalError::RateLimited(_)
+            | TerminalError::CliRetrying(_)
+            | TerminalError::QuotaExhausted { .. }
+            | TerminalError::ProviderUnavailable(_)
             | TerminalError::Io(_) => TurnFailureKind::ProviderTransient,
             TerminalError::OutputTruncated { .. }
             | TerminalError::OutputLimit

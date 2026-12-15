@@ -242,6 +242,37 @@ pub struct AgentLimitsV1 {
     pub max_turns: Option<u32>,
 }
 
+/// One reserve `(backend, model)` target for optional per-agent fallback (`N108`, `I28`).
+///
+/// Accounts never appear in repository-resident pipeline files (`N49`, `N107`): the project's
+/// local account configuration selects which account each CLI uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentFallbackReserveV1 {
+    pub backend: String,
+    pub model: String,
+}
+
+/// Optional per-agent automatic fallback configuration (`N108`, `I28`).
+///
+/// Disabled by default (`N42`). When enabled, triggers exclusively on quota exhaustion or
+/// account quota-cap admission (`I26`), never on timeout, turns, or token limits (`N43`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentFallbackConfigV1 {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserves: Vec<AgentFallbackReserveV1>,
+}
+
+impl AgentFallbackConfigV1 {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        !self.enabled && self.reserves.is_empty()
+    }
+}
+
 /// One agent node inside a [`PipelineFileV1`] (`N49`, `N60`, `N123`, `N182`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -258,6 +289,10 @@ pub struct AgentBlockV1 {
     pub limits: AgentLimitsV1,
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub loop_config: Option<LoopConfigV1>,
+    /// Optional per-agent quota fallback reserves (`N108`, `I28`). Consumed by `2B` and wired
+    /// directly from repository definitions in `3A`.
+    #[serde(default, skip_serializing_if = "AgentFallbackConfigV1::is_default")]
+    pub fallback: AgentFallbackConfigV1,
 }
 
 /// Semantic kind of a directed link between two agent blocks (`N14`, `N15`, `N214`).
@@ -507,6 +542,11 @@ pub struct PipelineFileV1 {
     /// directly from repository definitions in `3A`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub always_foreground: bool,
+    /// When true, executions of this pipeline may start even when the selected CLI account has
+    /// reached the configured account quota cap (`N106`, `I26`). Off by default; consumed by `2B`
+    /// and wired directly from repository definitions in `3A`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub may_exceed_quota: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens_per_execution: Option<u64>,
     #[serde(default)]
@@ -735,6 +775,48 @@ impl PipelineFileV1 {
 
             if let Some(loop_config) = &block.loop_config {
                 violations.extend(loop_config.validate(&format!("{base}.loop")));
+            }
+
+            if block.fallback.reserves.len() > MAX_LIST_ITEMS {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.list_too_large",
+                    format!("{base}.fallback.reserves"),
+                    format!("Fallback reserves list cannot exceed {MAX_LIST_ITEMS} items."),
+                ));
+            }
+            for (reserve_idx, reserve) in block.fallback.reserves.iter().enumerate() {
+                let reserve_path = format!("{base}.fallback.reserves[{reserve_idx}]");
+                let backend_trimmed = reserve.backend.trim();
+                if backend_trimmed.is_empty() {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.fallback_backend_empty",
+                        format!("{reserve_path}.backend"),
+                        "Fallback reserve backend must not be empty.",
+                    ));
+                } else if !matches!(
+                    backend_trimmed,
+                    "claude" | "codex" | "gemini" | "opencode" | "antigravity"
+                ) {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.fallback_backend_unknown",
+                        format!("{reserve_path}.backend"),
+                        format!("Unknown CLI backend `{backend_trimmed}` in fallback reserve."),
+                    ));
+                }
+                let model_trimmed = reserve.model.trim();
+                if model_trimmed.is_empty() {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.fallback_model_empty",
+                        format!("{reserve_path}.model"),
+                        "Fallback reserve model must not be empty.",
+                    ));
+                } else if reserve.model.len() > MAX_TEXT_BYTES {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.fallback_model_too_long",
+                        format!("{reserve_path}.model"),
+                        format!("Fallback reserve model cannot exceed {MAX_TEXT_BYTES} bytes."),
+                    ));
+                }
             }
         }
         agent_index_by_id
@@ -1195,11 +1277,11 @@ mod tests {
     };
 
     use super::{
-        AgentBlockV1, AgentLimitsV1, AgentLinkV1, AgentPermissionsV1, AllowedCommandV1,
-        ArtifactFormat, ArtifactTypeV1, LinkKind, MAX_LIST_ITEMS, MAX_PIPELINE_FILE_BYTES,
-        MAX_TEXT_BYTES, OutputFieldKind, OutputFieldV1, OutputMessageContractV1,
-        PIPELINE_FILE_SCHEMA_VERSION, PathScopeV1, PipelineFileV1, PipelineInputPort,
-        PipelineOutputPort, PortTrigger, RetriggerPolicy, check_raw_len,
+        AgentBlockV1, AgentFallbackConfigV1, AgentFallbackReserveV1, AgentLimitsV1, AgentLinkV1,
+        AgentPermissionsV1, AllowedCommandV1, ArtifactFormat, ArtifactTypeV1, LinkKind,
+        MAX_LIST_ITEMS, MAX_PIPELINE_FILE_BYTES, MAX_TEXT_BYTES, OutputFieldKind, OutputFieldV1,
+        OutputMessageContractV1, PIPELINE_FILE_SCHEMA_VERSION, PathScopeV1, PipelineFileV1,
+        PipelineInputPort, PipelineOutputPort, PortTrigger, RetriggerPolicy, check_raw_len,
     };
 
     fn cli_agent() -> StepAgent {
@@ -1221,6 +1303,7 @@ mod tests {
             description: None,
             retrigger: RetriggerPolicy::Queue,
             always_foreground: false,
+            may_exceed_quota: false,
             max_tokens_per_execution: None,
             artifact_types: Vec::new(),
             agents: vec![AgentBlockV1 {
@@ -1231,6 +1314,7 @@ mod tests {
                 permissions: AgentPermissionsV1::default(),
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
+                fallback: AgentFallbackConfigV1::default(),
             }],
             links: Vec::new(),
             input: PipelineInputPort {
@@ -1252,6 +1336,7 @@ mod tests {
             permissions: AgentPermissionsV1::default(),
             limits: AgentLimitsV1::default(),
             loop_config: None,
+            fallback: AgentFallbackConfigV1::default(),
         });
         pipeline
     }
@@ -1266,6 +1351,7 @@ mod tests {
             description: Some("Drafts, reviews, and exports a concise summary.".to_owned()),
             retrigger: RetriggerPolicy::CancelPrevious,
             always_foreground: false,
+            may_exceed_quota: false,
             max_tokens_per_execution: Some(120_000),
             artifact_types: vec![ArtifactTypeV1 {
                 name: "draft_plan".to_owned(),
@@ -1315,6 +1401,7 @@ mod tests {
                             lifted_when_task_writes_tests: false,
                         },
                     }),
+                    fallback: AgentFallbackConfigV1::default(),
                 },
                 AgentBlockV1 {
                     id: reviewer.clone(),
@@ -1324,6 +1411,7 @@ mod tests {
                     permissions: AgentPermissionsV1::default(),
                     limits: AgentLimitsV1::default(),
                     loop_config: None,
+                    fallback: AgentFallbackConfigV1::default(),
                 },
                 AgentBlockV1 {
                     id: exporter.clone(),
@@ -1333,6 +1421,7 @@ mod tests {
                     permissions: AgentPermissionsV1::default(),
                     limits: AgentLimitsV1::default(),
                     loop_config: None,
+                    fallback: AgentFallbackConfigV1::default(),
                 },
             ],
             links: vec![
@@ -1724,6 +1813,7 @@ mod tests {
                     permissions: AgentPermissionsV1::default(),
                     limits: AgentLimitsV1::default(),
                     loop_config: None,
+                    fallback: AgentFallbackConfigV1::default(),
                 });
             }
         },
@@ -2299,6 +2389,7 @@ mod tests {
                 permissions: AgentPermissionsV1::default(),
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
+                fallback: AgentFallbackConfigV1::default(),
             });
         }
         // Build 257 distinct non-self Forward links across the 21 agents (21 * 20 = 420 pairs).
@@ -2818,6 +2909,7 @@ mod tests {
                 permissions: AgentPermissionsV1::default(),
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
+                fallback: AgentFallbackConfigV1::default(),
             })
             .collect();
 
@@ -2837,6 +2929,7 @@ mod tests {
             description: Some("Default implementation pipeline ports (N231).".to_owned()),
             retrigger: RetriggerPolicy::Queue,
             always_foreground: false,
+            may_exceed_quota: false,
             max_tokens_per_execution: None,
             artifact_types: Vec::new(),
             agents,
@@ -2924,5 +3017,54 @@ mod tests {
             serde_json::to_string(&decoded_false).unwrap(),
             encoded_without_flag
         );
+    }
+
+    #[test]
+    fn may_exceed_quota_and_fallback_are_additive_and_reject_accounts_or_bad_reserves() {
+        let base = minimal_pipeline();
+        let legacy_json = serde_json::to_string(&base).unwrap();
+        assert!(!legacy_json.contains("mayExceedQuota"));
+        assert!(!legacy_json.contains("fallback"));
+        let decoded_legacy: PipelineFileV1 = serde_json::from_str(&legacy_json).unwrap();
+        assert!(!decoded_legacy.may_exceed_quota);
+        assert!(decoded_legacy.agents[0].fallback.is_default());
+        assert_eq!(serde_json::to_string(&decoded_legacy).unwrap(), legacy_json);
+
+        let mut updated = minimal_pipeline();
+        updated.may_exceed_quota = true;
+        updated.agents[0].fallback = AgentFallbackConfigV1 {
+            enabled: true,
+            reserves: vec![AgentFallbackReserveV1 {
+                backend: "codex".to_owned(),
+                model: "gpt-5.4".to_owned(),
+            }],
+        };
+        assert!(updated.validate().is_empty());
+        let encoded = serde_json::to_string(&updated).unwrap();
+        assert!(encoded.contains(r#""mayExceedQuota":true"#));
+        assert!(encoded.contains(r#""fallback":{"enabled":true"#));
+        let round_trip: PipelineFileV1 = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(round_trip, updated);
+
+        // Accounts must NEVER be accepted inside repository-resident reserve definitions (N49, N107).
+        let with_account = encoded.replace(
+            r#""model":"gpt-5.4""#,
+            r#""model":"gpt-5.4","account":"work""#,
+        );
+        assert!(
+            serde_json::from_str::<PipelineFileV1>(&with_account).is_err(),
+            "deny_unknown_fields must reject `account` inside pipeline fallback reserve"
+        );
+
+        // Invalid backend or empty model produces explicit validation violations.
+        let mut bad = updated;
+        bad.agents[0].fallback.reserves = vec![AgentFallbackReserveV1 {
+            backend: "unknown-cli".to_owned(),
+            model: "   ".to_owned(),
+        }];
+        let violations = bad.validate();
+        let codes: Vec<&str> = violations.iter().map(|v| v.code.as_str()).collect();
+        assert!(codes.contains(&"pipeline_file.fallback_backend_unknown"));
+        assert!(codes.contains(&"pipeline_file.fallback_model_empty"));
     }
 }

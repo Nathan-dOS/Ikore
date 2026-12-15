@@ -1,9 +1,10 @@
 use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
-    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
-    TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
-    classify_failure_text, normalize_json_frame_with, sanitize_cli_frame_text,
-    sanitize_terminal_text, version_supports_contract,
+    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame,
+    StructuredFrameSignal, TerminalError, TerminalEventKind, ThinkingLevel, Value, append_model,
+    base_capabilities, classify_failure_text, classify_structured_error, normalize_json_frame_with,
+    parse_timestamp_value, sanitize_cli_frame_text, sanitize_terminal_text,
+    version_supports_contract,
 };
 use crate::terminals::CliQuotaBucket;
 
@@ -128,11 +129,11 @@ impl CliAdapter for AntigravityAdapter {
         let lower = stderr.to_ascii_lowercase();
         if let Some(status) = agy_error_status(stderr) {
             match status.as_str() {
-                "UNAUTHENTICATED" | "PERMISSION_DENIED" => {
-                    return CliFailureKind::AuthenticationRequired;
-                }
-                "RESOURCE_EXHAUSTED" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" => {
-                    return CliFailureKind::RateLimited;
+                "UNAUTHENTICATED" => return CliFailureKind::AuthenticationRequired,
+                "PERMISSION_DENIED" => return CliFailureKind::PermissionDenied,
+                "RESOURCE_EXHAUSTED" => return CliFailureKind::QuotaExhausted,
+                "UNAVAILABLE" | "DEADLINE_EXCEEDED" => {
+                    return CliFailureKind::ProviderUnavailable;
                 }
                 _ => {}
             }
@@ -155,7 +156,7 @@ impl CliAdapter for AntigravityAdapter {
         .iter()
         .any(|needle| lower.contains(needle))
         {
-            CliFailureKind::RateLimited
+            CliFailureKind::QuotaExhausted
         } else if exit_code == Some(2) || lower.contains("provided but not defined") {
             // Exit 2 is `agy`'s print-mode usage error: a flag this build lacks.
             CliFailureKind::VersionUnsupported
@@ -226,6 +227,39 @@ fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
         "init" => {
             frame.is_text = false;
             frame.is_delta = false;
+        }
+        "error" => {
+            let err = value.get("error").unwrap_or(value);
+            let status = err
+                .get("code")
+                .or_else(|| err.get("http_status"))
+                .and_then(Value::as_u64)
+                .and_then(|code| u16::try_from(code).ok());
+            let code = err
+                .get("status")
+                .or_else(|| err.get("canonical_status"))
+                .or_else(|| err.get("code"))
+                .and_then(Value::as_str);
+            let message = err.get("message").and_then(Value::as_str);
+            let retryable = err
+                .get("retryable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reset_at = err
+                .get("reset_time")
+                .or_else(|| err.get("reset_at"))
+                .and_then(parse_timestamp_value);
+            let failure_kind = classify_structured_error(status, code, retryable, message);
+            frame.signal = StructuredFrameSignal {
+                failure_kind,
+                http_status: status,
+                quota_window: err.get("window").and_then(Value::as_str).map(str::to_owned),
+                quota_reset_at: reset_at,
+                retry_attempt: None,
+                is_compaction: false,
+                compacted_at: None,
+                provider_code: code.map(str::to_owned),
+            };
         }
         _ => {}
     }
@@ -475,7 +509,15 @@ mod tests {
                 Some(3),
                 r#"AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","code":429,"retryable":true}"#
             ),
-            CliFailureKind::RateLimited
+            CliFailureKind::QuotaExhausted
+        );
+        assert_eq!(
+            adapter.classify_failure(Some(3), r#"AGY_ERROR: {"status":"UNAVAILABLE"}"#),
+            CliFailureKind::ProviderUnavailable
+        );
+        assert_eq!(
+            adapter.classify_failure(Some(3), r#"AGY_ERROR: {"status":"PERMISSION_DENIED"}"#),
+            CliFailureKind::PermissionDenied
         );
         assert_eq!(
             adapter.classify_failure(Some(3), r#"AGY_ERROR: {"status":"UNAUTHENTICATED"}"#),
@@ -487,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             adapter.classify_failure(Some(1), "Your AI credits balance is too low to continue."),
-            CliFailureKind::RateLimited
+            CliFailureKind::QuotaExhausted
         );
         assert_eq!(
             adapter.classify_failure(Some(2), "flags provided but not defined: -foo"),

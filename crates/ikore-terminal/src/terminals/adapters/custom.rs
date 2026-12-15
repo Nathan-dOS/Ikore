@@ -98,6 +98,7 @@ impl CliAdapter for CustomAdapter {
                 is_reasoning: false,
                 actions: Vec::new(),
                 is_waiting: false,
+                signal: super::StructuredFrameSignal::default(),
             };
         }
         NormalizedCliFrame {
@@ -119,6 +120,7 @@ impl CliAdapter for CustomAdapter {
             is_reasoning: false,
             actions: Vec::new(),
             is_waiting: false,
+            signal: super::StructuredFrameSignal::default(),
         }
     }
 

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub const API_CERTIFICATE_MESSAGE: &str = "TLS certificate verification failed for the API call. Check your corporate proxy, antivirus TLS inspection, or system root certificates.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LlmErrorKind {
@@ -12,6 +14,7 @@ pub enum LlmErrorKind {
     RateLimited,
     Timeout,
     Network,
+    Certificate,
     ProviderUnavailable,
     InvalidResponse,
     ModelMismatch,
@@ -31,6 +34,7 @@ impl LlmErrorKind {
         match self {
             Self::MissingApiKey => "missing_api_key",
             Self::Timeout => "provider_timeout",
+            Self::Certificate => "api_certificate_error",
             Self::Authentication | Self::Billing | Self::Permission => "provider_blocked",
             Self::AllTargetsExhausted => "all_targets_exhausted",
             Self::OutputSchema => "schema_violation",

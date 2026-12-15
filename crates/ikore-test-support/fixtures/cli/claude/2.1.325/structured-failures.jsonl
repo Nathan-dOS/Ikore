@@ -1,0 +1,10 @@
+# provenance: synthetic-from-docs
+# cli: claude 2.1.325
+# note: not verified against live quota/compaction/overload events (zero paid turns rule)
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1765810800},"session_id":"claude-sess-1"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day"},"session_id":"claude-sess-1"}
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":3,"retry_delay_ms":2000,"error_status":429,"error":"rate_limit","session_id":"claude-sess-1"}
+{"type":"result","subtype":"error","is_error":true,"terminal_reason":"api_error","api_error_status":529,"api_error_type":"overloaded_error","result":"Overloaded","session_id":"claude-sess-1"}
+{"type":"result","subtype":"error","is_error":true,"terminal_reason":"api_error","api_error_status":400,"api_error_type":"context_length_exceeded","error":"context_length_exceeded","result":"Prompt is too long for model context window","session_id":"claude-sess-1"}
+{"type":"result","subtype":"error","is_error":true,"terminal_reason":"api_error","api_error_status":403,"api_error_type":"permission_error","error":"permission_denied","result":"Forbidden: account lacks access to this model","session_id":"claude-sess-1"}
+{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":180000},"timestamp":"2026-12-15T14:32:00Z","session_id":"claude-sess-1"}
