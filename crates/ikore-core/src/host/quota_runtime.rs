@@ -12,9 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::accounts::PRIMARY_ACCOUNT_ID;
-use super::admission::{
-    AdmissionPriority, AdmissionWarning, QuotaAdmissionHook, QuotaAdmissionOutcome, WaitReason,
-};
+use super::admission::{AdmissionPriority, AdmissionWarning, QuotaAdmissionOutcome, WaitReason};
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 
 /// Default pipeline identifier used for the built-in pulsation pipeline (`I26`).
@@ -144,21 +142,12 @@ impl QuotaUsageProvider for InMemoryQuotaUsageProvider {
     }
 }
 
-/// Production [`QuotaAdmissionHook`] wired into [`PersistenceService`] (`I26`, `N106`, `F28-Q31`).
-pub struct HostQuotaAdmissionHook {
-    service: PersistenceService,
-}
-
-impl HostQuotaAdmissionHook {
-    #[must_use]
-    pub fn new(service: PersistenceService) -> Self {
-        Self { service }
-    }
-}
-
-impl QuotaAdmissionHook for HostQuotaAdmissionHook {
-    fn check_quota(
+/// Default production quota admission check executed directly inside [`PersistenceService::admit_execution_in_tx`]
+/// using the caller's open SQLite connection (zero nested connection lease, zero `Arc` cycle).
+impl PersistenceService {
+    pub(crate) fn evaluate_host_quota_admission_in_tx(
         &self,
+        db: &rusqlite::Connection,
         project_id: &str,
         execution_id: &str,
         priority: AdmissionPriority,
@@ -168,34 +157,43 @@ impl QuotaAdmissionHook for HostQuotaAdmissionHook {
         let Some(backend) = backend else {
             return QuotaAdmissionOutcome::Allow;
         };
-        let provider = self.service.quota_usage_provider();
-        let Some(provider) = provider else {
+        let Some(provider) = self.quota_usage_provider() else {
             return QuotaAdmissionOutcome::Allow;
         };
-        let account = self
-            .service
-            .resolve_project_cli_account(project_id, backend)
-            .ok();
-        let account_id = account
-            .as_ref()
-            .map(|a| a.account_id.as_str())
-            .unwrap_or(PRIMARY_ACCOUNT_ID);
-        let account_label = account
-            .as_ref()
-            .map(|a| a.label.clone())
-            .unwrap_or_else(|| "Primary".to_owned());
+        let account_row: Option<(String, String)> = db
+            .query_row(
+                "SELECT p.account_id, COALESCE(a.label, p.account_id)
+                 FROM project_cli_accounts p
+                 LEFT JOIN cli_accounts a ON a.id = p.account_id
+                 WHERE p.project_id=?1 AND p.backend=?2",
+                params![project_id, backend.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let (account_id, account_label) = match account_row {
+            Some((id, label)) if !id.trim().is_empty() && id != PRIMARY_ACCOUNT_ID => (id, label),
+            _ => (PRIMARY_ACCOUNT_ID.to_owned(), "Primary".to_owned()),
+        };
 
         let pipeline_id = self
-            .service
             .execution_pipeline_id(execution_id)
             .unwrap_or_else(|| DEFAULT_PIPELINE_ID.to_owned());
-        let may_exceed = self
-            .service
-            .pipeline_may_exceed_quota(project_id, &pipeline_id)
-            .unwrap_or(false);
+        let may_exceed = db
+            .query_row(
+                "SELECT may_exceed_quota FROM pipeline_quota_overrides WHERE project_id=?1 AND pipeline_id=?2",
+                params![project_id, pipeline_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            != 0;
 
         evaluate_quota_admission(
-            provider.reading(backend, account_id),
+            provider.reading(backend, &account_id),
             &account_label,
             priority,
             limit_percent,

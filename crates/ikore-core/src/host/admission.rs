@@ -623,22 +623,32 @@ impl PersistenceService {
         };
 
         let mut quota_warnings = Vec::new();
-        if let Some(hook) = quota_hook {
-            match hook.check_quota(
+        let quota_outcome = if let Some(hook) = quota_hook {
+            hook.check_quota(
                 project_id,
                 execution_id,
                 priority,
                 backend,
                 limits.quota_limit_percent,
-            ) {
-                QuotaAdmissionOutcome::Allow => {}
-                QuotaAdmissionOutcome::AllowWithWarning(warning) => {
-                    quota_warnings.push(warning);
-                }
-                QuotaAdmissionOutcome::Wait(reason) => {
-                    self.record_wait_reason(execution_id, reason.clone());
-                    return Ok(AdmissionDecision::Wait { reason });
-                }
+            )
+        } else {
+            self.evaluate_host_quota_admission_in_tx(
+                db,
+                project_id,
+                execution_id,
+                priority,
+                backend,
+                limits.quota_limit_percent,
+            )
+        };
+        match quota_outcome {
+            QuotaAdmissionOutcome::Allow => {}
+            QuotaAdmissionOutcome::AllowWithWarning(warning) => {
+                quota_warnings.push(warning);
+            }
+            QuotaAdmissionOutcome::Wait(reason) => {
+                self.record_wait_reason(execution_id, reason.clone());
+                return Ok(AdmissionDecision::Wait { reason });
             }
         }
 
