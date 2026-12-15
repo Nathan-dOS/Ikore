@@ -2,18 +2,17 @@
 //! `already_in_head` detection, G3 real-index reconciliation, and durable
 //! `git_operations` + `pulsation_commit_state` persistence (Feature 08 M2).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+pub use super::admission::GitProjectLocks;
 use ikore_contracts::git_tool::{
     BranchMode, CommitExecutionOutcomeV1, CommitPlanV1, CommitReceiptEntryV1, CommitReceiptV1,
     GitOperationKind, GitOperationStatus, RuleViolation, format_commit_message, violation_codes,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use tokio::sync::Mutex as AsyncMutex;
 
 use crate::events::{AppEvent, AppEventBus};
 use crate::persistence_service::{PersistenceService, PersistenceServiceError};
@@ -26,27 +25,6 @@ use super::process::{
     validate_executable_path,
 };
 use super::queue::{begin_git_operation, finish_git_operation};
-
-const INDEX_LOCK_RETRY_MS: u64 = 3_000;
-
-/// Coordinates host git operations so at most one write operation executes per project at a time.
-#[derive(Default)]
-pub struct GitProjectLocks {
-    by_project: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-}
-
-impl GitProjectLocks {
-    pub fn lock_for(&self, project_id: &str) -> Arc<AsyncMutex<()>> {
-        let mut guard = self
-            .by_project
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .entry(project_id.trim().to_owned())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-            .clone()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitOperationEvent {
@@ -122,18 +100,7 @@ fn emit_git_event(
 }
 
 async fn wait_for_index_lock_clear(git_dir: &Path) -> bool {
-    let lock_path = git_dir.join("index.lock");
-    if !lock_path.exists() {
-        return true;
-    }
-    let deadline = Instant::now() + Duration::from_millis(INDEX_LOCK_RETRY_MS);
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        if !lock_path.exists() {
-            return true;
-        }
-    }
-    !lock_path.exists()
+    super::locks::wait_for_status(git_dir).await
 }
 
 /// Commits a finished pulsation (`Done`) for `project_id` under host rules using
@@ -151,7 +118,11 @@ pub async fn execute_commit_for_pulsation(
     let project_id = project_id.trim().to_owned();
     let pulsation_id = pulsation_id.trim().to_owned();
     let project_lock = locks.lock_for(&project_id);
-    let _guard = project_lock.lock().await;
+    let _guard = project_lock
+        .acquire(super::admission::current(
+            super::admission::Priority::Focused,
+        ))
+        .await;
 
     let started = Instant::now();
     let rules_record = persistence.get_project_git_rules(&project_id)?;
@@ -324,6 +295,58 @@ async fn execute_commit_locked(
     }
 
     let mut blocking = built.preview.plan.blocking_violations.clone();
+    let needs_switch = built.rules_record.rules.branch.mode == BranchMode::PerPulsation
+        && built.current_branch.as_deref() != Some(built.preview.plan.branch.as_str());
+    // Automation must not silently change the developer's checkout. The
+    // interactive action below is allowed only after writers have stopped.
+    let sky = crate::sky_host::app::sky_app(persistence.database_path());
+    let _switch = if needs_switch {
+        if super::admission::current(super::admission::Priority::Focused)
+            == super::admission::Priority::Background
+        {
+            blocking.push(RuleViolation {
+                code: "branch_switch_required".into(),
+                path: None,
+                task_id: None,
+                message: format!(
+                    "Please create or switch to branch {} and click Resume.",
+                    built.preview.plan.branch
+                ),
+            });
+            None
+        } else {
+            let guard = sky.enter_branch_switch_guard(project_id);
+            let mut db = persistence.connection()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let activity = crate::sky_host::branch::project_execution_activity(
+                &tx,
+                project_id,
+                sky.transport(),
+            )?;
+            if activity.blocks_switch() || !super::base::owners(&tx, project_id)?.is_empty() {
+                blocking.push(RuleViolation {
+                    code: "branch_switch_wait".into(),
+                    path: None,
+                    task_id: None,
+                    message: "Wait for writers to stop and release their files before switching branches.".into(),
+                });
+            }
+            Some(guard)
+        }
+    } else {
+        None
+    };
+    for blob in &built.blobs {
+        if !persistence.can_commit_path(project_id, pulsation_id, &blob.workspace_rel_path)? {
+            blocking.push(RuleViolation {
+                code: "file_ownership".into(),
+                path: Some(blob.workspace_rel_path.clone()),
+                task_id: None,
+                message: "The latest write belongs to another execution or cannot be verified."
+                    .into(),
+            });
+        }
+    }
     if blocking.is_empty() && built.preview.plan.groups.is_empty() {
         blocking.push(RuleViolation {
             code: "empty_commit_plan".to_owned(),
@@ -393,9 +416,7 @@ async fn execute_commit_locked(
     }
 
     // Step G2: checkout/create pulsation branch cleanly without touching working tree files.
-    if rules.branch.mode == BranchMode::PerPulsation
-        && built.current_branch.as_deref() != Some(plan.branch.as_str())
-    {
+    if needs_switch {
         let switch_out = run_git_rw(
             &git_bin,
             repo_root,
@@ -412,6 +433,7 @@ async fn execute_commit_locked(
             )));
         }
     }
+    drop(_switch);
 
     let git_dir_out = run_git_rw(
         &git_bin,
@@ -659,6 +681,7 @@ async fn execute_commit_locked(
             )));
         }
 
+        persistence.acknowledge_checkout_commit(project_id, &plan.branch, &new_commit_sha)?;
         // Bind qualifying Sky publication receipts strictly AFTER `update-ref` succeeds (`4-Q81`).
         if !qualified_publication_ids.is_empty() {
             let db = persistence.connection()?;

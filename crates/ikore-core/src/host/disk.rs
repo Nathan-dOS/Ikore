@@ -332,6 +332,12 @@ impl PersistenceService {
             [project],
             |r| r.get::<_, String>(0),
         )?);
+        if access != Access::Read
+            && crate::git_tool::base::pin(db, project, execution, &path)?
+                != crate::git_tool::base::State::Ready
+        {
+            return Ok(None);
+        }
         let (volume, space) = match self.host().sample(&path) {
             Ok(sample) => sample,
             Err(_) => {

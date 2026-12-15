@@ -360,7 +360,10 @@ impl PersistenceService {
                 continue;
             }
             if path.try_exists()? {
-                if !path.is_file() || digest(&path)? != hash {
+                if crate::git_tool::locks::is_index_lock(&path)
+                    || !path.is_file()
+                    || digest(&path)? != hash
+                {
                     continue;
                 }
                 fs::remove_file(&path)?;

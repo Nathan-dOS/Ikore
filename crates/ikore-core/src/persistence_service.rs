@@ -4251,6 +4251,9 @@ impl PersistenceService {
                 updated
             }
             StageFailureDecision::RetryStage => {
+                if error_code == "base_changed" {
+                    crate::git_tool::base::resume(transaction, &current.project_id, &pulsation_id)?;
+                }
                 if class == crate::orchestration::FailureClass::VerificationRejected {
                     Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {

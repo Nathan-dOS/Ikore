@@ -2,7 +2,10 @@
 //! launch (direct argv, no shell, hidden window, `ProcessTreeJob`), project git
 //! rules persistence, and strictly read-only status inspection.
 
+pub mod admission;
+pub mod base;
 pub mod commit;
+pub mod locks;
 pub mod plan;
 pub mod process;
 pub mod pull;
@@ -13,6 +16,7 @@ pub mod status;
 #[cfg(test)]
 mod tests;
 pub mod validate;
+pub mod watch;
 
 use thiserror::Error;
 

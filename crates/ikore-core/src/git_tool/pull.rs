@@ -135,7 +135,11 @@ pub async fn execute_pull_for_project(
 ) -> Result<PullExecutionOutcomeV1, PersistenceServiceError> {
     let project_id = project_id.trim().to_owned();
     let project_lock = locks.lock_for(&project_id);
-    let _guard = project_lock.lock().await;
+    let _guard = project_lock
+        .acquire(super::admission::current(
+            super::admission::Priority::Requested,
+        ))
+        .await;
 
     let started = Instant::now();
     let rules_record = persistence.get_project_git_rules(&project_id)?;
@@ -439,6 +443,7 @@ async fn execute_pull_locked(
     let mut new_hashes: BTreeMap<String, Option<String>> = BTreeMap::new();
 
     if fast_forwarded && let Some(new_sha) = new_head.as_deref() {
+        persistence.rescan_checkout(project_id)?;
         if let Some(old_sha) = old_head.as_deref() {
             let diff_out = run_git_rw(
                 &git_bin,

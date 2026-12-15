@@ -86,6 +86,7 @@ pub(super) enum StepOutcome {
 
 pub(super) enum StepFailure {
     Cancelled,
+    BranchSwitch(String),
     Failed(String),
 }
 
@@ -629,7 +630,10 @@ impl PersistenceService {
         match &claim.step {
             PipelineStep::Agent(agent) => self.execute_agent_step(claim, agent, token).await,
             PipelineStep::HostTool(tool_step) => {
-                self.execute_host_tool_step(claim, tool_step, token).await
+                crate::git_tool::admission::background(
+                    self.execute_host_tool_step(claim, tool_step, token),
+                )
+                .await
             }
             PipelineStep::Canonical(canonical) => {
                 self.execute_canonical_step(claim, canonical, token).await
@@ -803,6 +807,10 @@ impl PersistenceService {
                     // ask that agent for one correction and retry once (08 §Uso por agentes).
                     if is_target
                         && outcome.status == GitOperationStatus::Blocked
+                        && !outcome
+                            .violations
+                            .iter()
+                            .any(|v| v.code == "branch_switch_required")
                         && ext_plan.is_some()
                         && let Some((prev_idx, prev_agent, prev_raw)) = prev_agent_and_text.as_ref()
                     {
@@ -848,6 +856,18 @@ impl PersistenceService {
                     }
 
                     result.git_operation_id = Some(outcome.operation_id.clone());
+                    if outcome.status == GitOperationStatus::Blocked
+                        && let Some(request) = outcome
+                            .violations
+                            .iter()
+                            .find(|v| v.code == "branch_switch_required")
+                    {
+                        result.outcome = Err(StepFailure::BranchSwitch(format!(
+                            "branch_switch_required: {}",
+                            request.message
+                        )));
+                        return result;
+                    }
                     if outcome.status != GitOperationStatus::Succeeded {
                         result.outcome = Err(StepFailure::Failed(format!(
                             "Commit for pulsation {pid} {}: {}",
@@ -1361,6 +1381,10 @@ impl PersistenceService {
                 Err(StepFailure::Cancelled) => {
                     set_step("cancelled", None, None, None)?;
                     end_run("cancelled", None)?;
+                }
+                Err(StepFailure::BranchSwitch(message)) => {
+                    set_step("interrupted", None, None, Some(&message))?;
+                    end_run("interrupted", Some(&message))?;
                 }
                 Err(StepFailure::Failed(message)) => {
                     set_step("failed", None, None, Some(&message))?;

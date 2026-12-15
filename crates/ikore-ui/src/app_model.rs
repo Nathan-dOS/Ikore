@@ -8902,6 +8902,7 @@ impl AppModel {
                     if model.core.as_ref().is_some_and(|core| {
                         !core.persistence().host().disk_alerts().is_empty()
                             || core.persistence().host().commands.current().is_some()
+                            || ikore_core::git_tool::locks::first_alert().is_some()
                     }) {
                         cx.notify();
                     }

@@ -65,6 +65,9 @@ fn replace_with(
     mut check: impl FnMut() -> Result<(), Error>,
     wait: impl FnMut(Duration),
 ) -> Result<(), Error> {
+    if crate::git_tool::locks::is_index_lock(path) {
+        return Err(invalid("Git owns its index lock."));
+    }
     let parent = path.parent().ok_or_else(|| invalid("Missing parent"))?;
     let mut staged = if let Some(content) = after {
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;

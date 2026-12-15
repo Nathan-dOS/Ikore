@@ -52,11 +52,23 @@ impl PersistenceService {
         check_write_owners(&db, id)?;
         let project = project(&db, id)?;
         let root = checked_root(&db, &project, self.database_path())?;
+        if let Some(dir) = crate::git_tool::locks::directory(&root)
+            && dir.join("index.lock").try_exists()?
+        {
+            return Err(Error::Validation(
+                "A Git index lock blocks project deletion.".into(),
+            ));
+        }
         let mut files = 0_u64;
         let mut bytes = 0_u64;
         for entry in WalkDir::new(&root).follow_links(false) {
             let entry = entry.map_err(|e| Error::Validation(e.to_string()))?;
             reject_reparse(entry.path())?;
+            if crate::git_tool::locks::is_index_lock(entry.path()) {
+                return Err(Error::Validation(
+                    "A Git index lock blocks project deletion.".into(),
+                ));
+            }
             if entry.file_type().is_file() {
                 files = files.saturating_add(1);
                 bytes = bytes.saturating_add(
@@ -592,6 +604,33 @@ fn pin_deletion_directory(directory: &Path) -> Result<fs::File, Error> {
     Ok(handle)
 }
 
+// Recovery may run long after the preview. Never recursively delete paths
+// that appeared after inspection. A new entry keeps its parent nonempty.
+fn remove_quarantine(quarantine: &Path) -> Result<(), Error> {
+    let mut entries = Vec::new();
+    for entry in WalkDir::new(quarantine)
+        .follow_links(false)
+        .contents_first(true)
+    {
+        let entry = entry.map_err(|e| Error::Validation(e.to_string()))?;
+        reject_reparse(entry.path())?;
+        if crate::git_tool::locks::is_index_lock(entry.path()) {
+            return Err(Error::Validation(
+                "A Git index lock blocks project deletion.".into(),
+            ));
+        }
+        entries.push((entry.file_type().is_dir(), entry.into_path()));
+    }
+    for (directory, path) in entries {
+        if directory {
+            fs::remove_dir(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 fn finish_purged(db: &Connection, data_dir: &Path, id: &str) -> Result<(), Error> {
     let record:Option<(String,String)>=db.query_row("SELECT root_path,quarantine_path FROM project_deletion_journal WHERE project_id=?1 AND phase='purged'",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let Some((root, quarantine)) = record else {
@@ -602,11 +641,7 @@ fn finish_purged(db: &Connection, data_dir: &Path, id: &str) -> Result<(), Error
     valid_quarantine(&root, &quarantine)?;
     delete_sky_index_artifacts(data_dir, id)?;
     if quarantine.exists() {
-        for entry in WalkDir::new(&quarantine).follow_links(false) {
-            let entry = entry.map_err(|e| Error::Validation(e.to_string()))?;
-            reject_reparse(entry.path())?;
-        }
-        fs::remove_dir_all(&quarantine)?;
+        remove_quarantine(&quarantine)?;
     }
     // Pulsation reports quote the removed project's criteria and paths.
     crate::reports::store::sweep_orphan_reports(db, data_dir)?;
@@ -682,6 +717,17 @@ mod tests {
     use rusqlite::params;
     use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn recovery_leaves_late_worktree_lock_intact() {
+        let parent = tempfile::tempdir().unwrap();
+        let quarantine = parent.path().join(".ikore-delete-test");
+        let path = quarantine.join(".git/worktrees/linked/index.lock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "active").unwrap();
+        assert!(super::remove_quarantine(&quarantine).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "active");
+    }
 
     #[test]
     fn permanent_deletion_purges_only_the_deleted_project_sky_index_and_traces() {

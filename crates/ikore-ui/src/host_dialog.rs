@@ -349,6 +349,28 @@ impl AppModel {
                     .into_any_element(),
             );
         }
+        if let Some(alert) = ikore_core::git_tool::locks::first_alert() {
+            let retry = if alert.lock {
+                "I removed it. Retry"
+            } else {
+                "Retry"
+            };
+            return Some(
+                frame
+                    .absolute()
+                    .right_4()
+                    .bottom_4()
+                    .occlude()
+                    .child(alert.message)
+                    .child(button(retry).on_click(cx.listener(move |m, _, _, cx| {
+                        if ikore_core::git_tool::locks::retry(&alert.path) {
+                            m.refresh_pulsations(cx);
+                        }
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            );
+        }
         if let Some(msg) = &self.safety.files_error {
             return Some(
                 modal

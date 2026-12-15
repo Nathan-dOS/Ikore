@@ -1362,6 +1362,55 @@ async fn host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_gi
 
     let shutdown = tokio_util::sync::CancellationToken::new();
     // Execute step 0: GitCommit (must commit pulse-stack-1 first, then pulse-stack-2 stacked).
+    // Each new checkout now requires an explicit developer switch and Resume.
+    // The preceding commit stays in place while the second request is pending.
+    for (index, pulse) in ["pulse-stack-1", "pulse-stack-2"].iter().enumerate() {
+        let previous = run_git_test_cmd(repo.path(), &["branch", "--show-current"]);
+        let branch = service
+            .preview_commit_for_pulsation(&project, pulse)
+            .await
+            .unwrap()
+            .plan
+            .branch;
+        assert_ne!(branch, previous);
+        let claim = service.claim_next_automation_step().unwrap().unwrap();
+        service.run_automation_step(claim, shutdown.clone()).await;
+        let parked = service.custom_pipeline_run(&project, &run_id).unwrap();
+        assert_eq!(
+            parked.status,
+            PipelineRunStatus::Interrupted,
+            "{:?}",
+            parked.error
+        );
+        assert!(
+            parked
+                .error
+                .as_deref()
+                .is_some_and(|s| s.starts_with("branch_switch_required:") && s.contains(&branch))
+        );
+        assert_eq!(parked.step(0).unwrap().status, StepRunStatus::Interrupted);
+        assert!(parked.step(0).unwrap().git_operation_id.is_some());
+        assert!(service.claim_next_automation_step().unwrap().is_none());
+        assert_eq!(
+            run_git_test_cmd(repo.path(), &["branch", "--show-current"]),
+            previous
+        );
+        let queue = service.list_pulsation_commit_queue(&project).unwrap();
+        assert_eq!(
+            queue[index].state,
+            crate::git_tool::PulsationCommitQueueState::Pending
+        );
+        if index == 1 {
+            assert_eq!(
+                queue[0].state,
+                crate::git_tool::PulsationCommitQueueState::Committed
+            );
+        }
+        run_git_test_cmd(repo.path(), &["switch", "-c", &branch]);
+        service
+            .resume_custom_pipeline_run(&project, &run_id)
+            .unwrap();
+    }
     let claim0 = service.claim_next_automation_step().unwrap().unwrap();
     service.run_automation_step(claim0, shutdown.clone()).await;
     // Execute step 1: GitPush.
@@ -1399,6 +1448,16 @@ async fn host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_gi
     );
     let p2_branch = queue[1].branch.as_deref().unwrap();
     assert!(remote_heads.lines().any(|b| b == p2_branch));
+    let p1_branch = queue[0].branch.as_deref().unwrap();
+    assert_ne!(p1_branch, p2_branch);
+    assert_eq!(
+        run_git_test_cmd(repo.path(), &["rev-parse", p1_branch]),
+        run_git_test_cmd(repo.path(), &["rev-parse", &format!("{p2_branch}^")])
+    );
+    assert_eq!(
+        run_git_test_cmd(bare.path(), &["rev-parse", p2_branch]),
+        run_git_test_cmd(repo.path(), &["rev-parse", p2_branch])
+    );
 }
 
 #[tokio::test]

@@ -236,6 +236,7 @@ pub fn project_execution_activity(
         }
     }
 
+    activity.paused_holding_files += crate::git_tool::base::owners(db, project_id)?.len();
     activity.read_only_running += transport.active_read_only_steps(project_id);
 
     Ok(activity)
@@ -330,7 +331,7 @@ impl SkyApp {
         existing.extend(inventory.remote_branches);
         let trimmed = name.trim();
         validate_new_branch_name_with(git, workspace_root, trimmed, &existing)?;
-        let out = git.run(workspace_root, &["branch", "--", trimmed], None, true)?;
+        let out = git.run(workspace_root, &["branch", "--", trimmed], None, false)?;
         if !out.success {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             return Err(BranchSwitchError {
@@ -452,6 +453,20 @@ impl SkyApp {
                         message: "The Sky index is not ready.".to_owned(),
                     }
                 })?;
+            let owners =
+                crate::git_tool::base::owners(&tx, project_id).map_err(|_| BranchSwitchError {
+                    code: BranchSwitchErrorCode::IndexUnavailable,
+                    message: "File ownership unavailable.".into(),
+                })?;
+            if !owners.is_empty() {
+                return Err(BranchSwitchError {
+                    code: BranchSwitchErrorCode::ExecutionHoldsFiles,
+                    message: format!(
+                        "Wait for these executions to release files before switching: {}",
+                        owners.join(", ")
+                    ),
+                });
+            }
             drop(tx);
             activity
         };
@@ -733,6 +748,38 @@ Calculates bills cleanly.
             .unwrap()
             .project;
         (data_dir, repo_dir, service, project.id)
+    }
+
+    #[test]
+    fn durable_owner_blocks_switch_even_without_a_running_job() {
+        let (_data, repo, service, project_id) = seed_git_sky_project();
+        let app = SkyApp::new_with(service.database_path(), None, false);
+        app.ensure_project(&project_id, repo.path()).unwrap();
+        let writer = crate::mediated_writes::Actor::agent("held", "a", "Agent", "1");
+        let receipt = service
+            .read_for_write(&project_id, &writer, "held.rs")
+            .unwrap();
+        service
+            .write_read_version(&project_id, &writer, &receipt, Some("saved"))
+            .unwrap();
+        let preview = app
+            .prepare_branch_switch(&project_id, repo.path(), "feat/orders")
+            .unwrap();
+        assert!(!preview.stash_allowed);
+        let mut watchers = RecordingWatchers::new();
+        let error = app
+            .execute_branch_switch(&project_id, repo.path(), &preview, None, &mut watchers)
+            .unwrap_err();
+        assert_eq!(error.code, BranchSwitchErrorCode::ExecutionHoldsFiles);
+        assert!(watchers.events.is_empty());
+        assert_eq!(
+            git_ok(repo.path(), &["branch", "--show-current"]).trim(),
+            "main"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join("held.rs")).unwrap(),
+            "saved"
+        );
     }
 
     #[test]

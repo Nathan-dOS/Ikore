@@ -166,6 +166,7 @@ impl PersistenceService {
         }
         let db = self.connection()?;
         ownership::active(&db, project, &actor.execution)?;
+        crate::git_tool::base::guard(&db, project, &actor.execution)?;
         let before = current(&root(&db, project)?, &relative)?;
         Ok(Receipt {
             project: project.into(),
@@ -220,6 +221,10 @@ impl PersistenceService {
     }
     fn check_writer_available(&self, db: &Connection, p: &str, a: &Actor) -> Result<(), Error> {
         ownership::active(db, p, &a.execution)?;
+        crate::git_tool::base::guard(db, p, &a.execution)?;
+        if self.is_project_branch_switch_active(p) {
+            return Err(invalid("Branch switch in progress."));
+        }
         if self.host().closing() || self.cleaning_project(p) {
             return Err(invalid("Project closing or cleanup in progress."));
         }

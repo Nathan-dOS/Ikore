@@ -105,6 +105,7 @@ fn graph(db: &Connection, p: &str, queue: &[Waiting]) -> Result<Graph, Error> {
 }
 pub(super) fn claim(db: &Connection, p: &str, e: &str, paths: &[String]) -> Result<Outcome, Error> {
     active(db, p, e)?;
+    crate::git_tool::base::guard(db, p, e)?;
     let set: BTreeSet<_> = paths.iter().map(|s| key(s)).collect();
     if set.is_empty() || set.len() != paths.len() {
         return Err(invalid("Choose distinct write targets."));
@@ -148,6 +149,10 @@ pub(super) fn claim(db: &Connection, p: &str, e: &str, paths: &[String]) -> Resu
     Ok(Outcome::Applied)
 }
 pub(super) fn end(db: &Connection, p: &str, e: &str, retire: bool) -> Result<(), Error> {
+    db.execute(
+        "DELETE FROM checkout_bases WHERE project=?1 AND execution=?2",
+        [p, e],
+    )?;
     if retire {
         db.execute(
             "INSERT OR IGNORE INTO retired_writers(project,execution) VALUES(?1,?2)",

@@ -32,9 +32,12 @@ pub struct FileDiff {
     pub authors: Option<Vec<Author>>,
     pub rollback: Rollback,
     last: i64,
+    disk: Option<Option<String>>,
+    latest: i64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
+    head: crate::git_tool::base::Head,
     project: String,
     execution: String,
     owned: Vec<String>,
@@ -112,7 +115,12 @@ fn preview(db: &Connection, p: &str, e: &str) -> Result<Preview, Error> {
         let before = first.before.clone();
         let after = last.after.clone();
         let disk = current(&root, &path).ok();
-        let verified=rows.iter().all(|r|r.writer.author!=Author::Developer&&r.applied&&r.before.as_deref().map(hash)==r.before_hash&&r.after.as_deref().map(hash)==r.after_hash)
+        let latest = db.query_row(
+            "SELECT max(seq) FROM write_history WHERE project=?1 AND path=?2 COLLATE NOCASE",
+            [p, path.as_str()],
+            |r| r.get::<_, i64>(0),
+        )?;
+        let verified=latest==last.seq&&rows.iter().all(|r|r.writer.author!=Author::Developer&&r.applied&&r.before.as_deref().map(hash)==r.before_hash&&r.after.as_deref().map(hash)==r.after_hash)
             &&rows.windows(2).all(|pair|pair[0].after==pair[1].before)
             && !db.query_row("SELECT EXISTS(SELECT 1 FROM write_owners WHERE project=?1 AND path_key=?2 AND execution<>?3)",params![p,ownership::key(&path),e],|r|r.get::<_,bool>(0))?;
         let rollback = classify(verified, disk.as_ref(), &after);
@@ -129,9 +137,12 @@ fn preview(db: &Connection, p: &str, e: &str) -> Result<Preview, Error> {
             diff,
             rollback,
             last: last.seq,
+            disk: disk.map(|v| v.as_deref().map(hash)),
+            latest,
         });
     }
     Ok(Preview {
+        head: crate::git_tool::base::head(&root)?,
         project: p.into(),
         execution: e.into(),
         owned: ownership::owned(db, p, e)?,
@@ -143,7 +154,10 @@ fn revalidate(db: &Connection, old: &Preview) -> Result<(), Error> {
     let mut new = preview(db, &old.project, &old.execution)?;
     new.question = old.question.clone();
     if &new != old {
-        return Err(invalid("The execution changed. Inspect its diff again."));
+        return Err(invalid(format!(
+            "The execution changed. Inspect its new state before confirming again.\n{}",
+            new.review_text()
+        )));
     }
     let running: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM write_commands WHERE project=?1 AND execution=?2)",
@@ -304,7 +318,15 @@ impl Preview {
                 LineDiff::TooLarge => "Diff exceeds the display limit",
                 LineDiff::Unified { text, .. } => text.as_str(),
             };
-            text.push_str(&format!("{} · {status}\n{diff}\n", f.path));
+            let version = match &f.disk {
+                Some(Some(hash)) => hash.as_str(),
+                Some(None) => "absent",
+                None => "unknown",
+            };
+            text.push_str(&format!(
+                "{} · {status}\nCurrent version {version}\n{diff}\n",
+                f.path
+            ));
         }
         text
     }

@@ -696,6 +696,65 @@ async fn commit_plan_groups_tasks_merges_shared_file_preserves_dirty_worktree_an
 }
 
 #[tokio::test]
+async fn pipeline_commit_requires_developer_branch_switch() {
+    let repo = init_real_repo_with_initial_files(&[("README.md", "before\n")]);
+    let (_dir, core) = init_test_core();
+    let project = create_test_project(&core, "Pipeline Git", repo.path());
+    core.save_project_git_rules(SaveProjectGitRulesRequest {
+        project_id: project.id.clone(),
+        enabled: true,
+        rules: CommitRulesV1::default(),
+    })
+    .unwrap();
+    let id = "pulse-switch";
+    let at = "2026-11-26T01:10:00Z";
+    seed_done_pulsation_for_git(
+        &core,
+        &project.id,
+        id,
+        "Docs",
+        at,
+        &[],
+        &[SeedArtifact {
+            id: "art-doc",
+            rel_path: "docs/update.md",
+            content: "updated\n",
+            base_content: None,
+            stage: "Integrator",
+            job_id: "job-doc",
+            output_position: 0,
+            task_ids: &[],
+        }],
+    );
+    super::queue::enqueue_done_pulsation_in_tx(
+        &core.persistence().connection().unwrap(),
+        &project.id,
+        id,
+        at,
+    )
+    .unwrap();
+    let branch = run_git_cmd(repo.path(), &["branch", "--show-current"]);
+    let head = run_git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    let outcome = super::admission::background(core.execute_git_commit(&project.id, id, None))
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, super::GitOperationStatus::Blocked);
+    assert!(
+        outcome
+            .violations
+            .iter()
+            .any(|v| v.code == "branch_switch_required" && v.message.contains("ikore/")),
+        "{:?}",
+        outcome.violations
+    );
+    assert_eq!(
+        run_git_cmd(repo.path(), &["branch", "--show-current"]),
+        branch
+    );
+    assert_eq!(run_git_cmd(repo.path(), &["rev-parse", "HEAD"]), head);
+}
+
+#[tokio::test]
 async fn commit_plan_respects_autocrlf_and_gitattributes_without_base_mismatch() {
     let repo = init_real_repo_with_initial_files(&[
         (".gitattributes", "* text=auto\n"),
