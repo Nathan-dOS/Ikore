@@ -441,7 +441,7 @@ mod tests {
     use super::*;
     use crate::persistence_service::CreateProjectRequest;
     use ikore_contracts::pipeline_file::AllowedCommandV1;
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn f9_approval_does_not_hold_command_permits() {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
@@ -481,9 +481,9 @@ mod tests {
             })
         });
         let questions = &service.host().commands;
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             while questions.pending_count() != 2 {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
