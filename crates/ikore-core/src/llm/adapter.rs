@@ -851,20 +851,51 @@ fn parse_complete(
     ))
 }
 
-fn network_error(error: reqwest::Error) -> LlmError {
-    let kind = if error.is_timeout() {
-        LlmErrorKind::Timeout
-    } else {
-        LlmErrorKind::Network
-    };
+pub(crate) fn classify_transport_error_text(chain: &str, is_timeout: bool) -> LlmError {
+    if is_timeout {
+        return LlmError::new(LlmErrorKind::Timeout, "The provider call timed out.");
+    }
+    let lower = chain.to_ascii_lowercase();
+    if ikore_terminal::host_tools::environment::certificate_error(chain)
+        || [
+            "invalid peer certificate",
+            "unknown issuer",
+            "unknownissuer",
+            "certificate verify failed",
+            "self-signed certificate",
+            "self signed certificate",
+            "unable to get local issuer certificate",
+            "x509",
+            "badcertificate",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return LlmError::new(
+            LlmErrorKind::Certificate,
+            crate::llm::error::API_CERTIFICATE_MESSAGE,
+        );
+    }
     LlmError::new(
-        kind,
-        if kind == LlmErrorKind::Timeout {
-            "The provider call timed out."
-        } else {
-            "Network error while calling the provider."
-        },
+        LlmErrorKind::Network,
+        "Network error while calling the provider.",
     )
+}
+
+fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut current = error.source();
+    while let Some(source) = current {
+        parts.push(source.to_string());
+        current = source.source();
+    }
+    parts.join(" | ")
+}
+
+fn network_error(error: reqwest::Error) -> LlmError {
+    let is_timeout = error.is_timeout();
+    let chain = format_error_chain(&error);
+    classify_transport_error_text(&chain, is_timeout)
 }
 
 fn stream_error(error: reqwest::Error, _partial: &str) -> LlmError {
@@ -879,6 +910,25 @@ mod tests {
     use super::*;
     use crate::llm::domain::{AgentExecutionTarget, AgentRole, ExecutionId, GenerationId};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn transport_certificate_failures_classify_as_api_certificate_error() {
+        let cert = classify_transport_error_text(
+            "error sending request: invalid peer certificate: UnknownIssuer (corporate TLS proxy)",
+            false,
+        );
+        assert_eq!(cert.kind, LlmErrorKind::Certificate);
+        assert_eq!(cert.kind.code(), "api_certificate_error");
+        assert!(cert.message.contains("corporate proxy"));
+        assert!(cert.message.contains("antivirus TLS inspection"));
+        assert!(!cert.kind.recoverable());
+
+        let net = classify_transport_error_text("connection reset by peer", false);
+        assert_eq!(net.kind, LlmErrorKind::Network);
+
+        let timeout = classify_transport_error_text("operation timed out", true);
+        assert_eq!(timeout.kind, LlmErrorKind::Timeout);
+    }
 
     #[test]
     fn stream_transport_budget_counts_metadata_and_rejects_overflow_before_parsing() {

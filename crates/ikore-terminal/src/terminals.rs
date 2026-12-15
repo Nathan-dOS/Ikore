@@ -37,6 +37,10 @@ mod observation_report;
 mod plan_usage;
 mod resume_changes;
 pub mod sky_mcp;
+pub use adapters::{
+    CliFailureKind, CliResumeCapability, StructuredFrameSignal, backend_resume_matrix,
+    normalize_legacy_failure_code, parse_structured_frame, resume_capability,
+};
 pub use handoff::needs_handoff;
 pub use resume_changes::{MAX_RUN_BLOB_BYTES, ResumePreview};
 
@@ -223,6 +227,8 @@ pub enum TerminalError {
     Cancelled,
     #[error("{0} requires authentication")]
     AuthRequired(String),
+    #[error("{0} refused the request due to missing permissions (HTTP 403)")]
+    PermissionDenied(String),
     #[error("{0} version is incompatible with the CLI contract")]
     VersionUnsupported(String),
     #[error("Network certificate rejected. Contact IT or configure NODE_EXTRA_CA_CERTS.")]
@@ -231,8 +237,18 @@ pub enum TerminalError {
         "Execution paused after creating {0} processes in 10 seconds. Review the command before resuming."
     )]
     ProcessGrowth(u32),
-    #[error("{0} hit a temporary request limit")]
-    RateLimited(String),
+    #[error("{0} is retrying after a transient rate limit")]
+    CliRetrying(String),
+    #[error("{backend} quota is exhausted")]
+    QuotaExhausted {
+        backend: String,
+        window: Option<String>,
+        reset_at: Option<String>,
+    },
+    #[error("{0} upstream provider is temporarily unavailable")]
+    ProviderUnavailable(String),
+    #[error("{0} context window is full; retry with a smaller context package")]
+    ContextFull(String),
     #[error("invalid CLI run transition: {from} -> {to}")]
     InvalidTransition { from: String, to: String },
     #[error("failed to redact secrets from CLI output: {0}")]
@@ -261,14 +277,69 @@ impl TerminalError {
             Self::OutputTruncated { .. } => "cli_output_truncated",
             Self::Cancelled => "cli_cancelled",
             Self::AuthRequired(_) => "cli_auth_required",
+            Self::PermissionDenied(_) => "cli_permission_denied",
             Self::VersionUnsupported(_) => "cli_version_unsupported",
-            Self::RateLimited(_) => "cli_rate_limited",
+            Self::CliRetrying(_) => "cli_retrying",
+            Self::QuotaExhausted { .. } => "quota_exhausted",
+            Self::ProviderUnavailable(_) => "provider_unavailable",
+            Self::ContextFull(_) => "cli_context_full",
             Self::Certificate => "cli_certificate",
             Self::ProcessGrowth(_) => "cli_process_growth",
             Self::InvalidTransition { .. } => "cli_invalid_state_transition",
             Self::Redaction(_) => "cli_redaction_failed",
             Self::Security(_) => "cli_security_failed",
         }
+    }
+}
+
+fn terminal_error_for_failure(
+    backend: CliBackend,
+    failure: adapters::CliFailureKind,
+    signal: Option<&StructuredFrameSignal>,
+    fallback_detail: &str,
+) -> TerminalError {
+    let label = backend.label().to_owned();
+    match failure {
+        adapters::CliFailureKind::AuthenticationRequired => TerminalError::AuthRequired(label),
+        adapters::CliFailureKind::PermissionDenied => TerminalError::PermissionDenied(label),
+        adapters::CliFailureKind::VersionUnsupported => TerminalError::VersionUnsupported(label),
+        adapters::CliFailureKind::Certificate => TerminalError::Certificate,
+        adapters::CliFailureKind::CliRetrying => TerminalError::CliRetrying(label),
+        adapters::CliFailureKind::QuotaExhausted => TerminalError::QuotaExhausted {
+            backend: label,
+            window: signal.and_then(|s| s.quota_window.clone()),
+            reset_at: signal
+                .and_then(|s| s.quota_reset_at)
+                .map(|dt| dt.to_rfc3339()),
+        },
+        adapters::CliFailureKind::ProviderUnavailable => TerminalError::ProviderUnavailable(label),
+        adapters::CliFailureKind::ContextFull => TerminalError::ContextFull(label),
+        adapters::CliFailureKind::ProcessFailed => TerminalError::Process(fallback_detail.into()),
+    }
+}
+
+fn terminal_error_from_persisted_code(
+    label: &str,
+    code: Option<&str>,
+    signal: Option<&StructuredFrameSignal>,
+    fallback_detail: String,
+) -> TerminalError {
+    match code.map(adapters::normalize_legacy_failure_code) {
+        Some("cli_auth_required") => TerminalError::AuthRequired(label.into()),
+        Some("cli_permission_denied") => TerminalError::PermissionDenied(label.into()),
+        Some("cli_version_unsupported") => TerminalError::VersionUnsupported(label.into()),
+        Some("cli_certificate") => TerminalError::Certificate,
+        Some("cli_retrying") => TerminalError::CliRetrying(label.into()),
+        Some("quota_exhausted") => TerminalError::QuotaExhausted {
+            backend: label.into(),
+            window: signal.and_then(|s| s.quota_window.clone()),
+            reset_at: signal
+                .and_then(|s| s.quota_reset_at)
+                .map(|dt| dt.to_rfc3339()),
+        },
+        Some("provider_unavailable") => TerminalError::ProviderUnavailable(label.into()),
+        Some("cli_context_full") => TerminalError::ContextFull(label.into()),
+        _ => TerminalError::Process(fallback_detail),
     }
 }
 
@@ -3093,6 +3164,33 @@ impl TerminalRepository {
         )?;
         Ok(())
     }
+    pub fn select_project_cli_account(
+        &self,
+        project_id: &str,
+        backend: CliBackend,
+        account: Option<uuid::Uuid>,
+    ) -> Result<(), TerminalError> {
+        let project_id = required(project_id, "projectId")?;
+        self.connection()?.execute(
+            "INSERT INTO runtime_settings (key,value,updated_at) VALUES (?1,?2,?3)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![
+                format!("cli.account.project.{project_id}.{}", backend.as_str()),
+                account.map(|id| id.to_string()).unwrap_or_default(),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn selected_project_cli_account(
+        &self,
+        project_id: &str,
+        backend: CliBackend,
+    ) -> Result<Option<uuid::Uuid>, TerminalError> {
+        let project_id = required(project_id, "projectId")?;
+        let connection = self.connection()?;
+        resolve_cli_account_id(&connection, Some(project_id), backend)
+    }
     pub fn record_validated_cli_version(
         &self,
         backend: CliBackend,
@@ -4716,6 +4814,7 @@ pub struct CliCompletion {
     pub request_payload: Value,
     pub response_payload: Value,
     pub native_session_id: Option<String>,
+    pub compaction_events: Vec<String>,
 }
 
 impl std::fmt::Debug for CliCompletion {
@@ -4761,6 +4860,10 @@ struct CliProcessOutcome {
     termination: ProcessTermination,
     /// The provider's stop reason for the final turn, when it reported one.
     finish_reason: Option<String>,
+    /// Last structured failure/quota telemetry parsed directly from the CLI stream (`I24`).
+    structured_signal: Option<StructuredFrameSignal>,
+    /// Context compaction lines recorded during this run (`I32`).
+    compaction_events: Vec<String>,
 }
 
 impl std::fmt::Debug for CliProcessOutcome {
@@ -4859,6 +4962,9 @@ struct ProcessEventSummary {
     model_generation_count: u64,
     verified_model_generation_count: u64,
     model_observation_count: u64,
+    structured_signal: Option<StructuredFrameSignal>,
+    consecutive_auth_failures: u32,
+    compaction_events: Vec<String>,
 }
 
 impl std::fmt::Debug for ProcessEventSummary {
@@ -4983,25 +5089,76 @@ pub struct TerminalService {
     live: Arc<LiveActivityRecorder>,
 }
 
-fn profile_directory(
-    db_path: &Path,
+fn resolve_cli_account_id(
+    connection: &Connection,
+    project_id: Option<&str>,
     backend: CliBackend,
-) -> Result<isolation::RunDirectory, TerminalError> {
-    let selected: Option<String> = crate::history::open(db_path)?
+) -> Result<Option<uuid::Uuid>, TerminalError> {
+    if let Some(project_id) = project_id {
+        let project_table_selected: Option<String> = connection
+            .query_row(
+                "SELECT account_id FROM project_cli_accounts WHERE project_id=?1 AND backend=?2",
+                params![project_id, backend.as_str()],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if let Some(id) = project_table_selected.filter(|id| !id.trim().is_empty()) {
+            return Ok(Some(
+                uuid::Uuid::parse_str(id.trim())
+                    .map_err(|e| TerminalError::Validation(e.to_string()))?,
+            ));
+        }
+        let project_setting: Option<String> = connection
+            .query_row(
+                "SELECT value FROM runtime_settings WHERE key=?1",
+                [format!(
+                    "cli.account.project.{project_id}.{}",
+                    backend.as_str()
+                )],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = project_setting.filter(|id| !id.trim().is_empty()) {
+            return Ok(Some(
+                uuid::Uuid::parse_str(id.trim())
+                    .map_err(|e| TerminalError::Validation(e.to_string()))?,
+            ));
+        }
+    }
+    let selected: Option<String> = connection
         .query_row(
             "SELECT value FROM runtime_settings WHERE key=?1",
             [format!("cli.account.{}", backend.as_str())],
             |r| r.get(0),
         )
         .optional()?;
-    let account = selected
-        .filter(|id| !id.is_empty())
-        .map(|id| uuid::Uuid::parse_str(&id).map_err(|e| TerminalError::Validation(e.to_string())))
-        .transpose()?;
+    selected
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| {
+            uuid::Uuid::parse_str(id.trim()).map_err(|e| TerminalError::Validation(e.to_string()))
+        })
+        .transpose()
+}
+
+fn profile_directory_for_project(
+    db_path: &Path,
+    project_id: Option<&str>,
+    backend: CliBackend,
+) -> Result<isolation::RunDirectory, TerminalError> {
+    let connection = crate::history::open(db_path)?;
+    let account = resolve_cli_account_id(&connection, project_id, backend)?;
     Ok(isolation::RunDirectory::new(
         db_path.parent().unwrap_or(Path::new(".")),
         account,
     )?)
+}
+
+fn profile_directory(
+    db_path: &Path,
+    backend: CliBackend,
+) -> Result<isolation::RunDirectory, TerminalError> {
+    profile_directory_for_project(db_path, None, backend)
 }
 impl TerminalService {
     fn launch_directory(
@@ -5009,6 +5166,13 @@ impl TerminalService {
         backend: CliBackend,
     ) -> Result<isolation::RunDirectory, TerminalError> {
         profile_directory(&self.repository.db_path, backend)
+    }
+    fn launch_directory_for_project(
+        &self,
+        project_id: &str,
+        backend: CliBackend,
+    ) -> Result<isolation::RunDirectory, TerminalError> {
+        profile_directory_for_project(&self.repository.db_path, Some(project_id), backend)
     }
     fn record_prepared_cli_input(
         &self,
@@ -5615,7 +5779,8 @@ impl TerminalService {
         let executable = availability
             .executable_path
             .ok_or_else(|| TerminalError::NotFound(format!("{} CLI", request.backend.label())))?;
-        let hardening_guard = self.launch_directory(request.backend)?;
+        let hardening_guard =
+            self.launch_directory_for_project(&request.project_id, request.backend)?;
         let mut schema_guard = None;
         let schema_file = if request.backend == CliBackend::Codex {
             let mut file = tempfile::NamedTempFile::new_in(hardening_guard.path())?;
@@ -6395,7 +6560,8 @@ impl TerminalService {
         let executable = availability
             .executable_path
             .ok_or_else(|| TerminalError::NotFound(format!("{} CLI", request.backend.label())))?;
-        let hardening_guard = self.launch_directory(request.backend)?;
+        let hardening_guard =
+            self.launch_directory_for_project(&request.project_id, request.backend)?;
         let mut schema_guard = None;
         let schema_file = match (&request.schema, request.backend) {
             (Some(schema), CliBackend::Codex) => {
@@ -6553,20 +6719,14 @@ impl TerminalService {
         }
         if !outcome.success {
             let label = request.backend.label();
-            return Err(
-                match self.repository.get_run(&run.id)?.error_code.as_deref() {
-                    Some("cli_auth_required") => TerminalError::AuthRequired(label.into()),
-                    Some("cli_version_unsupported") => {
-                        TerminalError::VersionUnsupported(label.into())
-                    }
-                    Some("cli_certificate") => TerminalError::Certificate,
-                    Some("cli_rate_limited") => TerminalError::RateLimited(label.into()),
-                    _ => TerminalError::Process(format!(
-                        "{label} exited with code {:?}",
-                        outcome.exit_code
-                    )),
-                },
-            );
+            let code = self.repository.get_run(&run.id)?.error_code;
+            let signal = outcome.structured_signal.as_ref();
+            return Err(terminal_error_from_persisted_code(
+                label,
+                code.as_deref(),
+                signal,
+                format!("{label} exited with code {:?}", outcome.exit_code),
+            ));
         }
         if let Some(reason) = outcome
             .finish_reason
@@ -6835,7 +6995,8 @@ impl TerminalService {
                 )
             }
         };
-        let hardening_guard = self.launch_directory(config.backend)?;
+        let hardening_guard =
+            self.launch_directory_for_project(&request.project_id, config.backend)?;
         let mut schema_guard = None;
         let schema = match &request.response_format {
             ResponseFormat::JsonSchema { schema, .. } if !sky.path_c => {
@@ -7086,26 +7247,16 @@ impl TerminalService {
             ProcessTermination::Exited => {}
         }
         if !outcome.success {
-            let message = format!(
-                "{} exited with code {:?}",
-                config.backend.label(),
-                outcome.exit_code
-            );
-            return Err(
-                match self.repository.get_run(&run.id)?.error_code.as_deref() {
-                    Some("cli_auth_required") => {
-                        TerminalError::AuthRequired(config.backend.label().into())
-                    }
-                    Some("cli_version_unsupported") => {
-                        TerminalError::VersionUnsupported(config.backend.label().into())
-                    }
-                    Some("cli_certificate") => TerminalError::Certificate,
-                    Some("cli_rate_limited") => {
-                        TerminalError::RateLimited(config.backend.label().into())
-                    }
-                    _ => TerminalError::Process(message),
-                },
-            );
+            let label = config.backend.label();
+            let message = format!("{label} exited with code {:?}", outcome.exit_code);
+            let code = self.repository.get_run(&run.id)?.error_code;
+            let signal = outcome.structured_signal.as_ref();
+            return Err(terminal_error_from_persisted_code(
+                label,
+                code.as_deref(),
+                signal,
+                message,
+            ));
         }
         if let Some(reason) = outcome
             .finish_reason
@@ -7146,6 +7297,7 @@ impl TerminalService {
                 "prompt": recorded_prompt,
             }),
             response_payload: serde_json::json!({"terminalRunId":run.id,"exitCode":outcome.exit_code,"requestedModel":config.model,"observedModel":observed_model}),
+            compaction_events: outcome.compaction_events,
         }))
     }
 
@@ -7158,15 +7310,17 @@ impl TerminalService {
         deadline: Option<Instant>,
     ) {
         let mut spec = spec;
-        let result = match self.launch_directory(spec_backend(&run)).and_then(|guard| {
-            if spec_backend(&run) == CliBackend::Antigravity {
-                guard.configure(&mut spec, CliBackend::Antigravity)?;
-                self.isolate_resumable_antigravity(&run, &mut spec)?;
-            } else {
-                isolation::harden(&guard, spec_backend(&run), Hardening::Manual, &mut spec)?;
-            }
-            Ok(guard)
-        }) {
+        let result = match self
+            .launch_directory_for_project(&run.project_id, spec_backend(&run))
+            .and_then(|guard| {
+                if spec_backend(&run) == CliBackend::Antigravity {
+                    guard.configure(&mut spec, CliBackend::Antigravity)?;
+                    self.isolate_resumable_antigravity(&run, &mut spec)?;
+                } else {
+                    isolation::harden(&guard, spec_backend(&run), Hardening::Manual, &mut spec)?;
+                }
+                Ok(guard)
+            }) {
             Ok(_guard) => {
                 self.run_process_inner(&run, spec, workspace, &cancellation, deadline, None, None)
                     .await
@@ -7635,11 +7789,17 @@ impl TerminalService {
         } else {
             "pipeline_cancelled"
         };
-        let failure_kind = adapters::classify_failure(
-            spec_backend(run),
-            status.code(),
-            &process_events.last_stderr,
-        );
+        let failure_kind = process_events
+            .structured_signal
+            .as_ref()
+            .and_then(|signal| signal.failure_kind)
+            .unwrap_or_else(|| {
+                adapters::classify_failure(
+                    spec_backend(run),
+                    status.code(),
+                    &process_events.last_stderr,
+                )
+            });
         if termination == ProcessTermination::Exited && !status.success() {
             let setup_error = match failure_kind {
                 adapters::CliFailureKind::AuthenticationRequired => Some(
@@ -7725,6 +7885,8 @@ impl TerminalService {
             raw_output: process_events.raw_output,
             termination,
             finish_reason: process_events.finish_reason,
+            structured_signal: process_events.structured_signal,
+            compaction_events: process_events.compaction_events,
         })
     }
 
@@ -8313,6 +8475,7 @@ fn coordinate_tracked(
                         is_reasoning: false,
                         actions: Vec::new(),
                         is_waiting: false,
+                        signal: StructuredFrameSignal::default(),
                     },
                     stream,
                     input_bytes,
@@ -8334,7 +8497,48 @@ fn coordinate_tracked(
             is_reasoning,
             actions,
             is_waiting,
+            signal,
         } = frame;
+        if signal.is_compaction {
+            let timestamp = signal.compacted_at.unwrap_or_else(Utc::now);
+            let agent_label = run
+                .agent_role
+                .map(|role| role.as_str())
+                .unwrap_or_else(|| backend.label());
+            let line = format!(
+                "The agent {agent_label} compacted its context at {}",
+                timestamp.format("%H:%M")
+            );
+            summary.compaction_events.push(line.clone());
+            if let Err(error) = persist_and_emit(
+                &repository,
+                &event_sink,
+                &run,
+                repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::System,
+                Some(stream),
+                &line,
+            ) {
+                signal_process_abort(&abort_token, &abort_reason, ProcessAbortReason::Persistence);
+                return Err(error);
+            }
+        }
+        if let Some(failure_kind) = signal.failure_kind {
+            if failure_kind == CliFailureKind::AuthenticationRequired
+                || signal.http_status == Some(401)
+            {
+                summary.consecutive_auth_failures =
+                    summary.consecutive_auth_failures.saturating_add(1);
+            }
+            let keep_existing = summary.structured_signal.as_ref().is_some_and(|existing| {
+                existing.failure_kind.is_some()
+                    && existing.failure_kind != Some(CliFailureKind::CliRetrying)
+                    && failure_kind == CliFailureKind::CliRetrying
+            });
+            if !keep_existing {
+                summary.structured_signal = Some(signal.clone());
+            }
+        }
         // The pulse's phase (specification 5.3): never the frame's text.
         let observed = Instant::now();
         if is_waiting {
@@ -8597,21 +8801,15 @@ fn coordinate_tracked(
                 WithheldReason::IncompleteExecution
             };
             let _ = writer.finish_actions_only(reason, &mut ledger);
-            let error = match adapters::classify_failure(backend, None, &content) {
-                adapters::CliFailureKind::AuthenticationRequired => {
-                    TerminalError::AuthRequired(backend.label().into())
-                }
-                adapters::CliFailureKind::VersionUnsupported => {
-                    TerminalError::VersionUnsupported(backend.label().into())
-                }
-                adapters::CliFailureKind::Certificate => TerminalError::Certificate,
-                adapters::CliFailureKind::RateLimited => {
-                    TerminalError::RateLimited(backend.label().into())
-                }
-                adapters::CliFailureKind::ProcessFailed => TerminalError::Process(
-                    "The CLI reported a provider failure; incomplete output was withheld.".into(),
-                ),
-            };
+            let failure_kind = signal
+                .failure_kind
+                .unwrap_or_else(|| adapters::classify_failure(backend, None, &content));
+            let error = terminal_error_for_failure(
+                backend,
+                failure_kind,
+                Some(&signal),
+                "The CLI reported a provider failure; incomplete output was withheld.",
+            );
             let safe_diagnostic = error.to_string();
             persist_and_emit(
                 &repository,
@@ -8645,13 +8843,21 @@ fn coordinate_tracked(
             StreamEnd::withheld_reason,
         );
         let _ = writer.finish_actions_only(reason, &mut ledger);
-        let failure = adapters::classify_failure(backend, None, &summary.last_stderr);
+        let failure = summary
+            .structured_signal
+            .as_ref()
+            .and_then(|signal| signal.failure_kind)
+            .unwrap_or_else(|| adapters::classify_failure(backend, None, &summary.last_stderr));
         summary.raw_output.clear();
         summary.last_stderr = match failure {
             adapters::CliFailureKind::AuthenticationRequired => "authentication required",
+            adapters::CliFailureKind::PermissionDenied => "permission denied",
             adapters::CliFailureKind::VersionUnsupported => "unsupported version",
             adapters::CliFailureKind::Certificate => "certificate verify failed",
-            adapters::CliFailureKind::RateLimited => "rate limit reached",
+            adapters::CliFailureKind::CliRetrying => "CLI retrying after transient limit",
+            adapters::CliFailureKind::QuotaExhausted => "quota exhausted",
+            adapters::CliFailureKind::ProviderUnavailable => "provider unavailable",
+            adapters::CliFailureKind::ContextFull => "context window full",
             adapters::CliFailureKind::ProcessFailed => {
                 "CLI output withheld after incomplete execution"
             }
@@ -10086,31 +10292,21 @@ async fn run_companion_process(
             .redact_secrets(&sanitize_cli_frame_text(diagnostic.as_bytes()))
             .map_err(TerminalError::Redaction)?
             .text;
-        return Err(
-            match adapters::classify_failure(backend, status.code(), &diagnostic) {
-                adapters::CliFailureKind::AuthenticationRequired => {
-                    TerminalError::AuthRequired(backend.label().into())
-                }
-                adapters::CliFailureKind::VersionUnsupported => {
-                    TerminalError::VersionUnsupported(backend.label().into())
-                }
-                adapters::CliFailureKind::Certificate => TerminalError::Certificate,
-                adapters::CliFailureKind::RateLimited => {
-                    TerminalError::RateLimited(backend.label().into())
-                }
-                adapters::CliFailureKind::ProcessFailed => {
-                    TerminalError::Process(if diagnostic.is_empty() {
-                        format!(
-                            "{} CLI exited with status {:?}",
-                            backend.label(),
-                            status.code()
-                        )
-                    } else {
-                        diagnostic
-                    })
-                }
-            },
-        );
+        let fallback_detail = if diagnostic.is_empty() {
+            format!(
+                "{} CLI exited with status {:?}",
+                backend.label(),
+                status.code()
+            )
+        } else {
+            diagnostic.clone()
+        };
+        return Err(terminal_error_for_failure(
+            backend,
+            adapters::classify_failure(backend, status.code(), &diagnostic),
+            None,
+            &fallback_detail,
+        ));
     }
     let envelope_json = extract_companion_envelope_json(&stdout).ok_or_else(|| {
         TerminalError::Process(format!(

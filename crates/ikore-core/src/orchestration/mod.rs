@@ -37,6 +37,7 @@ pub use failure::*;
 pub use pipeline_version::PipelineVersion;
 pub use policy::*;
 pub(crate) use prompt_context::code_context_prompt_json;
+pub use prompt_context::{ContextShrinkResult, shrink_context_package};
 pub use tree_sitter_context::{
     LEXICAL_FALLBACK_VERSION, RUST_QUERY_VERSION, SourceLanguage, SourceStructuralFacts,
     StructuralParseStatus, TREE_SITTER_PARSER_VERSION, TYPESCRIPT_QUERY_VERSION,

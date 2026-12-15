@@ -142,6 +142,16 @@ pub enum AdmissionWarning {
         available_bytes: u64,
         reserve_bytes: u64,
     },
+    /// Developer/viewing execution started while account quota is at or above the configured ceiling (`I26`, `N106`).
+    QuotaLimitApproaching {
+        account: String,
+        used_percent: u8,
+        limit_percent: u8,
+    },
+    /// Quota meter reading is unavailable; admission proceeds without blocking (`F28-Q31`).
+    QuotaUnknown {
+        account: String,
+    },
 }
 
 impl AdmissionWarning {
@@ -155,6 +165,10 @@ impl AdmissionWarning {
                 format!("manual_exceeds_project_cap:{project_id}")
             }
             Self::ManualLowRam { .. } => "manual_low_ram".to_owned(),
+            Self::QuotaLimitApproaching { account, .. } => {
+                format!("quota_limit_approaching:{account}")
+            }
+            Self::QuotaUnknown { account } => format!("quota_unknown:{account}"),
         }
     }
 
@@ -172,6 +186,12 @@ impl AdmissionWarning {
             }
             Self::ManualLowRam { .. } => {
                 "Manual execution started while free RAM is near the safety reserve."
+            }
+            Self::QuotaLimitApproaching { .. } => {
+                "Account quota usage is at or above the configured limit; execution started because it was triggered directly."
+            }
+            Self::QuotaUnknown { .. } => {
+                "Account quota unknown; admission proceeded without blocking."
             }
         }
     }
@@ -198,6 +218,14 @@ impl AdmissionDecision {
     }
 }
 
+/// Outcome of the Sublayer `2B` quota admission check (`I26`, `N106`, `F28-Q31`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuotaAdmissionOutcome {
+    Allow,
+    AllowWithWarning(AdmissionWarning),
+    Wait(WaitReason),
+}
+
 /// Extension hook for Sublayer `2B` quota-based admission checks.
 pub trait QuotaAdmissionHook: Send + Sync {
     fn check_quota(
@@ -205,7 +233,9 @@ pub trait QuotaAdmissionHook: Send + Sync {
         project_id: &str,
         execution_id: &str,
         priority: AdmissionPriority,
-    ) -> Option<WaitReason>;
+        backend: Option<CliBackend>,
+        limit_percent: u8,
+    ) -> QuotaAdmissionOutcome;
 }
 
 /// Estimated RAM footprint per CLI backend used for predictive free-RAM admission (`F28-Q2`, `F28-Q4`).
@@ -592,11 +622,34 @@ impl PersistenceService {
             )
         };
 
-        if let Some(hook) = quota_hook
-            && let Some(reason) = hook.check_quota(project_id, execution_id, priority)
-        {
-            self.record_wait_reason(execution_id, reason.clone());
-            return Ok(AdmissionDecision::Wait { reason });
+        let mut quota_warnings = Vec::new();
+        let quota_outcome = if let Some(hook) = quota_hook {
+            hook.check_quota(
+                project_id,
+                execution_id,
+                priority,
+                backend,
+                limits.quota_limit_percent,
+            )
+        } else {
+            self.evaluate_host_quota_admission_in_tx(
+                db,
+                project_id,
+                execution_id,
+                priority,
+                backend,
+                limits.quota_limit_percent,
+            )
+        };
+        match quota_outcome {
+            QuotaAdmissionOutcome::Allow => {}
+            QuotaAdmissionOutcome::AllowWithWarning(warning) => {
+                quota_warnings.push(warning);
+            }
+            QuotaAdmissionOutcome::Wait(reason) => {
+                self.record_wait_reason(execution_id, reason.clone());
+                return Ok(AdmissionDecision::Wait { reason });
+            }
         }
 
         let terminal_manual_total = self
@@ -614,7 +667,7 @@ impl PersistenceService {
         let light = self.sample_resources_light(total_active);
         let active_cpu_units = cpu_override.unwrap_or(light.active_cpu_units);
 
-        let decision = evaluate_capacity(CapacityInput {
+        let mut decision = evaluate_capacity(CapacityInput {
             project_id,
             execution_id,
             priority,
@@ -627,6 +680,9 @@ impl PersistenceService {
             cli_weight_bytes: weights.bytes_for(backend),
             limits,
         });
+        if let AdmissionDecision::Admit { warnings } = &mut decision {
+            warnings.extend(quota_warnings);
+        }
 
         let mut state = self
             .host

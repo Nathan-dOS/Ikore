@@ -1578,7 +1578,7 @@ pub(crate) struct BaseChangedPauseRequest {
 pub struct PersistenceService {
     pub(crate) history: Arc<crate::history::History>,
     pub(crate) host: Arc<crate::host::Host>,
-    db_path: PathBuf,
+    pub(crate) db_path: PathBuf,
     runtime_control: Arc<RuntimeControl>,
     embedding_gateway: Arc<dyn EmbeddingGateway>,
     llm_repository: SqliteLlmRepository,
@@ -1810,6 +1810,13 @@ impl PersistenceService {
     }
 
     pub fn attach_terminal_service(&self, service: Arc<TerminalService>) {
+        if self.quota_usage_provider().is_none() {
+            self.set_quota_usage_provider(Some(Arc::new(
+                crate::host::quota_runtime::Adr028QuotaUsageProvider::new(
+                    service.quota_meter().clone(),
+                ),
+            )));
+        }
         *self
             .terminal_service
             .lock()
@@ -2592,7 +2599,7 @@ impl PersistenceService {
         })
     }
 
-    fn find_pulsation_by_id(
+    pub(crate) fn find_pulsation_by_id(
         connection: &Connection,
         pulsation_id: &str,
     ) -> Result<Option<Pulsation>, PersistenceServiceError> {
@@ -2695,7 +2702,7 @@ impl PersistenceService {
         Ok(())
     }
 
-    fn transition_pulsation(
+    pub(crate) fn transition_pulsation(
         transaction: &rusqlite::Transaction<'_>,
         current: &Pulsation,
         next_status: PulsationStatus,
@@ -5619,7 +5626,7 @@ impl PersistenceService {
         Ok(repaired)
     }
 
-    fn stage_from_job_kind(kind: &str) -> Option<PulsationStage> {
+    pub(crate) fn stage_from_job_kind(kind: &str) -> Option<PulsationStage> {
         let stage_raw = kind.strip_prefix("run_stage::")?;
         PulsationStage::from_db_value(stage_raw)
     }
@@ -6226,153 +6233,12 @@ impl PersistenceService {
         })
     }
 
-    fn backend_switch_can_help(error_code: &str) -> bool {
-        // `cli_version_unvalidated` is deliberately absent: the developer asked to decide
-        // about updated CLIs, so the host never elects another backend on its own for it.
-        matches!(
-            error_code,
-            "cli_process_failed"
-                | "cli_timeout"
-                | "cli_inactivity_timeout"
-                | "cli_auth_required"
-                | "cli_version_unsupported"
-                | "cli_rate_limited"
-                | "cli_not_found"
-                | "cli_output_limit"
-                | "cli_output_invalid"
-        )
-    }
-
-    /// The first healthy backend this pulsation has not already burned on the
-    /// role, in the fixed order availability reports. `None` means the ladder
-    /// is exhausted and only a human can decide what happens next.
-    fn elect_backend(available: &[CliBackend], spent: &[String]) -> Option<CliBackend> {
-        available
-            .iter()
-            .copied()
-            .find(|candidate| !spent.iter().any(|used| used == candidate.as_str()))
-    }
-
-    /// Elects the next healthy CLI backend for a role whose current one just
-    /// failed, records the burned one, and requeues the job to run on it.
-    ///
-    /// Returns `false` when nothing is left to try, which is when the human
-    /// checkpoint is the right answer. Before this existed, the first CLI fault
-    /// always stopped the pipeline on a question the host could answer itself:
-    /// in the reference run the developer eventually fixed the Integrator by
-    /// editing project settings by hand, after five failed attempts and three
-    /// checkpoints on a backend that could not produce the answer.
-    async fn elect_next_backend(
-        &self,
-        job: &Job,
-        error_code: &str,
-        diagnostic: &str,
-    ) -> Result<bool, PersistenceServiceError> {
-        if !Self::backend_switch_can_help(error_code) {
-            return Ok(false);
-        }
-        let Some(pulsation_id) = job.pulsation_id.clone() else {
-            return Ok(false);
-        };
-        let Some(stage) = Self::stage_from_job_kind(&job.kind) else {
-            return Ok(false);
-        };
-        let role = AgentRole::for_stage(stage.as_db_value());
-        let terminals = self
-            .terminal_service
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(terminals) = terminals else {
-            return Ok(false);
-        };
-        let available = terminals.available_backends().await;
-        if available.is_empty() {
-            return Ok(false);
-        }
-
-        let mut connection = self.connection()?;
-        let transaction =
-            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current =
-            Self::find_pulsation_by_id(&transaction, &pulsation_id)?.ok_or_else(|| {
-                PersistenceServiceError::NotFound("The job's pulsation was not found.".to_string())
-            })?;
-        if current.status != PulsationStatus::Running || current.stage != stage {
-            transaction.commit()?;
-            return Ok(false);
-        }
-        // The backend that just ran, read from the process that ran it rather
-        // than from configuration, which an override may already have changed.
-        let burned: Option<String> = transaction
-            .query_row(
-                "SELECT backend FROM terminal_runs WHERE pulsation_id=?1 AND agent_role=?2 ORDER BY created_at DESC LIMIT 1",
-                params![pulsation_id, role.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        if let Some(burned) = burned.as_deref() {
-            transaction.execute(
-                "INSERT INTO cli_backend_attempts(pulsation_id,agent_role,backend,error_code,diagnostic,created_at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(pulsation_id,agent_role,backend) DO UPDATE SET error_code=excluded.error_code,diagnostic=excluded.diagnostic",
-                params![pulsation_id, role.as_str(), burned, error_code, diagnostic, Self::now_iso()],
-            )?;
-        }
-        let mut spent: Vec<String> = transaction
-            .prepare(
-                "SELECT backend FROM cli_backend_attempts WHERE pulsation_id=?1 AND agent_role=?2",
-            )?
-            .query_map(params![pulsation_id, role.as_str()], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        if let Some(burned) = burned {
-            spent.push(burned);
-        }
-        let Some(elected) = Self::elect_backend(&available, &spent) else {
-            transaction.commit()?;
-            return Ok(false);
-        };
-
-        transaction.execute(
-            "INSERT INTO pulse_execution_overrides(pulsation_id,agent_role,execution_mode,backend,source_checkpoint_id,created_at) VALUES(?1,?2,'cli_process',?3,NULL,?4) ON CONFLICT(pulsation_id,agent_role) DO UPDATE SET execution_mode='cli_process',backend=excluded.backend,source_checkpoint_id=NULL",
-            params![pulsation_id, role.as_str(), elected.as_str(), Self::now_iso()],
-        )?;
-        let message = format!(
-            "{} failed ({error_code}); the stage will be retried on {}.",
-            spent
-                .last()
-                .map(String::as_str)
-                .unwrap_or("A CLI configurada"),
-            elected.label()
-        );
-        Self::transition_pulsation(
-            &transaction,
-            &current,
-            PulsationStatus::Planning,
-            stage,
-            "cli_backend_elected",
-            Some(&message),
-        )?;
-        let changed = transaction.execute(
-            "UPDATE jobs SET status='pending',generation=generation+1,available_at=NULL,last_error=?2,updated_at=?3,\
-             state_version=(SELECT state_version FROM pulsations WHERE id=?4) WHERE id=?1 AND status='running'",
-            params![job.id, diagnostic, Self::now_iso(), pulsation_id],
-        )?;
-        if changed != 1 {
-            return Err(PersistenceServiceError::Validation(
-                "The job was no longer running when the next backend was elected; the pulsation may have been cancelled meanwhile.".to_string(),
-            ));
-        }
-        transaction.commit()?;
-        self.wake_scheduler();
-        Ok(true)
-    }
-
-    /// Explicit, human-triggered undo for `elect_next_backend`'s automatic
-    /// failover: removes the pinned backend override for a pulsation's
-    /// current stage so the next job pickup falls back to the project's
-    /// configured default backend (see `execute_llm_request` in
-    /// terminals.rs, which only overrides `config.backend` when
-    /// `backend_override` returns `Some`). Deliberately never automatic --
+    /// Explicit, human-triggered undo for an opt-in reserve fallback override
+    /// (`try_optional_reserve_fallback`): removes the pinned backend override for a
+    /// pulsation's current stage so the next job pickup returns to the project's
+    /// configured default backend (see `execute_llm_request` in `terminals.rs`,
+    /// which only overrides `config.backend` when `backend_override` returns `Some`).
+    /// Deliberately never automatic --
     /// mirrors the ADR-010 principle that switching execution transport is
     /// a human decision, not something a background refresh should trigger.
     pub fn clear_execution_override_and_retry(
@@ -7250,9 +7116,10 @@ impl PersistenceService {
                         if matches!(code.as_str(), "cli_output_truncated" | "cli_output_budget_exceeded")
                 );
                 if !truncated && let PersistenceServiceError::Cli { code, message } = &error {
-                    // Ask the human only once the host has run out of backends
-                    // to try on its own.
-                    if self.elect_next_backend(job, code, message).await? {
+                    // Opt-in per-agent reserve fallback (I28, N108): only activates on
+                    // quota exhaustion / account quota limit when explicitly enabled on
+                    // the agent. Never performs blind CLI ladder switching (N42).
+                    if self.try_optional_reserve_fallback(job, code, message)? {
                         self.finish_agent_run(&agent_run_id, "retrying")?;
                         return Ok(());
                     }
@@ -9753,85 +9620,110 @@ mod tests {
         assert!(!response.retried);
     }
 
-    /// Field incident, 2026-09-10: the Integrator failed five times on the same
-    /// backend across three human checkpoints, and what finally worked was the
-    /// developer switching backend by hand in project settings, mid-run. The
-    /// host has the same information and can make that move itself; the human
-    /// checkpoint belongs at the end of the ladder, not at its first rung.
+    /// F28 Sublayer 2B (`I28`, `N42`, `N108`): the legacy blind CLI ladder is
+    /// retired. Without opt-in reserve fallback enabled on the agent, NO error
+    /// code automatically switches CLIs; with opt-in enabled, ONLY quota
+    /// exhaustion triggers a reserve switch and keeps the requeued job claimable.
     #[test]
-    fn the_backend_ladder_skips_what_a_pulsation_already_burned_and_then_gives_up() {
-        let available = [CliBackend::Codex, CliBackend::Claude, CliBackend::Gemini];
+    fn blind_cli_ladder_is_retired_and_opt_in_reserve_fallback_keeps_job_claimable() {
+        use ikore_contracts::pipeline_file::{AgentFallbackConfigV1, AgentFallbackReserveV1};
+        let (root, service) = prepare_service();
+        let workspace = root.path().join("workspace-opt-in-reserve");
+        fs::create_dir_all(&workspace).unwrap();
+        let (project, pulse, job, _agent_run_id) =
+            claimed_cli_job_fixture(&service, workspace.to_string_lossy().as_ref());
 
-        // Nothing burned yet: the first healthy backend wins.
-        assert_eq!(
-            PersistenceService::elect_backend(&available, &[]),
-            Some(CliBackend::Codex)
-        );
-        // A burned backend is never re-elected, whatever its position.
-        assert_eq!(
-            PersistenceService::elect_backend(&available, &["codex".to_string()]),
-            Some(CliBackend::Claude)
-        );
-        assert_eq!(
-            PersistenceService::elect_backend(
-                &available,
-                &["codex".to_string(), "claude".to_string()]
-            ),
-            Some(CliBackend::Gemini)
-        );
-        // Exhausted: this is where the human checkpoint is the right answer.
-        assert_eq!(
-            PersistenceService::elect_backend(
-                &available,
-                &[
-                    "codex".to_string(),
-                    "claude".to_string(),
-                    "gemini".to_string()
-                ]
-            ),
-            None
-        );
-        // Nothing installed is also exhausted, not a panic.
-        assert_eq!(PersistenceService::elect_backend(&[], &[]), None);
-    }
+        // Record the Claude terminal run that hit quota exhaustion.
+        service
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO terminal_runs(id,project_id,slot_kind,pulsation_id,job_id,agent_role,origin,execution_mode,backend,model,status,created_at,updated_at)
+                 VALUES('run-quota-1',?1,'canonical',?2,?3,'intake_router','pipeline','cli_process','claude','claude-sonnet-4-6','failed',?4,?4)",
+                params![project.id, pulse.id, job.id, PersistenceService::now_iso()],
+            )
+            .unwrap();
 
-    #[test]
-    fn only_faults_a_different_cli_could_survive_trigger_a_backend_switch() {
+        // Default (fallback disabled): NEVER switches on any error, including quota_exhausted.
         for code in [
+            "quota_exhausted",
+            "cli_rate_limited",
+            "cli_timeout",
             "cli_process_failed",
+            "cli_auth_required",
+        ] {
+            assert!(
+                !service
+                    .try_optional_reserve_fallback(&job, code, "failure")
+                    .unwrap(),
+                "disabled fallback must never switch on {code}"
+            );
+        }
+
+        // Enable opt-in reserve fallback with a project-allowed Codex reserve.
+        service
+            .set_project_allowed_models(
+                &project.id,
+                &[
+                    (CliBackend::Claude, "claude-sonnet-4-6".into()),
+                    (CliBackend::Codex, "gpt-5.4".into()),
+                ],
+            )
+            .unwrap();
+        service
+            .set_agent_fallback_config(
+                &project.id,
+                crate::host::quota_runtime::DEFAULT_PIPELINE_ID,
+                "intake_router",
+                &AgentFallbackConfigV1 {
+                    enabled: true,
+                    reserves: vec![AgentFallbackReserveV1 {
+                        backend: "codex".into(),
+                        model: "gpt-5.4".into(),
+                    }],
+                },
+            )
+            .unwrap();
+
+        // N43: timeout, turns, tokens, auth, and process failures STILL never switch.
+        for non_quota in [
             "cli_timeout",
             "cli_inactivity_timeout",
-            "cli_auth_required",
-            "cli_version_unsupported",
-            "cli_rate_limited",
-            "cli_not_found",
-            "cli_output_limit",
-            "cli_output_invalid",
-        ] {
-            assert!(
-                PersistenceService::backend_switch_can_help(code),
-                "{code} is a transport fault another CLI could survive"
-            );
-        }
-        // These travel with the host: another CLI spends a call to fail the
-        // same way.
-        for code in [
-            "cli_cancelled",
-            "cli_configuration_invalid",
-            "cli_security_failed",
-            "cli_certificate",
-            "cli_process_growth",
-            "cli_persistence_failed",
-            "cli_redaction_failed",
-            "cli_invalid_state_transition",
-            "cli_output_truncated",
+            "turns_exceeded",
             "cli_output_budget_exceeded",
+            "cli_process_failed",
+            "cli_auth_required",
+            "cli_context_full",
         ] {
             assert!(
-                !PersistenceService::backend_switch_can_help(code),
-                "{code} must not spend another backend"
+                !service
+                    .try_optional_reserve_fallback(&job, non_quota, "non-quota failure")
+                    .unwrap(),
+                "{non_quota} must never trigger automatic reserve fallback (N43)"
             );
         }
+
+        // Quota exhaustion switches to Codex reserve and keeps the requeued job claimable.
+        assert!(
+            service
+                .try_optional_reserve_fallback(&job, "quota_exhausted", "Claude quota exhausted")
+                .unwrap()
+        );
+        service
+            .connection()
+            .unwrap()
+            .execute("DELETE FROM runtime_slots WHERE job_id=?1", [&job.id])
+            .unwrap();
+        let (reclaimed, _cancel) = service
+            .claim_next_pending_job()
+            .unwrap()
+            .expect("requeued job after opt-in reserve switch must remain claimable");
+        assert_eq!(reclaimed.id, job.id);
+        let history = service.list_agent_fallback_history(&pulse.id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].from_backend, CliBackend::Claude);
+        assert_eq!(history[0].to_backend, CliBackend::Codex);
+        assert_eq!(history[0].to_model, "gpt-5.4");
     }
 
     /// The ladder writes a CLI backend into the same row the API fallback uses.

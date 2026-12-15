@@ -61,6 +61,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
         description: Some("End-to-end contract wiring check.".to_owned()),
         retrigger: RetriggerPolicy::Queue,
         always_foreground: false,
+        may_exceed_quota: false,
         max_tokens_per_execution: Some(50_000),
         artifact_types: Vec::new(),
         agents: vec![
@@ -81,6 +82,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                         lifted_when_task_writes_tests: false,
                     },
                 }),
+                fallback: Default::default(),
             },
             AgentBlockV1 {
                 id: integrator_id.clone(),
@@ -90,6 +92,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 permissions: AgentPermissionsV1::default(),
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
+                fallback: Default::default(),
             },
         ],
         links: vec![AgentLinkV1 {
@@ -242,6 +245,7 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
         description: Some("d".repeat(MAX_TEXT_BYTES + 1)),
         retrigger: RetriggerPolicy::Queue,
         always_foreground: false,
+        may_exceed_quota: false,
         max_tokens_per_execution: Some(0),
         artifact_types: Vec::new(),
         agents: vec![AgentBlockV1 {
@@ -252,6 +256,7 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
             permissions: AgentPermissionsV1::default(),
             limits: AgentLimitsV1::default(),
             loop_config: None,
+            fallback: Default::default(),
         }],
         links: (0..=MAX_LIST_ITEMS)
             .map(|_| AgentLinkV1 {
@@ -373,6 +378,7 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
             permissions: AgentPermissionsV1::default(),
             limits: AgentLimitsV1::default(),
             loop_config: None,
+            fallback: Default::default(),
         })
         .collect();
 
@@ -420,6 +426,7 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
         description: Some("d".repeat(MAX_TEXT_BYTES + 1)),
         retrigger: RetriggerPolicy::Queue,
         always_foreground: false,
+        may_exceed_quota: false,
         max_tokens_per_execution: None,
         artifact_types,
         agents,

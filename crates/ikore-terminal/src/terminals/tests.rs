@@ -3588,7 +3588,7 @@ async fn claude_error_result_cannot_be_accepted_after_a_verified_generation() {
         "type":"result","is_error":true,"result":"API Error: Rate limit reached"
     })));
     let (result, abort, ..) = run_claude_stream_against_ceiling(frames, None).await;
-    assert_eq!(result.unwrap_err().code(), "cli_rate_limited");
+    assert_eq!(result.unwrap_err().code(), "quota_exhausted");
     assert!(abort.is_cancelled());
 }
 

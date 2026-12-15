@@ -1,15 +1,20 @@
 //! Host safety controls shared across the pipelines and the native shell.
+pub mod accounts;
 pub mod admission;
 pub mod cleanup;
 pub mod close;
 pub mod disk;
+pub mod fallback;
 pub mod policy;
 #[cfg(windows)]
 pub mod power;
+pub mod quota_runtime;
 pub mod resources;
 
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod quota_tests;
 
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use disk::GB;
@@ -49,6 +54,8 @@ pub struct Limits {
     pub background_cpu_cap_percent: u8,
     /// Enable Windows `EcoQoS` (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) for background CLIs (`N153`).
     pub background_eco_qos: bool,
+    /// Per-account quota admission ceiling percent (`I26`, `N106`; default 90%, editable up to 100%).
+    pub quota_limit_percent: u8,
 }
 
 impl Default for Limits {
@@ -70,6 +77,7 @@ impl Default for Limits {
             detailed_sample_interval_ms: 500,
             background_cpu_cap_percent: 50,
             background_eco_qos: true,
+            quota_limit_percent: 90,
         }
     }
 }
@@ -109,6 +117,9 @@ impl Limits {
         }
         if self.background_cpu_cap_percent == 0 || self.background_cpu_cap_percent > 100 {
             self.background_cpu_cap_percent = defaults.background_cpu_cap_percent;
+        }
+        if self.quota_limit_percent == 0 || self.quota_limit_percent > 100 {
+            self.quota_limit_percent = defaults.quota_limit_percent;
         }
         self
     }
@@ -162,6 +173,11 @@ impl Limits {
                 "Background CPU cap must be between 1% and 100%.".into(),
             ));
         }
+        if self.quota_limit_percent == 0 || self.quota_limit_percent > 100 {
+            return Err(Error::Validation(
+                "Account quota limit must be between 1% and 100%.".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -175,6 +191,7 @@ pub struct Host {
     disk: Mutex<disk::State>,
     cleanup: Mutex<cleanup::State>,
     pub(crate) admission: Mutex<admission::AdmissionState>,
+    pub(crate) quota_runtime: Mutex<quota_runtime::QuotaRuntimeState>,
     pub(crate) resources: resources::ResourceMonitor,
 }
 

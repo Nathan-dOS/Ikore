@@ -1,0 +1,8 @@
+# provenance: synthetic-from-docs
+# cli: gemini 0.60.0
+# note: not verified against live Gemini CLI (login unchecked in 1B)
+{"type":"error","error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for quota metric","resetsAt":"2026-12-15T15:00:00Z"}}
+{"type":"error","error":{"code":503,"status":"UNAVAILABLE","message":"The model is overloaded. Please try again later."}}
+{"type":"error","error":{"code":400,"status":"INVALID_ARGUMENT","reason":"context_length_exceeded","message":"Input token count exceeds the maximum number of tokens allowed."}}
+{"type":"error","error":{"code":401,"status":"UNAUTHENTICATED","message":"Request had invalid authentication credentials."}}
+{"type":"error","error":{"code":403,"status":"PERMISSION_DENIED","message":"Permission denied on resource."}}
