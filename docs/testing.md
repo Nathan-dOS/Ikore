@@ -1253,11 +1253,13 @@ A read receipt binds the host's original bytes to one project, execution, writer
 
 ## Feature 28 workspace events and Git
 
-Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::git_host) | test(git_tool::) | test(workspace_watcher) | test(sky_host::branch::tests::) | test(sky_host::head_watcher::tests::) | test(a_branch_switch_revokes_tokens_of_that_branch_and_keeps_other_branches)'` in disposable repositories. Include the full Windows tier and workspace doctests for publication.
+Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::git_host) | test(git_tool::) | test(workspace_watcher) | test(f21_) | test(sky_host::branch::tests::) | test(sky_host::head_watcher::tests::) | test(a_branch_switch_revokes_tokens_of_that_branch_and_keeps_other_branches)'` in disposable repositories. Include the full Windows tier and workspace doctests for publication.
 
 | Risk | Evidence |
 | --- | --- |
 | Event storms and duplicate notifications | `first_batch`, `fixed_cadence` and `overflow_boundary` use injected millisecond values. `checkout_burst` sends 8,000 simulated changes and checks a fresh HEAD, index digest, owned file and writer state. `cargo_build_noise` injects build paths under target. `self_write_is_exact` compares the published bytes with an external edit. |
+| F21 native overflow | `f21_physical_checkout_overflow_parks_a_pending_writer` holds one delivery while a local Git checkout changes one tracked file and four threads create 6,000 files. The native watcher must overflow and the production maintenance sink must rescan before the runtime snapshot exposes a retryable `base_changed` decision. Retry must claim the pending Test stage. |
+| F21 build noise and same-branch updates | `f21_native_build_events_never_reach_the_sink` brackets 512 generated files under `target/debug/deps` with two observed writes outside it. `f21_same_branch_advance_is_visible_to_the_panel` changes a fixture ref and calls the maintenance overflow handler directly to check the same decision and retry path. |
 | Watcher recovery | `third_failure`, `backoff_ceiling` and `stable_reset` cover the restart window. `moved_root` exercises a directory move on Windows. |
 | Contention | `status_budget` uses paused Tokio time. `cache_identity`, `cache_capacity`, `lock_messages`, `ref_changed` and `write_backoff` test identity, eviction and selective retries. `persistent_lock` and `project_deletion_preserves_git_lock` check that the lock survives. |
 | Ordering and cancellation | `focused_first` queues six background operations. `age_after_fifteen`, `automation_priority_is_scoped_to_the_pipeline`, `independent_projects`, `optional_reads_bypass` and `timeout_keeps_slot` check promotion, priority scope, independent queues, non-locking reads and a simulated delayed exit. |

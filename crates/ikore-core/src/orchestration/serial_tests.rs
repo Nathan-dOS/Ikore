@@ -10,6 +10,9 @@ use std::fs;
 #[path = "sky_serial_tests.rs"]
 mod sky;
 
+#[path = "review_watcher_tests.rs"]
+mod review_watcher;
+
 #[path = "review_queue_tests.rs"]
 mod review_queue;
 
