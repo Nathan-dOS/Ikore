@@ -2128,7 +2128,10 @@ fn map_event_kind(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::Create(_) => "created",
         EventKind::Modify(ModifyKind::Name(_)) => "renamed",
-        EventKind::Modify(_) => "modified",
+        // On Linux, CLOSE_WRITE can be the final event for a path in a batch.
+        EventKind::Modify(_) | EventKind::Access(AccessKind::Close(AccessMode::Write)) => {
+            "modified"
+        }
         EventKind::Remove(_) => "removed",
         _ => "other",
     }
@@ -2162,6 +2165,18 @@ mod tests {
             content: content.to_string(),
             expected_revision: expected_revision.to_string(),
         }
+    }
+
+    #[test]
+    fn workspace_watcher_write_close_preserves_the_batched_modification() {
+        let mut batch = crate::git_tool::watch::Batcher::default();
+        let write = EventKind::Modify(ModifyKind::Any);
+        let close = EventKind::Access(AccessKind::Close(AccessMode::Write));
+        batch.push(0, "edited.rs", map_event_kind(&write));
+        batch.push(1, "edited.rs", map_event_kind(&close));
+        let events = batch.poll(75).unwrap().events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events["edited.rs"], "modified");
     }
 
     #[test]

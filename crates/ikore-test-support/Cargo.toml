@@ -47,6 +47,8 @@ tokio-util.workspace = true
 walkdir = "2"
 
 [dev-dependencies]
+# Paused time in the Git lock fixture must work in an isolated package build.
+tokio = { workspace = true, features = ["test-util"] }
 # Test databases start from the migrated template (docs/testing.md).
 ikore-core = { workspace = true, features = ["test-db-template"] }
 ikore-voice.workspace = true
