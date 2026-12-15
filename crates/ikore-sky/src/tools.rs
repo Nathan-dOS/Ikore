@@ -515,6 +515,9 @@ pub enum PublicationPhaseEvent {
 
 /// Collaborator trait observing the exact order of short-guard publication phases (`E11`).
 pub trait PublicationProbe {
+    /// Forwards a sanitized write diagnostic before it becomes a tool envelope.
+    /// Implementations must defer database work until outside the checkout guard.
+    fn write_failure(&mut self, _message: &str) {}
     /// The host claims the complete batch before staging. A rejected batch
     /// cannot reach the checkout guard. Standalone Sky has no host journal.
     fn before_batch(&mut self, _paths: &[String]) -> Result<(), ToolErrorEnvelope> {

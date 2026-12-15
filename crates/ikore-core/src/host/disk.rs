@@ -4,9 +4,9 @@ use super::{Host, Limits};
 use crate::persistence_service::{
     CancelPulsationJobsRequest, PersistenceService, PersistenceServiceError as Error,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
@@ -44,13 +44,28 @@ impl Space {
     }
 }
 
-pub fn full_error(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(112 | 39)) || error.kind() == io::ErrorKind::StorageFull
+pub use ikore_sky::observatory::storage_full as full_error;
+pub(crate) fn full_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "no space left on device",
+        "not enough space on the disk",
+        "database or disk is full",
+        "sqlite_full",
+        "(os error 112)",
+        "(os error 39)",
+        "storage full",
+    ]
+    .iter()
+    .any(|s| message.contains(s))
 }
 pub fn full_failure(error: &Error) -> bool {
     match error {
         Error::Io(e) => full_error(e),
         Error::Db(e) => e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+        Error::Runtime(message) | Error::Validation(message) | Error::Retryable(message) => {
+            full_message(message)
+        }
         _ => false,
     }
 }
@@ -132,6 +147,27 @@ impl State {
         Ok(state)
     }
 
+    fn forget(&mut self, execution: &str) {
+        self.waiting.remove(execution);
+        self.warnings.remove(execution);
+    }
+    fn blocked(
+        &self,
+        execution: &str,
+        volume: &str,
+        access: Access,
+        level: Level,
+        started: bool,
+    ) -> bool {
+        self.paused
+            .values()
+            .any(|runs| runs.contains_key(execution))
+            || (access != Access::Read
+                && (self.paused.contains_key(volume)
+                    || (level == Level::Red
+                        && !started
+                        && !self.running.values().any(|run| run.execution == execution))))
+    }
     fn admit(
         &mut self,
         execution: &str,
@@ -143,13 +179,7 @@ impl State {
     ) -> bool {
         self.warnings.remove(execution);
         let level = space.level(limits);
-        let held = self.paused.contains_key(volume);
-        if access != Access::Read
-            && (held
-                || (level == Level::Red
-                    && !forecast.started
-                    && !self.running.values().any(|run| run.execution == execution)))
-        {
+        if self.blocked(execution, volume, access, level, forecast.started) {
             self.waiting.insert(
                 execution.into(),
                 (
@@ -179,13 +209,18 @@ impl State {
         }
         true
     }
-    fn pause(&mut self, volume: &str, origin: (&str, &str)) -> BTreeMap<String, String> {
+    fn pause(
+        &mut self,
+        volume: &str,
+        origin: (&str, &str),
+        shared_data: bool,
+    ) -> BTreeMap<String, String> {
         let affected = self.paused.entry(volume.to_owned()).or_default();
         affected.insert(origin.1.into(), origin.0.into());
         for run in self
             .running
             .values()
-            .filter(|r| r.writes && r.volume == volume)
+            .filter(|r| r.writes && (shared_data || r.volume == volume))
         {
             affected.insert(run.execution.clone(), run.project.clone());
         }
@@ -233,6 +268,9 @@ impl Host {
             .get(execution)
             .map(|(_, message)| message.clone())
     }
+    pub(crate) fn forget_disk_execution(&self, execution: &str) {
+        self.state().forget(execution);
+    }
     pub fn disk_alerts(&self) -> Vec<DiskAlert> {
         let state = self.state();
         let mut alerts = state
@@ -247,17 +285,20 @@ impl Host {
                 paused: runs.keys().cloned().collect(),
             })
             .collect::<Vec<_>>();
-        for (volume, message) in state
-            .waiting
-            .values()
-            .chain(state.warnings.values())
-            .collect::<BTreeSet<_>>()
-        {
+        let mut groups = BTreeMap::new();
+        for (volume, message) in state.warnings.values() {
+            groups.insert(volume, (message, 0usize));
+        }
+        for (volume, message) in state.waiting.values() {
+            let entry = groups.entry(volume).or_insert((message, 0));
+            entry.0 = message;
+            entry.1 += 1;
+        }
+        for (volume, (message, count)) in groups {
             if state.paused.contains_key(volume) {
                 continue;
             }
-            let count = state.waiting.values().filter(|(v, _)| v == volume).count();
-            let message = if count > 0 && message.contains("Waiting for space") {
+            let message = if count > 0 {
                 format!("{message} {count} execution(s) queued.")
             } else {
                 message.clone()
@@ -310,11 +351,40 @@ impl Admission<'_> {
 impl Drop for Admission<'_> {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
-            self.host.state().running.remove(&token);
+            let mut state = self.host.state();
+            if let Some(run) = state.running.remove(&token) {
+                state.forget(&run.execution);
+            }
         }
     }
 }
 impl PersistenceService {
+    // Called on the supervisor thread. The UI reads memory only, even if
+    // an external writer is preventing a pending cancellation from committing.
+    pub(crate) fn prune_disk_queue(&self) -> Result<(), Error> {
+        let queued = self
+            .host()
+            .state()
+            .waiting
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        if queued.is_empty() {
+            return Ok(());
+        }
+        let db = self.connection()?;
+        let mut live=db.prepare("SELECT EXISTS(
+            SELECT 1 FROM pulsations WHERE id=?1 AND status NOT IN ('done','failed','checkpoint')
+            UNION ALL SELECT 1 FROM custom_pipeline_runs WHERE id=?1 AND status IN ('running','queued')
+            UNION ALL SELECT 1 FROM jobs WHERE id=?1 AND status IN ('running','pending'))")?;
+        for id in queued {
+            if !live.query_row([&id], |row| row.get::<_, bool>(0))? {
+                self.host().state().waiting.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn disk_admission(
         &self,
         db: &rusqlite::Transaction<'_>,
@@ -324,7 +394,7 @@ impl PersistenceService {
         access: Access,
         token: &str,
     ) -> Result<Option<Admission<'_>>, Error> {
-        if !self.host().can_claim() {
+        if !self.host().can_claim() || self.host().paused(execution) {
             return Ok(None);
         }
         let path = PathBuf::from(db.query_row(
@@ -355,29 +425,66 @@ impl PersistenceService {
         let previous:Option<u64>=db.query_row("SELECT max(start_free-end_free) FROM (SELECT start_free,end_free FROM host_disk_usage
         WHERE project_id=?1 AND pipeline=?2 AND volume=?3 AND end_free IS NOT NULL AND execution<>?4 ORDER BY seq DESC LIMIT 3)",
         params![project,pipeline,volume,execution],|r|r.get::<_,Option<i64>>(0))?.map(|v|v.max(0) as u64);
-        let started=db.query_row("SELECT EXISTS(SELECT 1 FROM host_disk_usage WHERE project_id=?1 AND execution=?2 AND volume=?3)",params![project,execution,volume],|r|r.get(0))?;
+        let previous_end:Option<Option<u64>>=db.query_row(
+            "SELECT end_free FROM host_disk_usage WHERE project_id=?1 AND execution=?2 AND volume=?3",
+            params![project,execution,volume],|r|r.get(0)).optional()?;
+        let started = previous_end.is_some();
         let limits = self.host().limits();
-        let cleanup = self
-            .host()
-            .cleanup
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cleanup.busy.contains(project) {
-            return Ok(None);
+        let cleanup_state = || {
+            self.host()
+                .cleanup
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        {
+            let cleanup = cleanup_state();
+            if cleanup.busy.contains(project) {
+                return Ok(None);
+            }
+            let mut state = self.host().state();
+            if state.blocked(execution, &volume, access, space.level(limits), started) {
+                state.admit(
+                    execution,
+                    &volume,
+                    access,
+                    space,
+                    limits,
+                    Forecast { previous, started },
+                );
+                return Ok(None);
+            }
         }
+        // Never hold either lock across SQLite. Recheck both after the write.
+        if let Err(error)=db.execute("INSERT INTO host_disk_usage(project_id,pipeline,execution,volume,start_free) VALUES(?1,?2,?3,?4,?5)
+        ON CONFLICT(project_id,execution,volume) DO UPDATE SET end_free=NULL",params![project,pipeline,execution,volume,space.free]) {
+            if error.sqlite_error_code()==Some(rusqlite::ErrorCode::DiskFull)
+                && let Some(data)=self.database_path().parent() {
+                self.pause_volume(db,data,project,execution)?;
+            }
+            // SQLITE_FULL may have rolled back the enclosing transaction.
+            return Err(error.into());
+        }
+        let cleanup = cleanup_state();
         let mut state = self.host().state();
-        if !state.admit(
-            execution,
-            &volume,
-            access,
-            space,
-            limits,
-            Forecast { previous, started },
-        ) {
+        if cleanup.busy.contains(project)
+            || !state.admit(
+                execution,
+                &volume,
+                access,
+                space,
+                limits,
+                Forecast { previous, started },
+            )
+        {
+            drop(state);
+            drop(cleanup);
+            if let Some(previous_end) = previous_end {
+                db.execute("UPDATE host_disk_usage SET end_free=?4 WHERE project_id=?1 AND execution=?2 AND volume=?3",params![project,execution,volume,previous_end])?;
+            } else {
+                db.execute("DELETE FROM host_disk_usage WHERE project_id=?1 AND execution=?2 AND volume=?3",params![project,execution,volume])?;
+            }
             return Ok(None);
         }
-        db.execute("INSERT INTO host_disk_usage(project_id,pipeline,execution,volume,start_free) VALUES(?1,?2,?3,?4,?5)
-        ON CONFLICT(project_id,execution,volume) DO UPDATE SET end_free=NULL",params![project,pipeline,execution,volume,space.free])?;
         state.running.insert(
             token.into(),
             Running {
@@ -399,7 +506,7 @@ impl PersistenceService {
             let mut state = self.host().state();
             let run = state.running.remove(token);
             if let Some(r) = &run {
-                state.warnings.remove(&r.execution);
+                state.forget(&r.execution);
             }
             run
         };
@@ -435,7 +542,11 @@ impl PersistenceService {
             Some(volume) => volume,
             None => self.host().sample(root)?.0,
         };
-        let affected = self.host().state().pause(&volume, (project, execution));
+        let shared_data = self.database_path().parent() == Some(root);
+        let affected = self
+            .host()
+            .state()
+            .pause(&volume, (project, execution), shared_data);
         for (id, owner) in affected {
             if let Err(e)=db.execute("INSERT OR IGNORE INTO host_pauses(project_id,execution,reason,volume) VALUES(?1,?2,'disk_full',?3)",params![owner,id,volume]){
                 // Keep the in-memory hold and the durable, unapplied outbox when
@@ -445,6 +556,31 @@ impl PersistenceService {
             }
         }
         Ok(())
+    }
+    pub(crate) fn pause_git_volume(
+        &self,
+        project: &str,
+        operation: &str,
+        error: &Error,
+    ) -> Result<(), Error> {
+        let id = format!("git-{operation}");
+        if matches!(error, Error::Db(_)) {
+            return self.pause_data_volume(project, &id);
+        }
+        self.pause_volume(
+            &*self.connection()?,
+            &self.build_root(project)?,
+            project,
+            &id,
+        )
+    }
+    /// History and validation artifacts can be on another drive than the checkout.
+    pub(crate) fn pause_data_volume(&self, project: &str, execution: &str) -> Result<(), Error> {
+        let data = self
+            .database_path()
+            .parent()
+            .ok_or_else(|| Error::Runtime("Missing history directory.".into()))?;
+        self.pause_volume(&*self.connection()?, data, project, execution)
     }
     // Shutdown alone is recoverable. Explicit cancellation must take the same
     // durable path as pressing Stop in the corresponding execution.
@@ -473,9 +609,23 @@ impl PersistenceService {
     }
 
     fn stop_execution(&self, db: &Connection, project: &str, execution: &str) -> Result<(), Error> {
-        let pulse=db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pulsations WHERE project_id=?1 AND id=?2 AND status<>'checkpoint')",
-            params![project,execution],|r|r.get::<_,bool>(0)
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+            [project],
+            |r| r.get::<_, bool>(0),
+        )? {
+            self.host().forget_disk_execution(execution);
+            return Ok(());
+        }
+        if !self.host().paused(execution) && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pulsations WHERE project_id=?1 AND id=?2 AND status='checkpoint')",
+            [project,execution],|r|r.get::<_,bool>(0))? {
+            return Ok(());
+        }
+        let pulse = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pulsations WHERE project_id=?1 AND id=?2)",
+            params![project, execution],
+            |r| r.get::<_, bool>(0),
         )?;
         if pulse {
             self.cancel_pulsation_jobs(CancelPulsationJobsRequest{pulsation_id:execution.into()})?;
@@ -490,7 +640,20 @@ impl PersistenceService {
             params![project,execution,Self::now_iso()]
         )? > 0 {
             self.request_job_cancellation(execution);
+        } else {
+            // Standalone outboxes have no pulsation to drive the terminal trigger.
+            // Keep the approved plan and the authoritative drawing in history.
+            db.execute("UPDATE forge_publications SET state='conflict', error='Publication stopped by the developer.'
+                WHERE state='pending' AND 'forge-'||feature_id||'-'||revision=?1
+                AND feature_id IN (SELECT id FROM forge_features WHERE project_id=?2)",params![execution,project])?;
+            db.execute("DELETE FROM companion_drawing_sync_jobs WHERE project_id=?1 AND 'drawing-'||drawing_id||'-'||id=?2",
+                params![project,execution])?;
+            db.execute("INSERT INTO finish_execution_writes(project,execution) VALUES(?1,?2)",[project,execution])?;
+            if !execution.starts_with("forge-") && !execution.starts_with("drawing-") && !execution.starts_with("undo-"){
+                db.execute("INSERT OR IGNORE INTO retired_writers(project,execution) VALUES(?1,?2)",[project,execution])?;
+            }
         }
+        self.host().forget_disk_execution(execution);
         Ok(())
     }
 
@@ -500,9 +663,12 @@ impl PersistenceService {
         };
         let db = self.connection()?;
         if stop {
-            for (execution, project) in runs {
-                self.stop_execution(&db, &project, &execution)?;
+            for (execution, project) in &runs {
+                self.stop_execution(&db, project, execution)?;
             }
+        }
+        for execution in runs.keys() {
+            self.settle_disk_claim(execution)?;
         }
         db.execute(
             "DELETE FROM host_pauses WHERE volume=?1 AND reason='disk_full'",
@@ -512,8 +678,19 @@ impl PersistenceService {
             let mut state = self.host().state();
             state.paused.remove(volume);
             state.waiting.retain(|_, (v, _)| v != volume);
+            state.warnings.retain(|_, (v, _)| v != volume);
         }
         self.wake_scheduler();
+        if !stop {
+            for (execution, project) in runs {
+                if execution.starts_with("forge-") {
+                    crate::feature_forge::service::FeatureForgeService::new(self.clone())
+                        .reconcile_plan_publications(&project)?;
+                } else if execution.starts_with("drawing-") {
+                    crate::companion_drawings::workspace_sync::sync_project(self, &project)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -671,7 +848,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = PersistenceService::initialize(dir.path()).unwrap();
         for stop in [true, false] {
-            s.host().state().pause("C:", ("p", "run"));
+            s.host().state().pause("C:", ("p", "run"), false);
             assert!(s.host().paused("run"));
             s.resolve_volume("C:", stop).unwrap();
             assert!(!s.host().paused("run"));

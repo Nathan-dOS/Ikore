@@ -225,6 +225,11 @@ impl PersistenceService {
             }
             let Some(app) = &app else { continue };
             report_stage_publication(&key, app.publish_stage(project_id, root, &key));
+            if self.host().paused(&key.0) {
+                return Err(PersistenceServiceError::Io(
+                    std::io::ErrorKind::StorageFull.into(),
+                ));
+            }
         }
         Ok(())
     }

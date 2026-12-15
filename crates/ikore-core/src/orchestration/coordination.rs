@@ -293,11 +293,22 @@ impl PersistenceService {
             return Ok(None);
         }
         let now = Self::now_iso();
-        tx.execute("UPDATE jobs SET status='running',job_class='main',attempts=attempts+1,generation=generation+1,started_at=?2,cancel_requested_at=NULL,available_at=NULL,updated_at=?2 WHERE id=?1",params![job.id,now])?;
+        if let Err(error)=tx.execute("UPDATE jobs SET status='running',job_class='main',attempts=attempts+1,generation=generation+1,started_at=?2,cancel_requested_at=NULL,available_at=NULL,updated_at=?2 WHERE id=?1",params![job.id,now]){
+            if error.sqlite_error_code()==Some(rusqlite::ErrorCode::DiskFull){
+                drop(tx);
+                self.pause_data_volume(&project,pulse)?;
+                return Ok(None);
+            }
+            return Err(error.into());
+        }
         let cancellation = CancellationToken::new();
         self.register_job_cancellation(&job.id, cancellation.clone());
         if let Err(error) = tx.commit() {
             self.unregister_job_cancellation(&job.id);
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                self.pause_data_volume(&project, pulse)?;
+                return Ok(None);
+            }
             return Err(error.into());
         }
         admission.committed();
@@ -327,13 +338,89 @@ impl PersistenceService {
         Ok(())
     }
 
+    fn requeue_disk_job(&self, job: &Job) -> Result<(), PersistenceServiceError> {
+        self.flush_sky_stage();
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Only refund the current, unaccepted claim. Keep the generation
+        // fence monotone so a late completion cannot write after retry.
+        if tx.execute(
+                "UPDATE jobs SET status='pending',attempts=max(0,attempts-1),
+                   state_version=(SELECT state_version FROM pulsations WHERE id=jobs.pulsation_id),
+                   started_at=NULL,available_at=NULL,updated_at=?3
+                   WHERE id=?1 AND attempts=?2 AND status='running' AND cancellation_reason IS NULL
+                   AND EXISTS (SELECT 1 FROM pulsations WHERE id=jobs.pulsation_id
+                         AND input_revision=jobs.input_revision AND status IN ('planning','running'))
+                   AND NOT EXISTS (SELECT 1 FROM stage_acceptances WHERE job_id=?1)",
+                params![job.id, job.attempts, Self::now_iso()],
+            )? > 0
+            {
+                tx.execute("UPDATE agent_runs SET status='interrupted',updated_at=?2 WHERE job_id=?1 AND status='running'",
+                    params![job.id,Self::now_iso()])?;
+                self.close_sky_stage_in_tx(&tx, &job.id, true)?;
+            }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn settle_disk_claim(&self, execution: &str) -> Result<(), PersistenceServiceError> {
+        let claims = || {
+            self.runtime_control
+                .pending_disk_claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let Some(stalled) = claims().get(execution).cloned() else {
+            return Ok(());
+        };
+        match stalled {
+            super::PendingDiskClaim::Stage(job) => {
+                self.requeue_disk_job(&job)?;
+                self.release_runtime_slot(&Self::job_slot_token(&job))?;
+            }
+            super::PendingDiskClaim::Automation(claim) => {
+                self.finish_automation_step(
+                    &claim,
+                    super::custom_pipeline_engine::StepResult::cancelled(),
+                    false,
+                    None,
+                )?;
+            }
+        }
+        claims().remove(execution);
+        Ok(())
+    }
     /// Covers setup failures before the agent-run/error handler exists. A released executor
     /// must not leave an unexplained running job holding the project until the next restart.
     pub(super) fn close_abandoned_claim(
         &self,
         job: &Job,
-        message: &str,
+        error: &PersistenceServiceError,
     ) -> Result<(), PersistenceServiceError> {
+        if let Some(pulse) = job.pulsation_id.as_deref()
+            && (self.host().paused(pulse) || crate::host::disk::full_failure(error))
+        {
+            let project = self.project_of(pulse)?;
+            if !self.host().paused(pulse) {
+                self.pause_data_volume(&project, pulse)?;
+            }
+            match self.requeue_disk_job(job) {
+                Err(e) if crate::host::disk::full_failure(&e) => {
+                    self.runtime_control
+                        .pending_disk_claims
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            pulse.to_owned(),
+                            super::PendingDiskClaim::Stage(Box::new(job.clone())),
+                        );
+                    return Ok(());
+                }
+                result => return result,
+            }
+        }
+        let message = error.to_string();
+        let message = message.as_str();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let current: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs j JOIN pulsations p ON p.id=j.pulsation_id WHERE j.id=?1 AND j.attempts=?2 AND j.status='running' AND j.state_version=p.state_version AND j.input_revision=p.input_revision AND p.status IN ('planning','running') AND NOT EXISTS(SELECT 1 FROM stage_acceptances a WHERE a.job_id=j.id))",params![job.id,job.attempts],|r|r.get(0))?;

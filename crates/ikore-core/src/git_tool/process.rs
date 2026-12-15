@@ -249,6 +249,9 @@ pub async fn run_host_command_raw_stdout(
         if read_only || output.success {
             return Ok(output);
         }
+        if crate::host::disk::full_message(&output.stderr) {
+            return Err(GitToolError::Process("No space left on device".into()));
+        }
         if let Some(delay) = locks::backoff(&output.stderr, retries) {
             retries += 1;
             tokio::time::sleep(delay).await;
@@ -261,6 +264,46 @@ pub async fn run_host_command_raw_stdout(
             locks::alert(&dir.join("index.lock"));
         }
         return Ok(output);
+    }
+}
+
+async fn command_deadline(budget: Duration) {
+    if budget < Duration::from_secs(60) {
+        tokio::time::sleep(budget).await;
+    } else {
+        let _ = ikore_terminal::awake::timeout(budget, std::future::pending::<()>()).await;
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn f18_commit_and_remote_exclude_suspension_but_status_is_bounded() {
+    let clock = ikore_terminal::awake::AwakeClock::install();
+    for seconds in [
+        STATUS_TIMEOUT_SECS,
+        COMMIT_TIMEOUT_SECS,
+        REMOTE_TIMEOUT_SECS,
+    ] {
+        let deadline = command_deadline(Duration::from_secs(seconds));
+        tokio::pin!(deadline);
+        tokio::select! {biased; ()=&mut deadline=>panic!("expired at start"), _=std::future::ready(())=>{}}
+        clock.suspend();
+        tokio::time::advance(Duration::from_secs(7200)).await;
+        clock.resume();
+        let expired =
+            tokio::select! {biased; ()=&mut deadline=>true,_=std::future::ready(())=>false};
+        assert_eq!(
+            expired,
+            seconds == STATUS_TIMEOUT_SECS,
+            "Git budget {seconds}"
+        );
+        if !expired {
+            for _ in 0..seconds / 30 {
+                tokio::time::advance(Duration::from_secs(30)).await;
+                clock.now();
+            }
+            deadline.await;
+        }
     }
 }
 
@@ -348,7 +391,7 @@ async fn run_once(
         let status = tokio::select! {
             result=job.wait_guarded(&mut child)=>result.map_err(|error|GitToolError::Process(error.to_string())),
             ()=stop.cancelled()=>Err(GitToolError::Process("Git command cancelled.".into())),
-            ()=tokio::time::sleep(timeout)=>Err(GitToolError::TimedOut(timeout_secs)),
+            ()=command_deadline(timeout)=>Err(GitToolError::TimedOut(timeout_secs)),
         };
         match status {
             Ok(exit) => Ok((job, exit)),

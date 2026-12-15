@@ -96,7 +96,8 @@ impl FeatureForgeService {
                     &revision.to_string(),
                 ),
             };
-            if self.persistence.cleaning_project(project)
+            if self.persistence.host().paused(&publisher.actor.execution)
+                || self.persistence.cleaning_project(project)
                 || publisher.reserve(std::slice::from_ref(&path))? != Outcome::Applied
             {
                 continue;
@@ -108,6 +109,15 @@ impl FeatureForgeService {
                 &ExpectedFileContent::Absent,
                 &content,
             );
+            if result.as_ref().is_err_and(crate::host::disk::full_failure) {
+                self.persistence.pause_volume(
+                    &tx,
+                    std::path::Path::new(&root),
+                    project,
+                    &publisher.actor.execution,
+                )?;
+                break;
+            }
             publisher.finish()?;
             match result {
                 Ok(()) => {

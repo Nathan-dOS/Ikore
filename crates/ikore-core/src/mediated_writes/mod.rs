@@ -214,13 +214,19 @@ impl PersistenceService {
             return Err(invalid("Write no longer owned."));
         }
         let result = apply(&root, receipt.path(), receipt.content(), after);
-        history::complete(&tx, seq, result.is_ok())?;
+        if result.as_ref().is_err_and(crate::host::disk::full_failure) {
+            self.pause_volume(&tx, &root, p, &a.execution)?;
+        }
+        history::complete_write(&tx, seq, &result)?;
         tx.commit()?;
         result?;
         Ok(Outcome::Applied)
     }
     fn check_writer_available(&self, db: &Connection, p: &str, a: &Actor) -> Result<(), Error> {
         ownership::active(db, p, &a.execution)?;
+        if self.host().paused(&a.execution) {
+            return Err(invalid("Execution paused for disk space."));
+        }
         crate::git_tool::base::guard(db, p, &a.execution)?;
         if self.is_project_branch_switch_active(p) {
             return Err(invalid("Branch switch in progress."));
@@ -289,7 +295,7 @@ impl Publisher<'_> {
     ) -> Result<(), Error> {
         let id = history::prepare(self.db, self.project, &self.actor, path, before, after)?;
         let outcome = write();
-        history::complete(self.db, id, outcome.is_ok())?;
+        history::complete_write(self.db, id, &outcome)?;
         outcome
     }
     pub fn finish(&self) -> Result<(), Error> {

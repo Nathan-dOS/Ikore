@@ -78,6 +78,49 @@ fn env_with_source() -> IsolatedTestEnvironment {
 }
 
 #[test]
+fn f14_validation_process_retries_the_candidate_without_repair() {
+    let env = env_with_source();
+    let fault = env.data_dir().join("validation-full");
+    fs::write(&fault, []).unwrap();
+    let h = Harness::start_in(env, vec![expiry_task()], |facts, _, _| {
+        completed_reply(facts)
+    });
+    enable_validation(
+        &h,
+        fixture_profile(&["disk-full", fault.to_str().unwrap()], FIXTURE),
+        true,
+    );
+    for stage in ["SPECIFICATION", "Contract"] {
+        h.wait_for_checkpoint(stage);
+        h.approve();
+    }
+    wait_until(&h.service, &h.pulse, |db| {
+        let failed: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM stage_failure_requests)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!failed, "disk failure became a stage decision");
+        db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE pulsation_id=?1 AND kind='run_stage::Code' AND status='pending' AND attempts=0)
+          AND EXISTS(SELECT 1 FROM host_pauses WHERE execution=?1)",[&h.pulse],|r|r.get(0)).unwrap()
+    });
+    let alerts = h.service.host().disk_alerts();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(h.calls().len(), 4, "no repair invocation");
+    assert!(runs(&h, "Code").is_empty());
+    fs::remove_file(fault).unwrap();
+    h.service.resolve_volume(&alerts[0].volume, false).unwrap();
+    h.wait_for_checkpoint("Test");
+    assert_eq!(
+        runs(&h, "Code"),
+        vec![("fixture_compile".into(), "passed".into(), None)]
+    );
+    assert_eq!(h.calls().len(), 5, "reuse the completed Code work");
+}
+
+#[test]
 fn a_passing_required_check_runs_once_per_stage_candidate_and_lands_in_the_aggregate() {
     let harness = Harness::start_in(env_with_source(), vec![expiry_task()], |facts, _, _| {
         completed_reply(facts)

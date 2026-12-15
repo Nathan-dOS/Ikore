@@ -44,10 +44,7 @@ fn checked(root: &Path, relative: &Path) -> Result<PathBuf, Error> {
     Ok(current)
 }
 
-pub(crate) struct CacheInventory<'a> {
-    lease: CacheUse<'a>,
-    before: BTreeSet<PathBuf>,
-}
+mod cache;
 
 pub struct CacheUse<'a> {
     host: &'a super::Host,
@@ -203,40 +200,25 @@ impl PersistenceService {
         }
     }
 
-    /// Take the inventory off the async executor. Only newly created files can
-    /// enter the registry. A pre-existing file is never assumed to be ours.
     pub(crate) async fn track_cache(
         &self,
         environment: &[(String, String)],
-    ) -> Option<CacheInventory<'_>> {
+    ) -> Option<CacheUse<'_>> {
         let dir = PathBuf::from(&environment.iter().find(|(k, _)| k == "CARGO_TARGET_DIR")?.1);
-        let lease = self.cache_use(&dir);
-        let service = self.clone();
-        let before=tokio::task::spawn_blocking(move|| ->Result<_,Error>{
-            let base=service.data_root()?;
-            let relative=dir.strip_prefix(base).map_err(|_|invalid("Cache escapes data root."))?;
-            if !relative.starts_with("stage_candidates/cache") {return Err(invalid("Unmanaged cache."));}
-            let root=checked(base,relative)?;
-            let mut entries=BTreeSet::new();
-            if root.try_exists()? {
-                for entry in walkdir::WalkDir::new(&root).follow_links(false){
-                    entries.insert(entry.map_err(io::Error::other)?.into_path());
-                }
-                let prefix=format!("{}{}",relative.display(),std::path::MAIN_SEPARATOR);
-                service.connection()?.execute("UPDATE host_owned_files SET last_used=?1 WHERE category='cache' AND substr(relative_path,1,length(?2))=?2",params![chrono::Utc::now().timestamp_micros(),prefix])?;
-            }
-            Ok(entries)
-        }).await.ok()?.ok()?;
-        Some(CacheInventory { lease, before })
+        let base = self.data_root().ok()?;
+        if !dir.starts_with(base.join("stage_candidates/cache")) {
+            return None;
+        }
+        Some(self.cache_use(&dir))
     }
 
     pub(crate) async fn finish_cache(
         &self,
-        tracking: Option<CacheInventory<'_>>,
+        tracking: Option<CacheUse<'_>>,
         project: &str,
         pulse: &str,
     ) {
-        let Some(CacheInventory { lease, before }) = tracking else {
+        let Some(lease) = tracking else {
             return;
         };
         let service = self.clone();
@@ -244,13 +226,14 @@ impl PersistenceService {
         let project = project.to_owned();
         let pulse = pulse.to_owned();
         let result = tokio::task::spawn_blocking(move || {
-            let files = walkdir::WalkDir::new(&dir)
-                .follow_links(false)
-                .into_iter()
-                .filter_map(Result::ok)
-                .filter(|e| e.file_type().is_file() && !before.contains(e.path()))
-                .map(|e| e.into_path());
-            service.record_owned(&project, "pulsation", &pulse, true, &dir, files)
+            service.record_owned(
+                &project,
+                "pulsation",
+                &pulse,
+                true,
+                &dir,
+                std::iter::empty(),
+            )
         })
         .await;
         if let Ok(Err(error)) = result {
@@ -274,6 +257,20 @@ impl PersistenceService {
         let root = base.join("stage_candidates");
         if !dir.starts_with(&root) || cache != dir.starts_with(root.join("cache")) {
             return Err(invalid("Unexpected host output directory."));
+        }
+        if cache {
+            let key = cache::cache_key(base, dir)?;
+            self.connection()?.execute(
+                "INSERT OR REPLACE INTO host_owned_files VALUES(?1,?2,?3,?4,'cache','',0,?5)",
+                params![
+                    key.to_string_lossy(),
+                    project,
+                    pipeline,
+                    run,
+                    chrono::Utc::now().timestamp_micros()
+                ],
+            )?;
+            return Ok(());
         }
         let mut entries = vec![];
         for path in files {
@@ -301,16 +298,7 @@ impl PersistenceService {
         for (key, hash, len) in entries {
             tx.execute(
                 "INSERT OR REPLACE INTO host_owned_files VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![
-                    key,
-                    project,
-                    pipeline,
-                    run,
-                    if cache { "cache" } else { "temp" },
-                    hash,
-                    len,
-                    now
-                ],
+                params![key, project, pipeline, run, "temp", hash, len, now],
             )?;
         }
         tx.commit()?;
@@ -325,25 +313,17 @@ impl PersistenceService {
     ) -> Result<(), Error> {
         let base = self.data_root()?;
         let db = self.connection()?;
-        let limit = self.host().limits().cache_bytes;
-        let mut total: u64 = db.query_row(
-            "SELECT COALESCE(sum(bytes),0) FROM host_owned_files WHERE category='cache'",
-            [],
-            |r| r.get(0),
-        )?;
-        let rows=db.prepare("SELECT relative_path,execution,category,sha256,bytes FROM host_owned_files
-            WHERE (category='cache' AND ?4) OR (category='temp' AND project_id=?1 AND pipeline=?2 AND execution<>?3
+        self.evict_cache(&db, base, self.host().limits().cache_bytes)?;
+        let rows=db.prepare("SELECT relative_path,execution,sha256 FROM host_owned_files
+            WHERE category='temp' AND project_id=?1 AND pipeline=?2 AND execution<>?3
              AND NOT EXISTS(SELECT 1 FROM pulsations WHERE id=execution AND status NOT IN ('done','failed'))
-             AND NOT EXISTS(SELECT 1 FROM custom_pipeline_runs WHERE id=execution AND status IN ('running','queued','waiting')))
-            ORDER BY last_used,relative_path")?.query_map(params![project,pipeline,run,total>limit],|r|
-                Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for (key, owner, category, hash, bytes) in rows {
-            if category == "cache" && total <= limit {
-                continue;
-            }
+             AND NOT EXISTS(SELECT 1 FROM custom_pipeline_runs WHERE id=execution AND status IN ('running','queued','waiting'))
+            ORDER BY last_used,relative_path")?.query_map(params![project,pipeline,run],|r|
+                Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, owner, hash) in rows {
             let relative = Path::new(&key);
             if !relative.starts_with("stage_candidates")
-                || (category == "cache") != relative.starts_with("stage_candidates/cache")
+                || relative.starts_with("stage_candidates/cache")
             {
                 continue;
             }
@@ -374,9 +354,6 @@ impl PersistenceService {
                 "DELETE FROM host_owned_files WHERE relative_path=?1 AND sha256=?2",
                 params![key, hash],
             )?;
-            if category == "cache" {
-                total = total.saturating_sub(bytes);
-            }
         }
         Ok(())
     }

@@ -151,7 +151,7 @@ impl PersistenceService {
             return Err(Error::Io(error));
         }
         match purge_project(&mut db, id, &preview.project) {
-            Ok(()) => {}
+            Ok(()) => self.prune_disk_queue()?,
             Err(error) => {
                 rollback_prepared(&db, id, &root, &quarantine)?;
                 return Err(error);

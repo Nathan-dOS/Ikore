@@ -429,7 +429,7 @@ pub(crate) fn stage_stage_writes_outside_guard(
     for note in notes {
         ensure_no_symlinks_under_observatory(&observatory_dir, &note.relative_path)?;
         if let Some(parent) = observatory_dir.join(&note.relative_path).parent() {
-            fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+            fs::create_dir_all(parent).map_err(super::write_io_error)?;
         }
         writes.push(RecoverableWrite {
             target: RecoveryTarget::ConstellationNote {
@@ -441,7 +441,7 @@ pub(crate) fn stage_stage_writes_outside_guard(
     }
     if !metadata.is_empty() {
         fs::create_dir_all(observatory_dir.join(".sky").join("stars"))
-            .map_err(|_| observatory_io_error())?;
+            .map_err(super::write_io_error)?;
     }
     for (star_id, bytes) in metadata {
         writes.push(RecoverableWrite {
@@ -487,7 +487,7 @@ pub fn commit_stage_writes(
     for note in notes {
         ensure_no_symlinks_under_observatory(&observatory_dir, &note.relative_path)?;
         if let Some(parent) = observatory_dir.join(&note.relative_path).parent() {
-            fs::create_dir_all(parent).map_err(|_| observatory_io_error())?;
+            fs::create_dir_all(parent).map_err(super::write_io_error)?;
         }
         writes.push(RecoverableWrite {
             target: RecoveryTarget::ConstellationNote {
@@ -499,7 +499,7 @@ pub fn commit_stage_writes(
     }
     if !metadata.is_empty() {
         fs::create_dir_all(observatory_dir.join(".sky").join("stars"))
-            .map_err(|_| observatory_io_error())?;
+            .map_err(super::write_io_error)?;
     }
     for (star_id, bytes) in metadata {
         writes.push(RecoverableWrite {

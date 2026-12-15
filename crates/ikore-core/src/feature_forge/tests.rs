@@ -573,6 +573,35 @@ fn task_capture_is_idempotent_and_does_not_enqueue_work() {
     assert_eq!(count, 0);
 }
 #[test]
+fn f14_forge_disk_full_keeps_plan_pending_until_retry() {
+    let f = Fixture::new();
+    let feature = f.feature("Export records");
+    crate::mediated_writes::atomic::FAIL_NEXT_REPLACE.set(true);
+    f.forge()
+        .approve(&f.project, &feature.id, feature.revision)
+        .unwrap();
+    let alerts = f.service.host().disk_alerts();
+    assert_eq!(alerts.len(), 1);
+    let state = || {
+        f.service
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM forge_publications WHERE feature_id=?1",
+                [&feature.id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(state(), "pending");
+    f.forge().reconcile_plan_publications(&f.project).unwrap();
+    assert_eq!(state(), "pending");
+    f.service.resolve_volume(&alerts[0].volume, false).unwrap();
+    assert_eq!(state(), "applied");
+    assert!(f.forge().publication_issues(&f.project).unwrap().is_empty());
+}
+
+#[test]
 fn feature_approval_is_explicit_and_does_not_dispatch() {
     let f = Fixture::new();
     let feature = f.feature("Export records");

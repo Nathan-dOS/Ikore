@@ -50,12 +50,21 @@ fn single_link(file: &fs::File) -> io::Result<bool> {
     Ok(data.nNumberOfLinks == 1)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn replace(
     path: &Path,
     before: Option<&[u8]>,
     after: Option<&[u8]>,
     check: impl FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
+    #[cfg(test)]
+    if FAIL_NEXT_REPLACE.replace(false) {
+        return Err(io::Error::from_raw_os_error(112).into());
+    }
     replace_with(path, before, after, check, std::thread::sleep)
 }
 fn replace_with(

@@ -158,6 +158,9 @@ pub async fn execute_commit_for_pulsation(
     .await;
 
     if let Err(error) = &result {
+        if crate::host::disk::full_failure(error) {
+            persistence.pause_git_volume(&project_id, &op_id, error)?;
+        }
         if let Ok(db) = persistence.connection() {
             let violation = RuleViolation {
                 code: "git_execution_error".to_owned(),

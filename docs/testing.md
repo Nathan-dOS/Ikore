@@ -1192,6 +1192,10 @@ exhaustion or provider login is needed.
 | F10 and F11 | `persistence_service::review_upgrade` extends the real runner with V9999. It checks the pre-migration bytes, idempotent retries, forward-compatible writes, unknown data retention and rejection of an altered known checksum. |
 | F12 | The same suite checks a zero-length WAL on flush and launches a separate process with an unusable temp directory. `history::tests` traces one header query on a clean 32 MiB database, tests torn WAL tails, and reads the last committed version. A future WAL snapshot is deferred until an actual read-only query. |
 | F13 | Older host limits and cleanup recipes load missing fields from defaults. A zero cache budget cannot be saved. |
+| F14 | Injected atomic replacement failures exercise writes, undo, the serial outbox, Forge and Canvas. Additional cases cover a Sky journal notification, a Git step and a validation subprocess. A page limit on a disposable database forces real `SQLITE_FULL` during requeue. Check that ownership survives and a retry completes without charging another attempt or asking for repair. |
+| F15 and F16 | Vary reported space on one volume and cancel the waiting pulsations. A SQLite trace stops admission at the usage insert while another writer holds the database. The UI must return before that writer releases it. |
+| F17 | Measure existing and rewritten Cargo caches as whole directories, preserve leased roots and unmanaged files, and evict inactive raw terminal streams while keeping the event sequence and messages. |
+| F18 | Paused Tokio time advances by two hours in the Cargo, Canvas, CLI contract, Git commit and remote deadlines. Each deadline must still consume the full awake budget. The short Git status probe retains its wall-clock bound. |
 | Awake budgets | `awake::tests` and `watchdog_excludes_sleep` advance a paused Tokio clock and capture power request transitions. |
 | Closing the app | `host::close::tests` exercises default keys, countdown and cancellation. `checkpoint_survives_restart` reopens a persisted waiting checkpoint. These state tests do not assess rendering. |
 | Sky shutdown | `shutdown_releases_the_last_sky_owner_before_returning` checks the final owner on a current-thread runtime. `project_deletion_preserves_canvas_until_acceptance_and_waits_for_running_jobs` covers shutdown with a project on a multithreaded runtime. |
@@ -1204,6 +1208,8 @@ cargo nt --profile strict -E 'binary_id(ikore-test-support::host_lifecycle) | te
 ```
 
 Run the full tier and workspace doctests for migration or process changes.
+
+Run the disk and awake deadline regressions with `cargo nt --profile strict --no-fail-fast -E 'test(f14_) | test(f15_) | test(f16_) | test(f17_) | test(f18_)'`.
 
 
 ## Feature 28 private CLI launches and host commands

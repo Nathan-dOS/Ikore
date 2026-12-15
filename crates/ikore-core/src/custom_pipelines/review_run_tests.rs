@@ -1,6 +1,33 @@
 use super::*;
 use crate::mediated_writes::{Actor, Outcome};
 #[test]
+fn f14_custom_git_failure_keeps_the_step_attempt() {
+    use crate::persistence_service::custom_pipeline_engine::StepResult;
+    let f = fixture();
+    let pipe = f.create("Disk full", vec![agent("write")]);
+    let id = f
+        .service
+        .start_custom_pipeline_run(&f.project, &pipe.id)
+        .unwrap();
+    let claim = f.service.claim_next_automation_step().unwrap().unwrap();
+    let error = StepResult::failed("git: There is not enough space on the disk (os error 112)");
+    f.service
+        .finish_automation_step(&claim, error, false, None)
+        .unwrap();
+    let alerts = f.service.host().disk_alerts();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].paused.contains(&id));
+    assert!(f.service.claim_next_automation_step().unwrap().is_none());
+    let view = f.service.custom_pipeline_run(&f.project, &id).unwrap();
+    assert_eq!(view.status, PipelineRunStatus::Queued);
+    assert_eq!(view.step(0).unwrap().status, StepRunStatus::Queued);
+    f.service.resolve_volume(&alerts[0].volume, false).unwrap();
+    let new = f.service.claim_next_automation_step().unwrap().unwrap();
+    assert_eq!(new.run_id, id);
+    assert_eq!(new.step_index, claim.step_index);
+    assert_eq!(new.attempt, claim.attempt);
+}
+#[test]
 fn f2_queued_automation_parks_and_resumes() {
     let f = fixture();
     let pipe = f.create("Writing", vec![agent("step")]);

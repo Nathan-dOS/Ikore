@@ -495,7 +495,10 @@ pub fn publish_prepared_stage(
         // E11: pre-stage fsynced temp files and Preparing journal OUTSIDE checkout_guard so the
         // guarded section only verifies unchanged bytes and performs atomic renames (p95 <= 50 ms).
         let staged = stage_stage_writes_outside_guard(&checkout_root, &plan.writes, &plan.metadata)
-            .map_err(|failure| observatory_tool_error(&failure))?;
+            .map_err(|failure| {
+                probe.write_failure(&failure.message);
+                observatory_tool_error(&failure)
+            })?;
         let guard = checkout_guard(&checkout_root);
         let locked = guard
             .lock()
@@ -519,7 +522,10 @@ pub fn publish_prepared_stage(
                 );
                 probe.record(PublicationPhaseEvent::GuardRelease);
                 drop(locked);
-                committed.map_err(|failure| observatory_tool_error(&failure))?;
+                committed.map_err(|failure| {
+                    probe.write_failure(&failure.message);
+                    observatory_tool_error(&failure)
+                })?;
                 let mut repo_paths = BTreeSet::new();
                 if !manifest_existed
                     && checkout_root

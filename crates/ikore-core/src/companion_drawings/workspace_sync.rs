@@ -31,6 +31,14 @@ struct Job {
 enum SyncFailure {
     Conflict,
     Unavailable,
+    DiskFull,
+}
+fn write_error(error: std::io::Error) -> SyncFailure {
+    if crate::host::disk::full_error(&error) {
+        SyncFailure::DiskFull
+    } else {
+        SyncFailure::Unavailable
+    }
 }
 
 pub(crate) fn sync_project(
@@ -103,13 +111,23 @@ pub(crate) fn sync_project(
             };
             let paths = ["ikore-canvas.json", "svg", "hvc-canvas.json"]
                 .map(|suffix| format!(".ikore/drawings/{}.{suffix}", job.basename));
-            if persistence.cleaning_project(project)
+            if persistence.host().paused(&publisher.actor.execution)
+                || persistence.cleaning_project(project)
                 || publisher.reserve(&paths)? != Outcome::Applied
             {
                 continue;
             }
             let result = mirror_job(Path::new(&registered), &job, &publisher);
-            publisher.finish()?;
+            if matches!(result, Err(SyncFailure::DiskFull)) {
+                persistence.pause_volume(
+                    &tx,
+                    Path::new(&registered),
+                    project,
+                    &publisher.actor.execution,
+                )?;
+            } else {
+                publisher.finish()?;
+            }
             tx.commit()?;
             result
         };
@@ -120,6 +138,7 @@ pub(crate) fn sync_project(
             }
             Err(failure) => {
                 let (status, message) = match failure {
+                    SyncFailure::DiskFull => break,
                     SyncFailure::Conflict => (
                         "conflict",
                         "A drawing file changed outside HVC; preserve it and export a copy",
@@ -308,7 +327,7 @@ fn checked_directory(root: &Path) -> Result<PathBuf, SyncFailure> {
         match fs::symlink_metadata(&directory) {
             Ok(_) => checked_metadata(&directory, true)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&directory).map_err(|_| SyncFailure::Unavailable)?;
+                fs::create_dir(&directory).map_err(write_error)?;
                 checked_metadata(&directory, true)?;
             }
             Err(_) => return Err(SyncFailure::Unavailable),
@@ -414,7 +433,13 @@ fn mirror_change(
                 },
             )
         })
-        .map_err(|_| SyncFailure::Unavailable)
+        .map_err(|error| {
+            if crate::host::disk::full_failure(&error) {
+                SyncFailure::DiskFull
+            } else {
+                SyncFailure::Unavailable
+            }
+        })
 }
 
 fn remove_owned(

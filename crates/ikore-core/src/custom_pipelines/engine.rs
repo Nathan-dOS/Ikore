@@ -597,6 +597,19 @@ impl PersistenceService {
                 stopping,
                 base_changed_error.as_deref(),
             );
+            if outcome.as_ref().is_err_and(crate::host::disk::full_failure) {
+                service
+                    .runtime_control
+                    .pending_disk_claims
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        claim.run_id.clone(),
+                        super::PendingDiskClaim::Automation(Box::new(claim.clone())),
+                    );
+                service.pause_data_volume(&claim.project_id, &claim.run_id)?;
+                return service.disk_finished(&claim.token);
+            }
             service.disk_finished(&claim.token)?;
             outcome
         })
@@ -1276,7 +1289,7 @@ impl PersistenceService {
     }
 
     /// Records the step, frees its place and moves the run on.
-    fn finish_automation_step(
+    pub(super) fn finish_automation_step(
         &self,
         claim: &AutomationClaim,
         result: StepResult,
@@ -1299,9 +1312,11 @@ impl PersistenceService {
         let successful = matches!(&result.outcome, Ok(StepOutcome::Text(_)))
             || matches!(&result.outcome, Ok(StepOutcome::Verdict(verdict)) if verdict.verdict == Verdict::Pass);
         let run_status = self.automation_run_status(&claim.run_id)?;
+        let full = matches!(&result.outcome,Err(StepFailure::Failed(message)) if crate::host::disk::full_message(message));
         if let Some(app) = &sky {
             if successful
                 && run_status.as_deref() == Some("running")
+                && !self.host().paused(&claim.run_id)
                 && let Ok(binding) = app.transport().tools().binding(&claim.project_id)
             {
                 crate::sky_host::agent_session::report_stage_publication(
@@ -1318,6 +1333,28 @@ impl PersistenceService {
             "DELETE FROM automation_slots WHERE token=?1",
             [&claim.token],
         )?;
+        if run_status.as_deref() == Some("running")
+            && (full || self.host().paused(&claim.run_id) || self.host().paused(&sky_key.0))
+        {
+            if !self.host().paused(&claim.run_id) {
+                self.pause_volume(
+                    &tx,
+                    &self.build_root(&claim.project_id)?,
+                    &claim.project_id,
+                    &claim.run_id,
+                )?;
+            }
+            if let Some(app) = &sky {
+                app.pause_step(&tx, &sky_key)?;
+            }
+            tx.execute("UPDATE custom_pipeline_step_runs SET status='queued',started_at=NULL,finished_at=NULL,error=NULL
+              WHERE run_id=?1 AND step_index=?2 AND attempt=?3 AND status='running'",
+              params![claim.run_id,claim.step_index,claim.attempt])?;
+            tx.execute("UPDATE custom_pipeline_runs SET status='queued',error=NULL,updated_at=?2 WHERE id=?1 AND status='running'",
+                params![claim.run_id,now])?;
+            tx.commit()?;
+            return Ok(());
+        }
         let interrupted_reason = base_changed_error.or_else(|| stopping.then_some(INTERRUPTED));
         let interrupted = interrupted_reason.is_some()
             && run_status.as_deref() == Some("running")

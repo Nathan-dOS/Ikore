@@ -1220,6 +1220,7 @@ impl PersistenceService {
             crate::sky_host::step_state::delete_step_state(&tx, &execution)?;
         }
         tx.commit()?;
+        self.host().forget_disk_execution(run_id);
         if let Ok(tokens) = self.runtime_control.cancellations.lock()
             && let Some(token) = tokens.get(&automation_cancellation_key(run_id))
         {

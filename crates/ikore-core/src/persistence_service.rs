@@ -1538,8 +1538,16 @@ pub struct ListAgentRunsResponse {
     pub runs: Vec<AgentRunListItem>,
 }
 
+// If even the pause transition hits SQLITE_FULL, hold the claim until
+// Retry can write again. Normal crash recovery still owns process restarts.
+#[derive(Debug, Clone)]
+enum PendingDiskClaim {
+    Stage(Box<Job>),
+    Automation(Box<custom_pipeline_engine::AutomationClaim>),
+}
 #[derive(Debug, Default)]
 struct RuntimeControl {
+    pending_disk_claims: Mutex<HashMap<String, PendingDiskClaim>>,
     cancellations: Mutex<HashMap<String, CancellationToken>>,
     manual_api_cancellations: Mutex<HashMap<String, CancellationToken>>,
     /// In-memory `base_changed` pause reasons for running pulsation/learning jobs (`4-Q91`),
@@ -5243,6 +5251,7 @@ impl PersistenceService {
         let cancelled_verifiers = Self::cancel_stage_verifiers_in_tx(&tx, &pulse, &now)?;
         Self::enqueue_learning(&tx, &pulse)?;
         tx.commit()?;
+        self.host().forget_disk_execution(&pulse);
         for id in &ids {
             self.request_job_cancellation(id);
         }
@@ -7206,6 +7215,15 @@ impl PersistenceService {
                     tx.execute("UPDATE jobs SET status='failed',cancellation_reason='superseded' WHERE id=?1 AND status='running' AND attempts=?2",params![job.id,job.attempts])?;
                     self.close_sky_stage_in_tx(&tx, &job.id, false)?;
                     tx.commit()?;
+                    return Err(error);
+                }
+                if crate::host::disk::full_failure(&error)
+                    || job
+                        .pulsation_id
+                        .as_deref()
+                        .is_some_and(|p| self.host().paused(p))
+                {
+                    // The supervisor parks this claim without charging a failure.
                     return Err(error);
                 }
                 let can_retry = self.should_retry(&error, job.attempts, &runtime_config);

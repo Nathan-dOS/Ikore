@@ -115,11 +115,11 @@ impl PersistenceService {
         };
         self.unregister_job_cancellation(&job.id);
         if let Err(error) = &result {
-            if job.kind == "prepare_context" {
+            if job.kind == "prepare_context" && !crate::host::disk::full_failure(error) {
                 self.connection()?.execute("UPDATE jobs SET status='failed',last_error=?2,finished_at=?3,updated_at=?3 WHERE id=?1 AND status='running'",params![job.id,error.to_string(),Self::now_iso()])?;
                 self.connection()?.execute("UPDATE pulsation_preparation SET prespec_state='failed',diagnostic=?2 WHERE job_id=?1 AND prespec_state='running'",params![job.id,error.to_string()])?;
             } else {
-                self.close_abandoned_claim(&job, &error.to_string())?;
+                self.close_abandoned_claim(&job, error)?;
             }
         }
         result.map(|_| true)

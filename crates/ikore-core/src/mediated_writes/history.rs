@@ -63,6 +63,21 @@ pub(super) fn prepare(
         params![p,a.execution,kind,id,name,version,path,before.map(str::as_bytes),before.map(hash),after.map(str::as_bytes),after.map(hash),PersistenceService::now_iso()])?;
     Ok(db.last_insert_rowid())
 }
+pub(super) fn complete_write(
+    db: &Connection,
+    id: i64,
+    result: &Result<(), Error>,
+) -> Result<(), Error> {
+    // Atomic replacement failed before the new bytes became visible.
+    if result.as_ref().is_err_and(crate::host::disk::full_failure) {
+        db.execute(
+            "UPDATE write_history SET state='aborted' WHERE seq=?1",
+            [id],
+        )?;
+        return Ok(());
+    }
+    complete(db, id, result.is_ok())
+}
 pub(super) fn complete(db: &Connection, id: i64, applied: bool) -> Result<(), Error> {
     db.execute(
         "UPDATE write_history SET state=?2 WHERE seq=?1",
@@ -116,13 +131,13 @@ fn preview(db: &Connection, p: &str, e: &str) -> Result<Preview, Error> {
         let after = last.after.clone();
         let disk = current(&root, &path).ok();
         let latest = db.query_row(
-            "SELECT max(seq) FROM write_history WHERE project=?1 AND path=?2 COLLATE NOCASE",
+            "SELECT max(seq) FROM write_history WHERE project=?1 AND path=?2 COLLATE NOCASE AND state<>'aborted'",
             [p, path.as_str()],
             |r| r.get::<_, i64>(0),
         )?;
         let verified=latest==last.seq&&rows.iter().all(|r|r.writer.author!=Author::Developer&&r.applied&&r.before.as_deref().map(hash)==r.before_hash&&r.after.as_deref().map(hash)==r.after_hash)
             &&rows.windows(2).all(|pair|pair[0].after==pair[1].before)
-            && !db.query_row("SELECT EXISTS(SELECT 1 FROM write_owners WHERE project=?1 AND path_key=?2 AND execution<>?3)",params![p,ownership::key(&path),e],|r|r.get::<_,bool>(0))?;
+            && !db.query_row("SELECT EXISTS(SELECT 1 FROM write_owners WHERE project=?1 AND path_key=?2 AND execution<>?3 AND execution<>('undo-'||?3))",params![p,ownership::key(&path),e],|r|r.get::<_,bool>(0))?;
         let rollback = classify(verified, disk.as_ref(), &after);
         let diff = unified(
             before.as_deref().unwrap_or(""),
@@ -212,7 +227,7 @@ impl PersistenceService {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         revalidate(&tx, old)?;
         let root = root(&tx, p)?;
-        let actor = Actor::developer(&format!("undo-{}", uuid::Uuid::new_v4()));
+        let actor = Actor::developer(&format!("undo-{}", old.execution));
         self.check_writer_available(&tx, p, &actor)?;
         let changes: Vec<_> = old
             .files
@@ -232,12 +247,16 @@ impl PersistenceService {
             let after = file.before.as_deref();
             let seq = prepare(&tx, p, &actor, &file.path, before, after)?;
             result = apply(&root, &file.path, before, after);
-            complete(&tx, seq, result.is_ok())?;
+            complete_write(&tx, seq, &result)?;
             if result.is_err() {
                 break;
             }
         }
-        ownership::end(&tx, p, &actor.execution, true)?;
+        if result.as_ref().is_err_and(crate::host::disk::full_failure) {
+            self.pause_volume(&tx, &root, p, &actor.execution)?;
+        } else {
+            ownership::end(&tx, p, &actor.execution, true)?;
+        }
         tx.commit()?;
         result
     }

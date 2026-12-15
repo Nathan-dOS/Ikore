@@ -13,6 +13,7 @@ pub(crate) struct SkyJournal<'a> {
     service: Option<&'a PersistenceService>,
     project: &'a str,
     actor: Actor,
+    disk_full: bool,
     pending: Vec<(String, Option<String>, i64)>,
 }
 fn unavailable(_: Error) -> ToolErrorEnvelope {
@@ -28,6 +29,7 @@ impl<'a> SkyJournal<'a> {
             service,
             project,
             actor: Actor::agent(&execution.0, "sky", "Sky", env!("CARGO_PKG_VERSION")),
+            disk_full: false,
             pending: vec![],
         }
     }
@@ -90,13 +92,21 @@ impl<'a> SkyJournal<'a> {
                 _ => history::complete(&tx, *id, false)?,
             }
         }
-        ownership::end(&tx, self.project, &self.actor.execution, false)?;
+        if self.disk_full {
+            service.pause_volume(&tx, &root, self.project, &self.actor.execution)?;
+            self.disk_full = false;
+        } else {
+            ownership::end(&tx, self.project, &self.actor.execution, false)?;
+        }
         tx.commit()?;
         self.pending.clear();
         Ok(())
     }
 }
 impl PublicationProbe for SkyJournal<'_> {
+    fn write_failure(&mut self, message: &str) {
+        self.disk_full = crate::host::disk::full_message(message);
+    }
     fn record(&mut self, _event: PublicationPhaseEvent) {}
     fn before_batch(&mut self, paths: &[String]) -> Result<(), ToolErrorEnvelope> {
         self.begin(paths).map_err(unavailable)

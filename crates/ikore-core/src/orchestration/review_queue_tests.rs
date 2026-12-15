@@ -92,6 +92,106 @@ fn f1_unpublished_change_recovers_and_retries_without_replaying_code() {
     assert_eq!(f.count("agent_runs"), 1);
 }
 #[test]
+fn f14_sqlite_full_during_requeue_can_settle_after_space_returns() {
+    let f = Fixture::new(PulsationStage::Code);
+    let db = f.service.connection().unwrap();
+    db.execute_batch(
+        "CREATE TABLE disk_probe(payload BLOB);
+        CREATE TRIGGER fail_disk_transition BEFORE UPDATE OF status ON jobs
+        WHEN OLD.status='running' AND NEW.status='pending' BEGIN
+          INSERT INTO disk_probe VALUES(zeroblob(8388608));
+        END;",
+    )
+    .unwrap();
+    let _: i64 = db
+        .query_row("PRAGMA max_page_count=1", [], |row| row.get(0))
+        .unwrap();
+    let full = db
+        .execute("INSERT INTO disk_probe VALUES(zeroblob(8388608))", [])
+        .unwrap_err();
+    assert_eq!(
+        full.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DiskFull)
+    );
+    drop(db);
+    f.service
+        .close_abandoned_claim(&f.job, &PersistenceServiceError::Db(full))
+        .unwrap();
+    let alerts = f.service.host().disk_alerts();
+    assert_eq!(alerts.len(), 1);
+    let db = f.service.connection().unwrap();
+    assert_eq!(
+        db.query_row("SELECT status FROM jobs WHERE id=?1", [&f.job.id], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "running"
+    );
+    let _: i64 = db
+        .query_row("PRAGMA max_page_count=100000", [], |row| row.get(0))
+        .unwrap();
+    db.execute_batch("DROP TRIGGER fail_disk_transition")
+        .unwrap();
+    drop(db);
+    f.service.resolve_volume(&alerts[0].volume, false).unwrap();
+    let (retried, _) = f.service.claim_next_pending_job().unwrap().unwrap();
+    assert_eq!(retried.id, f.job.id);
+    assert_eq!(retried.attempts, f.job.attempts);
+    assert_eq!(f.count("stage_failure_requests"), 0);
+}
+
+#[test]
+fn f14_job_disk_faults_do_not_charge_the_attempt() {
+    for diagnostic in [
+        PersistenceServiceError::Validation("candidate: write failed (os error 112)".into()),
+        PersistenceServiceError::Runtime(
+            "rustc: LLVM ERROR: IO failure on output stream: No space left on device".into(),
+        ),
+        PersistenceServiceError::Db(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+            None,
+        )),
+    ] {
+        let f = Fixture::new(PulsationStage::Code);
+        f.service
+            .close_abandoned_claim(&f.job, &diagnostic)
+            .unwrap();
+        f.service
+            .release_runtime_slot(&PersistenceService::job_slot_token(&f.job))
+            .unwrap();
+        let alerts = f.service.host().disk_alerts();
+        assert_eq!(alerts.len(), 1, "{diagnostic}");
+        assert_eq!(
+            alerts[0].paused.as_slice(),
+            std::slice::from_ref(&f.pulse.id)
+        );
+        assert_eq!(f.count("stage_failure_requests"), 0);
+        assert!(f.service.claim_next_pending_job().unwrap().is_none());
+        f.service.resolve_volume(&alerts[0].volume, false).unwrap();
+        let (job, _) = f.service.claim_next_pending_job().unwrap().unwrap();
+        assert_eq!(job.id, f.job.id);
+        assert_eq!(job.attempts, f.job.attempts);
+    }
+}
+
+#[test]
+fn f14_serial_outbox_replays_the_same_bytes() {
+    let f = prepared();
+    crate::mediated_writes::atomic::FAIL_NEXT_REPLACE.set(true);
+    f.service.reconcile_publications().unwrap();
+    let alerts = f.service.host().disk_alerts();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].paused.contains(&f.pulse.id));
+    assert_eq!(f.count("stage_failure_requests"), 0);
+    f.service.resolve_volume(&alerts[0].volume, false).unwrap();
+    f.service.reconcile_publications().unwrap();
+    assert_eq!(
+        fs::read_to_string(f.workspace.path().join("shared.md")).unwrap(),
+        "agent\n"
+    );
+    assert_eq!(f.count("agent_runs"), 1);
+}
+#[test]
 fn f1_retry_after_base_change_respects_external_content() {
     let f = prepared();
     change(&f);

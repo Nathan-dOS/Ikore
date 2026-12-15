@@ -129,7 +129,26 @@ const MAX_MODEL_CATALOG_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COMPANION_CLI_OUTPUT_BYTES: usize = 1024 * 1024;
 /// A contract probe launches the CLI for real (Gemini also self-updates on launch), so it gets
 /// far more time than a `--version` probe.
+use crate::awake::timeout as execution_timeout;
 const CLI_VALIDATION_TIMEOUT: Duration = Duration::from_secs(180);
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn f18_cli_contract_excludes_suspension() {
+    let clock = crate::awake::AwakeClock::install();
+    let budget = CLI_VALIDATION_TIMEOUT;
+    let timeout = execution_timeout(budget, std::future::pending::<()>());
+    tokio::pin!(timeout);
+    tokio::select! {biased; _=&mut timeout=>panic!("expired at start"), _=std::future::ready(())=>{}}
+    clock.suspend();
+    tokio::time::advance(std::time::Duration::from_secs(7200)).await;
+    clock.resume();
+    tokio::select! {biased; _=&mut timeout=>panic!("sleep consumed execution time"), _=std::future::ready(())=>{}}
+    for _ in 0..budget.as_secs() / 30 {
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        clock.now();
+    }
+    assert!(timeout.await.is_err());
+}
 const CLI_VALIDATION_PROMPT: &str = "Reply with exactly the word OK and nothing else.";
 /// `runtime_settings` key prefix under which a contract-validated CLI version is remembered.
 const VALIDATED_CLI_VERSION_KEY_PREFIX: &str = "cli.validated_version.";
@@ -5149,7 +5168,7 @@ impl TerminalService {
         let mut spec = spec;
         directory.configure_pipeline(&mut spec, backend)?;
         let outcome =
-            tokio::time::timeout(CLI_VALIDATION_TIMEOUT, run_contract_probe(spec, backend)).await;
+            execution_timeout(CLI_VALIDATION_TIMEOUT, run_contract_probe(spec, backend)).await;
         let (validated, diagnostic) = match outcome {
             Ok(Ok(probe)) => {
                 let frames = probe
