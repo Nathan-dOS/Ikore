@@ -3921,7 +3921,8 @@ fn apply_version_verdict(availability: &mut CliAvailability) -> bool {
     }
 }
 
-async fn probe_cli_availability(
+/// Probe one entry from discovery, using the same limits as automatic refresh.
+pub async fn probe_cli_availability(
     host: &dyn TerminalHost,
     mut availability: CliAvailability,
     db_path: Option<&Path>,
@@ -5146,7 +5147,7 @@ impl TerminalService {
         )?;
         let directory = self.launch_directory(backend)?;
         let mut spec = spec;
-        isolation::harden(&directory, backend, Hardening::Pipeline, &mut spec)?;
+        directory.configure_pipeline(&mut spec, backend)?;
         let outcome =
             tokio::time::timeout(CLI_VALIDATION_TIMEOUT, run_contract_probe(spec, backend)).await;
         let (validated, diagnostic) = match outcome {
@@ -7063,7 +7064,7 @@ impl TerminalService {
                 guard.configure(&mut spec, CliBackend::Antigravity)?;
                 self.isolate_resumable_antigravity(&run, &mut spec)?;
             } else {
-                isolation::harden(&guard, spec_backend(&run), Hardening::Pipeline, &mut spec)?;
+                isolation::harden(&guard, spec_backend(&run), Hardening::Manual, &mut spec)?;
             }
             Ok(guard)
         }) {
@@ -9350,7 +9351,7 @@ fn persist_and_emit(
     Ok(event)
 }
 
-/// The only host variables a spawned CLI inherits.
+/// Base host variables shared by declared commands and CLI launches.
 pub const SAFE_ENVIRONMENT: [&str; 12] = [
     "PATH",
     "PATHEXT",
@@ -9396,7 +9397,16 @@ fn copy_safe_environment(command: &mut Command) {
         &crate::host_tools::environment::configured_network(),
         go,
     ));
-    for name in SAFE_ENVIRONMENT {
+    // Only CLI launches inherit login locations. Repository commands
+    // continue using the narrower SAFE_ENVIRONMENT.
+    for name in SAFE_ENVIRONMENT.into_iter().chain([
+        "HOME",
+        "HOMEPATH",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GEMINI_CLI_HOME",
+        "XDG_DATA_HOME",
+    ]) {
         if let Some(value) = env::var_os(name) {
             command.env(name, value);
         }
@@ -9449,6 +9459,7 @@ pub(crate) fn cli_context_scope(request: &LlmRequest) -> Result<bool, TerminalEr
 /// contract the stage prompt states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hardening {
+    Manual,
     Companion,
     HostContextOnly,
     Pipeline,
@@ -9503,7 +9514,9 @@ fn harden_options(
             {
                 spec.args[index].clear();
             }
-            spec.args.push("--no-session-persistence".into());
+            if mode != Hardening::Manual {
+                spec.args.push("--no-session-persistence".into());
+            }
             spec.args
                 .extend(["--setting-sources".into(), String::new()]);
             // `--setting-sources ""` leaves Claude's auto-memory on: ~3,000

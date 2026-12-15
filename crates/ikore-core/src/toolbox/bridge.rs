@@ -261,6 +261,33 @@ impl Bridge {
         let started = Instant::now();
         let grant = self.grant(id).ok_or("tool_not_granted")?;
         let call = grant.parse(tool, args)?;
+        if !live() || grant.stop.is_cancelled() {
+            return Err("invalid_execution");
+        }
+        // A human decision is unbounded. Resolve it before joining the
+        // bounded command queue and consume a one-time grant exactly once.
+        let approved = if let Call::Command(index, command) = &call {
+            if matches!(command.kind, Kind::Build | Kind::Format)
+                && !grant.rewrites.contains_key(index)
+            {
+                return Err("command_failed");
+            }
+            Some(
+                grant
+                    .service
+                    .authorize_command(
+                        &grant.project,
+                        command,
+                        grant.definition.as_deref(),
+                        &grant.stop,
+                    )
+                    .await
+                    .map_err(command_error)?,
+            )
+        } else {
+            None
+        };
+        let waiting = Instant::now();
         let queue = match call {
             Call::Command(..) => &self.queues.commands,
             Call::Read(_) => &self.queues.queries,
@@ -271,7 +298,7 @@ impl Bridge {
         if !live() || grant.stop.is_cancelled() {
             return Err("invalid_execution");
         }
-        let wait = started.elapsed().as_micros();
+        let wait = waiting.elapsed().as_micros();
         let result = match call {
             Call::Read(path) => {
                 let actor = grant.actor.as_ref().ok_or("invalid_execution")?;
@@ -330,41 +357,26 @@ impl Bridge {
                 .map_err(|_| "write_failed")??
             }
             Call::Command(index, command) => {
-                let out =
-                    if let Some(reads) = grant.rewrites.get(&index) {
-                        grant
-                            .service
-                            .run_rewriter(
-                                &grant.project,
-                                grant.actor.as_ref().ok_or("invalid_execution")?,
-                                &command,
-                                reads,
-                                &grant.stop,
-                            )
-                            .await
-                    } else {
-                        grant
-                            .service
-                            .run_declared(
-                                &grant.project,
-                                &command,
-                                grant.definition.as_deref(),
-                                &grant.stop,
-                            )
-                            .await
-                    }
-                    .map_err(|e| match e {
-                        crate::persistence_service::PersistenceServiceError::Cli {
-                            code, ..
-                        } if code == "cli_certificate" => "cli_certificate",
-                        crate::persistence_service::PersistenceServiceError::Cli {
-                            code, ..
-                        } if code == "cli_process_growth" => "cli_process_growth",
-                        crate::persistence_service::PersistenceServiceError::Cancelled(_) => {
-                            "command_refused"
-                        }
-                        _ => "command_failed",
-                    })?;
+                let resolved = approved.ok_or("command_refused")?;
+                let out = if let Some(reads) = grant.rewrites.get(&index) {
+                    grant
+                        .service
+                        .execute_rewriter(
+                            &grant.project,
+                            grant.actor.as_ref().ok_or("invalid_execution")?,
+                            &command,
+                            reads,
+                            &grant.stop,
+                            resolved,
+                        )
+                        .await
+                } else {
+                    grant
+                        .service
+                        .execute_command(&grant.project, &command, resolved, &grant.stop)
+                        .await
+                }
+                .map_err(command_error)?;
                 json!({"success":out.success,"stdout":clean(&out.stdout)?,"stderr":clean(&out.stderr)?})
             }
             Call::Git(diff) => {
@@ -411,6 +423,15 @@ impl Bridge {
         Ok(json!({"result":result,"queue_wait_us":wait,"elapsed_us":started.elapsed().as_micros()}))
     }
 }
+fn command_error(e: crate::persistence_service::PersistenceServiceError) -> &'static str {
+    use crate::persistence_service::PersistenceServiceError as Error;
+    match e {
+        Error::Cli { code, .. } if code == "cli_certificate" => "cli_certificate",
+        Error::Cli { code, .. } if code == "cli_process_growth" => "cli_process_growth",
+        Error::Cancelled(_) => "command_refused",
+        _ => "command_failed",
+    }
+}
 fn clean(text: &str) -> Result<String, &'static str> {
     let safe = redact_secrets(text).map_err(|_| "redaction_failed")?;
     Ok(safe.text.chars().take(128 * 1024).collect())
@@ -420,6 +441,68 @@ mod tests {
     use super::*;
     use crate::persistence_service::CreateProjectRequest;
     use ikore_contracts::pipeline_file::AllowedCommandV1;
+    #[tokio::test]
+    async fn f9_approval_does_not_hold_command_permits() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let project = service
+            .create_project(CreateProjectRequest {
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                name: None,
+            })
+            .unwrap()
+            .project
+            .id;
+        let mut permissions = AgentPermissionsV1::default();
+        for arg in ["waiting-one", "waiting-two", "approved"] {
+            permissions.run_commands.push(AllowedCommandV1 {
+                executable: std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                args: vec!["--list".into(), arg.into()],
+            });
+        }
+        let grant = Grant::new(service.clone(), &project, &permissions, None);
+        service
+            .save_local_command(&project, &grant.commands[2])
+            .unwrap();
+        let bridge = Arc::new(Bridge::default());
+        let id = ExecutionId("waiting".into());
+        assert!(bridge.install(&id, &project, grant));
+        let tasks = [0, 1].map(|index| {
+            let bridge = bridge.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                bridge
+                    .dispatch(&id, "run_command", &json!({"index":index}), || true)
+                    .await
+            })
+        });
+        let questions = &service.host().commands;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while questions.pending_count() != 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("two concurrent approval requests");
+        let result = bridge
+            .dispatch(&id, "run_command", &json!({"index":2}), || true)
+            .await;
+        assert_eq!(questions.pending_count(), 2);
+        assert_eq!(
+            result.expect("approved command must execute during approval")["result"]["success"],
+            true
+        );
+        for _ in 0..2 {
+            assert!(questions.dismiss(questions.current().unwrap().id));
+        }
+        for task in tasks {
+            assert_eq!(task.await.unwrap(), Err("command_refused"));
+        }
+    }
     #[tokio::test]
     async fn toolbox_dispatch_checks_grants() {
         let dir = tempfile::tempdir().unwrap();

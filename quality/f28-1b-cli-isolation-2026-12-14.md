@@ -9,15 +9,19 @@ The manual checks used a disposable directory outside the repository, a cleared 
 | Gemini CLI | 0.60.0 | None, 0 | The MCP listing returned no servers with a planted server in the fake user's settings. The installed npm JavaScript entrypoint ran under Node. | No generation, sign-in or live model tool use was tested. |
 | OpenCode | 1.18.32 | None, 0 | The native npm entrypoint's pure debug config returned an empty plugin list and no planted server or model. Debug paths located config, data and cache in the isolated XDG directories. | No provider session or model tool use was tested. |
 
-## Signed-in follow-up
+## Account correction on 2026-12-15
 
-Use a fresh PowerShell session for each command below. The commands address the primary account under the default Windows data directory. Set `$data` to the configured Ikore data directory if it differs. The assignments are process-local. Only the CLI should handle login. Do not transplant credentials. These commands are for the developer and were not executed during the checks.
+The observations above describe the original isolated profile. The primary account now keeps the developer's login locations. Only extra accounts use separate profiles. Per-run files and backend switches isolate settings. The app never needs to import credentials.
 
-```powershell
-$data = Join-Path $env:APPDATA 'com.ikore.desktop\cli-accounts\primary'
-```
+| CLI | App discovery |
+|---|---|
+| Codex | Ready |
+| Claude Code | Ready |
+| Gemini CLI | Login unchecked |
+| OpenCode | Ready |
+| Antigravity | Login unchecked |
 
-For Codex, use `$env:CODEX_HOME = Join-Path $data 'codex'` followed by `codex login`. For Claude, use `$env:CLAUDE_CONFIG_DIR = Join-Path $data 'claude'` followed by `claude auth login`. For Gemini, use `$env:GEMINI_CLI_HOME = Join-Path $data 'gemini'` followed by `gemini` and complete the interactive sign-in. For OpenCode, use `$env:XDG_DATA_HOME = Join-Path $data 'opencode'` followed by `opencode --pure auth login`.
+The opt-in status test used the app's probes without generation. Readiness is the adapter verdict. OpenCode lists accounts and Gemini has no login probe. Antigravity's print-mode probe was excluded. No signed-in model turn or live hook execution was tested.
 
 The command probes for the individual login methods used help only. Gemini returned general CLI help. The Codex feature listing with `--disable hooks --disable multi_agent` reported both disabled. The installed Codex also accepted those switches with `exec --ignore-user-config --ignore-rules --ephemeral --help`. This verifies parsing and the effective feature flags, without exercising a model. The CLI permission labels remain conservative. Only a workspace copy excluding the Observatory is reported as guaranteed.
 

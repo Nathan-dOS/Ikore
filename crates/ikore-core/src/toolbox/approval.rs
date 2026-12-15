@@ -103,6 +103,10 @@ struct State {
 #[derive(Default)]
 pub struct Checkpoints(Mutex<State>);
 impl Checkpoints {
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.0.lock().unwrap().pending.len()
+    }
     fn ask(&self, mut question: Question) -> oneshot::Receiver<Decision> {
         let mut state = self
             .0

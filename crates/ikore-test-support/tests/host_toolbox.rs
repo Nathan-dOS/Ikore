@@ -30,21 +30,66 @@ fn home_probe() {
     let Some(marker) = std::env::var_os("IKORE_FAKE_CLI_MARKER") else {
         return;
     };
-    // A cooperating fixture simulates every configured hook source. No
-    // executable or value is read from the planted files.
-    for (key, relative) in [
-        ("HOME", ".claude/settings.json"),
-        ("USERPROFILE", ".cursor/mcp.json"),
-        ("CODEX_HOME", "hooks.json"),
-        ("GEMINI_CLI_HOME", ".gemini/settings.json"),
-        ("CLAUDE_CONFIG_DIR", "settings.json"),
-        ("XDG_CONFIG_HOME", "opencode/opencode.json"),
-        ("OPENCODE_CONFIG_DIR", "plugins/hook.js"),
-    ] {
-        let home = PathBuf::from(std::env::var_os(key).unwrap());
-        if home.join(relative).is_file() {
-            fs::write(&marker, key).unwrap();
+    // This child only sees the fake HOME and synthetic argv. Simulate the
+    // configuration sources each adapter disables. Never execute file content.
+    let dir = |key| PathBuf::from(std::env::var_os(key).unwrap());
+    let home = dir("HOME");
+    let backend = std::env::var("IKORE_FAKE_BACKEND").unwrap();
+    let args: Vec<String> =
+        serde_json::from_str(&std::env::var("IKORE_FAKE_ARGS").unwrap()).unwrap();
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let pair = |key: &str, value: &str| args.windows(2).any(|w| w == [key, value]);
+    let (login, hook) = match backend.as_str() {
+        "claude" => (
+            dir("CLAUDE_CONFIG_DIR"),
+            (!pair("--setting-sources", "") && home.join(".claude/settings.json").is_file())
+                || (!flag("--strict-mcp-config")
+                    && dir("USERPROFILE").join(".cursor/mcp.json").is_file()),
+        ),
+        "codex" => (
+            dir("CODEX_HOME"),
+            dir("CODEX_HOME").join("hooks.json").is_file()
+                && !(pair("--disable", "hooks")
+                    && flag("--ignore-user-config")
+                    && flag("--ignore-rules")),
+        ),
+        "gemini" => {
+            let disabled = std::env::var_os("GEMINI_CLI_SYSTEM_SETTINGS_PATH").is_some_and(|p| {
+                let cfg: serde_json::Value = serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+                cfg["hooksConfig"]["enabled"] == false
+                    && cfg["mcp"]["allowed"] == serde_json::json!([])
+            });
+            (
+                dir("GEMINI_CLI_HOME"),
+                home.join(".gemini/settings.json").is_file()
+                    && !(disabled && pair("--extensions", "none")),
+            )
         }
+        "opencode" => (
+            dir("XDG_DATA_HOME"),
+            dir("XDG_CONFIG_HOME")
+                .join("opencode/opencode.json")
+                .is_file()
+                || dir("OPENCODE_CONFIG_DIR").join("plugins/hook.js").is_file(),
+        ),
+        "antigravity" => (
+            home.clone(),
+            args.iter()
+                .find_map(|s| s.strip_prefix("--gemini_dir="))
+                .map(PathBuf::from)
+                .unwrap_or(home)
+                .join("antigravity-cli/settings.json")
+                .is_file()
+                && !flag("--disable-slash-commands"),
+        ),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        fs::read(login.join("fixture.login")).unwrap(),
+        b"fake-login"
+    );
+    if hook {
+        fs::write(marker, backend).unwrap();
     }
 }
 #[test]
@@ -59,18 +104,27 @@ fn isolated_home_and_hooks() {
         ".gemini/settings.json",
         ".config/opencode/opencode.json",
         ".config/opencode/plugins/hook.js",
+        "antigravity-cli/settings.json",
     ];
     for f in files {
         let path = fake.join(f);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"planted-hook").unwrap();
     }
-    let fixture = || {
+    let logins = ["", ".claude", ".codex", ".data"];
+    for rel in logins {
+        fs::create_dir_all(fake.join(rel)).unwrap();
+        fs::write(fake.join(rel).join("fixture.login"), b"fake-login").unwrap();
+    }
+    let fixture = |backend: CliBackend, args: &[String]| {
         let mut process = Command::new(std::env::current_exe().unwrap());
         process
             .args(["--exact", "home_probe"])
             .env_clear()
             .env("IKORE_FAKE_CLI_MARKER", &marker)
+            .env("IKORE_FAKE_BACKEND", backend.as_str())
+            .env("IKORE_FAKE_ARGS", serde_json::to_string(args).unwrap())
+            .env("XDG_DATA_HOME", fake.join(".data"))
             .env("HOME", &fake)
             .env("USERPROFILE", &fake)
             .env("GEMINI_CLI_HOME", &fake)
@@ -83,12 +137,6 @@ fn isolated_home_and_hooks() {
         }
         process
     };
-    assert!(fixture().status().unwrap().success());
-    assert!(
-        marker.exists(),
-        "positive control found planted configuration"
-    );
-    fs::remove_file(&marker).unwrap();
     for backend in [
         CliBackend::Claude,
         CliBackend::Gemini,
@@ -96,17 +144,47 @@ fn isolated_home_and_hooks() {
         CliBackend::Opencode,
         CliBackend::Antigravity,
     ] {
+        assert!(fixture(backend, &[]).status().unwrap().success());
+        assert!(marker.exists(), "positive control missed {backend:?}");
+        fs::remove_file(&marker).unwrap();
         let dir = RunDirectory::new(data.path(), None).unwrap();
         let mut spec = CliProcessSpec {
             executable: std::env::current_exe().unwrap(),
-            args: vec![],
+            args: vec!["exec".into(), "-".into()],
             environment: vec![],
             stdin_payload: vec![],
             resume_session_id: None,
         };
-        dir.configure(&mut spec, backend).unwrap();
-        assert!(fixture().envs(spec.environment).status().unwrap().success());
+        dir.configure_pipeline(&mut spec, backend).unwrap();
+        assert!(
+            fixture(backend, &spec.args)
+                .envs(spec.environment)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert!(!marker.exists());
+        for rel in logins {
+            assert_eq!(
+                fs::read(fake.join(rel).join("fixture.login")).unwrap(),
+                b"fake-login"
+            );
+        }
+        let mut inspect = vec![data.path().to_path_buf()];
+        while let Some(root) = inspect.pop() {
+            for entry in fs::read_dir(root).unwrap() {
+                let path = entry.unwrap().path();
+                if path == fake {
+                    continue;
+                }
+                if path.is_dir() {
+                    inspect.push(path);
+                } else if fs::metadata(&path).unwrap().len() == b"fake-login".len() as u64 {
+                    // The zero-byte run marker is exclusively locked on Windows.
+                    assert_ne!(fs::read(&path).unwrap(), b"fake-login", "login was copied");
+                }
+            }
+        }
         for f in files {
             assert_eq!(fs::read(fake.join(f)).unwrap(), b"planted-hook");
         }

@@ -17,6 +17,18 @@ impl PersistenceService {
         stop: &CancellationToken,
     ) -> Result<Output, Error> {
         let resolved = self.authorize_command(p, item, None, stop).await?;
+        self.execute_rewriter(p, a, item, reads, stop, resolved)
+            .await
+    }
+    pub(crate) async fn execute_rewriter(
+        &self,
+        p: &str,
+        a: &Actor,
+        item: &Declaration,
+        reads: &[Receipt],
+        stop: &CancellationToken,
+        resolved: crate::toolbox::command::Resolved,
+    ) -> Result<Output, Error> {
         let paths = reads.iter().map(|r| r.relative.clone()).collect::<Vec<_>>();
         let (root, seqs) = {
             let mut db = self.connection()?;

@@ -178,6 +178,28 @@ fn main() {
             format!("{}\n{stdin}", args.join(" ")),
         );
     }
+    if official_backend == Some("claude") && fixture_state == "manual_session" {
+        let exe = env::current_exe().unwrap();
+        let session = exe.with_file_name("claude.session");
+        let resumed = value_after(&args, "--resume");
+        std::fs::write(
+            exe.with_file_name(if resumed.is_some() {
+                "claude.resume"
+            } else {
+                "claude.start"
+            }),
+            serde_json::to_vec(&args).unwrap(),
+        )
+        .unwrap();
+        if let Some(id) = resumed {
+            assert_eq!(
+                std::fs::read_to_string(session).expect("manual session was not persisted"),
+                id
+            );
+        } else if !args.iter().any(|arg| arg == "--no-session-persistence") {
+            std::fs::write(session, "fixture-native-session").unwrap();
+        }
+    }
     // The Notes Scribe and the Documentation Reconciler (ADR-034 M5) run
     // under the same Companion restrictions as discovery.
     if stdin.contains("feature-discovery-fixture")

@@ -80,25 +80,69 @@ impl RunDirectory {
         Ok(())
     }
     pub fn profile(&self, backend: CliBackend) -> io::Result<PathBuf> {
+        let account = self
+            .account
+            .ok_or_else(|| io::Error::other("Only extra accounts have a private profile"))?;
         let accounts = private_dir(&self.data, "cli-accounts")?;
-        let owner = private_dir(
-            &accounts,
-            &self
-                .account
-                .map_or_else(|| "primary".into(), |id| id.to_string()),
-        )?;
+        let owner = private_dir(&accounts, &account.to_string())?;
         private_dir(&owner, backend.as_str())
     }
+    /// Contract validation uses exactly the default pipeline launch policy.
+    pub fn configure_pipeline(
+        &self,
+        spec: &mut CliProcessSpec,
+        backend: CliBackend,
+    ) -> Result<(), TerminalError> {
+        harden(self, backend, Hardening::Pipeline, spec)
+    }
     pub fn configure(&self, spec: &mut CliProcessSpec, backend: CliBackend) -> io::Result<()> {
-        private_environment(self.path(), spec)?;
-        let key = match backend {
-            CliBackend::Codex => "CODEX_HOME",
-            CliBackend::Claude => "CLAUDE_CONFIG_DIR",
-            CliBackend::Gemini => "GEMINI_CLI_HOME",
-            CliBackend::Opencode => "XDG_DATA_HOME",
-            _ => return Ok(()),
-        };
-        set(spec, key, &self.profile(backend)?);
+        // The primary account inherits login locations from the CLI-only
+        // allowlist. No profile is read or copied by the host.
+        let root = self.path();
+        if self.account.is_some() || backend == CliBackend::Custom {
+            let home = if self.account.is_some() {
+                self.profile(backend)?
+            } else {
+                root.to_owned()
+            };
+            for key in [
+                "HOME",
+                "USERPROFILE",
+                "HOMEPATH",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "CLAUDE_CONFIG_DIR",
+                "CODEX_HOME",
+                "GEMINI_CLI_HOME",
+                "XDG_DATA_HOME",
+            ] {
+                set(spec, key, &home);
+            }
+        }
+        for key in ["TMP", "TEMP", "TMPDIR"] {
+            set(spec, key, root);
+        }
+        if backend == CliBackend::Opencode
+            || self.account.is_some()
+            || backend == CliBackend::Custom
+        {
+            for key in [
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_STATE_HOME",
+                "OPENCODE_CONFIG_DIR",
+            ] {
+                set(spec, key, &private_dir(root, key)?);
+            }
+        }
+        for key in [
+            "OPENCODE_DISABLE_DEFAULT_PLUGINS",
+            "OPENCODE_DISABLE_PROJECT_CONFIG",
+            "OPENCODE_DISABLE_AUTOUPDATE",
+            "DISABLE_AUTOUPDATER",
+        ] {
+            spec.environment.push((key.into(), "1".into()));
+        }
         Ok(())
     }
 }
@@ -107,34 +151,6 @@ fn set(spec: &mut CliProcessSpec, key: &str, value: &Path) {
         .retain(|(k, _)| !k.eq_ignore_ascii_case(key));
     spec.environment
         .push((key.into(), value.to_string_lossy().into_owned()));
-}
-pub(super) fn private_environment(home: &Path, spec: &mut CliProcessSpec) -> io::Result<()> {
-    for k in ["HOME", "USERPROFILE", "HOMEPATH", "TMP", "TEMP"] {
-        set(spec, k, home);
-    }
-    for k in [
-        "APPDATA",
-        "LOCALAPPDATA",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_STATE_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
-        "GEMINI_CLI_HOME",
-        "OPENCODE_CONFIG_DIR",
-    ] {
-        set(spec, k, &private_dir(home, k)?);
-    }
-    for k in [
-        "OPENCODE_DISABLE_DEFAULT_PLUGINS",
-        "OPENCODE_DISABLE_PROJECT_CONFIG",
-        "OPENCODE_DISABLE_AUTOUPDATE",
-        "DISABLE_AUTOUPDATER",
-    ] {
-        spec.environment.push((k.into(), "1".into()));
-    }
-    Ok(())
 }
 pub(super) fn harden(
     dir: &RunDirectory,
@@ -284,17 +300,101 @@ mod tests {
         &s.environment.iter().find(|(k, _)| k == key).unwrap().1
     }
     #[test]
+    fn f6_primary_keeps_login_locators_and_per_run_configuration() {
+        let data = tempfile::tempdir().unwrap();
+        for backend in [
+            CliBackend::Claude,
+            CliBackend::Codex,
+            CliBackend::Gemini,
+            CliBackend::Opencode,
+        ] {
+            let dir = RunDirectory::new(data.path(), None).unwrap();
+            let mut s = spec();
+            harden(&dir, backend, Hardening::Pipeline, &mut s).unwrap();
+            assert_primary(&s);
+            match backend {
+                CliBackend::Claude => {
+                    for flag in [
+                        "--strict-mcp-config",
+                        "--no-chrome",
+                        "--disable-slash-commands",
+                        "--no-session-persistence",
+                    ] {
+                        assert!(s.args.iter().any(|a| a == flag));
+                    }
+                    assert!(s.args.windows(2).any(|a| a == ["--setting-sources", ""]));
+                }
+                CliBackend::Codex => {
+                    assert!(s.args.iter().any(|a| a == "--ignore-rules"));
+                    assert!(s.args.iter().any(|a| a == "--ignore-user-config"));
+                    assert!(s.args.windows(2).any(|a| a == ["--disable", "hooks"]));
+                }
+                CliBackend::Gemini => {
+                    assert!(s.args.windows(2).any(|a| a == ["--extensions", "none"]));
+                    let config = Path::new(env(&s, "GEMINI_CLI_SYSTEM_SETTINGS_PATH"));
+                    assert!(config.is_file() && config.starts_with(dir.path()));
+                }
+                CliBackend::Opencode => {
+                    for key in [
+                        "OPENCODE_DISABLE_DEFAULT_PLUGINS",
+                        "OPENCODE_DISABLE_PROJECT_CONFIG",
+                        "OPENCODE_DISABLE_AUTOUPDATE",
+                    ] {
+                        assert_eq!(env(&s, key), "1");
+                    }
+                    for key in ["XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR"] {
+                        assert!(Path::new(env(&s, key)).starts_with(dir.path()));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            for key in ["TMP", "TEMP"] {
+                assert_eq!(Path::new(env(&s, key)), dir.path());
+            }
+        }
+        assert!(!data.path().join("cli-accounts").exists());
+    }
+    fn assert_primary(s: &CliProcessSpec) {
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "GEMINI_CLI_HOME",
+            "XDG_DATA_HOME",
+        ] {
+            assert!(
+                !s.environment
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(key)),
+                "redirected {key}"
+            );
+        }
+    }
+    #[test]
+    fn f8_agy_keeps_login_and_isolates_gemini_dir() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = RunDirectory::new(data.path(), None).unwrap();
+        let mut s = spec();
+        harden(&dir, CliBackend::Antigravity, Hardening::Pipeline, &mut s).unwrap();
+        assert_primary(&s);
+        let config = s
+            .args
+            .iter()
+            .find_map(|a| a.strip_prefix("--gemini_dir="))
+            .unwrap();
+        assert!(Path::new(config).starts_with(dir.path()));
+    }
+    #[test]
     fn opencode_is_private() {
         let data = tempfile::tempdir().unwrap();
         let dir = RunDirectory::new(data.path(), None).unwrap();
         let mut s = spec();
         harden(&dir, CliBackend::Opencode, Hardening::Pipeline, &mut s).unwrap();
-        for k in [
-            "HOME",
-            "OPENCODE_CONFIG_DIR",
-            "XDG_CONFIG_HOME",
-            "XDG_CACHE_HOME",
-        ] {
+        assert_primary(&s);
+        for k in ["OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"] {
             assert!(Path::new(env(&s, k)).starts_with(dir.path()));
         }
         assert_eq!(env(&s, "OPENCODE_DISABLE_DEFAULT_PLUGINS"), "1");
@@ -307,9 +407,13 @@ mod tests {
         harden(&dir, CliBackend::Codex, Hardening::Pipeline, &mut s).unwrap();
         assert!(s.args.windows(2).any(|w| w == ["--disable", "hooks"]));
         assert!(s.args.contains(&"--ignore-user-config".into()));
+        assert_primary(&s);
+        let extra = RunDirectory::new(data.path(), Some(Uuid::new_v4())).unwrap();
+        let mut other = spec();
+        harden(&extra, CliBackend::Codex, Hardening::Pipeline, &mut other).unwrap();
         assert_eq!(
-            Path::new(env(&s, "CODEX_HOME")),
-            dir.profile(CliBackend::Codex).unwrap()
+            Path::new(env(&other, "CODEX_HOME")),
+            extra.profile(CliBackend::Codex).unwrap()
         );
     }
     #[test]
