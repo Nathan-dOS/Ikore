@@ -83,6 +83,8 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                     },
                 }),
                 fallback: Default::default(),
+                produces_summary: false,
+                allow_cli_subagents: false,
             },
             AgentBlockV1 {
                 id: integrator_id.clone(),
@@ -93,6 +95,8 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
                 fallback: Default::default(),
+                produces_summary: false,
+                allow_cli_subagents: false,
             },
         ],
         links: vec![AgentLinkV1 {
@@ -257,6 +261,8 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
             limits: AgentLimitsV1::default(),
             loop_config: None,
             fallback: Default::default(),
+            produces_summary: false,
+            allow_cli_subagents: false,
         }],
         links: (0..=MAX_LIST_ITEMS)
             .map(|_| AgentLinkV1 {
@@ -379,6 +385,8 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
             limits: AgentLimitsV1::default(),
             loop_config: None,
             fallback: Default::default(),
+            produces_summary: false,
+            allow_cli_subagents: false,
         })
         .collect();
 

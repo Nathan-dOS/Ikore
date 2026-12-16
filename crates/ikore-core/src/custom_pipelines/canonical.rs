@@ -248,6 +248,15 @@ impl PersistenceService {
                         &AgentSkyGrantV1::template(AgentSkyRole::Learning),
                         pulse.as_deref(),
                     )
+                    .map(|session| {
+                        session.with_toolbox_permissions(
+                            "learning",
+                            "Learning",
+                            crate::host::permissions::default_permissions_for_sky_role(
+                                AgentSkyRole::Learning,
+                            ),
+                        )
+                    })
                     .map_err(|error| eprintln!("Sky is unavailable for this step: {error}"))
                     .ok()
             })

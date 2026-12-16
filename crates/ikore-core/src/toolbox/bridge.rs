@@ -4,12 +4,15 @@ use super::{
     approval::{Declaration, Kind},
     queues::Families,
 };
-use crate::mediated_writes::{Actor, Outcome, Receipt};
+use crate::host::permissions::{
+    PermissionOverrideKind, REFUSED_OUTSIDE_PERMISSION_REPLY, SuggestedPermissionOverride,
+};
+use crate::mediated_writes::{Actor, Author, Outcome, Receipt};
 use crate::{
     persistence_service::PersistenceService, secret_redactor::redact_secrets,
     sky_host::git_runner::CoreGitRunner,
 };
-use ikore_contracts::pipeline_file::{AgentPermissionsV1, PathScopeV1};
+use ikore_contracts::pipeline_file::{AgentPermissionsV1, AllowedCommandV1, PathScopeV1};
 use ikore_sky::{git_branch::GitRunner, tools::ExecutionId};
 use serde_json::{Value, json};
 use std::{
@@ -20,9 +23,63 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Classifies a declared agent command so formatters never bypass target ownership as
+/// `Kind::Command` (`N51` rule 7, Layer 1 carry-over closed in `2C`).
+#[must_use]
+pub fn classify_command_kind(command: &AllowedCommandV1) -> Kind {
+    let exe_name = std::path::Path::new(command.executable.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(command.executable.trim())
+        .to_ascii_lowercase();
+    let stem = exe_name
+        .strip_suffix(".exe")
+        .or_else(|| exe_name.strip_suffix(".cmd"))
+        .or_else(|| exe_name.strip_suffix(".bat"))
+        .unwrap_or(&exe_name);
+    let first_arg = command
+        .args
+        .first()
+        .map(|arg| arg.trim().to_ascii_lowercase());
+    let is_formatter = matches!(
+        stem,
+        "rustfmt"
+            | "prettier"
+            | "biome"
+            | "black"
+            | "gofmt"
+            | "goimports"
+            | "clang-format"
+            | "ktfmt"
+            | "scalafmt"
+            | "stylua"
+            | "shfmt"
+            | "taplo"
+            | "yamlfmt"
+            | "yapf"
+            | "autopep8"
+            | "isort"
+            | "swift-format"
+    ) || (stem == "cargo" && first_arg.as_deref() == Some("fmt"))
+        || (stem == "ruff" && first_arg.as_deref() == Some("format"))
+        || (stem == "dotnet" && first_arg.as_deref() == Some("format"))
+        || (stem == "deno" && first_arg.as_deref() == Some("fmt"))
+        || (stem == "dart" && first_arg.as_deref() == Some("format"))
+        || (stem == "swift" && first_arg.as_deref() == Some("format"))
+        || (matches!(stem, "npx" | "pnpm" | "yarn" | "bunx")
+            && matches!(first_arg.as_deref(), Some("prettier" | "biome")));
+    if is_formatter {
+        Kind::Format
+    } else {
+        Kind::Command
+    }
+}
+
 pub struct Grant {
     service: PersistenceService,
     project: String,
+    agent_id: String,
+    agent_label: String,
     commands: Vec<Declaration>,
     actor: Option<Actor>,
     read: PathScopeV1,
@@ -43,6 +100,8 @@ impl Grant {
         Self {
             service,
             project: project.into(),
+            agent_id: "agent".into(),
+            agent_label: "Agent".into(),
             actor: None,
             read: permissions.read_files.clone(),
             write: permissions.write_files.clone(),
@@ -52,9 +111,9 @@ impl Grant {
                 .run_commands
                 .iter()
                 .cloned()
-                .map(|command| Declaration {
-                    command,
-                    kind: Kind::Command,
+                .map(|command| {
+                    let kind = classify_command_kind(&command);
+                    Declaration { command, kind }
                 })
                 .collect(),
             // An extension or subfolder grant cannot read a repository-wide diff.
@@ -68,8 +127,22 @@ impl Grant {
             stop: CancellationToken::new(),
         }
     }
+    /// Associates an explicit agent identity and display label with this grant for refusal auditing (`I33`).
+    pub fn with_agent(
+        mut self,
+        agent_id: impl Into<String>,
+        agent_label: impl Into<String>,
+    ) -> Self {
+        self.agent_id = agent_id.into();
+        self.agent_label = agent_label.into();
+        self
+    }
     /// Only a host-created binding can specify the writer and the full command footprint.
     pub fn with_writer(mut self, actor: Actor) -> Self {
+        if let Author::Agent { id, name, .. } = &actor.author {
+            self.agent_id = id.clone();
+            self.agent_label = name.clone();
+        }
         self.actor = Some(actor);
         self
     }
@@ -233,6 +306,23 @@ impl Bridge {
             .remove(execution)
         {
             grant.stop.cancel();
+            grant
+                .service
+                .clear_execution_permission_alerts(&execution.0);
+        }
+    }
+    /// Records a permission refusal for a non-toolbox tool (e.g. ungranted Sky tool) when the
+    /// execution holds an installed toolbox grant (`I33`).
+    pub(crate) fn record_external_refusal(&self, execution: &ExecutionId, action: &str) {
+        if let Some(grant) = self.grant(execution) {
+            let _ = grant.service.record_permission_refusal(
+                &execution.0,
+                &grant.project,
+                &grant.agent_id,
+                &grant.agent_label,
+                action,
+                None,
+            );
         }
     }
     fn grant(&self, id: &ExecutionId) -> Option<Arc<Grant>> {
@@ -259,8 +349,23 @@ impl Bridge {
         live: impl Fn() -> bool,
     ) -> Result<Value, &'static str> {
         let started = Instant::now();
-        let grant = self.grant(id).ok_or("tool_not_granted")?;
-        let call = grant.parse(tool, args)?;
+        let grant = self.grant(id).ok_or(REFUSED_OUTSIDE_PERMISSION_REPLY)?;
+        let call = match grant.parse(tool, args) {
+            Ok(call) => call,
+            Err("tool_not_granted") => {
+                let (action_desc, suggested) = describe_refused_call(tool, args);
+                let _ = grant.service.record_permission_refusal(
+                    &id.0,
+                    &grant.project,
+                    &grant.agent_id,
+                    &grant.agent_label,
+                    &action_desc,
+                    suggested.as_ref(),
+                );
+                return Err(REFUSED_OUTSIDE_PERMISSION_REPLY);
+            }
+            Err(other) => return Err(other),
+        };
         if !live() || grant.stop.is_cancelled() {
             return Err("invalid_execution");
         }
@@ -334,7 +439,26 @@ impl Bridge {
                         .remove(&key)
                         .ok_or("read_first")?;
                     if !in_scope(&shared.write, receipt.path()) || shared.stop.is_cancelled() {
-                        return Err("tool_not_granted");
+                        if !shared.stop.is_cancelled() {
+                            let path = receipt.path().to_owned();
+                            let folder = parent_folder_for_override(&path);
+                            let suggested = SuggestedPermissionOverride {
+                                kind: PermissionOverrideKind::WriteFolder,
+                                value: folder,
+                            };
+                            let _ = shared.service.record_permission_refusal(
+                                &shared
+                                    .actor
+                                    .as_ref()
+                                    .map_or_else(|| "unknown".to_owned(), |a| a.execution.clone()),
+                                &shared.project,
+                                &shared.agent_id,
+                                &shared.agent_label,
+                                &format!("write_file({path})"),
+                                Some(&suggested),
+                            );
+                        }
+                        return Err(REFUSED_OUTSIDE_PERMISSION_REPLY);
                     }
                     match shared.service.write_read_version(
                         &shared.project,
@@ -423,6 +547,60 @@ impl Bridge {
         Ok(json!({"result":result,"queue_wait_us":wait,"elapsed_us":started.elapsed().as_micros()}))
     }
 }
+fn parent_folder_for_override(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    match trimmed.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => parent.to_owned(),
+        _ => ".".to_owned(),
+    }
+}
+
+fn describe_refused_call(
+    tool: &str,
+    args: &Value,
+) -> (String, Option<SuggestedPermissionOverride>) {
+    match tool {
+        "read_file" => {
+            if let Some(path) = args.get("path").and_then(Value::as_str) {
+                let folder = parent_folder_for_override(path);
+                let suggested = (folder == "."
+                    || crate::orchestration::RelativeSourcePath::new(&folder).is_ok())
+                .then_some(SuggestedPermissionOverride {
+                    kind: PermissionOverrideKind::ReadFolder,
+                    value: folder,
+                });
+                (format!("read_file({path})"), suggested)
+            } else {
+                ("read_file".to_owned(), None)
+            }
+        }
+        "write_file" => ("write_file".to_owned(), None),
+        "run_command" => {
+            if let Some(cmd) = args.get("command").and_then(Value::as_str) {
+                (
+                    cmd.to_owned(),
+                    Some(SuggestedPermissionOverride {
+                        kind: PermissionOverrideKind::RunCommand,
+                        value: cmd.to_owned(),
+                    }),
+                )
+            } else if let Some(index) = args.get("index").and_then(Value::as_u64) {
+                (format!("run_command(index={index})"), None)
+            } else {
+                ("run_command".to_owned(), None)
+            }
+        }
+        "git_status" | "git_diff" => (
+            tool.to_owned(),
+            Some(SuggestedPermissionOverride {
+                kind: PermissionOverrideKind::ReadFolder,
+                value: ".".to_owned(),
+            }),
+        ),
+        other => (other.to_owned(), None),
+    }
+}
+
 fn command_error(e: crate::persistence_service::PersistenceServiceError) -> &'static str {
     use crate::persistence_service::PersistenceServiceError as Error;
     match e {

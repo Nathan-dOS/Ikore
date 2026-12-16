@@ -24,7 +24,7 @@ use ikore_sky::tools::{
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -395,7 +395,7 @@ pub async fn serve_connection<S>(
         }
     });
 
-    let in_flight: Arc<Mutex<HashMap<ToolFamilyKey, usize>>> = Arc::default();
+    let family_semaphores: Arc<Mutex<HashMap<ToolFamilyKey, Arc<Semaphore>>>> = Arc::default();
     let mut session = McpSession::default();
     loop {
         let frame = match read_bounded_frame(&mut reader, limits.max_frame_bytes).await {
@@ -477,23 +477,16 @@ pub async fn serve_connection<S>(
                 let refusal = if !shared_host.still_valid(&execution, &token) {
                     Some(ToolErrorCode::InvalidExecution)
                 } else if !is_announced(&binding.policy, &tool) {
+                    shared_host
+                        .toolbox
+                        .record_external_refusal(&execution, &tool);
                     Some(ToolErrorCode::ToolNotGranted)
+                } else if limits.max_in_flight_per_connection == 0 {
+                    Some(ToolErrorCode::SkyBusy)
                 } else {
                     None
                 };
-                let family = ToolFamilyKey(tool_family(&tool, &arguments));
-                let admitted = refusal.is_none() && {
-                    let mut counts = in_flight.lock().unwrap_or_else(PoisonError::into_inner);
-                    let count = counts.entry(family).or_default();
-                    if *count >= limits.max_in_flight_per_connection {
-                        false
-                    } else {
-                        *count += 1;
-                        true
-                    }
-                };
-                if !admitted {
-                    let code = refusal.unwrap_or(ToolErrorCode::SkyBusy);
+                if let Some(code) = refusal {
                     log(ListenerEvent::CallRefused {
                         execution: label.clone(),
                         tool: tool.chars().take(64).collect(),
@@ -504,15 +497,95 @@ pub async fn serve_connection<S>(
                         .await;
                     continue;
                 }
+                let family = ToolFamilyKey(tool_family(&tool, &arguments));
+                let semaphore = {
+                    let mut map = family_semaphores
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    Arc::clone(map.entry(family).or_insert_with(|| {
+                        Arc::new(Semaphore::new(limits.max_in_flight_per_connection))
+                    }))
+                };
+                // Per `N148` and `m4_bridge_queues`, `ToolFamily::Search` preserves immediate
+                // `sky_busy` refusal when a connection exceeds `max_in_flight_per_connection`.
+                // `ToolFamily::Write` queues up to `limits.queue_timeout_ms` before returning `sky_busy`.
+                let wait_timeout_ms = match family.0 {
+                    ToolFamily::Search => 0,
+                    ToolFamily::Write => limits.queue_timeout_ms,
+                };
+                let host_for_call = Arc::clone(&shared_host);
+                let execution_for_call = execution.clone();
+                let token_for_call = token.clone();
                 let tools = Arc::clone(shared_host.tools());
                 let binding = binding.clone();
                 let replies = replies.clone();
-                let in_flight = Arc::clone(&in_flight);
                 let call_key = format!("{sequence}:{id}");
                 let served_events = Arc::clone(&events);
                 let served_label = label.clone();
                 let served_tool: String = tool.chars().take(64).collect();
                 tokio::spawn(async move {
+                    let _permit = match semaphore.clone().try_acquire_owned() {
+                        Ok(permit) => permit,
+                        Err(_) if wait_timeout_ms == 0 => {
+                            record_listener_event(
+                                &served_events,
+                                ListenerEvent::CallRefused {
+                                    execution: served_label,
+                                    tool: served_tool,
+                                    code: ToolErrorCode::SkyBusy,
+                                },
+                            );
+                            let _ = replies
+                                .send(call_result(
+                                    id,
+                                    &Err(ToolErrorEnvelope::of(ToolErrorCode::SkyBusy)),
+                                ))
+                                .await;
+                            return;
+                        }
+                        Err(_) => match tokio::time::timeout(
+                            Duration::from_millis(wait_timeout_ms),
+                            semaphore.acquire_owned(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(permit)) => permit,
+                            _ => {
+                                record_listener_event(
+                                    &served_events,
+                                    ListenerEvent::CallRefused {
+                                        execution: served_label,
+                                        tool: served_tool,
+                                        code: ToolErrorCode::SkyBusy,
+                                    },
+                                );
+                                let _ = replies
+                                    .send(call_result(
+                                        id,
+                                        &Err(ToolErrorEnvelope::of(ToolErrorCode::SkyBusy)),
+                                    ))
+                                    .await;
+                                return;
+                            }
+                        },
+                    };
+                    if !host_for_call.still_valid(&execution_for_call, &token_for_call) {
+                        record_listener_event(
+                            &served_events,
+                            ListenerEvent::CallRefused {
+                                execution: served_label,
+                                tool: served_tool,
+                                code: ToolErrorCode::InvalidExecution,
+                            },
+                        );
+                        let _ = replies
+                            .send(call_result(
+                                id,
+                                &Err(ToolErrorEnvelope::of(ToolErrorCode::InvalidExecution)),
+                            ))
+                            .await;
+                        return;
+                    }
                     let result = tokio::task::spawn_blocking(move || {
                         dispatch_api_tool_call(
                             &tools,
@@ -527,13 +600,6 @@ pub async fn serve_connection<S>(
                     .unwrap_or_else(|_| {
                         Err(ToolErrorEnvelope::of(ToolErrorCode::IndexUnavailable))
                     });
-                    if let Some(count) = in_flight
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .get_mut(&family)
-                    {
-                        *count = count.saturating_sub(1);
-                    }
                     record_listener_event(
                         &served_events,
                         ListenerEvent::CallServed {

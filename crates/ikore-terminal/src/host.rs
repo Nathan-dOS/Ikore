@@ -113,6 +113,8 @@ pub struct TerminalDispatchPolicy {
     pub cli_timeout: Option<CliTimeoutBudget>,
     pub unit: Option<UnitDispatch>,
     pub strict_schema: Option<serde_json::Value>,
+    /// When true, native CLI subagents are permitted with warning + full telemetry (`I35`, `N115`).
+    pub allow_cli_subagents: bool,
 }
 
 /// Only transport inputs; routing, provider selection and request ownership remain with the host.

@@ -2217,8 +2217,13 @@ mod tests {
         .expect("prepare");
         assert_eq!(receipt.accepted.len(), 1, "{:?}", receipt.rejected);
 
+        // Drain the background E8 audit writer and use an IMMEDIATE transaction (matching
+        // `commit_stage_with_sky`) so a deferred-tx write upgrade cannot race with `SQLITE_BUSY`.
+        app.writer().flush();
         let mut db = service.connection().expect("db");
-        let transaction = db.transaction().expect("tx");
+        let transaction = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("tx");
         assert!(app.pause_step(&transaction, &execution).expect("pause"));
         transaction.commit().expect("commit");
         let saved = super::super::step_state::load_paused_step(&db, &execution)

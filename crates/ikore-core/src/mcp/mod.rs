@@ -8,6 +8,7 @@
 //! read-only, granted one by one. Every use is recorded with its grant.
 
 pub mod client;
+pub mod pool;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -306,14 +307,14 @@ fn credential_ref(server_id: &str, name: &str) -> String {
 }
 
 /// A server name is also part of a capability id.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn valid_env_name(name: &str) -> bool {
+pub(crate) fn valid_env_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()

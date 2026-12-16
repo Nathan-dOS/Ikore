@@ -1,9 +1,10 @@
 use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
-    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
-    TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
-    classify_failure_text, classify_structured_error, event_type, normalize_json_frame_with,
-    parse_timestamp_value, sanitize_cli_frame_text, version_supports_contract,
+    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame,
+    PermissionCapability, PermissionGuarantee, TerminalError, TerminalEventKind, ThinkingLevel,
+    Value, append_model, base_capabilities, classify_failure_text, classify_structured_error,
+    event_type, normalize_json_frame_with, parse_timestamp_value, sanitize_cli_frame_text,
+    version_supports_contract,
 };
 
 pub(super) struct OpenCodeAdapter;
@@ -92,6 +93,20 @@ impl CliAdapter for OpenCodeAdapter {
 
     fn classify_failure(&self, _exit_code: Option<i32>, stderr: &str) -> CliFailureKind {
         classify_failure_text(stderr)
+    }
+
+    fn permission_guarantee(&self, capability: PermissionCapability) -> PermissionGuarantee {
+        match capability {
+            PermissionCapability::WriteFiles
+            | PermissionCapability::RunCommands
+            | PermissionCapability::Internet
+            | PermissionCapability::ExternalMcp
+            | PermissionCapability::ForbidSubagents => PermissionGuarantee::Enforced,
+            PermissionCapability::ReadFiles
+            | PermissionCapability::SkySearch
+            | PermissionCapability::ConsultAgent
+            | PermissionCapability::AskDeveloper => PermissionGuarantee::PromptRequested,
+        }
     }
 }
 

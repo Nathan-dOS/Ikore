@@ -158,6 +158,7 @@ impl TurnFailure {
             TerminalError::Redaction(_) => TurnFailureKind::Sanitization,
             TerminalError::AuthRequired(_)
             | TerminalError::PermissionDenied(_)
+            | TerminalError::SubagentForbidden { .. }
             | TerminalError::Certificate
             | TerminalError::ProcessGrowth(_)
             | TerminalError::VersionUnsupported(_)

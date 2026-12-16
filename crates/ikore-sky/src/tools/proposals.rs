@@ -648,6 +648,7 @@ pub(crate) fn propose_constellation(
     request: &ProposeConstellationRequest,
     call_key: &str,
 ) -> Result<ProposeConstellationResponse, ToolErrorEnvelope> {
+    host.notify_pool_slot_held(&context.execution_id);
     let mut capabilities = Vec::new();
     let result =
         propose_constellation_admitted(host, context, policy, request, call_key, &mut capabilities);

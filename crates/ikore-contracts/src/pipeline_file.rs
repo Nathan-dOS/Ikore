@@ -293,6 +293,14 @@ pub struct AgentBlockV1 {
     /// directly from repository definitions in `3A`.
     #[serde(default, skip_serializing_if = "AgentFallbackConfigV1::is_default")]
     pub fallback: AgentFallbackConfigV1,
+    /// Optional per-agent 1-line typed summary artifact (`N114`, `I34`). Consumed by `2C` and
+    /// wired directly from repository definitions in `3A`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub produces_summary: bool,
+    /// Optional per-agent opt-in allowing native CLI subagents (`N115`, `I35`). Disabled by
+    /// default (`N19`). Consumed by `2C` and wired directly from repository definitions in `3A`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_cli_subagents: bool,
 }
 
 /// Semantic kind of a directed link between two agent blocks (`N14`, `N15`, `N214`).
@@ -1315,6 +1323,8 @@ mod tests {
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
                 fallback: AgentFallbackConfigV1::default(),
+                produces_summary: false,
+                allow_cli_subagents: false,
             }],
             links: Vec::new(),
             input: PipelineInputPort {
@@ -1337,6 +1347,8 @@ mod tests {
             limits: AgentLimitsV1::default(),
             loop_config: None,
             fallback: AgentFallbackConfigV1::default(),
+            produces_summary: false,
+            allow_cli_subagents: false,
         });
         pipeline
     }
@@ -1402,6 +1414,8 @@ mod tests {
                         },
                     }),
                     fallback: AgentFallbackConfigV1::default(),
+                    produces_summary: false,
+                    allow_cli_subagents: false,
                 },
                 AgentBlockV1 {
                     id: reviewer.clone(),
@@ -1412,6 +1426,8 @@ mod tests {
                     limits: AgentLimitsV1::default(),
                     loop_config: None,
                     fallback: AgentFallbackConfigV1::default(),
+                    produces_summary: false,
+                    allow_cli_subagents: false,
                 },
                 AgentBlockV1 {
                     id: exporter.clone(),
@@ -1422,6 +1438,8 @@ mod tests {
                     limits: AgentLimitsV1::default(),
                     loop_config: None,
                     fallback: AgentFallbackConfigV1::default(),
+                    produces_summary: false,
+                    allow_cli_subagents: false,
                 },
             ],
             links: vec![
@@ -1814,6 +1832,8 @@ mod tests {
                     limits: AgentLimitsV1::default(),
                     loop_config: None,
                     fallback: AgentFallbackConfigV1::default(),
+                    produces_summary: false,
+                    allow_cli_subagents: false,
                 });
             }
         },
@@ -2390,6 +2410,8 @@ mod tests {
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
                 fallback: AgentFallbackConfigV1::default(),
+                produces_summary: false,
+                allow_cli_subagents: false,
             });
         }
         // Build 257 distinct non-self Forward links across the 21 agents (21 * 20 = 420 pairs).
@@ -2910,6 +2932,8 @@ mod tests {
                 limits: AgentLimitsV1::default(),
                 loop_config: None,
                 fallback: AgentFallbackConfigV1::default(),
+                produces_summary: false,
+                allow_cli_subagents: false,
             })
             .collect();
 
@@ -3066,5 +3090,25 @@ mod tests {
         let codes: Vec<&str> = violations.iter().map(|v| v.code.as_str()).collect();
         assert!(codes.contains(&"pipeline_file.fallback_backend_unknown"));
         assert!(codes.contains(&"pipeline_file.fallback_model_empty"));
+    }
+
+    #[test]
+    fn produces_summary_and_allow_cli_subagents_are_additive_and_omitted_when_false() {
+        let base = minimal_pipeline();
+        let json = serde_json::to_string(&base).unwrap();
+        assert!(!json.contains("producesSummary"));
+        assert!(!json.contains("allowCliSubagents"));
+        let decoded: PipelineFileV1 = serde_json::from_str(&json).unwrap();
+        assert!(!decoded.agents[0].produces_summary);
+        assert!(!decoded.agents[0].allow_cli_subagents);
+
+        let mut updated = base.clone();
+        updated.agents[0].produces_summary = true;
+        updated.agents[0].allow_cli_subagents = true;
+        assert!(updated.validate().is_empty());
+        let roundtrip: PipelineFileV1 =
+            serde_json::from_str(&serde_json::to_string(&updated).unwrap()).unwrap();
+        assert!(roundtrip.agents[0].produces_summary);
+        assert!(roundtrip.agents[0].allow_cli_subagents);
     }
 }

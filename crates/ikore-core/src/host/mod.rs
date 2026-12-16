@@ -5,14 +5,18 @@ pub mod cleanup;
 pub mod close;
 pub mod disk;
 pub mod fallback;
+pub mod permissions;
 pub mod policy;
 #[cfg(windows)]
 pub mod power;
 pub mod quota_runtime;
 pub mod resources;
+pub mod summary;
 
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod permissions_tests;
 #[cfg(test)]
 mod quota_tests;
 
@@ -192,6 +196,7 @@ pub struct Host {
     cleanup: Mutex<cleanup::State>,
     pub(crate) admission: Mutex<admission::AdmissionState>,
     pub(crate) quota_runtime: Mutex<quota_runtime::QuotaRuntimeState>,
+    pub(crate) permissions: Mutex<permissions::PermissionAlertState>,
     pub(crate) resources: resources::ResourceMonitor,
 }
 

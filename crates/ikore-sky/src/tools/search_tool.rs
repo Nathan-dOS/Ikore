@@ -263,6 +263,7 @@ fn search_admitted(
 
     let vectors = host.with_provider(|provider| embed_search_queries(&sanitized, provider))?;
     let _slot = host.pool().acquire()?;
+    host.notify_pool_slot_held(&context.execution_id);
     let budget = states.reserve_queries(&execution, count, policy.query_limit)?;
     let outcome = projects
         .iter()

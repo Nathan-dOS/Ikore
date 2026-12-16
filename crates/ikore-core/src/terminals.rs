@@ -105,6 +105,7 @@ impl TerminalService {
                 cli_timeout: request.dispatch.cli_timeout,
                 unit: request.dispatch.unit.clone(),
                 strict_schema: request.dispatch.strict_schema.clone(),
+                allow_cli_subagents: request.dispatch.allow_cli_subagents,
             },
         };
         self.inner
