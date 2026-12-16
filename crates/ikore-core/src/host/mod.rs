@@ -1,17 +1,22 @@
 //! Host safety controls shared across the pipelines and the native shell.
 pub mod accounts;
 pub mod admission;
+pub mod agent_names;
 pub mod cleanup;
 pub mod close;
 pub mod disk;
+pub mod execution_summary;
 pub mod fallback;
+pub mod history_fts;
 pub mod permissions;
 pub mod policy;
 #[cfg(windows)]
 pub mod power;
 pub mod quota_runtime;
+pub mod recording;
 pub mod resources;
 pub mod summary;
+pub mod timeline;
 
 #[cfg(test)]
 mod admission_tests;
@@ -19,6 +24,8 @@ mod admission_tests;
 mod permissions_tests;
 #[cfg(test)]
 mod quota_tests;
+#[cfg(test)]
+mod timeline_tests;
 
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use disk::GB;

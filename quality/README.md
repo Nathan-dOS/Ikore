@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayer 2D | [Timed terminal recording size & retention measurement](f28-2d-recording-size-2026-12-16.md) |
 | Feature 28 Sublayer 2A | [Real CLI idle memory (0 tokens)](f28-2a-cli-idle-memory-2026-12-15.md) |
 | Feature 28 Sublayer 1B | [Host write queue](f28-1b-m4-host-2026-12-14.md) ([JSON](f28-1b-m4-host-2026-12-14.json)), [CLI isolation](f28-1b-cli-isolation-2026-12-14.md) |
 | Feature 28 Sublayer 0B: formal hardware baseline (`ikore.db` rollback vs WAL + WAL lifecycle/open-breakdown/connection-reuse `M1b`, CLI ceiling, resource-polling cost, `ikore-mcp` write queues, `EcoQoS`/CPU cap, `star-repair` batch, and `b2-p1` consolidation) | [2026-12-11 Sublayer 0B baseline](f28-0b-baseline-2026-12-11.md), [M1 database](f28-0b-m1-database-2026-12-11.md) ([JSON](f28-0b-m1-database-2026-12-11.json)), [M1b WAL lifecycle](f28-0b-m1b-wal-lifecycle-2026-12-11.md) ([JSON](f28-0b-m1b-wal-lifecycle-2026-12-11.json)), [M2 CLI ceiling](f28-0b-m2-cli-ceiling-2026-12-11.md) ([JSON](f28-0b-m2-cli-ceiling-2026-12-11.json)), [M3 resource cost](f28-0b-m3-resource-cost-2026-12-11.md) ([JSON](f28-0b-m3-resource-cost-2026-12-11.json)), [M4 bridge queues](f28-0b-m4-bridge-queues-2026-12-11.md) ([JSON](f28-0b-m4-bridge-queues-2026-12-11.json)), [M5 background & star-repair](f28-0b-m5-background-2026-12-11.md) ([JSON](f28-0b-m5-background-2026-12-11.json)) |

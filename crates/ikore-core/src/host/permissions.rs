@@ -380,6 +380,28 @@ impl PersistenceService {
                 now
             ],
         )?;
+        let _ = super::timeline::append_host_event_in_tx(
+            &tx,
+            &super::timeline::TimelineEventInput {
+                execution_id: execution_id.to_owned(),
+                run_id: format!("host-permission:{execution_id}"),
+                project_id: project_id.to_owned(),
+                agent_id: super::agent_names::coerce_agent_id(agent_id),
+                agent_label_at_event: Some(agent_label.to_owned()),
+                sequence: 0,
+                kind: super::timeline::TimelineEventKind::PermissionRefusal,
+                occurred_at: now,
+                tokens: super::timeline::TimelineTokenUsage::default(),
+                summary: display_text,
+                payload: serde_json::json!({
+                    "source": "host_permissions",
+                    "action": action,
+                    "agentId": agent_id,
+                    "agentLabel": agent_label,
+                }),
+                identifiers: vec![action.to_owned(), agent_id.to_owned()],
+            },
+        )?;
         tx.commit()?;
 
         let alert = self
@@ -557,6 +579,48 @@ impl PersistenceService {
             ],
         )?;
         let id = tx.last_insert_rowid();
+        let resolved_project: String = run_id
+            .and_then(|rid| {
+                tx.query_row(
+                    "SELECT project_id FROM terminal_runs WHERE id = ?1",
+                    [rid],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| "host".to_owned());
+        let summary = if allowed {
+            format!("CLI subagent {subagent_name} ran: {task_summary}")
+        } else {
+            format!("CLI subagent {subagent_name} forbidden: {task_summary}")
+        };
+        let _ = super::timeline::append_host_event_in_tx(
+            &tx,
+            &super::timeline::TimelineEventInput {
+                execution_id: execution_id.to_owned(),
+                run_id: run_id
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("host-subagent:{execution_id}")),
+                project_id: resolved_project,
+                agent_id: super::agent_names::coerce_agent_id(agent_id),
+                agent_label_at_event: None,
+                sequence: 0,
+                kind: super::timeline::TimelineEventKind::Subagent,
+                occurred_at: started_at.to_owned(),
+                tokens: super::timeline::TimelineTokenUsage::default(),
+                summary,
+                payload: serde_json::json!({
+                    "source": "host_subagent",
+                    "backend": backend.as_str(),
+                    "subagentName": subagent_name,
+                    "taskSummary": task_summary,
+                    "allowed": allowed,
+                    "startedAt": started_at,
+                    "finishedAt": finished_at,
+                }),
+                identifiers: vec![subagent_name.to_owned(), backend.as_str().to_owned()],
+            },
+        )?;
         tx.commit()?;
         Ok(CliSubagentRecord {
             id,

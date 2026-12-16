@@ -102,6 +102,30 @@ pub trait TerminalHost: Debug + Send + Sync {
     ) -> rusqlite::Result<()> {
         Ok(())
     }
+
+    /// Projects persisted redacted terminal events into the host's unified
+    /// execution timeline inside the same transaction (Feature 28 Sublayer 2D,
+    /// `N207`). Default is a no-op for standalone terminal unit tests.
+    fn record_timeline_events(
+        &self,
+        _transaction: &rusqlite::Connection,
+        _run: &TimelineRunMetadata,
+        _events: &[crate::terminals::TerminalEvent],
+    ) -> rusqlite::Result<()> {
+        Ok(())
+    }
+}
+
+/// Minimal run identity metadata passed into [`TerminalHost::record_timeline_events`]
+/// inside the same transaction that persists `terminal_events`.
+#[derive(Debug, Clone)]
+pub struct TimelineRunMetadata {
+    pub run_id: String,
+    pub project_id: String,
+    pub execution_id: String,
+    pub agent_role: Option<ikore_contracts::AgentRole>,
+    pub slot_id: String,
+    pub agent_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
