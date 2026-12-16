@@ -10084,6 +10084,8 @@ mod tests {
                     background_agents_count: 1,
                     active_jobs: Vec::new(),
                     brownfield_coverage: None,
+                    quota_waits: Vec::new(),
+                    cli_alerts: Vec::new(),
                 })),
                 artifacts: Arc::new(Mutex::new(vec![test_artifact("Plan")])),
                 resolution_chips: Arc::new(Mutex::new(Vec::new())),

@@ -89,6 +89,27 @@ impl PersistenceService {
             if shutdown.is_cancelled() {
                 break;
             }
+            // G2 / I25 / N105: lightweight batched quota-reset resumption (2 every 10 s in
+            // Viewing > Developer > Background priority order) before claiming pending jobs.
+            let service = self.clone();
+            let resumed_quota = match tokio::task::spawn_blocking(move || {
+                service.step_quota_resume_batches()
+            })
+            .await
+            {
+                Ok(Ok(report)) => !report.dispatched.is_empty(),
+                Ok(Err(error)) => {
+                    eprintln!("supervisor Main quota resume: {error}");
+                    false
+                }
+                Err(error) => {
+                    eprintln!("supervisor Main quota resume interrupted: {error}");
+                    false
+                }
+            };
+            if shutdown.is_cancelled() {
+                break;
+            }
             let mut spawned_any = false;
             loop {
                 if shutdown.is_cancelled() {
@@ -120,7 +141,7 @@ impl PersistenceService {
                     }
                 }
             }
-            if published || spawned_any {
+            if published || resumed_quota || spawned_any {
                 continue;
             }
             tokio::select! {

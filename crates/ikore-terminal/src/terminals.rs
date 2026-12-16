@@ -272,7 +272,73 @@ pub enum TerminalError {
     Security(String),
 }
 
+/// Structured CLI failure metadata preserved across `TerminalError -> AgentRuntimeError ->
+/// PersistenceServiceError` so quota wait scheduling (`I25`, `G2`), 401/403 classification
+/// (`I29`, `G3`), and context-full recovery (`I29`, `G3`) never lose fields to string formatting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliFailureDetails {
+    pub backend: Option<CliBackend>,
+    pub quota_window: Option<String>,
+    pub quota_reset_at: Option<String>,
+    pub session_id: Option<String>,
+    pub http_status: Option<u16>,
+    pub consecutive_auth_failures: u32,
+    pub terminal_run_id: Option<String>,
+}
+
 impl TerminalError {
+    /// Extracts structured failure details carried directly on this error variant.
+    #[must_use]
+    pub fn failure_details(&self) -> CliFailureDetails {
+        let parse_backend = |raw: &str| {
+            let lower = raw.to_ascii_lowercase();
+            CliBackend::parse(&lower).or_else(|| {
+                if lower.contains("claude") {
+                    Some(CliBackend::Claude)
+                } else if lower.contains("codex") {
+                    Some(CliBackend::Codex)
+                } else if lower.contains("gemini") {
+                    Some(CliBackend::Gemini)
+                } else if lower.contains("opencode") {
+                    Some(CliBackend::Opencode)
+                } else if lower.contains("antigravity") {
+                    Some(CliBackend::Antigravity)
+                } else {
+                    None
+                }
+            })
+        };
+        match self {
+            Self::QuotaExhausted {
+                backend,
+                window,
+                reset_at,
+            } => CliFailureDetails {
+                backend: parse_backend(backend),
+                quota_window: window.clone(),
+                quota_reset_at: reset_at.clone(),
+                ..CliFailureDetails::default()
+            },
+            Self::AuthRequired(label) => CliFailureDetails {
+                backend: parse_backend(label),
+                http_status: Some(401),
+                consecutive_auth_failures: 1,
+                ..CliFailureDetails::default()
+            },
+            Self::PermissionDenied(label) => CliFailureDetails {
+                backend: parse_backend(label),
+                http_status: Some(403),
+                ..CliFailureDetails::default()
+            },
+            Self::ContextFull(label) => CliFailureDetails {
+                backend: parse_backend(label),
+                ..CliFailureDetails::default()
+            },
+            _ => CliFailureDetails::default(),
+        }
+    }
+
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Validation(_) => "cli_configuration_invalid",
@@ -1187,6 +1253,8 @@ pub struct TerminalRepository {
     db_path: PathBuf,
     /// Receives Claude's `rate_limit_event` frames from the run coordinator (ADR-028).
     quota: Option<Arc<crate::quota::QuotaMeter>>,
+    /// Structured CLI failure metadata recorded per `terminal_runs.id` before stream abort (`G2`, `G3`).
+    run_failure_details: Arc<Mutex<HashMap<String, CliFailureDetails>>>,
 }
 
 impl TerminalRepository {
@@ -1195,7 +1263,22 @@ impl TerminalRepository {
             host,
             db_path: db_path.into(),
             quota: None,
+            run_failure_details: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn store_run_failure_details(&self, run_id: &str, details: CliFailureDetails) {
+        self.run_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(run_id.to_owned(), details);
+    }
+
+    pub(crate) fn take_run_failure_details(&self, run_id: &str) -> Option<CliFailureDetails> {
+        self.run_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(run_id)
     }
 
     fn with_quota_meter(mut self, quota: Arc<crate::quota::QuotaMeter>) -> Self {
@@ -4924,6 +5007,8 @@ struct CliProcessOutcome {
     finish_reason: Option<String>,
     /// Last structured failure/quota telemetry parsed directly from the CLI stream (`I24`).
     structured_signal: Option<StructuredFrameSignal>,
+    /// Number of consecutive 401 / auth failures observed in the stream (`I29`, `G3`).
+    consecutive_auth_failures: u32,
     /// Context compaction lines recorded during this run (`I32`).
     compaction_events: Vec<String>,
     /// Native CLI subagents recorded when `allow_cli_subagents` was enabled (`I35`).
@@ -5150,6 +5235,8 @@ pub struct TerminalService {
     /// starts when it serves a stale snapshot.
     discovery_refreshing: Arc<std::sync::atomic::AtomicBool>,
     quota: Arc<crate::quota::QuotaMeter>,
+    /// Structured CLI failure metadata keyed by `request.execution_id` for lossless error propagation (`G2`, `G3`).
+    last_failure_details: Mutex<HashMap<String, CliFailureDetails>>,
     /// The live runs' latest activity, for a snapshot (ADR-040 M5). It is also the sink every
     /// run publishes through.
     live: Arc<LiveActivityRecorder>,
@@ -5276,8 +5363,28 @@ impl TerminalService {
             discovery_cache: Arc::new(Mutex::new(None)),
             discovery_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             quota,
+            last_failure_details: Mutex::new(HashMap::new()),
             live,
         })
+    }
+
+    /// Pops structured CLI failure metadata captured for `execution_id` when a CLI turn fails (`G2`, `G3`).
+    pub fn take_failure_details(&self, execution_id: &str) -> Option<CliFailureDetails> {
+        self.last_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(execution_id)
+    }
+
+    fn store_failure_details(&self, execution_id: &str, details: CliFailureDetails) {
+        let mut map = self
+            .last_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= 128 {
+            map.clear();
+        }
+        map.insert(execution_id.to_owned(), details);
     }
 
     pub fn repository(&self) -> &TerminalRepository {
@@ -6770,6 +6877,7 @@ impl TerminalService {
         drop(schema_guard);
         drop(hardening_guard);
         if let Err(error) = &outcome {
+            let _ = self.repository.take_run_failure_details(&run.id);
             self.record_process_failure(&run, error);
         }
         let outcome = outcome?;
@@ -7309,6 +7417,35 @@ impl TerminalService {
         drop(discovery_directory);
         if let Err(error) = &outcome {
             self.record_process_failure(&run, error);
+            let mut details = self
+                .repository
+                .take_run_failure_details(&run.id)
+                .unwrap_or_else(|| error.failure_details());
+            let from_err = error.failure_details();
+            if details.backend.is_none() {
+                details.backend = Some(config.backend);
+            }
+            if details.quota_window.is_none() {
+                details.quota_window = from_err.quota_window;
+            }
+            if details.quota_reset_at.is_none() {
+                details.quota_reset_at = from_err.quota_reset_at;
+            }
+            if details.session_id.is_none() {
+                details.session_id = self
+                    .repository
+                    .get_run(&run.id)
+                    .ok()
+                    .and_then(|r| r.native_session_id);
+            }
+            if details.http_status.is_none() {
+                details.http_status = from_err.http_status;
+            }
+            if details.consecutive_auth_failures == 0 {
+                details.consecutive_auth_failures = from_err.consecutive_auth_failures;
+            }
+            details.terminal_run_id = Some(run.id.clone());
+            self.store_failure_details(&request.execution_id.0, details);
         }
         let outcome = outcome?;
         match outcome.termination {
@@ -7324,14 +7461,30 @@ impl TerminalService {
         if !outcome.success {
             let label = config.backend.label();
             let message = format!("{label} exited with code {:?}", outcome.exit_code);
-            let code = self.repository.get_run(&run.id)?.error_code;
+            let persisted_run = self.repository.get_run(&run.id)?;
+            let code = persisted_run.error_code;
             let signal = outcome.structured_signal.as_ref();
-            return Err(terminal_error_from_persisted_code(
-                label,
-                code.as_deref(),
-                signal,
-                message,
-            ));
+            let err = terminal_error_from_persisted_code(label, code.as_deref(), signal, message);
+            let mut details = err.failure_details();
+            details.backend = Some(config.backend);
+            details.session_id = persisted_run.native_session_id;
+            details.terminal_run_id = Some(run.id.clone());
+            if let Some(sig) = signal {
+                if sig.quota_window.is_some() {
+                    details.quota_window = sig.quota_window.clone();
+                }
+                if let Some(reset) = sig.quota_reset_at {
+                    details.quota_reset_at = Some(reset.to_rfc3339());
+                }
+                if sig.http_status.is_some() {
+                    details.http_status = sig.http_status;
+                }
+            }
+            if outcome.consecutive_auth_failures > 0 {
+                details.consecutive_auth_failures = outcome.consecutive_auth_failures;
+            }
+            self.store_failure_details(&request.execution_id.0, details);
+            return Err(err);
         }
         if let Some(reason) = outcome
             .finish_reason
@@ -7869,7 +8022,7 @@ impl TerminalService {
         } else {
             "pipeline_cancelled"
         };
-        let failure_kind = process_events
+        let mut failure_kind = process_events
             .structured_signal
             .as_ref()
             .and_then(|signal| signal.failure_kind)
@@ -7880,6 +8033,18 @@ impl TerminalService {
                     &process_events.last_stderr,
                 )
             });
+        // I29 / N109 / G3: a 401 that repeats through the 3rd api_retry attempt promotes
+        // out of transient `cli_retrying` into `cli_auth_required` so the stage failure
+        // handler surfaces an expired-login alert naming the account.
+        if failure_kind == adapters::CliFailureKind::CliRetrying
+            && process_events
+                .structured_signal
+                .as_ref()
+                .is_some_and(|signal| signal.http_status == Some(401))
+            && process_events.consecutive_auth_failures >= 3
+        {
+            failure_kind = adapters::CliFailureKind::AuthenticationRequired;
+        }
         if termination == ProcessTermination::Exited && !status.success() {
             let setup_error = match failure_kind {
                 adapters::CliFailureKind::AuthenticationRequired => Some(
@@ -7966,6 +8131,7 @@ impl TerminalService {
             termination,
             finish_reason: process_events.finish_reason,
             structured_signal: process_events.structured_signal,
+            consecutive_auth_failures: process_events.consecutive_auth_failures,
             compaction_events: process_events.compaction_events,
             subagent_runs: process_events.subagent_runs,
         })
@@ -8614,8 +8780,10 @@ fn coordinate_tracked(
             if failure_kind == CliFailureKind::AuthenticationRequired
                 || signal.http_status == Some(401)
             {
-                summary.consecutive_auth_failures =
-                    summary.consecutive_auth_failures.saturating_add(1);
+                let next = summary.consecutive_auth_failures.saturating_add(1);
+                summary.consecutive_auth_failures = signal
+                    .retry_attempt
+                    .map_or(next, |attempt| next.max(attempt));
             }
             let keep_existing = summary.structured_signal.as_ref().is_some_and(|existing| {
                 existing.failure_kind.is_some()
@@ -8623,7 +8791,24 @@ fn coordinate_tracked(
                     && failure_kind == CliFailureKind::CliRetrying
             });
             if !keep_existing {
-                summary.structured_signal = Some(signal.clone());
+                // Preserve structured metadata (such as quota reset timestamp/window or HTTP status)
+                // emitted on an earlier frame (e.g., `rate_limit_event` before trailing error `result`).
+                let mut merged = signal.clone();
+                if let Some(existing) = summary.structured_signal.as_ref() {
+                    if merged.quota_window.is_none() {
+                        merged.quota_window = existing.quota_window.clone();
+                    }
+                    if merged.quota_reset_at.is_none() {
+                        merged.quota_reset_at = existing.quota_reset_at;
+                    }
+                    if merged.http_status.is_none() {
+                        merged.http_status = existing.http_status;
+                    }
+                    if merged.retry_attempt.is_none() {
+                        merged.retry_attempt = existing.retry_attempt;
+                    }
+                }
+                summary.structured_signal = Some(merged);
             }
         }
         // The pulse's phase (specification 5.3): never the frame's text.
@@ -8944,14 +9129,40 @@ fn coordinate_tracked(
                 WithheldReason::IncompleteExecution
             };
             let _ = writer.finish_actions_only(reason, &mut ledger);
-            let failure_kind = signal
+            let effective_signal = summary
+                .structured_signal
+                .clone()
+                .unwrap_or_else(|| signal.clone());
+            let mut failure_kind = effective_signal
                 .failure_kind
+                .or(signal.failure_kind)
                 .unwrap_or_else(|| adapters::classify_failure(backend, None, &content));
+            if failure_kind == adapters::CliFailureKind::CliRetrying
+                && effective_signal.http_status == Some(401)
+                && summary.consecutive_auth_failures >= 3
+            {
+                failure_kind = adapters::CliFailureKind::AuthenticationRequired;
+            }
             let error = terminal_error_for_failure(
                 backend,
                 failure_kind,
-                Some(&signal),
+                Some(&effective_signal),
                 "The CLI reported a provider failure; incomplete output was withheld.",
+            );
+            repository.store_run_failure_details(
+                &run.id,
+                CliFailureDetails {
+                    backend: Some(backend),
+                    quota_window: effective_signal.quota_window.clone(),
+                    quota_reset_at: effective_signal.quota_reset_at.map(|dt| dt.to_rfc3339()),
+                    session_id: repository
+                        .get_run(&run.id)
+                        .ok()
+                        .and_then(|r| r.native_session_id),
+                    http_status: effective_signal.http_status,
+                    consecutive_auth_failures: summary.consecutive_auth_failures,
+                    terminal_run_id: Some(run.id.clone()),
+                },
             );
             let safe_diagnostic = error.to_string();
             persist_and_emit(

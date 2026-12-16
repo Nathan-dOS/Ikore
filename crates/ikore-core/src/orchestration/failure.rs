@@ -174,6 +174,7 @@ pub fn classify_stage_failure(error: &PersistenceServiceError) -> Option<Failure
         // is precisely the wrong offer for it, so it does not opt out with the
         // rest of the CLI faults.
         PersistenceServiceError::Cli { code, .. }
+        | PersistenceServiceError::CliStructured { code, .. }
             if matches!(
                 code.as_str(),
                 "cli_output_truncated" | "cli_output_budget_exceeded"
@@ -182,11 +183,14 @@ pub fn classify_stage_failure(error: &PersistenceServiceError) -> Option<Failure
             FailureClass::OutputTruncated
         }
         PersistenceServiceError::Cli { code, .. }
+        | PersistenceServiceError::CliStructured { code, .. }
             if matches!(code.as_str(), "model_mismatch" | "model_unverified") =>
         {
             FailureClass::HostContract
         }
-        PersistenceServiceError::Cli { .. } => return None,
+        PersistenceServiceError::Cli { .. } | PersistenceServiceError::CliStructured { .. } => {
+            return None;
+        }
         PersistenceServiceError::Retryable(_) | PersistenceServiceError::ModelOutputInvalid(_) => {
             FailureClass::RetryBudgetExhausted
         }
@@ -238,7 +242,8 @@ pub fn stage_failure_error_code(error: &PersistenceServiceError) -> String {
         PersistenceServiceError::Db(_) => "db".to_string(),
         PersistenceServiceError::Io(_) => "io".to_string(),
         PersistenceServiceError::Migration(_) => "migration".to_string(),
-        PersistenceServiceError::Cli { code, .. } => code.clone(),
+        PersistenceServiceError::Cli { code, .. }
+        | PersistenceServiceError::CliStructured { code, .. } => code.clone(),
         PersistenceServiceError::Cancelled(_) => "cancelled".to_string(),
     }
 }

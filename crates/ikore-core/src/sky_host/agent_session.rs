@@ -683,8 +683,13 @@ impl AgentSkySession {
             .app
             .initial_feature_package(&step)
             .map_err(|error| TerminalError::Process(error.error.message))?;
+        let resume_session_id = self
+            .pulse
+            .as_deref()
+            .and_then(|pulse| self.service.take_stage_resume_session(pulse));
         let mut turn = SkyCliTurn {
             context: package.as_ref().map(initial_package_prompt),
+            resume_session_id,
             ..Default::default()
         };
         if let CliTransportDecision::Mcp { bridge_binary, .. } = &decision {

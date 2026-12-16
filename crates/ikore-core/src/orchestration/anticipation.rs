@@ -67,12 +67,14 @@ impl PersistenceService {
                 );
                 continue;
             }
+            let backend =
+                Self::resolve_job_cli_backend_in_tx(&tx, &project, Some(pulse), &job.kind);
             let decision = self.admit_execution_in_tx(
                 &tx,
                 &project,
                 &job.id,
                 crate::host::admission::AdmissionPriority::Background,
-                None,
+                backend,
             )?;
             if decision.is_admitted() {
                 selected = Some((job, project));
@@ -252,6 +254,15 @@ impl PersistenceService {
         tokio::task::spawn_blocking(move|| {
             let db=service.connection()?;
             let pulse=handoff.recipient.pulsation_id.as_deref().expect("pulse");
+            // G3(b) / I29: when the developer clicked "Retry with smaller context", honor the
+            // persisted shrunk package directly so the retried prompt is strictly smaller and
+            // carries a new SHA-256 hash instead of re-collecting the full context.
+            if let Some(shrunk_package) = Self::load_shrunk_context_package_in_tx(&db, pulse)? {
+                let _ = service.save_active_context_package(pulse, &shrunk_package);
+                handoff.context = Some(shrunk_package);
+                handoff.validate_for(&handoff.recipient, budget).map_err(|e| invalid(e.to_string()))?;
+                return Ok(handoff);
+            }
             let (request,epoch)=Self::context_request(&db,&handoff.recipient)?;
             let prepared:Option<(String,String)>=db.query_row("SELECT a.content,a.content_sha256 FROM pulsation_preparation r JOIN artifacts a ON a.id=r.context_artifact_id JOIN jobs j ON j.id=a.producer_job_id WHERE r.pulsation_id=?1 AND r.input_revision=?2 AND r.prespec_state='ready' AND a.acceptance='accepted' AND a.kind='code_context' AND a.relative_path IS NULL AND a.content IS NOT NULL AND a.content_sha256 IS NOT NULL AND a.generation=j.generation AND a.input_revision=r.input_revision AND j.status='done' AND r.consumed_job_id IS NULL",params![pulse,handoff.recipient.input_revision],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             let old=prepared.as_ref().filter(|(s,hash)|ContentSha256::of(s.as_bytes()).as_str()==hash).and_then(|(s,_)|serde_json::from_str::<ContextPackageV1>(s).ok());
@@ -276,6 +287,7 @@ impl PersistenceService {
                 package.facts.references.retain(|r|r.source!=removed);
                 package.facts.coverage.truncated=true; package.facts.coverage.state=CoverageState::Partial;
             }
+            let _ = service.save_active_context_package(pulse, &package);
             handoff.context=Some(package);
             handoff.validate_for(&handoff.recipient,budget).map_err(|e|invalid(e.to_string()))?;
             let mut db=service.connection()?;

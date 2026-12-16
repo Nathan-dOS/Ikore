@@ -1,0 +1,1410 @@
+//! Feature 28 Layer 2 post-review regression tests (`G1`–`G11`) exercising REAL product paths
+//! (supervisor loop, `claim_next_pending_job`, stage failure handler, `TerminalService` + `cli_fixture`,
+//! `sky_mcp_injection`, `custom_pipelines`).
+//!
+//! Zero network, zero keyring, zero real providers, zero sleep synchronization for clocks.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ikore_contracts::AgentRole;
+use ikore_contracts::pipeline_file::{AgentFallbackConfigV1, AgentFallbackReserveV1};
+use ikore_core::host::admission::{AdmissionWarning, WaitReason};
+use ikore_core::host::quota_runtime::{
+    CliFailureAlert, DEFAULT_PIPELINE_ID, InMemoryQuotaUsageProvider, QuotaUsageProvider,
+    QuotaWaitStatus, RetrySmallerContextOutcome,
+};
+use ikore_core::llm::{Clock, LlmEventEnvelope, LlmEventSink};
+use ikore_core::orchestration::{
+    CodeContextFacts, CodeSnippet, CollectionBudget, ContentSha256, ContextCoverage,
+    ContextPackageV1, CoverageState, DocumentationAvailability, ExtractorRevision,
+    RelativeSourcePath, SchemaV1, SourceRevision,
+};
+use ikore_core::persistence_service::{
+    CancelPulsationJobsRequest, CreateProjectRequest, CreatePulsationRequest,
+    GetPulsationRuntimeSnapshotRequest, PersistenceService,
+};
+use ikore_core::terminals::{
+    AgentExecutionMode, CliBackend, CliModelSelectionSource, JobDetailedSample, JobLightSample,
+    NativeResourceProbe, OsProcessIdentity, ProcessTreeJob, RawProcessEntry, SystemMemory,
+    TerminalEventEnvelope, TerminalEventSink, TerminalService, ThinkingLevel,
+    UpdateCliAgentConfigRequest,
+};
+use ikore_test_support::{
+    FixedEmbeddingGateway, FixedJitter, IsolatedTestEnvironment, ManualClock, MemoryCredentialStore,
+};
+use rusqlite::params;
+use tokio_util::sync::CancellationToken;
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+
+#[derive(Default)]
+struct NullLlmSink;
+impl LlmEventSink for NullLlmSink {
+    fn emit(&self, _envelope: &LlmEventEnvelope) {}
+}
+
+struct FakeProbe {
+    total_bytes: u64,
+    available_bytes: u64,
+}
+
+impl FakeProbe {
+    fn new(total_gib: u64, available_gib: u64) -> Self {
+        Self {
+            total_bytes: total_gib * GIB,
+            available_bytes: available_gib * GIB,
+        }
+    }
+}
+
+impl NativeResourceProbe for FakeProbe {
+    fn logical_cores(&self) -> u32 {
+        8
+    }
+
+    fn system_memory(&self) -> std::io::Result<SystemMemory> {
+        Ok(SystemMemory {
+            total_bytes: self.total_bytes,
+            available_bytes: self.available_bytes,
+        })
+    }
+
+    fn sample_job_light(&self, _job: &ProcessTreeJob) -> std::io::Result<JobLightSample> {
+        Ok(JobLightSample::default())
+    }
+
+    fn sample_job_detailed(&self, _job: &ProcessTreeJob) -> std::io::Result<JobDetailedSample> {
+        Ok(JobDetailedSample::default())
+    }
+
+    fn sample_process_table(&self) -> std::io::Result<Vec<RawProcessEntry>> {
+        Ok(Vec::new())
+    }
+
+    fn read_process_identity(&self, _pid: u32) -> std::io::Result<Option<OsProcessIdentity>> {
+        Ok(None)
+    }
+}
+
+struct TestEnv {
+    env: IsolatedTestEnvironment,
+    service: PersistenceService,
+    clock: Arc<ManualClock>,
+    project_id: String,
+}
+
+impl TestEnv {
+    fn new(name: &str) -> Self {
+        let env = IsolatedTestEnvironment::new();
+        let clock = Arc::new(ManualClock::new(
+            "2026-12-16T10:00:00Z".parse().expect("fixed time"),
+        ));
+        let service = PersistenceService::initialize_with_dependencies(
+            env.data_dir(),
+            Arc::new(NullLlmSink),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(FixedEmbeddingGateway::default()),
+            clock.clone(),
+            Arc::new(FixedJitter::default()),
+            reqwest::Client::new(),
+        )
+        .expect("init isolated persistence service");
+        let project = service
+            .create_project(CreateProjectRequest {
+                workspace_path: env.workspace_dir().to_string_lossy().into_owned(),
+                name: Some(name.to_owned()),
+            })
+            .expect("create project")
+            .project;
+        Self {
+            env,
+            service,
+            clock,
+            project_id: project.id,
+        }
+    }
+}
+
+#[derive(Default)]
+struct CollectSink(Mutex<Vec<TerminalEventEnvelope>>);
+
+impl TerminalEventSink for CollectSink {
+    fn emit(&self, envelope: &TerminalEventEnvelope) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(envelope.clone());
+    }
+}
+
+fn cli_fixture_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_cli_fixture"))
+}
+
+/// Installs fast `cli_fixture` stubs for all 5 official CLIs in `bin_dir` and sets `PATH`
+/// so `refresh_discovery()` never probes real machine CLIs.
+fn install_all_fake_clis(bin_dir: &std::path::Path, claude_stream: &str) {
+    fs::create_dir_all(bin_dir).expect("create fake-bin");
+    let src = cli_fixture_binary();
+    for name in ["codex", "claude", "gemini", "opencode", "agy"] {
+        let dst = bin_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(&src, &dst).expect("copy cli_fixture");
+    }
+    fs::write(bin_dir.join("claude.fixture-state"), "stream_replay").expect("write fixture state");
+    fs::write(bin_dir.join("claude.fixture-stream.jsonl"), claude_stream)
+        .expect("write fixture stream");
+    // SAFETY: cargo-nextest runs every integration test in an isolated OS process.
+    unsafe {
+        std::env::set_var("PATH", std::env::join_paths([bin_dir]).expect("join PATH"));
+    }
+}
+
+fn configure_role_cli(
+    terminals: &TerminalService,
+    project_id: &str,
+    role: AgentRole,
+    mode: AgentExecutionMode,
+    backend: CliBackend,
+    model: Option<&str>,
+) {
+    terminals
+        .repository()
+        .ensure_project_configs(project_id, false)
+        .expect("ensure project configs");
+    let current = terminals
+        .repository()
+        .get_config(project_id, role)
+        .expect("get role config");
+    terminals
+        .update_config(UpdateCliAgentConfigRequest {
+            project_id: project_id.to_owned(),
+            agent_role: role,
+            execution_mode: mode,
+            backend,
+            model: model.map(str::to_owned),
+            model_profile: None,
+            model_source: CliModelSelectionSource::Manual,
+            thinking_level: ThinkingLevel::Default,
+            custom_executable: None,
+            custom_args: Vec::new(),
+            custom_risk_ack: false,
+            cli_silence_timeout_ms: None,
+            expected_version: current.version,
+        })
+        .expect("update role config");
+}
+
+fn run_supervisor_until(
+    rt: &tokio::runtime::Runtime,
+    service: &PersistenceService,
+    predicate: impl Fn() -> bool,
+) {
+    rt.block_on(async {
+        let cancel = CancellationToken::new();
+        let sup_service = service.clone();
+        let sup_cancel = cancel.clone();
+        let sup_handle = tokio::spawn(async move {
+            sup_service.run_job_worker_until(sup_cancel).await;
+        });
+
+        for _ in 0..400 {
+            if predicate() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        cancel.cancel();
+        let _ = sup_handle.await;
+    });
+}
+
+fn sample_shrinkable_context_package(project_id: &str, pulsation_id: &str) -> ContextPackageV1 {
+    let body = (1..=20)
+        .map(|i| format!("pub fn step_{i}() {{ /* detailed auth implementation line {i} */ }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source_a = SourceRevision {
+        project_id: project_id.to_owned(),
+        relative_path: RelativeSourcePath::new("src/auth/login.rs").expect("valid path"),
+        content_sha256: ContentSha256::of(body.as_bytes()),
+    };
+    let source_b = SourceRevision {
+        project_id: project_id.to_owned(),
+        relative_path: RelativeSourcePath::new("src/auth/tokens.rs").expect("valid path"),
+        content_sha256: ContentSha256::of(b"pub fn issue_token() {}\n"),
+    };
+    ContextPackageV1 {
+        schema_version: SchemaV1,
+        pulsation_id: pulsation_id.to_owned(),
+        input_revision: 1,
+        ruleset_version: "1".to_owned(),
+        observed_base_epoch: 1,
+        budget: CollectionBudget::default(),
+        facts: CodeContextFacts {
+            schema_version: SchemaV1,
+            project_id: project_id.to_owned(),
+            extractor: ExtractorRevision {
+                name: "tree-sitter".to_owned(),
+                version: "2".to_owned(),
+                policy_version: "2".to_owned(),
+                resolution_context: None,
+            },
+            scope: "src/auth".to_owned(),
+            candidate_set_sha256: None,
+            sources: vec![source_a.clone(), source_b.clone()],
+            snippets: vec![
+                CodeSnippet {
+                    source: source_a,
+                    start_line: 1,
+                    end_line: 20,
+                    content: body.clone(),
+                },
+                CodeSnippet {
+                    source: source_b,
+                    start_line: 1,
+                    end_line: 1,
+                    content: "pub fn issue_token() {}\n".to_owned(),
+                },
+            ],
+            symbols: Vec::new(),
+            references: Vec::new(),
+            coverage: ContextCoverage {
+                state: CoverageState::Complete,
+                documentation: DocumentationAvailability::Unknown,
+                enumerated_files: 2,
+                read_bytes: body.len() as u64 + 24,
+                truncated: false,
+                diagnostics: vec!["verbose diagnostic entry".to_owned()],
+            },
+        },
+        created_at: "2026-12-16T10:00:00Z".to_owned(),
+    }
+}
+
+// =============================================================================
+// GROUP 1 — G1, G2, G3 (Quota Admission, Quota Wait/Resume, Structured Alerts)
+// =============================================================================
+
+#[test]
+fn g1_real_claim_next_pending_job_enforces_quota_limit_for_background_stage() {
+    let t = TestEnv::new("G1 Quota Admission");
+    let service = t.service.clone();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminals = TerminalService::new(
+        service.database_path(),
+        rt.handle().clone(),
+        Arc::new(CollectSink::default()),
+    )
+    .expect("init terminals");
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G1 Background Feature".into(),
+        })
+        .expect("create pulsation")
+        .pulsation;
+    {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        db.execute(
+            "UPDATE jobs SET origin='background' WHERE pulsation_id=?1 AND status='pending'",
+            [&pulse.id],
+        )
+        .unwrap();
+    }
+
+    let meter = Arc::new(InMemoryQuotaUsageProvider::new());
+    meter.set_known(
+        CliBackend::Claude,
+        "primary",
+        92.0,
+        Some("5h".to_owned()),
+        None,
+    );
+    service.set_quota_usage_provider(Some(meter as Arc<dyn QuotaUsageProvider>));
+
+    // 1. Background stage job at 92% quota stays pending with WaitReason::QuotaLimit.
+    let claimed = service
+        .claim_next_pending_job()
+        .expect("claim_next_pending_job");
+    assert!(
+        claimed.is_none(),
+        "G1: background stage job on Claude at 92% quota MUST NOT be claimed (claimed: {:?})",
+        claimed.map(|(j, _)| j.id)
+    );
+    assert!(
+        matches!(
+            service.admission_wait_reason(&pulse.id),
+            Some(WaitReason::QuotaLimit {
+                used_percent: 92,
+                ..
+            })
+        ),
+        "G1: expected WaitReason::QuotaLimit(92%), got {:?}",
+        service.admission_wait_reason(&pulse.id)
+    );
+
+    // 2. Switching the same job to developer origin admits it with QuotaLimitApproaching warning!
+    {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        db.execute(
+            "UPDATE jobs SET origin='developer' WHERE pulsation_id=?1 AND status='pending'",
+            [&pulse.id],
+        )
+        .unwrap();
+    }
+    let (dev_job, _) = service
+        .claim_next_pending_job()
+        .expect("claim dev job")
+        .expect("G1: developer-origin stage job at 92% must be admitted with warning");
+    assert_eq!(dev_job.pulsation_id.as_deref(), Some(pulse.id.as_str()));
+    let status = service.admission_status().expect("admission status");
+    assert!(
+        status.warnings.iter().any(|w| matches!(
+            w,
+            AdmissionWarning::QuotaLimitApproaching {
+                used_percent: 92,
+                limit_percent: 90,
+                ..
+            }
+        )),
+        "G1: developer admission at 92% must emit QuotaLimitApproaching warning (got {:?})",
+        status.warnings
+    );
+
+    // Clean up slot & create a second background job to verify `mayExceedQuota` override.
+    {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        db.execute("DELETE FROM runtime_slots", []).unwrap();
+        db.execute(
+            "UPDATE jobs SET status='pending', origin='background' WHERE id=?1",
+            [&dev_job.id],
+        )
+        .unwrap();
+    }
+    service
+        .set_pipeline_may_exceed_quota(&t.project_id, DEFAULT_PIPELINE_ID, true)
+        .expect("enable mayExceedQuota");
+    let (override_job, _) = service
+        .claim_next_pending_job()
+        .expect("claim with mayExceedQuota")
+        .expect("G1: background job with mayExceedQuota enabled must be admitted");
+    assert_eq!(override_job.id, dev_job.id);
+
+    // 3. API-direct stage returns NotApplicable (never blocked by Claude 92% quota).
+    service
+        .set_pipeline_may_exceed_quota(&t.project_id, DEFAULT_PIPELINE_ID, false)
+        .expect("disable mayExceedQuota");
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::ApiDirect,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+    {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        db.execute("DELETE FROM runtime_slots", []).unwrap();
+        db.execute(
+            "UPDATE jobs SET status='pending', origin='background' WHERE id=?1",
+            [&dev_job.id],
+        )
+        .unwrap();
+    }
+    let (api_job, _) = service
+        .claim_next_pending_job()
+        .expect("claim api-direct stage")
+        .expect("G1: API-direct stage must not be blocked by CLI quota (NotApplicable)");
+    assert_eq!(api_job.id, dev_job.id);
+}
+
+#[test]
+fn g1_real_claim_next_pending_job_uses_measured_per_cli_ram_weights() {
+    let t = TestEnv::new("G1 Per-CLI RAM Weights");
+    let service = t.service.clone();
+
+    // 16 GiB total (10% reserve = 1,638 MiB), 2 GiB free (2,048 MiB) -> 409 MiB headroom!
+    // Codex measured weight = 96 MiB (fits!); OpenCode measured weight = 1,280 MiB (blocked!).
+    service
+        .host()
+        .resources()
+        .set_probe(Arc::new(FakeProbe::new(16, 2)) as Arc<dyn NativeResourceProbe>);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminals = TerminalService::new(
+        service.database_path(),
+        rt.handle().clone(),
+        Arc::new(CollectSink::default()),
+    )
+    .expect("init terminals");
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Opencode,
+        Some("openai/gpt-5.4"),
+    );
+
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G1 OpenCode Weight Test".into(),
+        })
+        .expect("create pulsation")
+        .pulsation;
+
+    // OpenCode (1,280 MiB) exceeds the 409 MiB headroom -> MUST wait with InsufficientFreeRam(1280 MiB)!
+    let claimed = service.claim_next_pending_job().expect("claim opencode");
+    assert!(
+        claimed.is_none(),
+        "G1: OpenCode (1280 MiB) must wait when only 409 MiB headroom exists above reserve"
+    );
+    assert!(
+        matches!(
+            service.admission_wait_reason(&pulse.id),
+            Some(WaitReason::InsufficientFreeRam { required_bytes, .. }) if required_bytes == 1280 * MIB
+        ),
+        "G1: expected InsufficientFreeRam with OpenCode 1280 MiB weight, got {:?}",
+        service.admission_wait_reason(&pulse.id)
+    );
+
+    // Switching the project role to Codex (96 MiB) fits inside the same 409 MiB headroom -> admitted!
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Codex,
+        Some("gpt-5.4"),
+    );
+    let claimed_codex = service
+        .claim_next_pending_job()
+        .expect("claim codex")
+        .expect("G1: Codex (96 MiB) must be admitted within 409 MiB headroom");
+    assert_eq!(
+        claimed_codex.0.pulsation_id.as_deref(),
+        Some(pulse.id.as_str())
+    );
+}
+
+#[test]
+fn g2_real_supervisor_parks_quota_exhausted_stage_preserves_ownership_without_cli_fallback_checkpoint()
+ {
+    let t = TestEnv::new("G2 Quota Wait");
+    let service = t.service.clone();
+
+    let reset_unix = t.clock.now().timestamp() + 3600;
+    let stream = format!(
+        "# exit: 1\n\
+         {{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-quota-sess-1\",\"model\":\"claude-sonnet-4-6\"}}\n\
+         {{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":{reset_unix}}},\"session_id\":\"claude-quota-sess-1\"}}\n\
+         {{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"Quota exhausted\",\"session_id\":\"claude-quota-sess-1\"}}\n"
+    );
+    install_all_fake_clis(&t.env.data_dir().join("g2-fake-bin"), &stream);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let terminals = rt.block_on(async {
+        let term = Arc::new(
+            TerminalService::new(
+                service.database_path(),
+                tokio::runtime::Handle::current(),
+                Arc::new(CollectSink::default()),
+            )
+            .expect("init terminals"),
+        );
+        let _ = term.refresh_discovery().await;
+        term
+    });
+    service.attach_terminal_service(terminals.clone());
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G2 Quota Wait Feature".into(),
+        })
+        .expect("create pulsation")
+        .pulsation;
+
+    {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        db.execute(
+            "INSERT INTO write_owners(project, path_key, path, execution) VALUES (?1, ?2, ?3, ?4)",
+            params![&t.project_id, "src/lib.rs", "src/lib.rs", &pulse.id],
+        )
+        .unwrap();
+    }
+
+    run_supervisor_until(&rt, &service, || {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        let waiting_quota: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM quota_wait_states WHERE execution_id=?1 AND status='waiting'",
+                [&pulse.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let checkpoint_or_failed: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM pulsations WHERE id=?1 AND status IN ('checkpoint','failed')",
+                [&pulse.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        waiting_quota > 0 || checkpoint_or_failed > 0
+    });
+
+    // 1. Parked in quota_wait_states with structured reset time & session_id.
+    let waits = service
+        .list_quota_wait_states(Some(&t.project_id))
+        .expect("list quota waits");
+    assert_eq!(waits.len(), 1, "G2: expected 1 quota wait, got {:?}", waits);
+    assert_eq!(waits[0].execution_id, pulse.id);
+    assert_eq!(waits[0].status, QuotaWaitStatus::Waiting);
+    assert_eq!(waits[0].display_status, "Continues at 11:00");
+    assert_eq!(waits[0].session_id.as_deref(), Some("claude-quota-sess-1"));
+    assert_eq!(waits[0].quota_window.as_deref(), Some("five_hour"));
+
+    // 2. Surfaced in the real UI read model (`PulsationRuntimeSnapshot.quota_waits`).
+    let snapshot = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .expect("runtime snapshot")
+        .snapshot;
+    assert_eq!(snapshot.quota_waits.len(), 1);
+    assert_eq!(
+        snapshot.quota_waits[0].record.display_status,
+        "Continues at 11:00"
+    );
+    assert!(snapshot.quota_waits[0].alert.is_some());
+
+    // 3. Zero blocking cli_fallback checkpoint, runtime slot released, file ownership kept (N35, N55).
+    let db = rusqlite::Connection::open(service.database_path()).unwrap();
+    let fallback_checkpoints: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM checkpoints WHERE pulsation_id=?1 AND kind='cli_fallback' AND status='waiting'",
+            [&pulse.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fallback_checkpoints, 0);
+    let slots: i64 = db
+        .query_row("SELECT COUNT(*) FROM runtime_slots", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(slots, 0, "G2: runtime slot must be released while parked");
+    let held_owners: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM write_owners WHERE project=?1 AND execution=?2",
+            params![&t.project_id, &pulse.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held_owners, 1, "G2: N35 file ownership must stay held");
+
+    // 4. Cancelling cleans up quota_wait_states (Lesson 8).
+    service
+        .cancel_pulsation_jobs(CancelPulsationJobsRequest {
+            pulsation_id: pulse.id.clone(),
+        })
+        .expect("cancel pulsation");
+    let snapshot_after = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .expect("runtime snapshot after cancel")
+        .snapshot;
+    assert!(
+        snapshot_after.quota_waits.is_empty(),
+        "G2 Lesson 8: cancelling must clear active quota wait state"
+    );
+}
+
+#[test]
+fn g2_six_waiting_executions_resume_in_three_batches_via_real_supervisor_in_priority_order_and_survive_restart()
+ {
+    let t = TestEnv::new("G2 Batched Supervisor Resume");
+    let service = t.service.clone();
+
+    // Create 6 real pulsations across 6 separate projects so none serializes behind another,
+    // all parked on the exact same reset time T with mixed priorities:
+    // p0=Background, p1=Developer, p2=Viewing, p3=Background, p4=Developer, p5=Background.
+    let reset_at = t.clock.now() + chrono::Duration::minutes(30);
+    let priorities = [
+        ikore_core::host::admission::AdmissionPriority::Background,
+        ikore_core::host::admission::AdmissionPriority::Developer,
+        ikore_core::host::admission::AdmissionPriority::Viewing,
+        ikore_core::host::admission::AdmissionPriority::Background,
+        ikore_core::host::admission::AdmissionPriority::Developer,
+        ikore_core::host::admission::AdmissionPriority::Background,
+    ];
+    let mut pulse_ids = Vec::new();
+    for (idx, priority) in priorities.iter().enumerate() {
+        let ws = t.env.workspace_dir().join(format!("proj-{idx}"));
+        fs::create_dir_all(&ws).unwrap();
+        let proj = service
+            .create_project(CreateProjectRequest {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                name: Some(format!("Project {idx}")),
+            })
+            .unwrap()
+            .project;
+        let pulse = service
+            .create_pulsation(CreatePulsationRequest {
+                project_id: proj.id.clone(),
+                feature_name: format!("Feature {idx}"),
+            })
+            .unwrap()
+            .pulsation;
+        // Park its pending job into quota-wait state (far future available_at) + keep write ownership.
+        {
+            let db = rusqlite::Connection::open(service.database_path()).unwrap();
+            db.execute(
+                "UPDATE jobs SET available_at='9999-12-31T23:59:59Z' WHERE pulsation_id=?1",
+                [&pulse.id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO write_owners(project, path_key, path, execution) VALUES (?1, ?2, ?3, ?4)",
+                params![&proj.id, "src/main.rs", "src/main.rs", &pulse.id],
+            )
+            .unwrap();
+        }
+        service
+            .park_execution_for_quota(
+                &pulse.id,
+                &proj.id,
+                CliBackend::Claude,
+                "primary",
+                Some(&format!("sess-{idx}")),
+                *priority,
+                Some(reset_at),
+                Some("5h"),
+                true,
+            )
+            .unwrap();
+        t.clock.advance(chrono::Duration::seconds(1));
+        pulse_ids.push(pulse.id);
+    }
+
+    // Install quota meter with healthy headroom after reset.
+    let meter = Arc::new(InMemoryQuotaUsageProvider::new());
+    meter.set_known(
+        CliBackend::Claude,
+        "primary",
+        10.0,
+        Some("5h".to_owned()),
+        None,
+    );
+    service.set_quota_usage_provider(Some(meter.clone() as Arc<dyn QuotaUsageProvider>));
+
+    // Before reset time T: supervisor step resumes 0!
+    let before = service.step_quota_resume_batches().unwrap();
+    assert!(before.dispatched.is_empty());
+    assert_eq!(before.remaining_waiting, 6);
+
+    // Advance clock to reset time T.
+    t.clock.advance(chrono::Duration::seconds(30 * 60));
+
+    // Hold global CLI cap via a ManualExecutionGuard so we observe pure supervisor quota-resume
+    // batching cleanly without claiming jobs onto an unconfigured LLM.
+    let _hold_cap = {
+        let mut l = service.host().limits();
+        l.max_concurrent_clis = 1;
+        service.update_host_limits(l).unwrap();
+        service
+            .admit_manual_execution(&t.project_id, "hold-slot", None)
+            .unwrap()
+    };
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let count_resumed = |svc: &PersistenceService| -> Vec<String> {
+        svc.list_quota_wait_states(None)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.status == QuotaWaitStatus::Resumed)
+            .map(|r| r.execution_id)
+            .collect()
+    };
+
+    // Batch 1 (at T): supervisor MUST resume EXACTLY 2: p2 (Viewing) and p1 (Developer #1)!
+    run_supervisor_until(&rt, &service, || count_resumed(&service).len() >= 2);
+    let batch1 = count_resumed(&service);
+    assert_eq!(batch1.len(), 2, "Batch 1 must dispatch exactly 2");
+    assert!(
+        batch1.contains(&pulse_ids[2]),
+        "Viewing (p2) must resume first"
+    );
+    assert!(
+        batch1.contains(&pulse_ids[1]),
+        "Developer #1 (p1) must resume second"
+    );
+
+    // Advance 5 s (< 10 s batch interval): still only 2 resumed!
+    t.clock.advance(chrono::Duration::seconds(5));
+    let mid = service.step_quota_resume_batches().unwrap();
+    assert!(mid.dispatched.is_empty(), "Must wait 10 s between batches");
+
+    // Batch 2 (at T + 10 s): supervisor resumes EXACTLY 2 more: p4 (Developer #2) and p0 (Background #1)!
+    t.clock.advance(chrono::Duration::seconds(5));
+    run_supervisor_until(&rt, &service, || count_resumed(&service).len() >= 4);
+    let batch2 = count_resumed(&service);
+    assert_eq!(batch2.len(), 4, "Batch 2 must bring total resumed to 4");
+    assert!(
+        batch2.contains(&pulse_ids[4]),
+        "Developer #2 (p4) must resume in batch 2"
+    );
+    assert!(
+        batch2.contains(&pulse_ids[0]),
+        "Background #1 (p0) must resume in batch 2"
+    );
+
+    // Simulate APP RESTART (Lesson 8): instantiate a brand-new PersistenceService on the same data_dir!
+    let restarted_clock = Arc::new(ManualClock::new(
+        t.clock.now() + chrono::Duration::seconds(10),
+    ));
+    let restarted = PersistenceService::initialize_with_dependencies(
+        t.env.data_dir(),
+        Arc::new(NullLlmSink),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(FixedEmbeddingGateway::default()),
+        restarted_clock,
+        Arc::new(FixedJitter::default()),
+        reqwest::Client::new(),
+    )
+    .expect("restarted PersistenceService");
+    restarted.set_quota_usage_provider(Some(meter as Arc<dyn QuotaUsageProvider>));
+    let _hold_cap2 = {
+        let mut l = restarted.host().limits();
+        l.max_concurrent_clis = 1;
+        restarted.update_host_limits(l).unwrap();
+        restarted
+            .admit_manual_execution(&t.project_id, "hold-slot-2", None)
+            .unwrap()
+    };
+
+    // Batch 3 after restart (at T + 20 s): resumes final 2: p3 (Background #2) and p5 (Background #3)!
+    run_supervisor_until(&rt, &restarted, || count_resumed(&restarted).len() >= 6);
+    let batch3 = count_resumed(&restarted);
+    assert_eq!(
+        batch3.len(),
+        6,
+        "All 6 must be resumed across 3 batches including after restart"
+    );
+    assert!(batch3.contains(&pulse_ids[3]));
+    assert!(batch3.contains(&pulse_ids[5]));
+
+    // Every resumed job now has `available_at IS NULL` (claimable!) and file ownership intact!
+    let db = rusqlite::Connection::open(service.database_path()).unwrap();
+    let claimable: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE status='pending' AND available_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(claimable, 6);
+    let owners: i64 = db
+        .query_row("SELECT COUNT(*) FROM write_owners", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(owners, 6, "All 6 executions must keep file ownership");
+}
+
+#[test]
+fn g2_unknown_reset_shows_reset_time_unknown_and_escalates_after_5_failed_resumes() {
+    let t = TestEnv::new("G2 Unknown Reset");
+    let service = t.service.clone();
+
+    let stream = "\
+        # exit: 1\n\
+        {\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-unknown-reset\",\"model\":\"claude-sonnet-4-6\"}\n\
+        {\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\"},\"session_id\":\"claude-unknown-reset\"}\n\
+        {\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"Quota exhausted\",\"session_id\":\"claude-unknown-reset\"}\n";
+    install_all_fake_clis(&t.env.data_dir().join("g2-unknown-bin"), stream);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminals = rt.block_on(async {
+        let term = Arc::new(
+            TerminalService::new(
+                service.database_path(),
+                tokio::runtime::Handle::current(),
+                Arc::new(CollectSink::default()),
+            )
+            .expect("init terminals"),
+        );
+        let _ = term.refresh_discovery().await;
+        term
+    });
+    service.attach_terminal_service(terminals.clone());
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G2 Unknown Reset Feature".into(),
+        })
+        .unwrap()
+        .pulsation;
+
+    run_supervisor_until(&rt, &service, || {
+        !service
+            .list_quota_wait_states(Some(&t.project_id))
+            .unwrap()
+            .is_empty()
+    });
+
+    let waits = service.list_quota_wait_states(Some(&t.project_id)).unwrap();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].display_status, "Reset time unknown");
+    assert!(waits[0].waiting_quota_until.is_none());
+    assert!(
+        waits[0].next_attempt_at.is_some(),
+        "Unknown reset must still schedule backoff probe"
+    );
+
+    // Keep meter at 100% -> backoff 1, 2, 4, 8 min -> escalates to NeedsHuman on 5th failed attempt!
+    let meter = Arc::new(InMemoryQuotaUsageProvider::new());
+    meter.set_known(
+        CliBackend::Claude,
+        "primary",
+        100.0,
+        Some("5h".to_owned()),
+        None,
+    );
+    service.set_quota_usage_provider(Some(meter as Arc<dyn QuotaUsageProvider>));
+
+    for step_minutes in [1u64, 1, 2, 4, 8] {
+        t.clock
+            .advance(chrono::Duration::seconds((step_minutes * 60 + 1) as i64));
+        let _ = service.step_quota_resume_batches().unwrap();
+    }
+    let waits = service.list_quota_wait_states(Some(&t.project_id)).unwrap();
+    assert_eq!(waits[0].status, QuotaWaitStatus::NeedsHuman);
+    assert!(
+        waits[0]
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("5 attempts") && e.contains("Developer action required")),
+        "Escalation must include visible reason: {:?}",
+        waits[0].last_error
+    );
+    let _ = pulse;
+}
+
+#[test]
+fn g3_real_cli_401_third_attempt_names_account_and_403_is_distinct_permission_denied() {
+    let t = TestEnv::new("G3 Auth 401 vs 403");
+    let service = t.service.clone();
+
+    // Register a named extra account "Work" and bind the project to it so we verify the account
+    // name appears verbatim in the 401x3 expired-login alert!
+    let account = service
+        .register_extra_cli_account(CliBackend::Claude, "Work")
+        .expect("register Work account");
+    service
+        .set_project_cli_account(&t.project_id, CliBackend::Claude, Some(&account.id))
+        .expect("bind Work account");
+
+    let bin_dir = t.env.data_dir().join("g3-auth-bin");
+    let stream_401 = "\
+        # exit: 1\n\
+        {\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"auth-401-sess\",\"model\":\"claude-sonnet-4-6\"}\n\
+        {\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":1,\"error_status\":401,\"error\":\"authentication_failed\"}\n\
+        {\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":2,\"error_status\":401,\"error\":\"authentication_failed\"}\n\
+        {\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":3,\"error_status\":401,\"error\":\"authentication_failed\"}\n\
+        {\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"api_error_status\":401,\"result\":\"401 Unauthorized\"}\n";
+    install_all_fake_clis(&bin_dir, stream_401);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminals = rt.block_on(async {
+        let term = Arc::new(
+            TerminalService::new(
+                service.database_path(),
+                tokio::runtime::Handle::current(),
+                Arc::new(CollectSink::default()),
+            )
+            .expect("init terminals"),
+        );
+        let _ = term.refresh_discovery().await;
+        term
+    });
+    service.attach_terminal_service(terminals.clone());
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+
+    let p401 = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G3 401 Feature".into(),
+        })
+        .unwrap()
+        .pulsation;
+
+    run_supervisor_until(&rt, &service, || {
+        !service
+            .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+                project_id: t.project_id.clone(),
+            })
+            .unwrap()
+            .snapshot
+            .cli_alerts
+            .is_empty()
+    });
+
+    let snap401 = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .unwrap()
+        .snapshot;
+    let auth_expired = snap401.cli_alerts.iter().find(|a| {
+        matches!(
+            a,
+            CliFailureAlert::AuthExpired {
+                execution_id,
+                account_label,
+                attempts,
+                message,
+                ..
+            } if execution_id == &p401.id
+                && account_label == "Work"
+                && *attempts >= 3
+                && message.contains("Login expired")
+                && message.contains("Work")
+        )
+    });
+    assert!(
+        auth_expired.is_some(),
+        "G3: 401 on 3rd attempt must emit AuthExpired naming account 'Work' (got {:?})",
+        snap401.cli_alerts
+    );
+
+    // Clean up p401 and run HTTP 403 permission-denied through the exact same path!
+    service
+        .cancel_pulsation_jobs(CancelPulsationJobsRequest {
+            pulsation_id: p401.id.clone(),
+        })
+        .unwrap();
+
+    let stream_403 = "\
+        # exit: 1\n\
+        {\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"auth-403-sess\",\"model\":\"claude-sonnet-4-6\"}\n\
+        {\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"api_error_status\":403,\"api_error_type\":\"permission_error\",\"result\":\"403 Forbidden\"}\n";
+    fs::write(bin_dir.join("claude.fixture-stream.jsonl"), stream_403).unwrap();
+
+    let p403 = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G3 403 Feature".into(),
+        })
+        .unwrap()
+        .pulsation;
+
+    run_supervisor_until(&rt, &service, || {
+        !service
+            .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+                project_id: t.project_id.clone(),
+            })
+            .unwrap()
+            .snapshot
+            .cli_alerts
+            .is_empty()
+    });
+
+    let snap403 = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .unwrap()
+        .snapshot;
+    let perm_denied = snap403.cli_alerts.iter().find(|a| {
+        matches!(
+            a,
+            CliFailureAlert::PermissionDenied {
+                execution_id,
+                account_label,
+                message,
+                ..
+            } if execution_id == &p403.id
+                && account_label == "Work"
+                && message.contains("HTTP 403")
+                && !message.contains("Login expired")
+        )
+    });
+    assert!(
+        perm_denied.is_some(),
+        "G3: 403 must emit distinct PermissionDenied alert (got {:?})",
+        snap403.cli_alerts
+    );
+}
+
+#[test]
+fn g3_real_cli_context_full_shrinks_package_with_new_hash_and_stops_when_irreducible() {
+    let t = TestEnv::new("G3 Context Full");
+    let service = t.service.clone();
+
+    let stream_ctx = "\
+        # exit: 1\n\
+        {\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"ctx-full-sess\",\"model\":\"claude-sonnet-4-6\"}\n\
+        {\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"api_error_type\":\"context_length_exceeded\",\"result\":\"prompt is too long: 210000 tokens > 200000 maximum\"}\n";
+    install_all_fake_clis(&t.env.data_dir().join("g3-ctx-bin"), stream_ctx);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminals = rt.block_on(async {
+        let term = Arc::new(
+            TerminalService::new(
+                service.database_path(),
+                tokio::runtime::Handle::current(),
+                Arc::new(CollectSink::default()),
+            )
+            .expect("init terminals"),
+        );
+        let _ = term.refresh_discovery().await;
+        term
+    });
+    service.attach_terminal_service(terminals.clone());
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G3 Context Full Feature".into(),
+        })
+        .unwrap()
+        .pulsation;
+
+    // Persist a realistic multi-snippet context package as produced for the stage.
+    let pkg = sample_shrinkable_context_package(&t.project_id, &pulse.id);
+    {
+        let db = rusqlite::Connection::open(service.database_path()).unwrap();
+        db.execute(
+            "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,?2,?3)",
+            params![
+                format!("stage.context_package.{}", pulse.id),
+                serde_json::to_string(&pkg).unwrap(),
+                t.clock.now().to_rfc3339()
+            ],
+        )
+        .unwrap();
+    }
+
+    run_supervisor_until(&rt, &service, || {
+        !service
+            .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+                project_id: t.project_id.clone(),
+            })
+            .unwrap()
+            .snapshot
+            .cli_alerts
+            .is_empty()
+    });
+
+    // 1. Alert offers "Retry with smaller context".
+    let snap = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .unwrap()
+        .snapshot;
+    assert!(
+        snap.cli_alerts.iter().any(|a| matches!(
+            a,
+            CliFailureAlert::ContextFull {
+                execution_id,
+                can_retry_with_smaller_context: true,
+                irreducible_reason: None,
+                ..
+            } if execution_id == &pulse.id
+        )),
+        "G3: cli_context_full with shrinkable package must offer retry (got {:?})",
+        snap.cli_alerts
+    );
+
+    // 2. Clicking "Retry with smaller context" shrinks strictly with a new SHA-256 hash and requeues!
+    let outcome = service
+        .retry_with_smaller_context(&pulse.id)
+        .expect("retry_with_smaller_context");
+    match outcome {
+        RetrySmallerContextOutcome::Requeued {
+            previous_chars,
+            new_chars,
+            previous_hash,
+            new_hash,
+            removed_items,
+        } => {
+            assert!(
+                new_chars < previous_chars,
+                "Shrunk package must be strictly smaller ({new_chars} < {previous_chars})"
+            );
+            assert_ne!(
+                new_hash, previous_hash,
+                "Shrunk package must have a different SHA-256 hash"
+            );
+            assert!(!removed_items.is_empty());
+        }
+        other => panic!("Expected Requeued, got {:?}", other),
+    }
+
+    // 3. Repeated shrinking eventually reaches Irreducible: option is NOT offered and reason is set.
+    let mut reached_irreducible = false;
+    for _ in 0..12 {
+        match service.retry_with_smaller_context(&pulse.id).unwrap() {
+            RetrySmallerContextOutcome::Requeued { .. } => {}
+            RetrySmallerContextOutcome::Irreducible { message, .. } => {
+                assert!(message.contains("cannot be reduced"));
+                reached_irreducible = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        reached_irreducible,
+        "Package must eventually become irreducible"
+    );
+    let snap_irr = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .unwrap()
+        .snapshot;
+    assert!(
+        snap_irr.cli_alerts.iter().any(|a| matches!(
+            a,
+            CliFailureAlert::ContextFull {
+                execution_id,
+                can_retry_with_smaller_context: false,
+                irreducible_reason: Some(_),
+                ..
+            } if execution_id == &pulse.id
+        )),
+        "G3: Irreducible context_full alert must disable retry option and explain why (got {:?})",
+        snap_irr.cli_alerts
+    );
+}
+
+#[test]
+fn g3_quota_alert_lists_project_reserves_first_marks_shared_quota_and_offers_switch_account_only_when_permitted()
+ {
+    let t = TestEnv::new("G3 Quota Reserves & Switch Account");
+    let service = t.service.clone();
+
+    let reset_unix = t.clock.now().timestamp() + 3600;
+    let stream = format!(
+        "# exit: 1\n\
+         {{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"reserves-sess\",\"model\":\"claude-sonnet-4-6\"}}\n\
+         {{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":{reset_unix}}},\"session_id\":\"reserves-sess\"}}\n\
+         {{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"Quota exhausted\",\"session_id\":\"reserves-sess\"}}\n"
+    );
+    install_all_fake_clis(&t.env.data_dir().join("g3-reserves-bin"), &stream);
+
+    // Configure project-allowed models and reserves with automatic fallback DISABLED (`enabled: false`):
+    // - Reserve 1: Claude Sonnet 4.6 (same Claude account -> shares_exhausted_quota = true)
+    // - Reserve 2: Codex gpt-5.4 (different CLI -> shares_exhausted_quota = false)
+    service
+        .set_project_allowed_models(
+            &t.project_id,
+            &[
+                (CliBackend::Claude, "claude-sonnet-4-6".into()),
+                (CliBackend::Codex, "gpt-5.4".into()),
+            ],
+        )
+        .unwrap();
+    service
+        .set_agent_fallback_config(
+            &t.project_id,
+            DEFAULT_PIPELINE_ID,
+            AgentRole::IntakeRouter.as_str(),
+            &AgentFallbackConfigV1 {
+                enabled: false,
+                reserves: vec![
+                    AgentFallbackReserveV1 {
+                        backend: "claude".into(),
+                        model: "claude-sonnet-4-6".into(),
+                    },
+                    AgentFallbackReserveV1 {
+                        backend: "codex".into(),
+                        model: "gpt-5.4".into(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    // Register a second Claude account ("Backup") without permitting it on the project yet:
+    // "Switch to account Backup" must NOT be offered until the project permits it (`I27`, `G3`).
+    let backup = service
+        .register_extra_cli_account(CliBackend::Claude, "Backup")
+        .expect("register Backup account");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let terminals = rt.block_on(async {
+        let term = Arc::new(
+            TerminalService::new(
+                service.database_path(),
+                tokio::runtime::Handle::current(),
+                Arc::new(CollectSink::default()),
+            )
+            .expect("init terminals"),
+        );
+        let _ = term.refresh_discovery().await;
+        term
+    });
+    service.attach_terminal_service(terminals.clone());
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::IntakeRouter,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-sonnet-4-6"),
+    );
+
+    let pulse = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G3 Reserves Feature".into(),
+        })
+        .unwrap()
+        .pulsation;
+
+    run_supervisor_until(&rt, &service, || {
+        !service
+            .list_quota_wait_states(Some(&t.project_id))
+            .unwrap()
+            .is_empty()
+    });
+
+    let snap = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .unwrap()
+        .snapshot;
+    let wait = &snap.quota_waits[0];
+    let alert = wait
+        .alert
+        .as_ref()
+        .expect("G3: quota wait snapshot must carry QuotaFailureAlert even when fallback is off");
+    assert_eq!(alert.reserve_options.len(), 2);
+    assert_eq!(alert.reserve_options[0].backend, CliBackend::Claude);
+    assert!(
+        alert.reserve_options[0].shares_exhausted_quota,
+        "Reserve sharing exhausted Claude account must be marked shares_exhausted_quota=true"
+    );
+    assert_eq!(alert.reserve_options[1].backend, CliBackend::Codex);
+    assert!(
+        !alert.reserve_options[1].shares_exhausted_quota,
+        "Reserve on Codex must be marked shares_exhausted_quota=false"
+    );
+    assert!(
+        alert.account_switch_options.is_empty(),
+        "G3: 'Switch to account' must stay empty when project has not permitted another account (got {:?})",
+        alert.account_switch_options
+    );
+
+    // Now explicitly permit "Backup" on the project -> human-only "Switch to account Backup" appears!
+    service
+        .set_project_permitted_cli_accounts(
+            &t.project_id,
+            CliBackend::Claude,
+            std::slice::from_ref(&backup.id),
+        )
+        .expect("permit Backup account on project");
+    let snap_permitted = service
+        .get_pulsation_runtime_snapshot(GetPulsationRuntimeSnapshotRequest {
+            project_id: t.project_id.clone(),
+        })
+        .unwrap()
+        .snapshot;
+    let alert_permitted = snap_permitted.quota_waits[0]
+        .alert
+        .as_ref()
+        .expect("rebuilt alert");
+    assert!(
+        alert_permitted
+            .account_switch_options
+            .iter()
+            .any(|opt| opt.display_text == "Switch to account Backup"),
+        "G3: human-only 'Switch to account Backup' must be offered once permitted (got {:?})",
+        alert_permitted.account_switch_options
+    );
+    // Zero automatic account rotation (N107): project stays bound to Primary!
+    let bound = service
+        .resolve_project_cli_account(&t.project_id, CliBackend::Claude)
+        .unwrap();
+    assert_eq!(bound.account_id, "primary");
+    let _ = pulse;
+}

@@ -1076,6 +1076,15 @@ impl PersistenceService {
                 &AcceptanceProvenance::default(),
                 root,
             )?;
+            tx.execute(
+                "DELETE FROM runtime_settings WHERE key IN (?1,?2,?3,?4)",
+                params![
+                    crate::host::quota_runtime::cli_alert_setting_key(pulse),
+                    crate::host::quota_runtime::stage_context_package_key(pulse),
+                    crate::host::quota_runtime::stage_shrunk_context_package_key(pulse),
+                    crate::host::quota_runtime::stage_resume_session_key(pulse),
+                ],
+            )?;
             let transition = crate::sky_host::agent_session::sky_stage_transition_after_acceptance(
                 tx,
                 pulse,

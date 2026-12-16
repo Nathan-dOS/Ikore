@@ -1362,6 +1362,8 @@ mod tests {
             failure_waiting_count: 0,
             active_jobs: Vec::new(),
             brownfield_coverage: None,
+            quota_waits: Vec::new(),
+            cli_alerts: Vec::new(),
         };
         model.apply_snapshot("project-1".into(), snapshot.clone(), None);
         assert_eq!(
@@ -1442,6 +1444,8 @@ mod tests {
                 verification_error_checkpoints: Vec::new(),
                 failure_waiting_count: 0,
                 background_agents_count: 2,
+                quota_waits: Vec::new(),
+                cli_alerts: Vec::new(),
             },
             Some("pulse-1"),
         );
@@ -1482,6 +1486,8 @@ mod tests {
                 verification_error_checkpoints: Vec::new(),
                 failure_waiting_count: 0,
                 background_agents_count: 1,
+                quota_waits: Vec::new(),
+                cli_alerts: Vec::new(),
             },
             None,
         );

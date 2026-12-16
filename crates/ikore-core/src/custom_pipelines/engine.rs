@@ -456,12 +456,18 @@ impl PersistenceService {
                 &default_policy,
                 is_viewing,
             );
+            let backend = Self::resolve_custom_step_cli_backend_in_tx(
+                &tx,
+                &candidate.project_id,
+                &candidate.json,
+                candidate.step_index,
+            );
             let decision = self.admit_execution_in_tx(
                 &tx,
                 &candidate.project_id,
                 &candidate.run_id,
                 priority,
-                None,
+                backend,
             )?;
             if !decision.is_admitted() {
                 continue;

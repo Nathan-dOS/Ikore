@@ -351,6 +351,53 @@ impl PersistenceService {
         Ok(format_extra_account_login_command(backend, &config_dir))
     }
 
+    /// Persists the list of extra account IDs explicitly permitted for `(project_id, backend)`
+    /// (`I27`, `N107`, `G3`). Used to gate human-only `"Switch to account X"` options in quota
+    /// alerts; defaults to empty (no account switching offered). Write UI owner: `4E`.
+    pub fn set_project_permitted_cli_accounts(
+        &self,
+        project_id: &str,
+        backend: CliBackend,
+        account_ids: &[String],
+    ) -> Result<(), Error> {
+        let key = format!(
+            "project.permitted_cli_accounts.{project_id}.{}",
+            backend.as_str()
+        );
+        let cleaned: Vec<String> = account_ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        let value = serde_json::to_string(&cleaned).map_err(|e| Error::Runtime(e.to_string()))?;
+        let now = self.clock.now().to_rfc3339();
+        let db = self.connection()?;
+        db.execute(
+            "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,?2,?3)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![key, value, now],
+        )?;
+        self.clear_all_quota_alerts();
+        Ok(())
+    }
+
+    /// Reads the account IDs explicitly permitted for `(project_id, backend)` (`I27`, `N107`).
+    pub fn project_permitted_cli_accounts(
+        &self,
+        project_id: &str,
+        backend: CliBackend,
+    ) -> Result<Vec<String>, Error> {
+        let key = format!(
+            "project.permitted_cli_accounts.{project_id}.{}",
+            backend.as_str()
+        );
+        let db = self.connection()?;
+        let raw = Self::read_runtime_setting(&db, &key)?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default())
+    }
+
     /// Lists human-only `"Switch to account X"` options for a quota alert (`I27`, `N107`).
     ///
     /// Only accounts explicitly permitted by the project are returned; if the project allows only
@@ -363,11 +410,16 @@ impl PersistenceService {
         permitted_account_ids: Option<&[String]>,
     ) -> Result<Vec<SwitchAccountOption>, Error> {
         let all = self.list_cli_accounts(Some(backend))?;
-        let Some(permitted) = permitted_account_ids else {
-            // Without an explicit multi-account allowance on the project, only the project's
-            // currently selected account is permitted, so no switch option is offered (`I27`).
-            let _ = project_id;
-            return Ok(Vec::new());
+        let stored_permitted;
+        let permitted: &[String] = match permitted_account_ids {
+            Some(explicit) => explicit,
+            None => {
+                stored_permitted = self.project_permitted_cli_accounts(project_id, backend)?;
+                if stored_permitted.is_empty() {
+                    return Ok(Vec::new());
+                }
+                &stored_permitted
+            }
         };
         Ok(all
             .into_iter()

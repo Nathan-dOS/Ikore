@@ -221,6 +221,8 @@ impl AdmissionDecision {
 /// Outcome of the Sublayer `2B` quota admission check (`I26`, `N106`, `F28-Q31`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuotaAdmissionOutcome {
+    /// Execution does not use a CLI backend (API direct or local host task); CLI quota does not apply (`G1`).
+    NotApplicable,
     Allow,
     AllowWithWarning(AdmissionWarning),
     Wait(WaitReason),
@@ -642,7 +644,7 @@ impl PersistenceService {
             )
         };
         match quota_outcome {
-            QuotaAdmissionOutcome::Allow => {}
+            QuotaAdmissionOutcome::NotApplicable | QuotaAdmissionOutcome::Allow => {}
             QuotaAdmissionOutcome::AllowWithWarning(warning) => {
                 quota_warnings.push(warning);
             }

@@ -3446,6 +3446,8 @@ fn pulsation_status_transitions_feed_the_activity_list(cx: &mut TestAppContext) 
                 background_agents_count: 0,
                 active_jobs: Vec::new(),
                 brownfield_coverage: None,
+                quota_waits: Vec::new(),
+                cli_alerts: Vec::new(),
             },
             None,
             cx,

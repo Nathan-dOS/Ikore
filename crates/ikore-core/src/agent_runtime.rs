@@ -162,6 +162,11 @@ pub enum AgentRuntimeError {
         code: String,
         message: String,
     },
+    CliStructured {
+        code: String,
+        message: String,
+        details: Box<crate::terminals::CliFailureDetails>,
+    },
     Schema(String),
     /// The model's own structured output failed validation (parse, schema,
     /// language, citation, or batch-evidence rules) - distinct from `Schema`,
@@ -180,7 +185,9 @@ impl fmt::Display for AgentRuntimeError {
             Self::Io(error) => write!(f, "{error}"),
             Self::Json(error) => write!(f, "{error}"),
             Self::Provider(message) => write!(f, "{message}"),
-            Self::Cli { message, .. } => write!(f, "{message}"),
+            Self::Cli { message, .. } | Self::CliStructured { message, .. } => {
+                write!(f, "{message}")
+            }
             Self::Schema(message) => write!(f, "{message}"),
             Self::ModelOutputInvalid(message) => write!(f, "{message}"),
             Self::Cancelled => write!(f, "Agent run cancelled."),
@@ -401,9 +408,37 @@ pub(crate) async fn dispatch_llm(
         (Some(terminals), None) => terminals.execute_llm_request(request, cancellation).await,
         (None, _) => Ok(None),
     }
-    .map_err(|error| AgentRuntimeError::Cli {
-        code: error.code().to_string(),
-        message: error.to_string(),
+    .map_err(|error| {
+        let code = error.code().to_string();
+        let message = error.to_string();
+        let mut details = terminals
+            .and_then(|service| service.take_failure_details(&request.execution_id.0))
+            .unwrap_or_else(|| error.failure_details());
+        let fallback = error.failure_details();
+        if details.backend.is_none() {
+            details.backend = fallback.backend;
+        }
+        if details.quota_window.is_none() {
+            details.quota_window = fallback.quota_window;
+        }
+        if details.quota_reset_at.is_none() {
+            details.quota_reset_at = fallback.quota_reset_at;
+        }
+        if details.http_status.is_none() {
+            details.http_status = fallback.http_status;
+        }
+        if details.consecutive_auth_failures == 0 {
+            details.consecutive_auth_failures = fallback.consecutive_auth_failures;
+        }
+        if details != crate::terminals::CliFailureDetails::default() {
+            AgentRuntimeError::CliStructured {
+                code,
+                message,
+                details: Box::new(details),
+            }
+        } else {
+            AgentRuntimeError::Cli { code, message }
+        }
     })?;
     if let Some(completion) = completion {
         return Ok(LlmCallOutput {

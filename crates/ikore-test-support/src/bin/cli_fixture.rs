@@ -297,13 +297,21 @@ fn main() {
             )
         {
             let mut stdout = std::io::stdout().lock();
+            let mut exit_code: Option<i32> = None;
             for line in stream.lines() {
                 let trimmed = line.trim();
+                if let Some(code_str) = trimmed.strip_prefix("# exit:") {
+                    exit_code = code_str.trim().parse::<i32>().ok();
+                    continue;
+                }
                 if trimmed.is_empty() || trimmed.starts_with('#') {
                     continue;
                 }
                 let _ = writeln!(stdout, "{trimmed}");
                 let _ = stdout.flush();
+            }
+            if let Some(code) = exit_code {
+                std::process::exit(code);
             }
             return;
         }

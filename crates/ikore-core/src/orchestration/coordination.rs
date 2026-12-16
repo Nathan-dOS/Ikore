@@ -142,12 +142,18 @@ impl PersistenceService {
             return Ok(None);
         }
         if let Some(owner) = project.as_deref() {
+            let backend = Self::resolve_job_cli_backend_in_tx(
+                &tx,
+                owner,
+                job.pulsation_id.as_deref(),
+                &job.kind,
+            );
             let decision = self.admit_execution_in_tx(
                 &tx,
                 owner,
                 &job.id,
                 crate::host::admission::AdmissionPriority::Background,
-                None,
+                backend,
             )?;
             if !decision.is_admitted() {
                 tx.commit()?;
@@ -370,8 +376,14 @@ impl PersistenceService {
                 &default_policy,
                 is_viewing,
             );
+            let backend = Self::resolve_job_cli_backend_in_tx(
+                &tx,
+                &candidate.project,
+                Some(&pulse),
+                &candidate.job.kind,
+            );
             let decision =
-                self.admit_execution_in_tx(&tx, &candidate.project, &pulse, priority, None)?;
+                self.admit_execution_in_tx(&tx, &candidate.project, &pulse, priority, backend)?;
             if !decision.is_admitted() {
                 continue;
             }
