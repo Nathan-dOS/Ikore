@@ -220,23 +220,18 @@ impl PermissionAlertState {
     }
 }
 
-/// Default toolbox permissions for each built-in pulsation stage (`Prompt §6 2C item 1`).
+/// Default toolbox permissions for every built-in pulsation stage (`G4`, `N53`, `F28-Q32`
+/// confirmed by Nathan on 2026-12-16).
 ///
-/// Mirrors what each default stage is already expected to do today:
-/// - `Intake`, `Specification`, `Contract`: repository read-only.
-/// - `Code`, `Test`, `Integrator`: repository read + write.
-///
-/// External MCP servers and commands remain closed by default (`N60`, `N155`).
+/// Built-in default stages are strictly **read-only** (`read_files: ["."]`, zero `write_files`,
+/// zero `run_commands`, zero `external_mcp`): repository changes flow through host-owned
+/// candidates and publications, and offered toolbox tools are `read_file`, `git_status`, and
+/// `git_diff` only. `write_file` and `run_command` appear ONLY when granted explicitly by a
+/// custom pipeline contract (`3A`) or a local developer override (`agent_permission_overrides`).
 #[must_use]
-pub fn default_stage_permissions(stage: PulsationStage) -> AgentPermissionsV1 {
+pub fn default_stage_permissions(_stage: PulsationStage) -> AgentPermissionsV1 {
     let mut permissions = AgentPermissionsV1::default();
     permissions.read_files.folders.push(".".to_owned());
-    match stage {
-        PulsationStage::Intake | PulsationStage::Specification | PulsationStage::Contract => {}
-        PulsationStage::Code | PulsationStage::Test | PulsationStage::Integrator => {
-            permissions.write_files.folders.push(".".to_owned());
-        }
-    }
     permissions
 }
 

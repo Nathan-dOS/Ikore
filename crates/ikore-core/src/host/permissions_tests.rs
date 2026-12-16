@@ -55,15 +55,33 @@ fn setup_service() -> (tempfile::TempDir, PersistenceService, String) {
 
 #[test]
 fn default_stage_permissions_match_stage_roles_and_keep_external_mcp_closed() {
-    let intake = default_stage_permissions(PulsationStage::Intake);
-    assert_eq!(intake.read_files.folders, vec!["."]);
-    assert!(intake.write_files.folders.is_empty());
-    assert!(intake.external_mcp.is_empty());
-
-    let code = default_stage_permissions(PulsationStage::Code);
-    assert_eq!(code.read_files.folders, vec!["."]);
-    assert_eq!(code.write_files.folders, vec!["."]);
-    assert!(code.external_mcp.is_empty());
+    for stage in [
+        PulsationStage::Intake,
+        PulsationStage::Specification,
+        PulsationStage::Contract,
+        PulsationStage::Code,
+        PulsationStage::Test,
+        PulsationStage::Integrator,
+    ] {
+        let perms = default_stage_permissions(stage);
+        assert_eq!(
+            perms.read_files.folders,
+            vec!["."],
+            "{stage:?} must allow repository reads"
+        );
+        assert!(
+            perms.write_files.folders.is_empty(),
+            "G4: default stage {stage:?} must NEVER grant write_files"
+        );
+        assert!(
+            perms.run_commands.is_empty(),
+            "G4: default stage {stage:?} must NEVER grant run_commands"
+        );
+        assert!(
+            perms.external_mcp.is_empty(),
+            "{stage:?} must keep external MCP closed by default"
+        );
+    }
 }
 
 #[test]

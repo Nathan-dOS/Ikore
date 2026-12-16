@@ -1418,9 +1418,11 @@ mod tests {
             resume_session_id: None,
         };
 
-        // Claude: `--tools Read,Glob,Grep` + `--disallowedTools mcp__*` structurally removes
-        // write, command, internet, external MCP, and subagent tools (`Task`, `Agent`, `SendMessage`).
-        let claude = build_process_spec(make_req(CliBackend::Claude)).unwrap();
+        // Claude: `--tools Read,Glob,Grep` + `--disallowedTools mcp__*` (and after Sky MCP
+        // injection with read-only default tools: `--strict-mcp-config` + `--allowedTools` with
+        // no write/command tools) structurally enforces WriteFiles, RunCommands, Internet,
+        // ExternalMcp, and ForbidSubagents (`G4`, `G5`, `N53`).
+        let mut claude = build_process_spec(make_req(CliBackend::Claude)).unwrap();
         assert!(
             claude
                 .args
@@ -1433,6 +1435,38 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--disallowedTools", "mcp__*"])
         );
+        // Verify Sky MCP injection for a read-only default stage preserves `--strict-mcp-config`
+        // and `--tools Read,Glob,Grep`, and never adds `write_file` or `run_command`.
+        let injection = crate::terminals::sky_mcp::SkyMcpInjection {
+            bridge_binary: abs_exe.clone(),
+            pipe_name: r"\\.\pipe\ikore-test-g5".into(),
+            token: "tok-g5".into(),
+            announced_tools: vec![
+                "search".into(),
+                "read_file".into(),
+                "git_status".into(),
+                "git_diff".into(),
+            ],
+        };
+        crate::terminals::sky_mcp::apply_sky_mcp(&mut claude, CliBackend::Claude, &injection)
+            .unwrap();
+        assert!(
+            claude
+                .args
+                .windows(2)
+                .any(|w| w == ["--tools", "Read,Glob,Grep"])
+        );
+        assert!(claude.args.iter().any(|a| a == "--strict-mcp-config"));
+        let allowed = claude
+            .args
+            .windows(2)
+            .find(|w| w[0] == "--allowedTools")
+            .map(|w| w[1].as_str())
+            .unwrap_or_default();
+        assert!(
+            !allowed.contains("write_file") && !allowed.contains("run_command"),
+            "G5: Claude --allowedTools for default stages must remain strictly read-only: {allowed}"
+        );
         for cap in [
             PermissionCapability::WriteFiles,
             PermissionCapability::RunCommands,
@@ -1443,13 +1477,21 @@ mod tests {
             assert_eq!(
                 adapter_permission_guarantee(CliBackend::Claude, cap),
                 PermissionGuarantee::Enforced,
-                "Claude enforces {cap:?} via --tools Read,Glob,Grep and --disallowedTools"
+                "Claude enforces {cap:?} via --tools Read,Glob,Grep and --disallowedTools/--strict-mcp-config"
             );
         }
-        assert_eq!(
-            adapter_permission_guarantee(CliBackend::Claude, PermissionCapability::ReadFiles),
-            PermissionGuarantee::PromptRequested
-        );
+        for cap in [
+            PermissionCapability::ReadFiles,
+            PermissionCapability::SkySearch,
+            PermissionCapability::ConsultAgent,
+            PermissionCapability::AskDeveloper,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Claude, cap),
+                PermissionGuarantee::PromptRequested,
+                "Claude cannot scope {cap:?} structurally -> must remain PromptRequested"
+            );
+        }
         assert!(adapter_supports_subagent_detection(CliBackend::Claude));
 
         // Codex: `--sandbox read-only` enforces no file writes / no network, but does not
@@ -1461,18 +1503,29 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--sandbox", "read-only"])
         );
-        assert_eq!(
-            adapter_permission_guarantee(CliBackend::Codex, PermissionCapability::WriteFiles),
-            PermissionGuarantee::Enforced
-        );
-        assert_eq!(
-            adapter_permission_guarantee(CliBackend::Codex, PermissionCapability::Internet),
-            PermissionGuarantee::Enforced
-        );
-        assert_eq!(
-            adapter_permission_guarantee(CliBackend::Codex, PermissionCapability::ForbidSubagents),
-            PermissionGuarantee::PromptRequested
-        );
+        for cap in [
+            PermissionCapability::WriteFiles,
+            PermissionCapability::Internet,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Codex, cap),
+                PermissionGuarantee::Enforced
+            );
+        }
+        for cap in [
+            PermissionCapability::ReadFiles,
+            PermissionCapability::RunCommands,
+            PermissionCapability::ExternalMcp,
+            PermissionCapability::ForbidSubagents,
+            PermissionCapability::SkySearch,
+            PermissionCapability::ConsultAgent,
+            PermissionCapability::AskDeveloper,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Codex, cap),
+                PermissionGuarantee::PromptRequested
+            );
+        }
         assert!(!adapter_supports_subagent_detection(CliBackend::Codex));
 
         // OpenCode: `OPENCODE_PERMISSION` denies `*` and only allows read/glob/grep/list/lsp.
@@ -1484,21 +1537,33 @@ mod tests {
             .map(|(_, v)| v.as_str())
             .unwrap();
         assert!(perm_env.contains(r#""*":"deny""#));
-        assert_eq!(
-            adapter_permission_guarantee(CliBackend::Opencode, PermissionCapability::WriteFiles),
-            PermissionGuarantee::Enforced
-        );
-        assert_eq!(
-            adapter_permission_guarantee(
-                CliBackend::Opencode,
-                PermissionCapability::ForbidSubagents
-            ),
-            PermissionGuarantee::Enforced
-        );
+        for cap in [
+            PermissionCapability::WriteFiles,
+            PermissionCapability::RunCommands,
+            PermissionCapability::Internet,
+            PermissionCapability::ExternalMcp,
+            PermissionCapability::ForbidSubagents,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Opencode, cap),
+                PermissionGuarantee::Enforced
+            );
+        }
+        for cap in [
+            PermissionCapability::ReadFiles,
+            PermissionCapability::SkySearch,
+            PermissionCapability::ConsultAgent,
+            PermissionCapability::AskDeveloper,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Opencode, cap),
+                PermissionGuarantee::PromptRequested
+            );
+        }
         assert!(!adapter_supports_subagent_detection(CliBackend::Opencode));
 
         // Gemini: `--approval-mode plan` enforces read-only plan mode (WriteFiles Enforced),
-        // while subagent/command guarantees remain PromptRequested.
+        // while subagent/command/network/external-MCP guarantees remain PromptRequested.
         let gemini = build_process_spec(make_req(CliBackend::Gemini)).unwrap();
         assert!(
             gemini
@@ -1510,10 +1575,21 @@ mod tests {
             adapter_permission_guarantee(CliBackend::Gemini, PermissionCapability::WriteFiles),
             PermissionGuarantee::Enforced
         );
-        assert_eq!(
-            adapter_permission_guarantee(CliBackend::Gemini, PermissionCapability::ForbidSubagents),
-            PermissionGuarantee::PromptRequested
-        );
+        for cap in [
+            PermissionCapability::ReadFiles,
+            PermissionCapability::RunCommands,
+            PermissionCapability::Internet,
+            PermissionCapability::ExternalMcp,
+            PermissionCapability::ForbidSubagents,
+            PermissionCapability::SkySearch,
+            PermissionCapability::ConsultAgent,
+            PermissionCapability::AskDeveloper,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Gemini, cap),
+                PermissionGuarantee::PromptRequested
+            );
+        }
 
         // Antigravity & Custom: no native tool-denial flag in build_process_spec -> PromptRequested.
         for backend in [CliBackend::Antigravity, CliBackend::Custom] {
