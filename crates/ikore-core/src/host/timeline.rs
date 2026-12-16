@@ -34,6 +34,12 @@ use crate::secret_redactor;
 
 /// Default maximum events written per SQLite transaction in batch mode.
 pub const DEFAULT_TIMELINE_BATCH_SIZE: usize = 250;
+/// Maximum general content prefix kept in permanent `execution_timeline_events.payload_json`
+/// (`G10`, `N207`, `N95`). Full output remains in `terminal_events` and the timed recording.
+pub const TIMELINE_EVENT_CONTENT_MAX_BYTES: usize = 8 * 1024;
+/// Maximum error-line excerpt appended when a terminal event exceeds
+/// [`TIMELINE_EVENT_CONTENT_MAX_BYTES`] (`G10`).
+pub const TIMELINE_EVENT_ERROR_EXCERPT_MAX_BYTES: usize = 2 * 1024;
 
 /// Unified event category shared by CLI stream frames and host events (`N207`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -349,19 +355,31 @@ pub(crate) fn append_terminal_events_in_tx(
 
     let mut seq_cache = HashMap::new();
     for event in events {
-        let (kind, identifiers) = classify_terminal_event(event);
+        let (bounded_content, error_excerpt, content_truncated) =
+            bound_terminal_event_content(&event.content);
+        let (kind, identifiers) = classify_terminal_event(event, &bounded_content);
         let occurred_at = event
             .observed_at
             .clone()
             .unwrap_or_else(|| event.created_at.clone());
-        let payload = json!({
+        let mut payload = json!({
             "source": "cli_terminal",
             "terminalEventId": event.id,
             "terminalKind": event.kind.as_str(),
             "stream": event.stream,
-            "content": event.content,
+            "content": bounded_content,
             "detail": event.detail,
         });
+        if content_truncated && let Some(obj) = payload.as_object_mut() {
+            obj.insert("contentTruncated".to_owned(), Value::Bool(true));
+            obj.insert(
+                "originalContentBytes".to_owned(),
+                Value::from(event.content.len() as u64),
+            );
+            if !error_excerpt.is_empty() {
+                obj.insert("errorLines".to_owned(), Value::String(error_excerpt));
+            }
+        }
         let input = TimelineEventInput {
             execution_id: run.execution_id.clone(),
             run_id: run.run_id.clone(),
@@ -399,8 +417,75 @@ pub(crate) fn append_terminal_events_in_tx(
     Ok(())
 }
 
-fn classify_terminal_event(event: &TerminalEvent) -> (TimelineEventKind, Vec<String>) {
-    let mut identifiers = extract_path_like_identifiers(&event.content);
+/// Bounds raw CLI terminal output stored in permanent `execution_timeline_events` (`G10`).
+///
+/// Keeps the first [`TIMELINE_EVENT_CONTENT_MAX_BYTES`] plus up to
+/// [`TIMELINE_EVENT_ERROR_EXCERPT_MAX_BYTES`] of error lines from the remainder so searches,
+/// summaries, and failure-pattern aggregation stay accurate without duplicating megabytes of
+/// raw output inside `ikore.db`.
+pub(crate) fn bound_terminal_event_content(content: &str) -> (String, String, bool) {
+    if content.len() <= TIMELINE_EVENT_CONTENT_MAX_BYTES {
+        return (content.to_owned(), String::new(), false);
+    }
+    let mut prefix_end = TIMELINE_EVENT_CONTENT_MAX_BYTES;
+    while prefix_end > 0 && !content.is_char_boundary(prefix_end) {
+        prefix_end -= 1;
+    }
+    let prefix = &content[..prefix_end];
+    let tail = &content[prefix_end..];
+    let mut error_excerpt = String::new();
+    for line in tail.lines() {
+        let lower = line.to_ascii_lowercase();
+        let is_error = lower.contains("error")
+            || lower.contains("panic")
+            || lower.contains("failed")
+            || lower.contains("exception")
+            || lower.contains("fatal")
+            || lower.contains("denied")
+            || lower.contains("traceback")
+            || lower.contains("errno")
+            || lower.contains("exit code")
+            || lower.contains("assertion");
+        if !is_error {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let needed = trimmed.len() + usize::from(!error_excerpt.is_empty());
+        if error_excerpt.len().saturating_add(needed) > TIMELINE_EVENT_ERROR_EXCERPT_MAX_BYTES {
+            if error_excerpt.is_empty() {
+                let mut end = TIMELINE_EVENT_ERROR_EXCERPT_MAX_BYTES.min(trimmed.len());
+                while end > 0 && !trimmed.is_char_boundary(end) {
+                    end -= 1;
+                }
+                error_excerpt.push_str(&trimmed[..end]);
+            }
+            break;
+        }
+        if !error_excerpt.is_empty() {
+            error_excerpt.push('\n');
+        }
+        error_excerpt.push_str(trimmed);
+    }
+
+    let mut bounded = String::with_capacity(prefix.len() + error_excerpt.len() + 64);
+    bounded.push_str(prefix);
+    if !error_excerpt.is_empty() {
+        bounded.push_str("\n... [output truncated; error lines preserved] ...\n");
+        bounded.push_str(&error_excerpt);
+    } else {
+        bounded.push_str("\n... [output truncated]");
+    }
+    (bounded, error_excerpt, true)
+}
+
+fn classify_terminal_event(
+    event: &TerminalEvent,
+    bounded_content: &str,
+) -> (TimelineEventKind, Vec<String>) {
+    let mut identifiers = extract_path_like_identifiers(bounded_content);
     let kind = match &event.detail {
         Some(EventDetailV1::ActionCall { kind, name, .. }) => {
             identifiers.push(name.clone());

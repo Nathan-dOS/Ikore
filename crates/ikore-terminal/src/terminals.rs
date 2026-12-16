@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::agent_timeout::{AgentTimeoutPolicy, ProgressWatchdog, TimeoutReason};
 use crate::host::{
-    LlmRequest, MAX_REDACTION_SPANS, PreparedModelInput, RedactionResult,
-    SANITIZATION_POLICY_VERSION, TerminalHost,
+    LlmRequest, MAX_REDACTION_SPANS, PreparedModelInput, RecordingWriteOutcome, RedactionResult,
+    SANITIZATION_POLICY_VERSION, TerminalHost, TerminalRecordingSession,
 };
 use ikore_contracts::{AgentRole, ResponseFormat, UnitContextScope};
 
@@ -79,9 +79,9 @@ pub use process_tree::{
     query_shared_background_cpu_rate_control, set_shared_background_cpu_cap,
 };
 pub use recording::{
-    RECORDING_CAST_FILE, RECORDING_PROMPT_FILE, RECORDING_SEEK_INDEX_FILE, RecordedFrame,
-    RecordedStream, RecordingError, RecordingHeader, SeekIndexEntry, TimedRecordingReader,
-    TimedRecordingWriter, recording_dir_for_run,
+    AppendFrameOutcome, RECORDING_CAST_FILE, RECORDING_PROMPT_FILE, RECORDING_SEEK_INDEX_FILE,
+    RECORDING_TRUNCATED_MARKER, RecordedFrame, RecordedStream, RecordingError, RecordingHeader,
+    SeekIndexEntry, TimedRecordingReader, TimedRecordingWriter, recording_dir_for_run,
 };
 pub use resources::{
     JobDetailedSample, JobLightSample, MemoryMetric, NativeResourceProbe, OsProcessIdentity,
@@ -272,7 +272,73 @@ pub enum TerminalError {
     Security(String),
 }
 
+/// Structured CLI failure metadata preserved across `TerminalError -> AgentRuntimeError ->
+/// PersistenceServiceError` so quota wait scheduling (`I25`, `G2`), 401/403 classification
+/// (`I29`, `G3`), and context-full recovery (`I29`, `G3`) never lose fields to string formatting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliFailureDetails {
+    pub backend: Option<CliBackend>,
+    pub quota_window: Option<String>,
+    pub quota_reset_at: Option<String>,
+    pub session_id: Option<String>,
+    pub http_status: Option<u16>,
+    pub consecutive_auth_failures: u32,
+    pub terminal_run_id: Option<String>,
+}
+
 impl TerminalError {
+    /// Extracts structured failure details carried directly on this error variant.
+    #[must_use]
+    pub fn failure_details(&self) -> CliFailureDetails {
+        let parse_backend = |raw: &str| {
+            let lower = raw.to_ascii_lowercase();
+            CliBackend::parse(&lower).or_else(|| {
+                if lower.contains("claude") {
+                    Some(CliBackend::Claude)
+                } else if lower.contains("codex") {
+                    Some(CliBackend::Codex)
+                } else if lower.contains("gemini") {
+                    Some(CliBackend::Gemini)
+                } else if lower.contains("opencode") {
+                    Some(CliBackend::Opencode)
+                } else if lower.contains("antigravity") {
+                    Some(CliBackend::Antigravity)
+                } else {
+                    None
+                }
+            })
+        };
+        match self {
+            Self::QuotaExhausted {
+                backend,
+                window,
+                reset_at,
+            } => CliFailureDetails {
+                backend: parse_backend(backend),
+                quota_window: window.clone(),
+                quota_reset_at: reset_at.clone(),
+                ..CliFailureDetails::default()
+            },
+            Self::AuthRequired(label) => CliFailureDetails {
+                backend: parse_backend(label),
+                http_status: Some(401),
+                consecutive_auth_failures: 1,
+                ..CliFailureDetails::default()
+            },
+            Self::PermissionDenied(label) => CliFailureDetails {
+                backend: parse_backend(label),
+                http_status: Some(403),
+                ..CliFailureDetails::default()
+            },
+            Self::ContextFull(label) => CliFailureDetails {
+                backend: parse_backend(label),
+                ..CliFailureDetails::default()
+            },
+            _ => CliFailureDetails::default(),
+        }
+    }
+
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Validation(_) => "cli_configuration_invalid",
@@ -1187,6 +1253,8 @@ pub struct TerminalRepository {
     db_path: PathBuf,
     /// Receives Claude's `rate_limit_event` frames from the run coordinator (ADR-028).
     quota: Option<Arc<crate::quota::QuotaMeter>>,
+    /// Structured CLI failure metadata recorded per `terminal_runs.id` before stream abort (`G2`, `G3`).
+    run_failure_details: Arc<Mutex<HashMap<String, CliFailureDetails>>>,
 }
 
 impl TerminalRepository {
@@ -1195,7 +1263,22 @@ impl TerminalRepository {
             host,
             db_path: db_path.into(),
             quota: None,
+            run_failure_details: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn store_run_failure_details(&self, run_id: &str, details: CliFailureDetails) {
+        self.run_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(run_id.to_owned(), details);
+    }
+
+    pub(crate) fn take_run_failure_details(&self, run_id: &str) -> Option<CliFailureDetails> {
+        self.run_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(run_id)
     }
 
     fn with_quota_meter(mut self, quota: Arc<crate::quota::QuotaMeter>) -> Self {
@@ -4826,6 +4909,10 @@ pub struct AutomationStepRequest {
     /// A verdict step's or stage verifier's schema.
     pub schema: Option<Value>,
     pub deadline: Instant,
+    /// True only for background/scheduled automation runs that should receive `BelowNormal` +
+    /// `EcoQoS` + background CPU cap (`N153`, `G7`). Developer-triggered and `alwaysForeground`
+    /// runs keep `false`.
+    pub background: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -4924,6 +5011,8 @@ struct CliProcessOutcome {
     finish_reason: Option<String>,
     /// Last structured failure/quota telemetry parsed directly from the CLI stream (`I24`).
     structured_signal: Option<StructuredFrameSignal>,
+    /// Number of consecutive 401 / auth failures observed in the stream (`I29`, `G3`).
+    consecutive_auth_failures: u32,
     /// Context compaction lines recorded during this run (`I32`).
     compaction_events: Vec<String>,
     /// Native CLI subagents recorded when `allow_cli_subagents` was enabled (`I35`).
@@ -5150,6 +5239,8 @@ pub struct TerminalService {
     /// starts when it serves a stale snapshot.
     discovery_refreshing: Arc<std::sync::atomic::AtomicBool>,
     quota: Arc<crate::quota::QuotaMeter>,
+    /// Structured CLI failure metadata keyed by `request.execution_id` for lossless error propagation (`G2`, `G3`).
+    last_failure_details: Mutex<HashMap<String, CliFailureDetails>>,
     /// The live runs' latest activity, for a snapshot (ADR-040 M5). It is also the sink every
     /// run publishes through.
     live: Arc<LiveActivityRecorder>,
@@ -5276,8 +5367,28 @@ impl TerminalService {
             discovery_cache: Arc::new(Mutex::new(None)),
             discovery_refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             quota,
+            last_failure_details: Mutex::new(HashMap::new()),
             live,
         })
+    }
+
+    /// Pops structured CLI failure metadata captured for `execution_id` when a CLI turn fails (`G2`, `G3`).
+    pub fn take_failure_details(&self, execution_id: &str) -> Option<CliFailureDetails> {
+        self.last_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(execution_id)
+    }
+
+    fn store_failure_details(&self, execution_id: &str, details: CliFailureDetails) {
+        let mut map = self
+            .last_failure_details
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= 128 {
+            map.clear();
+        }
+        map.insert(execution_id.to_owned(), details);
     }
 
     pub fn repository(&self) -> &TerminalRepository {
@@ -6759,6 +6870,7 @@ impl TerminalService {
                 Some(request.deadline),
                 None,
                 Some(cli_output_ceiling(AUTOMATION_OUTPUT_TOKENS)),
+                Some(request.background),
             )
             .await;
         cancellation_bridge.abort();
@@ -6770,6 +6882,7 @@ impl TerminalService {
         drop(schema_guard);
         drop(hardening_guard);
         if let Err(error) = &outcome {
+            let _ = self.repository.take_run_failure_details(&run.id);
             self.record_process_failure(&run, error);
         }
         let outcome = outcome?;
@@ -7296,6 +7409,7 @@ impl TerminalService {
                 observation_trial
                     .is_none()
                     .then(|| cli_output_ceiling(request.max_output_tokens)),
+                None,
             )
             .await;
         cancellation_bridge.abort();
@@ -7309,6 +7423,35 @@ impl TerminalService {
         drop(discovery_directory);
         if let Err(error) = &outcome {
             self.record_process_failure(&run, error);
+            let mut details = self
+                .repository
+                .take_run_failure_details(&run.id)
+                .unwrap_or_else(|| error.failure_details());
+            let from_err = error.failure_details();
+            if details.backend.is_none() {
+                details.backend = Some(config.backend);
+            }
+            if details.quota_window.is_none() {
+                details.quota_window = from_err.quota_window;
+            }
+            if details.quota_reset_at.is_none() {
+                details.quota_reset_at = from_err.quota_reset_at;
+            }
+            if details.session_id.is_none() {
+                details.session_id = self
+                    .repository
+                    .get_run(&run.id)
+                    .ok()
+                    .and_then(|r| r.native_session_id);
+            }
+            if details.http_status.is_none() {
+                details.http_status = from_err.http_status;
+            }
+            if details.consecutive_auth_failures == 0 {
+                details.consecutive_auth_failures = from_err.consecutive_auth_failures;
+            }
+            details.terminal_run_id = Some(run.id.clone());
+            self.store_failure_details(&request.execution_id.0, details);
         }
         let outcome = outcome?;
         match outcome.termination {
@@ -7324,14 +7467,30 @@ impl TerminalService {
         if !outcome.success {
             let label = config.backend.label();
             let message = format!("{label} exited with code {:?}", outcome.exit_code);
-            let code = self.repository.get_run(&run.id)?.error_code;
+            let persisted_run = self.repository.get_run(&run.id)?;
+            let code = persisted_run.error_code;
             let signal = outcome.structured_signal.as_ref();
-            return Err(terminal_error_from_persisted_code(
-                label,
-                code.as_deref(),
-                signal,
-                message,
-            ));
+            let err = terminal_error_from_persisted_code(label, code.as_deref(), signal, message);
+            let mut details = err.failure_details();
+            details.backend = Some(config.backend);
+            details.session_id = persisted_run.native_session_id;
+            details.terminal_run_id = Some(run.id.clone());
+            if let Some(sig) = signal {
+                if sig.quota_window.is_some() {
+                    details.quota_window = sig.quota_window.clone();
+                }
+                if let Some(reset) = sig.quota_reset_at {
+                    details.quota_reset_at = Some(reset.to_rfc3339());
+                }
+                if sig.http_status.is_some() {
+                    details.http_status = sig.http_status;
+                }
+            }
+            if outcome.consecutive_auth_failures > 0 {
+                details.consecutive_auth_failures = outcome.consecutive_auth_failures;
+            }
+            self.store_failure_details(&request.execution_id.0, details);
+            return Err(err);
         }
         if let Some(reason) = outcome
             .finish_reason
@@ -7398,8 +7557,17 @@ impl TerminalService {
                 Ok(guard)
             }) {
             Ok(_guard) => {
-                self.run_process_inner(&run, spec, workspace, &cancellation, deadline, None, None)
-                    .await
+                self.run_process_inner(
+                    &run,
+                    spec,
+                    workspace,
+                    &cancellation,
+                    deadline,
+                    None,
+                    None,
+                    Some(false),
+                )
+                .await
             }
             Err(error) => Err(error),
         };
@@ -7435,6 +7603,7 @@ impl TerminalService {
         isolate_antigravity(&directory, Hardening::Pipeline, spec)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_process_inner(
         &self,
         run: &TerminalRun,
@@ -7444,6 +7613,7 @@ impl TerminalService {
         deadline: Option<Instant>,
         policy_override: Option<AgentTimeoutPolicy>,
         output_ceiling: Option<u64>,
+        background_override: Option<bool>,
     ) -> Result<CliProcessOutcome, TerminalError> {
         if cancellation.is_cancelled() {
             return Err(TerminalError::Cancelled);
@@ -7566,7 +7736,8 @@ impl TerminalService {
         command.envs(spec.environment.iter().map(|(key, value)| (key, value)));
         let active_process_limit =
             process_limit(&self.repository.db_path, spec_backend(run), run.agent_role)?;
-        let background = background_control_for_run(&self.repository.db_path, run)?;
+        let background =
+            background_control_for_run(&self.repository.db_path, run, background_override)?;
         let is_background = background.is_some();
         let (mut child, process_tree) = ProcessTreeJob::spawn_with_options(
             &mut command,
@@ -7682,6 +7853,39 @@ impl TerminalService {
             None,
             "Run in progress.",
         )?;
+        // G9 / N207: open the host-managed timed recording session off the UI thread and write
+        // the exact redacted prompt sent to stdin. A recording failure emits ONE visible warning
+        // and never aborts the CLI run.
+        let (recording_session, recording_init_warning) = {
+            let host_for_rec = self.host.clone();
+            let db_for_rec = self.repository.db_path.clone();
+            let run_for_rec = running.clone();
+            let prompt_for_rec = String::from_utf8_lossy(&spec.stdin_payload).into_owned();
+            match tokio::task::spawn_blocking(move || {
+                match host_for_rec.open_recording_session(&db_for_rec, &run_for_rec) {
+                    Ok(Some(mut session)) => match session.write_prompt(&prompt_for_rec) {
+                        Ok(()) => (Some(session), None),
+                        Err(err) => (None, Some(err)),
+                    },
+                    Ok(None) => (None, None),
+                    Err(err) => (None, Some(err)),
+                }
+            })
+            .await
+            {
+                Ok(pair) => pair,
+                Err(err) => (None, Some(format!("recording worker interrupted: {err}"))),
+            }
+        };
+        if let Some(warning) = recording_init_warning {
+            let _ = self.emit(
+                &running,
+                self.repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::Warning,
+                None,
+                &format!("Terminal recording unavailable: {warning}"),
+            );
+        }
         self.record_quota_boundary(run, crate::quota::SampleKind::RunStart);
         let (stream_sender, stream_receiver) = mpsc::channel(PROCESS_EVENT_CHANNEL_CAPACITY);
         let abort_token = CancellationToken::new();
@@ -7729,6 +7933,7 @@ impl TerminalService {
                 .iter()
                 .find(|(k, _)| k == "CODEX_HOME")
                 .map(|(_, v)| PathBuf::from(v).join("sessions")),
+            recording_session,
         ));
         let stdout_task = tokio::spawn(read_process_stream(
             "stdout",
@@ -7869,7 +8074,7 @@ impl TerminalService {
         } else {
             "pipeline_cancelled"
         };
-        let failure_kind = process_events
+        let mut failure_kind = process_events
             .structured_signal
             .as_ref()
             .and_then(|signal| signal.failure_kind)
@@ -7880,6 +8085,18 @@ impl TerminalService {
                     &process_events.last_stderr,
                 )
             });
+        // I29 / N109 / G3: a 401 that repeats through the 3rd api_retry attempt promotes
+        // out of transient `cli_retrying` into `cli_auth_required` so the stage failure
+        // handler surfaces an expired-login alert naming the account.
+        if failure_kind == adapters::CliFailureKind::CliRetrying
+            && process_events
+                .structured_signal
+                .as_ref()
+                .is_some_and(|signal| signal.http_status == Some(401))
+            && process_events.consecutive_auth_failures >= 3
+        {
+            failure_kind = adapters::CliFailureKind::AuthenticationRequired;
+        }
         if termination == ProcessTermination::Exited && !status.success() {
             let setup_error = match failure_kind {
                 adapters::CliFailureKind::AuthenticationRequired => Some(
@@ -7966,6 +8183,7 @@ impl TerminalService {
             termination,
             finish_reason: process_events.finish_reason,
             structured_signal: process_events.structured_signal,
+            consecutive_auth_failures: process_events.consecutive_auth_failures,
             compaction_events: process_events.compaction_events,
             subagent_runs: process_events.subagent_runs,
         })
@@ -8253,6 +8471,7 @@ async fn coordinate_process_events(
         None,
         Vec::new(),
         None,
+        None,
     )
     .await
 }
@@ -8281,6 +8500,7 @@ fn coordinate_process_events_blocking(
         output_ceiling,
         None,
         Vec::new(),
+        None,
     )
 }
 
@@ -8297,6 +8517,7 @@ async fn coordinate_process_events_with_completion(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     codex_sessions_root: Option<PathBuf>,
+    recording_session: Option<Box<dyn TerminalRecordingSession>>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let failure_token = abort_token.clone();
     let failure_reason = abort_reason.clone();
@@ -8313,6 +8534,7 @@ async fn coordinate_process_events_with_completion(
             output_ceiling,
             output_completion,
             workspace_roots,
+            recording_session,
         )
     })
     .await
@@ -8343,6 +8565,7 @@ fn coordinate_process_events_blocking_inner(
     output_ceiling: Option<u64>,
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
+    recording_session: Option<Box<dyn TerminalRecordingSession>>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let mut tracker = ActivityTracker::start(
         PulseIdentity {
@@ -8370,6 +8593,7 @@ fn coordinate_process_events_blocking_inner(
         output_completion,
         workspace_roots,
         &mut tracker,
+        recording_session,
     );
     sink.emit_activity(&tracker.finish(Instant::now()));
     result
@@ -8389,6 +8613,7 @@ fn coordinate_tracked(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     tracker: &mut ActivityTracker,
+    mut recording_session: Option<Box<dyn TerminalRecordingSession>>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let host_owner = repository.host.clone();
     let host = host_owner.as_ref();
@@ -8416,6 +8641,8 @@ fn coordinate_tracked(
     let mut incomplete_stream = false;
     let mut codex_session_id: Option<String> = None;
     let mut persisted_session_id: Option<String> = None;
+    let mut recording_warned = false;
+    let mut recording_truncated_warned = false;
     let usage = host
         .create_usage_recorder(
             &repository.db_path,
@@ -8501,6 +8728,41 @@ fn coordinate_tracked(
         let (frame, stream, input_bytes) = match item {
             ProcessStreamItem::Frame { stream, bytes, .. } => {
                 let input_bytes = bytes.len();
+                if let Some(rec) = recording_session.as_mut() {
+                    let recorded_stream = if stream == "stderr" {
+                        RecordedStream::Stderr
+                    } else {
+                        RecordedStream::Stdout
+                    };
+                    let raw_text = String::from_utf8_lossy(&bytes);
+                    match rec.append_chunk(recorded_stream, &raw_text) {
+                        Ok(RecordingWriteOutcome::Written) => {}
+                        Ok(RecordingWriteOutcome::Truncated { limit_bytes }) => {
+                            if !recording_truncated_warned {
+                                recording_truncated_warned = true;
+                                let mib = (limit_bytes / (1024 * 1024)).max(1);
+                                writer.hold_notice(
+                                    TerminalEventKind::Warning,
+                                    None,
+                                    &format!(
+                                        "Terminal recording truncated at {mib} MiB per-run limit."
+                                    ),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            recording_session = None;
+                            if !recording_warned {
+                                recording_warned = true;
+                                writer.hold_notice(
+                                    TerminalEventKind::Warning,
+                                    None,
+                                    &format!("Terminal recording stopped: {err}"),
+                                );
+                            }
+                        }
+                    }
+                }
                 if stream == "stdout"
                     && backend == CliBackend::Claude
                     && let Some(quota) = &repository.quota
@@ -8614,8 +8876,10 @@ fn coordinate_tracked(
             if failure_kind == CliFailureKind::AuthenticationRequired
                 || signal.http_status == Some(401)
             {
-                summary.consecutive_auth_failures =
-                    summary.consecutive_auth_failures.saturating_add(1);
+                let next = summary.consecutive_auth_failures.saturating_add(1);
+                summary.consecutive_auth_failures = signal
+                    .retry_attempt
+                    .map_or(next, |attempt| next.max(attempt));
             }
             let keep_existing = summary.structured_signal.as_ref().is_some_and(|existing| {
                 existing.failure_kind.is_some()
@@ -8623,7 +8887,24 @@ fn coordinate_tracked(
                     && failure_kind == CliFailureKind::CliRetrying
             });
             if !keep_existing {
-                summary.structured_signal = Some(signal.clone());
+                // Preserve structured metadata (such as quota reset timestamp/window or HTTP status)
+                // emitted on an earlier frame (e.g., `rate_limit_event` before trailing error `result`).
+                let mut merged = signal.clone();
+                if let Some(existing) = summary.structured_signal.as_ref() {
+                    if merged.quota_window.is_none() {
+                        merged.quota_window = existing.quota_window.clone();
+                    }
+                    if merged.quota_reset_at.is_none() {
+                        merged.quota_reset_at = existing.quota_reset_at;
+                    }
+                    if merged.http_status.is_none() {
+                        merged.http_status = existing.http_status;
+                    }
+                    if merged.retry_attempt.is_none() {
+                        merged.retry_attempt = existing.retry_attempt;
+                    }
+                }
+                summary.structured_signal = Some(merged);
             }
         }
         // The pulse's phase (specification 5.3): never the frame's text.
@@ -8944,14 +9225,40 @@ fn coordinate_tracked(
                 WithheldReason::IncompleteExecution
             };
             let _ = writer.finish_actions_only(reason, &mut ledger);
-            let failure_kind = signal
+            let effective_signal = summary
+                .structured_signal
+                .clone()
+                .unwrap_or_else(|| signal.clone());
+            let mut failure_kind = effective_signal
                 .failure_kind
+                .or(signal.failure_kind)
                 .unwrap_or_else(|| adapters::classify_failure(backend, None, &content));
+            if failure_kind == adapters::CliFailureKind::CliRetrying
+                && effective_signal.http_status == Some(401)
+                && summary.consecutive_auth_failures >= 3
+            {
+                failure_kind = adapters::CliFailureKind::AuthenticationRequired;
+            }
             let error = terminal_error_for_failure(
                 backend,
                 failure_kind,
-                Some(&signal),
+                Some(&effective_signal),
                 "The CLI reported a provider failure; incomplete output was withheld.",
+            );
+            repository.store_run_failure_details(
+                &run.id,
+                CliFailureDetails {
+                    backend: Some(backend),
+                    quota_window: effective_signal.quota_window.clone(),
+                    quota_reset_at: effective_signal.quota_reset_at.map(|dt| dt.to_rfc3339()),
+                    session_id: repository
+                        .get_run(&run.id)
+                        .ok()
+                        .and_then(|r| r.native_session_id),
+                    http_status: effective_signal.http_status,
+                    consecutive_auth_failures: summary.consecutive_auth_failures,
+                    terminal_run_id: Some(run.id.clone()),
+                },
             );
             let safe_diagnostic = error.to_string();
             persist_and_emit(
@@ -9064,6 +9371,16 @@ fn coordinate_tracked(
             tracker.result(result.ordinal, result.status, 0, Instant::now());
         }
         writer.hold_action(&entry, None);
+    }
+    if let Some(rec) = recording_session.take()
+        && let Err(err) = rec.finish()
+        && !recording_warned
+    {
+        writer.hold_notice(
+            TerminalEventKind::Warning,
+            None,
+            &format!("Terminal recording failed to close cleanly: {err}"),
+        );
     }
     writer.finish(&mut summary)?;
     Ok(summary)
@@ -9887,16 +10204,44 @@ fn process_limit(
         .map_or(crate::host_tools::breaker::DEFAULT_LIMIT, |v| v.get()))
 }
 
-fn background_control_for_run(
+/// Resolves whether a terminal run should launch under background OS controls (`BelowNormal`,
+/// `EcoQoS`, shared background CPU cap) (`N153`, `G7`).
+///
+/// Only true background work (e.g. `LearningAgent`, background stage jobs, or non-foreground
+/// scheduled/event automation runs) receives [`BackgroundControl`]; developer-triggered and
+/// `alwaysForeground` runs return `Ok(None)`.
+pub fn background_control_for_run(
     path: &Path,
     run: &TerminalRun,
+    background_override: Option<bool>,
 ) -> Result<Option<BackgroundControl>, TerminalError> {
-    let is_background = run.agent_role == Some(AgentRole::LearningAgent)
-        || matches!(run.origin, ExecutionOrigin::Automation);
+    let db = crate::history::open(path)?;
+    let is_background = match background_override {
+        Some(flag) => flag,
+        None => {
+            if run.agent_role == Some(AgentRole::LearningAgent)
+                || matches!(run.origin, ExecutionOrigin::Automation)
+            {
+                true
+            } else if let Some(job_id) = run.job_id.as_deref() {
+                let job_origin: Option<String> = db
+                    .query_row(
+                        "SELECT COALESCE(origin,'developer') FROM jobs WHERE id=?1",
+                        [job_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                job_origin.as_deref() == Some("background")
+            } else {
+                false
+            }
+        }
+    };
     if !is_background {
         return Ok(None);
     }
-    let db = crate::history::open(path)?;
     let raw: Option<String> = db
         .query_row(
             "SELECT value FROM runtime_settings WHERE key='host.limits.v1'",

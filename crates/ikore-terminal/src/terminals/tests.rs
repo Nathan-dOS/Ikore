@@ -1868,6 +1868,7 @@ async fn cli_sanitization_discards_incomplete_output_without_emitting_fragments(
         Some(Arc::new(Mutex::new(Some(StreamEnd::Failed)))),
         Vec::new(),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -4657,6 +4658,7 @@ async fn execute_automation_step_rejects_non_automation_origins_and_custom_backe
                 user_prompt: "user".into(),
                 schema: None,
                 deadline: Instant::now() + Duration::from_secs(30),
+                background: true,
             },
             &cancel,
         )
@@ -4686,6 +4688,7 @@ async fn execute_automation_step_rejects_non_automation_origins_and_custom_backe
                 user_prompt: "user".into(),
                 schema: None,
                 deadline: Instant::now() + Duration::from_secs(30),
+                background: true,
             },
             &cancel,
         )

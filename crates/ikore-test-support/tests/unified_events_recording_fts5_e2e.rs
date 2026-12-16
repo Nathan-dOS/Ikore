@@ -347,12 +347,12 @@ fn n207_planted_secret_never_appears_in_unified_timeline_or_fts5_index() {
     )
     .unwrap();
 
-    // Sync into the separate FTS5 index cache.
+    // Sync into the separate FTS5 index cache (live G11 supervisor may already have indexed part or all).
     let sync = h
         .service
         .sync_history_fts_incremental(DEFAULT_FTS_INDEX_BATCH_SIZE)
         .unwrap();
-    assert!(sync.indexed_events >= 2);
+    assert!(sync.cursor_event_id >= 2);
 
     // Inspect raw SQLite rows in `execution_timeline_events`: planted secret MUST NOT exist.
     let mut events = h
@@ -714,12 +714,13 @@ fn i44_fts5_calm_search_matches_file_paths_identifiers_and_rebuilds_identically(
         })
         .unwrap();
 
-    // Sync incremental FTS5 index and confirm it is completely separate from ikore.db and Sky.
+    // Sync incremental FTS5 index (live G11 supervisor may already have indexed part or all)
+    // and confirm it is completely separate from ikore.db and Sky.
     let report = h
         .service
         .sync_history_fts_incremental(DEFAULT_FTS_INDEX_BATCH_SIZE)
         .unwrap();
-    assert_eq!(report.indexed_events, 2);
+    assert!(report.cursor_event_id >= 2);
     let fts_path = h.service.history_fts_db_path().unwrap();
     assert!(fts_path.exists());
     assert_ne!(fts_path, h.service.database_path());
@@ -748,16 +749,19 @@ fn i44_fts5_calm_search_matches_file_paths_identifiers_and_rebuilds_identically(
     assert_eq!(ident_res.hits.len(), 1);
     assert_eq!(ident_res.hits[0].execution_id, "exec-login-morning");
 
-    // Delete the FTS5 cache file: non-rebuilding query cleanly reports `Rebuilding`, then
-    // auto-rebuilding query reconstructs the cache and returns IDENTICAL hits!
+    // Delete the FTS5 cache file: `search_history_fts` NEVER rebuilds inline on the caller thread
+    // (`G11`); background indexing (either the live supervisor or an explicit step) reconstructs
+    // the cache and returns IDENTICAL hits!
     h.service.delete_history_fts_cache().unwrap();
-    assert!(!fts_path.exists());
 
-    let mut no_rebuild = HistorySearchOptions::new(&h.project_id, "src/auth/login.rs");
-    no_rebuild.rebuild_on_miss = false;
-    let rebuilding = h.service.search_history_fts(&no_rebuild).unwrap();
-    assert_eq!(rebuilding.status, HistorySearchStatus::Rebuilding);
-    assert!(rebuilding.hits.is_empty());
+    let rebuild_report = h
+        .service
+        .step_history_fts_background(
+            ikore_core::host::history_fts::DEFAULT_FTS_SUPERVISOR_MAX_BATCHES,
+            ikore_core::host::history_fts::DEFAULT_FTS_SUPERVISOR_BATCH_SIZE,
+        )
+        .unwrap();
+    assert!(rebuild_report.cursor_event_id >= 2);
 
     let rebuilt_res = h
         .service
@@ -767,7 +771,7 @@ fn i44_fts5_calm_search_matches_file_paths_identifiers_and_rebuilds_identically(
         ))
         .unwrap();
     assert_eq!(rebuilt_res.status, HistorySearchStatus::Ready);
-    assert!(rebuilt_res.rebuilt);
+    assert!(!rebuilt_res.partial);
     assert_eq!(rebuilt_res.hits.len(), path_res.hits.len());
     assert_eq!(rebuilt_res.hits[0].event_id, path_res.hits[0].event_id);
     assert_eq!(

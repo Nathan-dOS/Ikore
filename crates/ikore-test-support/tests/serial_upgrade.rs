@@ -27,7 +27,7 @@ fn latest_migration_version() -> i64 {
 /// (no rebuild, no row rewritten), but SQLite writes it into the table's
 /// stored definition: a test of an earlier migration compares the table as
 /// that migration left it.
-const LATER_COLUMNS: [(&str, &str); 4] = [
+const LATER_COLUMNS: [(&str, &str); 6] = [
     (
         "CREATE TABLE terminal_events (",
         // V67, ADR-040 M1.
@@ -42,6 +42,16 @@ const LATER_COLUMNS: [(&str, &str); 4] = [
         "CREATE TABLE custom_pipelines (",
         // V79, Feature 27.
         ", template_key TEXT",
+    ),
+    (
+        "CREATE TABLE custom_pipelines (",
+        // V95, Feature 28 Layer 2 review (G7).
+        ", always_foreground INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "CREATE TABLE custom_pipeline_runs (",
+        // V95, Feature 28 Layer 2 review (G7).
+        ", origin TEXT NOT NULL DEFAULT 'developer'",
     ),
     (
         "CREATE TABLE jobs (",

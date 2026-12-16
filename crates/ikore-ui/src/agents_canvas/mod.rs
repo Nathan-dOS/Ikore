@@ -1051,6 +1051,7 @@ impl AppModel {
         if console {
             self.focus_agent_in_dock(agent, None, cx);
         }
+        self.sync_viewing_execution(cx);
         cx.notify();
     }
 
@@ -1072,6 +1073,7 @@ impl AppModel {
             agents.pending_pipeline_delete = None;
             agents.detail_tab = crate::agents::AgentDetailTab::default();
         });
+        self.sync_viewing_execution(cx);
         cx.notify();
     }
 
@@ -1092,6 +1094,7 @@ impl AppModel {
             agents.show_archived = false;
             agents.detail_tab = crate::agents::AgentDetailTab::default();
         });
+        self.sync_viewing_execution(cx);
         cx.notify();
     }
 

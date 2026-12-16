@@ -95,6 +95,9 @@ pub(crate) trait PulsationsBackend: Send + Sync {
         project_id: String,
         detail_pulsation_id: Option<String>,
     ) -> PulsationsFuture<PulsationRuntimeSnapshot>;
+    /// Records which execution (pulsation or custom pipeline run) the developer
+    /// currently has open in detail (`G8` / `N78`), or `None` when none is shown.
+    fn set_viewing_execution(&self, _execution_id: Option<String>) {}
     fn artifacts(&self, pulsation_id: String) -> PulsationsFuture<Vec<Artifact>>;
     /// Every open clarification checkpoint across the project (ADR-022
     /// clarification loop, P4/A4.1) -- the resolution modal's chip list.
@@ -650,8 +653,6 @@ impl PulsationsBackend for CorePulsationsBackend {
     ) -> PulsationsFuture<PulsationRuntimeSnapshot> {
         let core = Arc::clone(&self.core);
         let runtime = core.runtime_handle().clone();
-        core.persistence()
-            .set_viewing_execution(detail_pulsation_id.clone());
         Box::pin(async move {
             runtime
                 .spawn_blocking(move || {
@@ -666,6 +667,10 @@ impl PulsationsBackend for CorePulsationsBackend {
                 .await
                 .map_err(|error| Self::worker_error("snapshot", error))?
         })
+    }
+
+    fn set_viewing_execution(&self, execution_id: Option<String>) {
+        self.core.persistence().set_viewing_execution(execution_id);
     }
 
     fn artifacts(&self, pulsation_id: String) -> PulsationsFuture<Vec<Artifact>> {
@@ -1362,6 +1367,8 @@ mod tests {
             failure_waiting_count: 0,
             active_jobs: Vec::new(),
             brownfield_coverage: None,
+            quota_waits: Vec::new(),
+            cli_alerts: Vec::new(),
         };
         model.apply_snapshot("project-1".into(), snapshot.clone(), None);
         assert_eq!(
@@ -1442,6 +1449,8 @@ mod tests {
                 verification_error_checkpoints: Vec::new(),
                 failure_waiting_count: 0,
                 background_agents_count: 2,
+                quota_waits: Vec::new(),
+                cli_alerts: Vec::new(),
             },
             Some("pulse-1"),
         );
@@ -1482,6 +1491,8 @@ mod tests {
                 verification_error_checkpoints: Vec::new(),
                 failure_waiting_count: 0,
                 background_agents_count: 1,
+                quota_waits: Vec::new(),
+                cli_alerts: Vec::new(),
             },
             None,
         );

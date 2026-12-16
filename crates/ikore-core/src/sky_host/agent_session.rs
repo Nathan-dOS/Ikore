@@ -614,7 +614,10 @@ impl AgentSkySession {
             || !effective_permissions.write_files.folders.is_empty()
             || !effective_permissions.run_commands.is_empty();
         if has_toolbox_scope {
-            // Steps that hold repository toolbox permissions are not host-context-only (`2C`).
+            // `listener.rs:82` (`SkyTransportHost::grant_tools`) is the sole reader of
+            // `host_context_only`: clearing it when toolbox scope is non-empty enables the
+            // read-only toolbox (`read_file`, `git_status`, `git_diff`) on default stages
+            // while keeping host-context-only agents (empty toolbox scope) locked out (`G4`).
             step.transport.policy.host_context_only = false;
         }
         let context = &step.transport.context;
@@ -683,8 +686,13 @@ impl AgentSkySession {
             .app
             .initial_feature_package(&step)
             .map_err(|error| TerminalError::Process(error.error.message))?;
+        let resume_session_id = self
+            .pulse
+            .as_deref()
+            .and_then(|pulse| self.service.take_stage_resume_session(pulse));
         let mut turn = SkyCliTurn {
             context: package.as_ref().map(initial_package_prompt),
+            resume_session_id,
             ..Default::default()
         };
         if let CliTransportDecision::Mcp { bridge_binary, .. } = &decision {
@@ -1364,6 +1372,365 @@ mod tests {
         assert!(
             session.app.transport().toolbox.list(&key).is_empty(),
             "RAII guard must revoke toolbox grant when run_cli exits"
+        );
+    }
+
+    #[tokio::test]
+    async fn g4_default_stages_and_learning_never_announce_write_or_command_tools_and_override_applies_next_run()
+     {
+        let (_data, workspace, service, project) = fixture();
+        std::fs::create_dir_all(workspace.path().join("observatory")).unwrap();
+
+        let default_stages = [
+            PulsationStage::Intake,
+            PulsationStage::Specification,
+            PulsationStage::Contract,
+            PulsationStage::Code,
+            PulsationStage::Test,
+            PulsationStage::Integrator,
+        ];
+
+        // 1. All 6 default stages: real `run_cli` + real `sky_mcp_injection` must offer ONLY
+        //    read-only toolbox tools (`read_file`, `git_status`, `git_diff`) — NEVER `write_file`
+        //    or `run_command` (G4, N53, F28-Q32 confirmed by Nathan 2026-12-16).
+        for (idx, stage) in default_stages.into_iter().enumerate() {
+            let key = custom_step_key(&format!("g4-stage-{idx}"), 0);
+            let session = service
+                .prepare_sky_agent_session(
+                    &project,
+                    workspace.path(),
+                    &key,
+                    &pulsation_grant(stage),
+                    None,
+                )
+                .unwrap()
+                .with_stage_permissions(stage);
+            let app = Arc::clone(&session.app);
+            let transport = Arc::clone(session.app.transport());
+            let key_check = key.clone();
+            let observed_tools = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let observed_clone = Arc::clone(&observed_tools);
+            let observed_announced = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let announced_clone = Arc::clone(&observed_announced);
+
+            let outcome = session
+                .run_cli(
+                    CliTransportCapabilities {
+                        backend: "claude".to_owned(),
+                        adapter_version: "2.1.325".to_owned(),
+                        supports_mcp: true,
+                        native_resume: true,
+                    },
+                    "g4-default",
+                    move |turn| {
+                        let app = Arc::clone(&app);
+                        let transport = Arc::clone(&transport);
+                        let key_check = key_check.clone();
+                        let observed = Arc::clone(&observed_clone);
+                        let announced = Arc::clone(&announced_clone);
+                        async move {
+                            let names: Vec<String> = transport
+                                .toolbox
+                                .list(&key_check)
+                                .into_iter()
+                                .filter_map(|v| {
+                                    v.get("name").and_then(Value::as_str).map(str::to_owned)
+                                })
+                                .collect();
+                            *observed.lock().unwrap() = names;
+
+                            if let Some(injection) = turn.injection.as_ref() {
+                                *announced.lock().unwrap() = injection.announced_tools.clone();
+                            }
+                            let _ = app;
+                            Ok(Some(AutomationStepCompletion {
+                                terminal_run_id: format!("g4-run-{idx}"),
+                                raw_output: "Final".to_owned(),
+                                observed_model: "fake".to_owned(),
+                                native_session_id: None,
+                            }))
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome.unwrap().raw_output, "Final");
+
+            let tools = observed_tools.lock().unwrap().clone();
+            assert!(
+                tools.iter().any(|t| t == "read_file"),
+                "G4 ({stage:?}): default stage must offer read_file (got {tools:?})"
+            );
+            assert!(
+                tools.iter().any(|t| t == "git_status"),
+                "G4 ({stage:?}): default stage must offer git_status (got {tools:?})"
+            );
+            assert!(
+                tools.iter().any(|t| t == "git_diff"),
+                "G4 ({stage:?}): default stage must offer git_diff (got {tools:?})"
+            );
+            assert!(
+                !tools.iter().any(|t| t == "write_file"),
+                "G4 ({stage:?}): default stage MUST NOT offer write_file (got {tools:?})"
+            );
+            assert!(
+                !tools.iter().any(|t| t == "run_command"),
+                "G4 ({stage:?}): default stage MUST NOT offer run_command (got {tools:?})"
+            );
+
+            let announced = observed_announced.lock().unwrap().clone();
+            if !announced.is_empty() {
+                assert!(
+                    !announced
+                        .iter()
+                        .any(|t| t == "write_file" || t == "run_command"),
+                    "G4 ({stage:?}): real sky_mcp_injection MUST NOT announce write_file/run_command (got {announced:?})"
+                );
+            }
+
+            #[cfg(windows)]
+            {
+                // Exercise `sky_mcp_injection` directly for every stage as well (independent of
+                // bridge binary presence) and confirm Claude's `--allowedTools` stays read-only.
+                let direct_key = custom_step_key(&format!("g4-direct-{idx}"), 0);
+                let mut step = session
+                    .app
+                    .prepare_pipeline_context(
+                        &project,
+                        workspace.path(),
+                        &direct_key,
+                        &pulsation_grant(stage),
+                        None,
+                    )
+                    .unwrap();
+                step.transport.policy.host_context_only = false;
+                let issued = session.app.open_pipeline_step(&step, None).unwrap();
+                let perms = crate::host::permissions::default_stage_permissions(stage);
+                let grant =
+                    crate::toolbox::bridge::Grant::new(service.clone(), &project, &perms, None)
+                        .with_writer(crate::mediated_writes::Actor::agent(
+                            &direct_key.0,
+                            stage.as_db_value(),
+                            stage.as_db_value(),
+                            "1",
+                        ));
+                assert!(
+                    session
+                        .app
+                        .transport()
+                        .grant_tools(&issued.plaintext_token, grant)
+                );
+                let injection = session
+                    .app
+                    .sky_mcp_injection(
+                        PathBuf::from("ikore-mcp.exe"),
+                        &issued,
+                        &step.transport.policy,
+                    )
+                    .unwrap();
+                assert!(
+                    injection.announced_tools.iter().any(|t| t == "read_file")
+                        && injection.announced_tools.iter().any(|t| t == "git_status")
+                        && injection.announced_tools.iter().any(|t| t == "git_diff"),
+                    "G4 ({stage:?}): sky_mcp_injection must announce read_file/git_status/git_diff (got {:?})",
+                    injection.announced_tools
+                );
+                assert!(
+                    !injection
+                        .announced_tools
+                        .iter()
+                        .any(|t| t == "write_file" || t == "run_command"),
+                    "G4 ({stage:?}): sky_mcp_injection MUST NOT announce write_file or run_command (got {:?})",
+                    injection.announced_tools
+                );
+                session.app.transport().toolbox.clear(&direct_key);
+            }
+        }
+
+        // 2. Learning role must also remain strictly read-only.
+        let learning_key = custom_step_key("g4-learning", 0);
+        let learning_session = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &learning_key,
+                &AgentSkyGrantV1::template(AgentSkyRole::Learning),
+                None,
+            )
+            .unwrap()
+            .with_toolbox_permissions(
+                "learning",
+                "Learning",
+                crate::host::permissions::default_permissions_for_sky_role(AgentSkyRole::Learning),
+            );
+        let learning_tools = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let lt_clone = Arc::clone(&learning_tools);
+        let lt_transport = Arc::clone(learning_session.app.transport());
+        let lt_key = learning_key.clone();
+        learning_session
+            .run_cli(
+                CliTransportCapabilities {
+                    backend: "claude".to_owned(),
+                    adapter_version: "2.1.325".to_owned(),
+                    supports_mcp: true,
+                    native_resume: true,
+                },
+                "g4-learning",
+                move |_turn| {
+                    let lt_transport = Arc::clone(&lt_transport);
+                    let lt_key = lt_key.clone();
+                    let lt_clone = Arc::clone(&lt_clone);
+                    async move {
+                        *lt_clone.lock().unwrap() = lt_transport
+                            .toolbox
+                            .list(&lt_key)
+                            .into_iter()
+                            .filter_map(|v| {
+                                v.get("name").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .collect();
+                        Ok(Some(AutomationStepCompletion {
+                            terminal_run_id: "g4-learning-run".to_owned(),
+                            raw_output: "Final".to_owned(),
+                            observed_model: "fake".to_owned(),
+                            native_session_id: None,
+                        }))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        let ltools = learning_tools.lock().unwrap().clone();
+        assert!(ltools.iter().any(|t| t == "read_file"));
+        assert!(
+            !ltools
+                .iter()
+                .any(|t| t == "write_file" || t == "run_command")
+        );
+
+        // 3. N9: adding a WriteFolder developer override during an active Code execution must NOT
+        //    alter the current execution's grant, and MUST make write_file appear on the NEXT run.
+        let run1_key = custom_step_key("g4-n9-run1", 0);
+        let session1 = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &run1_key,
+                &pulsation_grant(PulsationStage::Code),
+                None,
+            )
+            .unwrap()
+            .with_stage_permissions(PulsationStage::Code);
+        let run1_tools_after_override = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let r1_clone = Arc::clone(&run1_tools_after_override);
+        let r1_transport = Arc::clone(session1.app.transport());
+        let r1_key = run1_key.clone();
+        let svc_override = service.clone();
+        let proj_override = project.clone();
+        session1
+            .run_cli(
+                CliTransportCapabilities {
+                    backend: "claude".to_owned(),
+                    adapter_version: "2.1.325".to_owned(),
+                    supports_mcp: true,
+                    native_resume: true,
+                },
+                "g4-n9-1",
+                move |_turn| {
+                    let r1_transport = Arc::clone(&r1_transport);
+                    let r1_key = r1_key.clone();
+                    let r1_clone = Arc::clone(&r1_clone);
+                    let svc_override = svc_override.clone();
+                    let proj_override = proj_override.clone();
+                    async move {
+                        svc_override
+                            .apply_permission_override(
+                                &crate::host::permissions::PermissionGrantActor::Developer,
+                                &proj_override,
+                                "code",
+                                crate::host::permissions::PermissionOverrideKind::WriteFolder,
+                                "src",
+                            )
+                            .unwrap();
+                        *r1_clone.lock().unwrap() = r1_transport
+                            .toolbox
+                            .list(&r1_key)
+                            .into_iter()
+                            .filter_map(|v| {
+                                v.get("name").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .collect();
+                        Ok(Some(AutomationStepCompletion {
+                            terminal_run_id: "g4-n9-run1".to_owned(),
+                            raw_output: "Final".to_owned(),
+                            observed_model: "fake".to_owned(),
+                            native_session_id: None,
+                        }))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !run1_tools_after_override
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t == "write_file"),
+            "G4 / N9: developer override added mid-run must NOT mutate the current execution's tools"
+        );
+
+        let run2_key = custom_step_key("g4-n9-run2", 0);
+        let session2 = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &run2_key,
+                &pulsation_grant(PulsationStage::Code),
+                None,
+            )
+            .unwrap()
+            .with_stage_permissions(PulsationStage::Code);
+        let run2_tools = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let r2_clone = Arc::clone(&run2_tools);
+        let r2_transport = Arc::clone(session2.app.transport());
+        let r2_key = run2_key.clone();
+        session2
+            .run_cli(
+                CliTransportCapabilities {
+                    backend: "claude".to_owned(),
+                    adapter_version: "2.1.325".to_owned(),
+                    supports_mcp: true,
+                    native_resume: true,
+                },
+                "g4-n9-2",
+                move |_turn| {
+                    let r2_transport = Arc::clone(&r2_transport);
+                    let r2_key = r2_key.clone();
+                    let r2_clone = Arc::clone(&r2_clone);
+                    async move {
+                        *r2_clone.lock().unwrap() = r2_transport
+                            .toolbox
+                            .list(&r2_key)
+                            .into_iter()
+                            .filter_map(|v| {
+                                v.get("name").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .collect();
+                        Ok(Some(AutomationStepCompletion {
+                            terminal_run_id: "g4-n9-run2".to_owned(),
+                            raw_output: "Final".to_owned(),
+                            observed_model: "fake".to_owned(),
+                            native_session_id: None,
+                        }))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            run2_tools.lock().unwrap().iter().any(|t| t == "write_file"),
+            "G4 / N9: developer WriteFolder override must enable write_file on the NEXT execution"
         );
     }
 }

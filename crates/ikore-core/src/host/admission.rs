@@ -1,9 +1,11 @@
 //! Unified multi-project CLI admission, priority ordering, and visible wait reasons
 //! (`N34`, `N78`, `N150`, `N153`, `F28-Q4`, `F28-Q27`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use ikore_terminal::CliBackend;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -221,6 +223,8 @@ impl AdmissionDecision {
 /// Outcome of the Sublayer `2B` quota admission check (`I26`, `N106`, `F28-Q31`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuotaAdmissionOutcome {
+    /// Execution does not use a CLI backend (API direct or local host task); CLI quota does not apply (`G1`).
+    NotApplicable,
     Allow,
     AllowWithWarning(AdmissionWarning),
     Wait(WaitReason),
@@ -314,6 +318,9 @@ pub struct CapacityInput<'a> {
     pub active_cpu_units: u32,
     pub total_ram_bytes: u64,
     pub available_ram_bytes: u64,
+    /// Sum of weights of already-admitted executions whose Job Object has not yet appeared
+    /// in the light OS memory probe (`G6`, `I39`).
+    pub pending_reserved_bytes: u64,
     pub cli_weight_bytes: u64,
     pub limits: Limits,
 }
@@ -344,13 +351,14 @@ pub fn evaluate_capacity(input: CapacityInput<'_>) -> AdmissionDecision {
         let reserve_bytes = (u128::from(input.total_ram_bytes)
             * u128::from(input.limits.ram_reserve_percent)
             / 100) as u64;
-        let projected_free = input
+        let effective_available = input
             .available_ram_bytes
-            .saturating_sub(input.cli_weight_bytes);
+            .saturating_sub(input.pending_reserved_bytes);
+        let projected_free = effective_available.saturating_sub(input.cli_weight_bytes);
         if projected_free < reserve_bytes {
             return AdmissionDecision::Wait {
                 reason: WaitReason::InsufficientFreeRam {
-                    available_bytes: input.available_ram_bytes,
+                    available_bytes: effective_available,
                     required_bytes: input.cli_weight_bytes,
                     reserve_bytes,
                 },
@@ -368,14 +376,28 @@ pub fn evaluate_capacity(input: CapacityInput<'_>) -> AdmissionDecision {
     AdmissionDecision::Admit { warnings }
 }
 
+/// Pending RAM reservation held for an execution admitted in a burst before its Job Object
+/// appears in the light OS memory probe (`G6`, `I39`, `N150`).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingRamReservation {
+    pub(crate) weight_bytes: u64,
+    pub(crate) admitted_at: DateTime<Utc>,
+    pub(crate) admitted_awake: tokio::time::Instant,
+}
+
 /// In-memory admission state owned by [`super::Host`]. Never held across SQLite writes (Lesson 9).
 #[derive(Default)]
 pub(crate) struct AdmissionState {
-    pub(crate) viewing_execution: Option<String>,
+    /// `(execution_id, marked_at)` with TTL expiration (`G8`, `N78`).
+    pub(crate) viewing_execution: Option<(String, DateTime<Utc>)>,
     pub(crate) waiting: BTreeMap<String, WaitReason>,
     pub(crate) warnings: BTreeMap<String, AdmissionWarning>,
     /// `execution_id -> project_id` for developer-launched manual runs (`F28-Q27`).
     pub(crate) manual_executions: BTreeMap<String, String>,
+    /// Pending RAM reservations for recently admitted automatic and manual executions (`G6`).
+    pub(crate) pending_ram_reservations: BTreeMap<String, PendingRamReservation>,
+    /// Last admitted backend per execution so live Job Object peak RAM can raise static idle weights (`G6`).
+    pub(crate) admitted_backends: BTreeMap<String, Option<CliBackend>>,
     pub(crate) weights: CliMemoryWeights,
     pub(crate) quota_hook: Option<Arc<dyn QuotaAdmissionHook>>,
     pub(crate) active_cpu_units_override: Option<u32>,
@@ -400,8 +422,40 @@ impl AdmissionState {
         }
     }
 
+    /// Prunes pending RAM reservations whose Job Object is now visible in the light probe or
+    /// whose grace period elapsed (preventing double counting, `G6`), and returns the remaining
+    /// reserved bytes excluding `exclude_execution_id`.
+    pub(crate) fn reconcile_pending_ram(
+        &mut self,
+        measured_execution_ids: &HashSet<String>,
+        now: DateTime<Utc>,
+        now_awake: tokio::time::Instant,
+        grace_ms: u64,
+        exclude_execution_id: &str,
+    ) -> u64 {
+        let grace_i64 = i64::try_from(grace_ms).unwrap_or(i64::MAX);
+        let grace_dur = Duration::from_millis(grace_ms);
+        self.pending_ram_reservations.retain(|exec_id, res| {
+            if measured_execution_ids.contains(exec_id) {
+                return false;
+            }
+            let clock_elapsed_ms = now
+                .signed_duration_since(res.admitted_at)
+                .num_milliseconds();
+            let awake_elapsed = now_awake.saturating_duration_since(res.admitted_awake);
+            clock_elapsed_ms < grace_i64 && awake_elapsed < grace_dur
+        });
+        self.pending_ram_reservations
+            .iter()
+            .filter(|(exec_id, _)| exec_id.as_str() != exclude_execution_id)
+            .map(|(_, res)| res.weight_bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
     pub(crate) fn clear_execution(&mut self, execution_id: &str) {
         self.waiting.remove(execution_id);
+        self.pending_ram_reservations.remove(execution_id);
+        self.admitted_backends.remove(execution_id);
         if self.manual_executions.remove(execution_id).is_some()
             && self.manual_executions.is_empty()
         {
@@ -439,35 +493,48 @@ impl Drop for ManualExecutionGuard {
 }
 
 impl PersistenceService {
-    /// Sets the execution the developer is currently viewing (`N78`).
-    /// Wakes the scheduler if the viewing target changed.
+    /// Sets or renews the execution the developer is currently viewing (`N78`, `G8`).
+    ///
+    /// Renewing the same execution ID extends its TTL without spurious scheduler wakeups;
+    /// changing or clearing the target wakes the scheduler immediately.
     pub fn set_viewing_execution(&self, execution_id: Option<String>) {
+        let now = self.clock.now();
         let changed = {
             let mut state = self
                 .host
                 .admission
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.viewing_execution == execution_id {
-                false
-            } else {
-                state.viewing_execution = execution_id;
-                true
-            }
+            let prev_id = state.viewing_execution.as_ref().map(|(id, _)| id.clone());
+            state.viewing_execution = execution_id.clone().map(|id| (id, now));
+            prev_id != execution_id
         };
         if changed {
             self.wake_scheduler();
         }
     }
 
+    /// Returns the currently viewed execution ID if its TTL has not expired (`N78`, `G8`).
     #[must_use]
     pub fn viewing_execution(&self) -> Option<String> {
-        self.host
+        let ttl_ms = i64::try_from(self.host.limits().viewing_execution_ttl_ms).unwrap_or(30_000);
+        let now = self.clock.now();
+        let mut state = self
+            .host
             .admission
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let expired = state
             .viewing_execution
-            .clone()
+            .as_ref()
+            .is_some_and(|(_, marked_at)| {
+                now.signed_duration_since(*marked_at).num_milliseconds() >= ttl_ms
+            });
+        if expired {
+            state.viewing_execution = None;
+            return None;
+        }
+        state.viewing_execution.as_ref().map(|(id, _)| id.clone())
     }
 
     /// Installs or clears the Sublayer `2B` quota admission hook.
@@ -642,7 +709,7 @@ impl PersistenceService {
             )
         };
         match quota_outcome {
-            QuotaAdmissionOutcome::Allow => {}
+            QuotaAdmissionOutcome::NotApplicable | QuotaAdmissionOutcome::Allow => {}
             QuotaAdmissionOutcome::AllowWithWarning(warning) => {
                 quota_warnings.push(warning);
             }
@@ -667,6 +734,46 @@ impl PersistenceService {
         let light = self.sample_resources_light(total_active);
         let active_cpu_units = cpu_override.unwrap_or(light.active_cpu_units);
 
+        // G6: expire reservations whose Job Object is now measured by the light probe (or past
+        // grace), sum remaining pending unmeasured weights, and raise idle static weight if live
+        // Job Object telemetry already observed a higher per-CLI peak.
+        let now = self.clock.now();
+        let now_awake = ikore_terminal::awake::now();
+        let measured_execution_ids: HashSet<String> = light
+            .owners
+            .iter()
+            .filter(|o| o.active_processes > 0 || o.working_set_bytes > 0 || o.private_bytes > 0)
+            .filter_map(|o| o.execution_id.clone())
+            .collect();
+        let (pending_reserved_bytes, effective_cli_weight) = {
+            let mut state = self
+                .host
+                .admission
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let reserved = state.reconcile_pending_ram(
+                &measured_execution_ids,
+                now,
+                now_awake,
+                limits.ram_reservation_grace_ms,
+                execution_id,
+            );
+            let live_max = light
+                .owners
+                .iter()
+                .filter(|owner| {
+                    owner
+                        .execution_id
+                        .as_deref()
+                        .and_then(|eid| state.admitted_backends.get(eid).copied())
+                        == Some(backend)
+                })
+                .map(|owner| owner.working_set_bytes.max(owner.private_bytes))
+                .max()
+                .unwrap_or(0);
+            (reserved, weights.bytes_for(backend).max(live_max))
+        };
+
         let mut decision = evaluate_capacity(CapacityInput {
             project_id,
             execution_id,
@@ -677,7 +784,8 @@ impl PersistenceService {
             active_cpu_units,
             total_ram_bytes: light.system_memory.total_bytes,
             available_ram_bytes: light.system_memory.available_bytes,
-            cli_weight_bytes: weights.bytes_for(backend),
+            pending_reserved_bytes,
+            cli_weight_bytes: effective_cli_weight,
             limits,
         });
         if let AdmissionDecision::Admit { warnings } = &mut decision {
@@ -692,6 +800,19 @@ impl PersistenceService {
         match &decision {
             AdmissionDecision::Admit { warnings } => {
                 state.waiting.remove(execution_id);
+                state
+                    .admitted_backends
+                    .insert(execution_id.to_owned(), backend);
+                if !measured_execution_ids.contains(execution_id) {
+                    state.pending_ram_reservations.insert(
+                        execution_id.to_owned(),
+                        PendingRamReservation {
+                            weight_bytes: effective_cli_weight,
+                            admitted_at: now,
+                            admitted_awake: now_awake,
+                        },
+                    );
+                }
                 state.sync_warnings(warnings);
                 if warnings.is_empty()
                     && active_cpu_units.saturating_add(1) < limits.cpu_warning_active_units
@@ -756,6 +877,56 @@ impl PersistenceService {
         let total_after = auto_total.saturating_add(manual_total_after);
         let project_after = auto_project.saturating_add(manual_project_after);
         let light = self.sample_resources_light(total_after);
+        let now = self.clock.now();
+        let now_awake = ikore_terminal::awake::now();
+        let measured_execution_ids: HashSet<String> = light
+            .owners
+            .iter()
+            .filter(|o| o.active_processes > 0 || o.working_set_bytes > 0 || o.private_bytes > 0)
+            .filter_map(|o| o.execution_id.clone())
+            .collect();
+        let (pending_reserved_bytes, required) = {
+            let mut state = self
+                .host
+                .admission
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let reserved = state.reconcile_pending_ram(
+                &measured_execution_ids,
+                now,
+                now_awake,
+                limits.ram_reservation_grace_ms,
+                execution_id,
+            );
+            let live_max = light
+                .owners
+                .iter()
+                .filter(|owner| {
+                    owner
+                        .execution_id
+                        .as_deref()
+                        .and_then(|eid| state.admitted_backends.get(eid).copied())
+                        == Some(backend)
+                })
+                .map(|owner| owner.working_set_bytes.max(owner.private_bytes))
+                .max()
+                .unwrap_or(0);
+            let weight = weights.bytes_for(backend).max(live_max);
+            state
+                .admitted_backends
+                .insert(execution_id.to_owned(), backend);
+            if !measured_execution_ids.contains(execution_id) {
+                state.pending_ram_reservations.insert(
+                    execution_id.to_owned(),
+                    PendingRamReservation {
+                        weight_bytes: weight,
+                        admitted_at: now,
+                        admitted_awake: now_awake,
+                    },
+                );
+            }
+            (reserved, weight)
+        };
         let mut warnings = Vec::new();
         if total_after > limits.max_concurrent_clis {
             warnings.push(AdmissionWarning::ManualExceedsGlobalCap {
@@ -776,10 +947,13 @@ impl PersistenceService {
             let reserve_bytes = (u128::from(light.system_memory.total_bytes)
                 * u128::from(limits.ram_reserve_percent)
                 / 100) as u64;
-            let required = weights.bytes_for(backend);
-            if light.system_memory.available_bytes.saturating_sub(required) < reserve_bytes {
+            let effective_available = light
+                .system_memory
+                .available_bytes
+                .saturating_sub(pending_reserved_bytes);
+            if effective_available.saturating_sub(required) < reserve_bytes {
                 warnings.push(AdmissionWarning::ManualLowRam {
-                    available_bytes: light.system_memory.available_bytes,
+                    available_bytes: effective_available,
                     reserve_bytes,
                 });
             }
@@ -800,12 +974,13 @@ impl PersistenceService {
     }
 
     pub(crate) fn record_wait_reason(&self, execution_id: &str, reason: WaitReason) {
-        self.host
+        let mut state = self
+            .host
             .admission
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .waiting
-            .insert(execution_id.to_owned(), reason);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pending_ram_reservations.remove(execution_id);
+        state.waiting.insert(execution_id.to_owned(), reason);
     }
 
     /// Removes wait reasons and manual-run accounting when an execution ends, cancels, or is deleted (Lesson 8).
@@ -832,7 +1007,8 @@ impl PersistenceService {
         let db = self.connection()?;
         let (auto_total, _) = Self::active_slot_counts_in_tx(&db, "")?;
         let limits = self.host.limits();
-        let (manual_total, viewing_execution, waiting, warnings, cpu_override) = {
+        let viewing_execution = self.viewing_execution();
+        let (manual_total, waiting, warnings, cpu_override) = {
             let state = self
                 .host
                 .admission
@@ -840,7 +1016,6 @@ impl PersistenceService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (
                 state.manual_total(),
-                state.viewing_execution.clone(),
                 state.waiting.clone(),
                 state.warnings.values().cloned().collect::<Vec<_>>(),
                 state.active_cpu_units_override,

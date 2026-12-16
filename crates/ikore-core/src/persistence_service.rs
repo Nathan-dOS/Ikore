@@ -278,8 +278,30 @@ pub enum PersistenceServiceError {
         code: String,
         message: String,
     },
+    CliStructured {
+        code: String,
+        message: String,
+        details: Box<crate::terminals::CliFailureDetails>,
+    },
     Cancelled(String),
     Llm(LlmError),
+}
+
+impl PersistenceServiceError {
+    /// Returns `(code, message, optional structured details)` for both legacy `Cli` and
+    /// `CliStructured` failures (`G2`, `G3`).
+    #[must_use]
+    pub fn cli_error(&self) -> Option<(&str, &str, Option<&crate::terminals::CliFailureDetails>)> {
+        match self {
+            Self::Cli { code, message } => Some((code.as_str(), message.as_str(), None)),
+            Self::CliStructured {
+                code,
+                message,
+                details,
+            } => Some((code.as_str(), message.as_str(), Some(details.as_ref()))),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for PersistenceServiceError {
@@ -291,7 +313,9 @@ impl std::fmt::Display for PersistenceServiceError {
             | Self::Retryable(message)
             | Self::ModelOutputInvalid(message)
             | Self::Cancelled(message) => write!(f, "{message}"),
-            Self::Cli { message, .. } => write!(f, "{message}"),
+            Self::Cli { message, .. } | Self::CliStructured { message, .. } => {
+                write!(f, "{message}")
+            }
             Self::Llm(error) => write!(f, "{error}"),
             Self::Db(error) => write!(f, "Local database failure: {error}"),
             Self::Migration(error) => write!(f, "Migration failure: {error}"),
@@ -355,6 +379,22 @@ impl From<PersistenceServiceError> for PersistenceCommandError {
                 details: Some(serde_json::json!({ "cliErrorCode": code })),
                 remediation: Some(
                     "Review the diagnostic and choose between using the API, retrying the CLI or cancelling the pulsation."
+                        .to_string(),
+                ),
+            },
+            PersistenceServiceError::CliStructured {
+                code,
+                message,
+                details,
+            } => Self {
+                code: PersistenceErrorCode::CliExecutionFailed,
+                message,
+                details: Some(serde_json::json!({
+                    "cliErrorCode": code,
+                    "cliDetails": details,
+                })),
+                remediation: Some(
+                    "Review the diagnostic and choose between waiting, retrying or adjusting the connection."
                         .to_string(),
                 ),
             },
@@ -422,6 +462,15 @@ impl From<AgentRuntimeError> for PersistenceServiceError {
             }
             AgentRuntimeError::Provider(message) => Self::Runtime(message),
             AgentRuntimeError::Cli { code, message } => Self::Cli { code, message },
+            AgentRuntimeError::CliStructured {
+                code,
+                message,
+                details,
+            } => Self::CliStructured {
+                code,
+                message,
+                details,
+            },
             AgentRuntimeError::Schema(message) => Self::Runtime(message),
             AgentRuntimeError::ModelOutputInvalid(message) => Self::ModelOutputInvalid(message),
             AgentRuntimeError::Cancelled => {
@@ -932,6 +981,12 @@ pub struct PulsationRuntimeSnapshot {
     pub active_jobs: Vec<ActiveRuntimeJob>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brownfield_coverage: Option<BrownfieldCoverageMetrics>,
+    /// Active quota-wait states and non-blocking alerts (`I25`, `N55`, `G2`, `F28-Q35`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_waits: Vec<crate::host::quota_runtime::QuotaWaitSnapshot>,
+    /// Active non-quota CLI alerts (`401x3`, `403`, `cli_context_full`, `I29`, `G3`, `F28-Q35`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cli_alerts: Vec<crate::host::quota_runtime::CliFailureAlert>,
 }
 
 /// One held runtime slot. Stage runs, Learning reports and index jobs own a `jobs` row;
@@ -1723,6 +1778,11 @@ impl PersistenceService {
             git_locks: Arc::new(crate::git_tool::GitProjectLocks::default()),
             git_events: Arc::new(Mutex::new(None)),
         };
+        crate::host::recording::register_persistence_host(
+            &db_path,
+            Arc::downgrade(&service.host),
+            Arc::downgrade(&service.clock),
+        );
         if !service.history_is_read_only()
             && let Some(sky) = crate::sky_host::app::existing_sky_app(&db_path)
         {
@@ -1926,7 +1986,7 @@ impl PersistenceService {
         Utc::now().to_rfc3339()
     }
 
-    fn read_runtime_setting(
+    pub(crate) fn read_runtime_setting(
         connection: &Connection,
         key: &str,
     ) -> Result<Option<String>, PersistenceServiceError> {
@@ -2511,7 +2571,7 @@ impl PersistenceService {
         })
     }
 
-    fn normalize_pulsation_id(raw: &str) -> Result<String, PersistenceServiceError> {
+    pub(crate) fn normalize_pulsation_id(raw: &str) -> Result<String, PersistenceServiceError> {
         let normalized = raw.trim();
         if normalized.is_empty() {
             return Err(PersistenceServiceError::Validation(
@@ -3731,6 +3791,12 @@ impl PersistenceService {
              WHERE checkpoint_id=?1",
             params![checkpoint_id, request.decision.as_db_value(), now],
         )?;
+        transaction.execute(
+            "DELETE FROM runtime_settings WHERE key=?1",
+            [crate::host::quota_runtime::cli_alert_setting_key(
+                &pulsation_id,
+            )],
+        )?;
 
         let mut cancellation_ids = Vec::new();
         let result = match request.decision {
@@ -4656,6 +4722,8 @@ impl PersistenceService {
                 } else {
                     None
                 },
+                quota_waits: self.project_quota_wait_snapshots(&connection, &project_id)?,
+                cli_alerts: self.project_cli_failure_alerts(&connection, &project_id)?,
             },
         })
     }
@@ -5255,11 +5323,25 @@ impl PersistenceService {
         tx.execute("UPDATE checkpoints SET status='rejected',updated_at=?2 WHERE pulsation_id=?1 AND status='waiting'",params![pulse,now])?;
         tx.execute("UPDATE stage_failure_requests SET decision='abort',resolved_at=?2,updated_at=?2 WHERE pulsation_id=?1 AND decision IS NULL",params![pulse,now])?;
         tx.execute("UPDATE cli_fallback_requests SET decision='cancel',resolved_at=?2,updated_at=?2 WHERE pulsation_id=?1 AND decision IS NULL",params![pulse,now])?;
+        tx.execute(
+            "UPDATE quota_wait_states SET status='cancelled',updated_at=?2 WHERE execution_id=?1 AND status IN ('waiting','needs_human')",
+            params![pulse, now],
+        )?;
+        tx.execute(
+            "DELETE FROM runtime_settings WHERE key IN (?1,?2,?3,?4)",
+            params![
+                crate::host::quota_runtime::cli_alert_setting_key(&pulse),
+                crate::host::quota_runtime::stage_context_package_key(&pulse),
+                crate::host::quota_runtime::stage_shrunk_context_package_key(&pulse),
+                crate::host::quota_runtime::stage_resume_session_key(&pulse),
+            ],
+        )?;
         let cancelled_verifiers = Self::cancel_stage_verifiers_in_tx(&tx, &pulse, &now)?;
         Self::enqueue_learning(&tx, &pulse)?;
         tx.commit()?;
         self.host().forget_disk_execution(&pulse);
         self.clear_execution_admission_state(&pulse);
+        self.clear_execution_quota_alerts(&pulse);
         for id in &ids {
             self.clear_execution_admission_state(id);
             self.request_job_cancellation(id);
@@ -6332,7 +6414,7 @@ impl PersistenceService {
         }
     }
 
-    fn open_cli_fallback(
+    pub(crate) fn open_cli_fallback(
         &self,
         job: &Job,
         agent_run_id: &str,
@@ -6816,6 +6898,13 @@ impl PersistenceService {
             handoff = self
                 .enrich_specification(handoff, runtime_config.context_chars_limit, cancellation)
                 .await?;
+        } else if let Some(shrunk) =
+            Self::load_shrunk_context_package_in_tx(&connection, &current.id)?
+        {
+            handoff.context = Some(shrunk);
+        }
+        if let Some(context) = handoff.context.as_ref() {
+            let _ = self.save_active_context_package(&current.id, context);
         }
         let anticipatory: bool = connection.query_row(
             "SELECT job_class='background' FROM jobs WHERE id=?1",
@@ -7111,22 +7200,61 @@ impl PersistenceService {
                 // A run the host stopped for spending past its output ceiling
                 // is the same: another backend would be billed for the same
                 // overrun.
-                let truncated = matches!(
-                    &error,
-                    PersistenceServiceError::Cli { code, .. }
-                        if matches!(code.as_str(), "cli_output_truncated" | "cli_output_budget_exceeded")
-                );
-                if !truncated && let PersistenceServiceError::Cli { code, message } = &error {
+                let truncated = error.cli_error().is_some_and(|(code, _, _)| {
+                    matches!(code, "cli_output_truncated" | "cli_output_budget_exceeded")
+                });
+                if !truncated && let Some((code, message, details)) = error.cli_error() {
+                    let normalized = ikore_terminal::normalize_legacy_failure_code(code);
                     // Opt-in per-agent reserve fallback (I28, N108): only activates on
                     // quota exhaustion / account quota limit when explicitly enabled on
                     // the agent. Never performs blind CLI ladder switching (N42).
-                    if self.try_optional_reserve_fallback(job, code, message)? {
-                        self.finish_agent_run(&agent_run_id, "retrying")?;
-                        return Ok(());
+                    match self.try_optional_reserve_fallback(job, code, message, details)? {
+                        crate::host::fallback::ReserveFallbackAttempt::Switched => {
+                            self.finish_agent_run(&agent_run_id, "retrying")?;
+                            return Ok(());
+                        }
+                        crate::host::fallback::ReserveFallbackAttempt::NotSwitched {
+                            alert,
+                            backend,
+                        } => {
+                            if normalized == "quota_exhausted" {
+                                // G2 / I25 / N55: park in visible quota wait state, release the
+                                // runtime slot, preserve file ownership (N35), and NEVER open a
+                                // blocking cli_fallback checkpoint.
+                                self.park_stage_for_quota_wait(
+                                    job,
+                                    &agent_run_id,
+                                    details,
+                                    alert,
+                                    backend,
+                                )?;
+                                return Ok(());
+                            }
+                            if normalized == "cli_context_full" {
+                                // G3 / I29 / N109: surface typed context-full alert offering
+                                // "Retry with smaller context" when reducible.
+                                self.open_context_full_alert(job, &agent_run_id, message, details)?;
+                                self.wake_scheduler();
+                                return Ok(());
+                            }
+                            if matches!(normalized, "cli_auth_required" | "cli_permission_denied") {
+                                // G3 / I29 / N109: classify 401x3 expired login (naming account)
+                                // vs 403 permission denied through the single auth classifier.
+                                self.open_auth_failure_alert(
+                                    job,
+                                    &agent_run_id,
+                                    normalized,
+                                    message,
+                                    details,
+                                )?;
+                                self.wake_scheduler();
+                                return Ok(());
+                            }
+                            self.open_cli_fallback(job, &agent_run_id, code, message)?;
+                            self.wake_scheduler();
+                            return Ok(());
+                        }
                     }
-                    self.open_cli_fallback(job, &agent_run_id, code, message)?;
-                    self.wake_scheduler();
-                    return Ok(());
                 }
 
                 // The automatic budget is spent, but the job and its fence are intact.
@@ -9655,8 +9783,9 @@ mod tests {
         ] {
             assert!(
                 !service
-                    .try_optional_reserve_fallback(&job, code, "failure")
-                    .unwrap(),
+                    .try_optional_reserve_fallback(&job, code, "failure", None)
+                    .unwrap()
+                    .switched(),
                 "disabled fallback must never switch on {code}"
             );
         }
@@ -9698,8 +9827,9 @@ mod tests {
         ] {
             assert!(
                 !service
-                    .try_optional_reserve_fallback(&job, non_quota, "non-quota failure")
-                    .unwrap(),
+                    .try_optional_reserve_fallback(&job, non_quota, "non-quota failure", None)
+                    .unwrap()
+                    .switched(),
                 "{non_quota} must never trigger automatic reserve fallback (N43)"
             );
         }
@@ -9707,8 +9837,14 @@ mod tests {
         // Quota exhaustion switches to Codex reserve and keeps the requeued job claimable.
         assert!(
             service
-                .try_optional_reserve_fallback(&job, "quota_exhausted", "Claude quota exhausted")
+                .try_optional_reserve_fallback(
+                    &job,
+                    "quota_exhausted",
+                    "Claude quota exhausted",
+                    None,
+                )
                 .unwrap()
+                .switched()
         );
         service
             .connection()

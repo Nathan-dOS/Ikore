@@ -16,7 +16,7 @@
 use chrono::{DateTime, Utc};
 use ikore_contracts::AgentRole;
 use ikore_contracts::pipeline_file::{AgentFallbackConfigV1, AgentFallbackReserveV1};
-use ikore_terminal::{CliBackend, normalize_legacy_failure_code};
+use ikore_terminal::{CliBackend, CliFailureDetails, normalize_legacy_failure_code};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -156,6 +156,23 @@ pub struct FallbackRequest<'a> {
     pub auto_resume: bool,
     pub config_override: Option<&'a AgentFallbackConfigV1>,
     pub permitted_switch_account_ids: Option<&'a [String]>,
+}
+
+/// Result of evaluating opt-in reserve fallback on a real CLI failure (`G2`, `G3`, `I28`).
+#[derive(Debug, Clone)]
+pub(crate) enum ReserveFallbackAttempt {
+    Switched,
+    NotSwitched {
+        alert: Option<QuotaFailureAlert>,
+        backend: Option<CliBackend>,
+    },
+}
+
+impl ReserveFallbackAttempt {
+    #[cfg(test)]
+    pub(crate) fn switched(&self) -> bool {
+        matches!(self, Self::Switched)
+    }
 }
 
 impl PersistenceService {
@@ -465,26 +482,39 @@ impl PersistenceService {
     /// Production replacement for the retired blind CLI ladder (`elect_next_backend`) (`I28`, `N108`).
     ///
     /// Called on CLI failure in `persistence_service.rs`:
-    /// - Returns `Ok(false)` immediately unless the failure is `quota_exhausted` (or legacy
-    ///   `cli_rate_limited`) AND the agent explicitly opted into automatic reserve fallback.
-    /// - When a permitted reserve is selected, writes `pulse_execution_overrides`, records
-    ///   `agent_fallback_history`, bumps `pulsations.state_version`, and keeps the requeued job's
-    ///   `state_version` in sync so it remains claimable.
+    /// - Returns `NotSwitched { alert: None, .. }` immediately unless the failure is `quota_exhausted`
+    ///   (or legacy `cli_rate_limited` / `quota_limit`).
+    /// - Evaluates `evaluate_agent_fallback` even when opt-in fallback is disabled so the quota wait
+    ///   alert (`G2`, `G3`) always carries project-filtered reserves first (marking those sharing the
+    ///   exhausted quota) plus human-only `"Switch to account X"` choices.
+    /// - When a permitted reserve is selected (opt-in enabled), writes `pulse_execution_overrides`,
+    ///   records `agent_fallback_history`, bumps `pulsations.state_version`, and keeps the requeued
+    ///   job's `state_version` in sync so it remains claimable.
     pub(crate) fn try_optional_reserve_fallback(
         &self,
         job: &Job,
         error_code: &str,
         diagnostic: &str,
-    ) -> Result<bool, Error> {
+        details: Option<&CliFailureDetails>,
+    ) -> Result<ReserveFallbackAttempt, Error> {
         let trigger = FallbackTrigger::from_error_code(error_code);
         if !trigger.may_trigger_automatic_fallback() {
-            return Ok(false);
+            return Ok(ReserveFallbackAttempt::NotSwitched {
+                alert: None,
+                backend: details.and_then(|d| d.backend),
+            });
         }
         let Some(pulsation_id) = job.pulsation_id.clone() else {
-            return Ok(false);
+            return Ok(ReserveFallbackAttempt::NotSwitched {
+                alert: None,
+                backend: details.and_then(|d| d.backend),
+            });
         };
         let Some(stage) = Self::stage_from_job_kind(&job.kind) else {
-            return Ok(false);
+            return Ok(ReserveFallbackAttempt::NotSwitched {
+                alert: None,
+                backend: details.and_then(|d| d.backend),
+            });
         };
         let role = AgentRole::for_stage(stage.as_db_value());
         let pipeline_id = self
@@ -501,7 +531,10 @@ impl PersistenceService {
                 )
                 .optional()?;
             let Some(project_id) = project_id else {
-                return Ok(false);
+                return Ok(ReserveFallbackAttempt::NotSwitched {
+                    alert: None,
+                    backend: details.and_then(|d| d.backend),
+                });
             };
             let row: Option<(Option<String>, Option<String>)> = db
                 .query_row(
@@ -512,14 +545,31 @@ impl PersistenceService {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            let Some((backend_raw, model)) = row else {
-                return Ok(false);
-            };
-            let Some(backend) = backend_raw.as_deref().and_then(CliBackend::parse) else {
-                return Ok(false);
+            let (backend_from_run, model) = row.unwrap_or((None, None));
+            let resolved_backend = details
+                .and_then(|d| d.backend)
+                .or_else(|| backend_from_run.as_deref().and_then(CliBackend::parse))
+                .or_else(|| {
+                    Self::resolve_role_cli_backend_in_tx(
+                        &db,
+                        &project_id,
+                        Some(&pulsation_id),
+                        role,
+                    )
+                });
+            let Some(backend) = resolved_backend else {
+                return Ok(ReserveFallbackAttempt::NotSwitched {
+                    alert: None,
+                    backend: None,
+                });
             };
             (project_id, backend, model)
         };
+
+        let reset_at = details
+            .and_then(|d| d.quota_reset_at.as_deref())
+            .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+            .map(|dt| dt.with_timezone(&Utc));
 
         let evaluation = self.evaluate_agent_fallback(FallbackRequest {
             project_id: &project_id,
@@ -529,17 +579,22 @@ impl PersistenceService {
             current_backend,
             current_model: current_model.as_deref(),
             trigger,
-            reset_at: None,
+            reset_at,
             auto_resume: true,
             config_override: None,
             permitted_switch_account_ids: None,
         })?;
 
-        let FallbackEvaluation::Switched {
-            to_backend, notice, ..
-        } = evaluation
-        else {
-            return Ok(false);
+        let (to_backend, notice) = match evaluation {
+            FallbackEvaluation::Switched {
+                to_backend, notice, ..
+            } => (to_backend, notice),
+            FallbackEvaluation::AlertOnly { alert } => {
+                return Ok(ReserveFallbackAttempt::NotSwitched {
+                    alert: Some(alert),
+                    backend: Some(current_backend),
+                });
+            }
         };
 
         let mut connection = self.connection()?;
@@ -551,7 +606,10 @@ impl PersistenceService {
             || current.stage != stage
         {
             transaction.commit()?;
-            return Ok(false);
+            return Ok(ReserveFallbackAttempt::NotSwitched {
+                alert: None,
+                backend: Some(current_backend),
+            });
         }
         let now = Self::now_iso();
         transaction.execute(
@@ -582,6 +640,6 @@ impl PersistenceService {
         }
         transaction.commit()?;
         self.wake_scheduler();
-        Ok(true)
+        Ok(ReserveFallbackAttempt::Switched)
     }
 }

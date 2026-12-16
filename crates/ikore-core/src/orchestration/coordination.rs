@@ -142,12 +142,18 @@ impl PersistenceService {
             return Ok(None);
         }
         if let Some(owner) = project.as_deref() {
+            let backend = Self::resolve_job_cli_backend_in_tx(
+                &tx,
+                owner,
+                job.pulsation_id.as_deref(),
+                &job.kind,
+            );
             let decision = self.admit_execution_in_tx(
                 &tx,
                 owner,
                 &job.id,
                 crate::host::admission::AdmissionPriority::Background,
-                None,
+                backend,
             )?;
             if !decision.is_admitted() {
                 tx.commit()?;
@@ -238,8 +244,26 @@ impl PersistenceService {
     }
 
     pub fn release_runtime_slot(&self, token: &str) -> Result<(), PersistenceServiceError> {
-        self.connection()?
-            .execute("DELETE FROM runtime_slots WHERE token=?1", [token])?;
+        let db = self.connection()?;
+        let owner_ids: Option<(Option<String>, Option<String>)> = db
+            .query_row(
+                "SELECT s.job_id, j.pulsation_id
+                 FROM runtime_slots s
+                 LEFT JOIN jobs j ON j.id = s.job_id
+                 WHERE s.token=?1",
+                [token],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        db.execute("DELETE FROM runtime_slots WHERE token=?1", [token])?;
+        if let Some((job_id, pulse_id)) = owner_ids {
+            if let Some(id) = job_id {
+                self.clear_execution_admission_state(&id);
+            }
+            if let Some(id) = pulse_id {
+                self.clear_execution_admission_state(&id);
+            }
+        }
         self.disk_finished(token)
     }
 
@@ -370,8 +394,14 @@ impl PersistenceService {
                 &default_policy,
                 is_viewing,
             );
+            let backend = Self::resolve_job_cli_backend_in_tx(
+                &tx,
+                &candidate.project,
+                Some(&pulse),
+                &candidate.job.kind,
+            );
             let decision =
-                self.admit_execution_in_tx(&tx, &candidate.project, &pulse, priority, None)?;
+                self.admit_execution_in_tx(&tx, &candidate.project, &pulse, priority, backend)?;
             if !decision.is_admitted() {
                 continue;
             }

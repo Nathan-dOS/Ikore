@@ -841,6 +841,7 @@ impl PersistenceService {
                             user_prompt: user.to_owned(),
                             schema: Some(stage_verdict_json_schema()),
                             deadline,
+                            background: false,
                         },
                         token,
                     )

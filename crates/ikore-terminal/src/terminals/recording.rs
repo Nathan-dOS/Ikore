@@ -21,6 +21,18 @@ use serde::{Deserialize, Serialize};
 pub const RECORDING_CAST_FILE: &str = "stream.cast";
 pub const RECORDING_SEEK_INDEX_FILE: &str = "seek.idx";
 pub const RECORDING_PROMPT_FILE: &str = "prompt.txt";
+/// Marker frame written once when a run hits its editable per-run recording cap (`G9`, `F28-Q36`).
+pub const RECORDING_TRUNCATED_MARKER: &str = "\n[recording truncated: per-run limit reached]\n";
+
+/// Result of appending one frame when a per-run byte cap may be active (`G9`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppendFrameOutcome {
+    Written(SeekIndexEntry),
+    /// Per-run ceiling reached; recording wrote the truncation marker and halted further writes.
+    Truncated {
+        limit_bytes: u64,
+    },
+}
 
 /// Asciinema v2 header stored on line 1 of `stream.cast`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,16 +128,33 @@ pub struct TimedRecordingWriter {
     cast_offset: u64,
     sequence: u64,
     last_elapsed_ms: u64,
+    max_bytes: Option<u64>,
+    truncated: bool,
 }
 
 impl TimedRecordingWriter {
-    /// Creates `<dir>/stream.cast` (writing its asciinema v2 header) and `<dir>/seek.idx`.
+    /// Creates `<dir>/stream.cast` (writing its asciinema v2 header) and `<dir>/seek.idx`
+    /// without a per-run cap.
     pub fn create(
         dir: impl AsRef<Path>,
         run_id: &str,
         started_unix_secs: i64,
         width: u16,
         height: u16,
+    ) -> Result<Self, RecordingError> {
+        Self::create_with_cap(dir, run_id, started_unix_secs, width, height, None)
+    }
+
+    /// Creates `<dir>/stream.cast` and `<dir>/seek.idx` enforcing an optional per-run byte cap
+    /// (`G9`, `F28-Q36`). When the next frame would exceed `max_bytes`, writes one final
+    /// `recording truncated` marker frame and halts further writes in O(1) memory.
+    pub fn create_with_cap(
+        dir: impl AsRef<Path>,
+        run_id: &str,
+        started_unix_secs: i64,
+        width: u16,
+        height: u16,
+        max_bytes: Option<u64>,
     ) -> Result<Self, RecordingError> {
         let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
@@ -163,6 +192,8 @@ impl TimedRecordingWriter {
             cast_offset,
             sequence: 0,
             last_elapsed_ms: 0,
+            max_bytes,
+            truncated: false,
         })
     }
 
@@ -185,20 +216,72 @@ impl TimedRecordingWriter {
         elapsed_ms: u64,
         stream: RecordedStream,
         raw_text: &str,
-        mut redact: F,
+        redact: F,
     ) -> Result<SeekIndexEntry, RecordingError>
     where
         F: FnMut(&str) -> Result<String, String>,
     {
+        match self.append_frame_capped(elapsed_ms, stream, raw_text, redact)? {
+            AppendFrameOutcome::Written(entry) => Ok(entry),
+            AppendFrameOutcome::Truncated { .. } => Ok(SeekIndexEntry {
+                elapsed_ms: self.last_elapsed_ms,
+                byte_offset: self.cast_offset,
+                sequence: self.sequence,
+            }),
+        }
+    }
+
+    /// Appends one timed output chunk respecting `max_bytes` (`G9`, `F28-Q36`).
+    ///
+    /// Once truncated, subsequent calls return [`AppendFrameOutcome::Truncated`] immediately
+    /// without allocating or touching disk.
+    pub fn append_frame_capped<F>(
+        &mut self,
+        elapsed_ms: u64,
+        stream: RecordedStream,
+        raw_text: &str,
+        mut redact: F,
+    ) -> Result<AppendFrameOutcome, RecordingError>
+    where
+        F: FnMut(&str) -> Result<String, String>,
+    {
+        if self.truncated {
+            return Ok(AppendFrameOutcome::Truncated {
+                limit_bytes: self.max_bytes.unwrap_or(0),
+            });
+        }
         let monotonic_ms = elapsed_ms.max(self.last_elapsed_ms);
         self.last_elapsed_ms = monotonic_ms;
         let redacted = redact(raw_text).map_err(RecordingError::Redaction)?;
 
-        let byte_offset = self.cast_offset;
-        self.sequence = self.sequence.saturating_add(1);
         let secs = (monotonic_ms as f64) / 1_000.0;
         let mut line = serde_json::to_string(&(secs, stream.as_cast_code(), redacted))?;
         line.push('\n');
+        if let Some(limit_bytes) = self.max_bytes
+            && self.cast_offset.saturating_add(line.len() as u64) > limit_bytes
+        {
+            let mut marker = serde_json::to_string(&(
+                secs,
+                RecordedStream::Stderr.as_cast_code(),
+                RECORDING_TRUNCATED_MARKER,
+            ))?;
+            marker.push('\n');
+            let byte_offset = self.cast_offset;
+            self.sequence = self.sequence.saturating_add(1);
+            self.cast_writer.write_all(marker.as_bytes())?;
+            self.cast_offset = self.cast_offset.saturating_add(marker.len() as u64);
+            writeln!(
+                self.seek_writer,
+                "{monotonic_ms} {byte_offset} {}",
+                self.sequence
+            )?;
+            self.flush()?;
+            self.truncated = true;
+            return Ok(AppendFrameOutcome::Truncated { limit_bytes });
+        }
+
+        let byte_offset = self.cast_offset;
+        self.sequence = self.sequence.saturating_add(1);
         self.cast_writer.write_all(line.as_bytes())?;
         self.cast_offset = self.cast_offset.saturating_add(line.len() as u64);
 
@@ -212,7 +295,18 @@ impl TimedRecordingWriter {
             "{} {} {}",
             entry.elapsed_ms, entry.byte_offset, entry.sequence
         )?;
-        Ok(entry)
+        // Flush initial frames and periodic batches to OS page cache so live readers and
+        // mid-run crashes immediately observe partial recordings without per-frame fsync overhead.
+        if self.sequence <= 8 || self.sequence.is_multiple_of(32) {
+            self.cast_writer.flush()?;
+            self.seek_writer.flush()?;
+        }
+        Ok(AppendFrameOutcome::Written(entry))
+    }
+
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        self.truncated
     }
 
     /// Flushes both `stream.cast` and `seek.idx` to the OS and syncs file metadata so

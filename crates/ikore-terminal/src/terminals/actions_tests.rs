@@ -118,6 +118,7 @@ fn coordinate(
         ceiling,
         end.map(|end| Arc::new(Mutex::new(Some(end)))),
         vec![PathBuf::from("<workspace>")],
+        None,
     );
     let events = harness
         .repository

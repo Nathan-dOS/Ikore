@@ -985,6 +985,7 @@ pub(super) fn pipeline_synthesis(
                         model.agents.update(cx, |agents, _| {
                             agents.selected_pipeline_run = Some(run_id.clone());
                         });
+                        model.sync_viewing_execution(cx);
                         cx.notify();
                     }))
                     .child(match &run.trigger_label {

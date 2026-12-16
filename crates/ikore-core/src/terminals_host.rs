@@ -97,6 +97,13 @@ impl TerminalHost for CoreTerminalHost {
     ) -> rusqlite::Result<()> {
         crate::host::timeline::append_terminal_events_in_tx(transaction, run, events)
     }
+    fn open_recording_session(
+        &self,
+        db_path: &Path,
+        run: &TerminalRun,
+    ) -> Result<Option<Box<dyn ikore_terminal::host::TerminalRecordingSession>>, String> {
+        crate::host::recording::open_live_recording_session(db_path, run)
+    }
     fn redact_context(&self, text: &str) -> Result<ContextRedaction, String> {
         secret_redactor::redact_context(text)
     }

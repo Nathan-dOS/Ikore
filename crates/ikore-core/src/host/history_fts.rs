@@ -34,6 +34,10 @@ pub const HISTORY_FTS_DB_FILENAME: &str = "history-index.sqlite";
 pub const HISTORY_FTS_SCHEMA_VERSION: &str = "1";
 /// Default batch size for incremental indexing off the event write path.
 pub const DEFAULT_FTS_INDEX_BATCH_SIZE: usize = 200;
+/// Bounded batches per supervisor background lane round (`G11`, `I44`, `N124`).
+pub const DEFAULT_FTS_SUPERVISOR_MAX_BATCHES: usize = 4;
+/// Events indexed per supervisor background batch (`G11`).
+pub const DEFAULT_FTS_SUPERVISOR_BATCH_SIZE: usize = 100;
 /// Maximum general output bytes indexed per event (error lines are preserved separately).
 pub const FTS_OUTPUT_INDEX_MAX_BYTES: usize = 16 * 1024;
 /// Maximum extracted error-line bytes indexed per event.
@@ -92,11 +96,14 @@ impl HistorySearchOptions {
     }
 }
 
-/// Availability state returned alongside history search hits (`I44`).
+/// Availability state returned alongside history search hits (`I44`, `G11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistorySearchStatus {
     Ready,
+    /// Index exists and returned already-indexed matches, while background indexing is still
+    /// catching up with newer `execution_timeline_events` (`G11`).
+    Partial,
     Rebuilding,
 }
 
@@ -120,6 +127,8 @@ pub struct HistorySearchHit {
 #[serde(rename_all = "camelCase")]
 pub struct HistorySearchResult {
     pub status: HistorySearchStatus,
+    #[serde(default)]
+    pub partial: bool,
     pub rebuilt: bool,
     pub hits: Vec<HistorySearchHit>,
 }
@@ -343,6 +352,11 @@ impl PersistenceService {
 
     /// Deletes the rebuildable FTS5 history cache directory (for maintenance or rebuild testing).
     pub fn delete_history_fts_cache(&self) -> Result<(), Error> {
+        let _sync_guard = self
+            .host()
+            .fts_sync_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = self.history_fts_cache_dir()?;
         if dir.try_exists()? {
             fs::remove_dir_all(&dir)?;
@@ -414,12 +428,75 @@ impl PersistenceService {
         Ok(conn)
     }
 
+    fn latest_timeline_event_id(&self) -> Result<i64, Error> {
+        let db = self.connection()?;
+        let latest: i64 = db.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM execution_timeline_events",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(latest)
+    }
+
+    /// Runs one bounded background indexing step for the supervisor (`G11`, `I44`, `N124`).
+    ///
+    /// Respects host awake/claim state, skips empty timelines when no index exists yet, and
+    /// advances at most `max_batches` batches of `batch_size` events per round while persisting
+    /// `cursor_event_id` in `meta` after every batch so restarts resume cleanly.
+    pub fn step_history_fts_background(
+        &self,
+        max_batches: usize,
+        batch_size: usize,
+    ) -> Result<HistoryFtsSyncReport, Error> {
+        if !self.host().can_claim() || max_batches == 0 {
+            return Ok(HistoryFtsSyncReport {
+                indexed_events: 0,
+                batches_run: 0,
+                cursor_event_id: 0,
+                rebuilt_from_scratch: false,
+            });
+        }
+        let latest = self.latest_timeline_event_id()?;
+        if latest == 0 {
+            return Ok(HistoryFtsSyncReport {
+                indexed_events: 0,
+                batches_run: 0,
+                cursor_event_id: 0,
+                rebuilt_from_scratch: false,
+            });
+        }
+        if let CacheState::Ready(_, cursor) = self.inspect_history_fts_cache()?
+            && cursor >= latest
+        {
+            return Ok(HistoryFtsSyncReport {
+                indexed_events: 0,
+                batches_run: 0,
+                cursor_event_id: cursor,
+                rebuilt_from_scratch: false,
+            });
+        }
+        self.sync_history_fts_bounded(max_batches, batch_size)
+    }
+
     /// Incrementally indexes new rows from `execution_timeline_events` into the separate FTS5
     /// cache database in batches of `batch_size`, running off the event write path (`I44`, `N124`).
     pub fn sync_history_fts_incremental(
         &self,
         batch_size: usize,
     ) -> Result<HistoryFtsSyncReport, Error> {
+        self.sync_history_fts_bounded(usize::MAX, batch_size)
+    }
+
+    fn sync_history_fts_bounded(
+        &self,
+        max_batches: usize,
+        batch_size: usize,
+    ) -> Result<HistoryFtsSyncReport, Error> {
+        let _sync_guard = self
+            .host()
+            .fts_sync_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = self.history_fts_cache_dir()?;
         let lease = self.cache_use(&dir);
         let batch_size = batch_size.max(1);
@@ -435,7 +512,7 @@ impl PersistenceService {
         let mut batches_run = 0usize;
         let mut last_project_id: Option<String> = None;
 
-        loop {
+        while batches_run < max_batches {
             let batch = self.list_timeline_events_after(cursor, batch_size)?;
             if batch.is_empty() {
                 break;
@@ -523,12 +600,17 @@ impl PersistenceService {
         })
     }
 
-    /// Queries the separate FTS5 history cache ("calm search") (`I44`, `N124`).
+    /// Queries the separate FTS5 history cache ("calm search") (`I44`, `N124`, `G11`).
     ///
     /// Automatically phrase-escapes `options.query` so paths (`src/auth/login.rs`) and
     /// hyphenated/underscored identifiers (`cargo-test_1`) match cleanly.
-    /// If the index file is missing or outdated, rebuilds automatically when
-    /// `options.rebuild_on_miss == true`, or returns [`HistorySearchStatus::Rebuilding`] when `false`.
+    ///
+    /// **Never rebuilds synchronously on the caller's thread (`G11`):**
+    /// - If the cache file is missing/corrupt/outdated, wakes the background supervisor and
+    ///   returns [`HistorySearchStatus::Rebuilding`] immediately.
+    /// - If the cache exists but lags behind the latest `execution_timeline_events.id`, wakes
+    ///   the supervisor and returns already-indexed matches marked [`HistorySearchStatus::Partial`]
+    ///   (`partial: true`).
     pub fn search_history_fts(
         &self,
         options: &HistorySearchOptions,
@@ -537,6 +619,7 @@ impl PersistenceService {
         if match_expr.is_empty() {
             return Ok(HistorySearchResult {
                 status: HistorySearchStatus::Ready,
+                partial: false,
                 rebuilt: false,
                 hits: Vec::new(),
             });
@@ -544,39 +627,27 @@ impl PersistenceService {
 
         let dir = self.history_fts_cache_dir()?;
         let lease = self.cache_use(&dir);
-        let mut rebuilt = false;
 
-        let conn = match self.inspect_history_fts_cache()? {
-            CacheState::Ready(conn, _) => conn,
+        let (conn, cursor) = match self.inspect_history_fts_cache()? {
+            CacheState::Ready(conn, cursor) => (conn, cursor),
             CacheState::NeedsRebuild => {
-                if !options.rebuild_on_miss {
-                    drop(lease);
-                    return Ok(HistorySearchResult {
-                        status: HistorySearchStatus::Rebuilding,
-                        rebuilt: false,
-                        hits: Vec::new(),
-                    });
-                }
                 drop(lease);
-                let report = self.sync_history_fts_incremental(DEFAULT_FTS_INDEX_BATCH_SIZE)?;
-                rebuilt = report.rebuilt_from_scratch;
-                let _lease_after = self.cache_use(&dir);
-                match self.inspect_history_fts_cache()? {
-                    CacheState::Ready(conn, _) => {
-                        return run_fts_query(&conn, options, &match_expr, rebuilt);
-                    }
-                    CacheState::NeedsRebuild => {
-                        return Ok(HistorySearchResult {
-                            status: HistorySearchStatus::Rebuilding,
-                            rebuilt: false,
-                            hits: Vec::new(),
-                        });
-                    }
-                }
+                self.wake_scheduler();
+                return Ok(HistorySearchResult {
+                    status: HistorySearchStatus::Rebuilding,
+                    partial: false,
+                    rebuilt: false,
+                    hits: Vec::new(),
+                });
             }
         };
 
-        let result = run_fts_query(&conn, options, &match_expr, rebuilt);
+        let latest_event_id = self.latest_timeline_event_id().unwrap_or(cursor);
+        let partial = latest_event_id > cursor;
+        if partial {
+            self.wake_scheduler();
+        }
+        let result = run_fts_query(&conn, options, &match_expr, partial);
         drop(lease);
         result
     }
@@ -586,7 +657,7 @@ fn run_fts_query(
     conn: &Connection,
     options: &HistorySearchOptions,
     match_expr: &str,
-    rebuilt: bool,
+    partial: bool,
 ) -> Result<HistorySearchResult, Error> {
     let mut sql = String::from(
         "SELECT event_id, execution_id, run_id, project_id, agent_id, agent_label,
@@ -640,8 +711,13 @@ fn run_fts_query(
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     Ok(HistorySearchResult {
-        status: HistorySearchStatus::Ready,
-        rebuilt,
+        status: if partial {
+            HistorySearchStatus::Partial
+        } else {
+            HistorySearchStatus::Ready
+        },
+        partial,
+        rebuilt: false,
         hits,
     })
 }

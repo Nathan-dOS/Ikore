@@ -89,6 +89,27 @@ impl PersistenceService {
             if shutdown.is_cancelled() {
                 break;
             }
+            // G2 / I25 / N105: lightweight batched quota-reset resumption (2 every 10 s in
+            // Viewing > Developer > Background priority order) before claiming pending jobs.
+            let service = self.clone();
+            let resumed_quota = match tokio::task::spawn_blocking(move || {
+                service.step_quota_resume_batches()
+            })
+            .await
+            {
+                Ok(Ok(report)) => !report.dispatched.is_empty(),
+                Ok(Err(error)) => {
+                    eprintln!("supervisor Main quota resume: {error}");
+                    false
+                }
+                Err(error) => {
+                    eprintln!("supervisor Main quota resume interrupted: {error}");
+                    false
+                }
+            };
+            if shutdown.is_cancelled() {
+                break;
+            }
             let mut spawned_any = false;
             loop {
                 if shutdown.is_cancelled() {
@@ -120,7 +141,7 @@ impl PersistenceService {
                     }
                 }
             }
-            if published || spawned_any {
+            if published || resumed_quota || spawned_any {
                 continue;
             }
             tokio::select! {
@@ -202,6 +223,24 @@ impl PersistenceService {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(error) => eprintln!("pulsation digest postponed: {error}"),
+        }
+        // G11 / I44 / N124: keep the separate FTS5 history cache up to date in bounded batches
+        // off the event write path (never rebuilt inline by `search_history_fts`).
+        let service = self.clone();
+        match tokio::task::spawn_blocking(move || {
+            service.step_history_fts_background(
+                crate::host::history_fts::DEFAULT_FTS_SUPERVISOR_MAX_BATCHES,
+                crate::host::history_fts::DEFAULT_FTS_SUPERVISOR_BATCH_SIZE,
+            )
+        })
+        .await
+        .map_err(|e| coordination::invalid(e.to_string()))?
+        {
+            Ok(report) if report.indexed_events > 0 || report.rebuilt_from_scratch => {
+                return Ok(true);
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("history FTS5 background sync postponed: {error}"),
         }
         if self.process_anticipation(shutdown).await? {
             return Ok(true);

@@ -92,3 +92,27 @@ fn failure_signature_normalizes_volatile_numbers_hashes_and_timestamps() {
     assert_eq!(format_short_hhmm("2026-12-16T10:03:45Z"), "10:03");
     assert_eq!(format_short_hhmm("2026-12-16T15:00:00Z"), "15:00");
 }
+
+#[test]
+fn g10_bound_terminal_event_content_caps_1mb_and_preserves_late_error_line() {
+    let mut big = String::with_capacity(1_050_000);
+    big.push_str("header line\n");
+    while big.len() < 900_000 {
+        big.push_str("normal compiler progress line 0123456789abcdef\n");
+    }
+    big.push_str("error[E0425]: late_symbol_900k missing in src/auth/login.rs\n");
+    while big.len() < 1_050_000 {
+        big.push_str("trailing filler line 0123456789abcdef\n");
+    }
+    let (bounded, errors, truncated) = crate::host::timeline::bound_terminal_event_content(&big);
+    assert!(truncated);
+    assert!(
+        bounded.len()
+            <= crate::host::timeline::TIMELINE_EVENT_CONTENT_MAX_BYTES
+                + crate::host::timeline::TIMELINE_EVENT_ERROR_EXCERPT_MAX_BYTES
+                + 128
+    );
+    assert!(errors.contains("late_symbol_900k"));
+    assert!(bounded.contains("late_symbol_900k"));
+    assert!(bounded.starts_with("header line\n"));
+}
