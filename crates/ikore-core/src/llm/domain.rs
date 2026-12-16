@@ -155,6 +155,8 @@ pub struct DispatchPolicy {
     /// reply becomes a bounded correction with a diagnostic instead of a
     /// blind resample.
     pub host_validated: bool,
+    /// When true, native CLI subagents are permitted with warning + full telemetry (`I35`, `N115`).
+    pub allow_cli_subagents: bool,
 }
 
 #[derive(Debug, Clone)]

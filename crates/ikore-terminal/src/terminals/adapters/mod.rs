@@ -54,7 +54,56 @@ pub(super) struct NormalizedCliFrame {
     pub signal: StructuredFrameSignal,
 }
 
-/// Structured telemetry extracted from one CLI JSON frame (`I24`, `I29`, `I32`).
+/// Message emitted when a CLI spawns a subagent forbidden by pipeline policy (`I35`, `N115`).
+pub const SUBAGENT_FORBIDDEN_MESSAGE: &str =
+    "The CLI created a subagent, which this pipeline forbids. Execution stopped.";
+
+/// Whether an adapter enforces a permission structurally (via real `argv`, env, or sandbox)
+/// or relies on prompt instructions (`N53`, `I33`, `I35`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionGuarantee {
+    Enforced,
+    PromptRequested,
+}
+
+/// Canonical permission categories evaluated per CLI adapter (`N53`, `N60`, `N115`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionCapability {
+    ReadFiles,
+    WriteFiles,
+    RunCommands,
+    SkySearch,
+    ConsultAgent,
+    AskDeveloper,
+    Internet,
+    ExternalMcp,
+    ForbidSubagents,
+}
+
+/// Lifecycle phase of a detected native CLI subagent event (`I35`, `N115`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentPhase {
+    Started,
+    Activity,
+    Finished,
+}
+
+/// Structured subagent creation/activity/completion telemetry parsed from a CLI stream (`I35`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentFrameEvent {
+    pub name: String,
+    pub task: String,
+    pub phase: SubagentPhase,
+    pub tool_use_id: Option<String>,
+    pub parent_tool_use_id: Option<String>,
+    #[serde(default, with = "opt_rfc3339")]
+    pub timestamp: Option<DateTime<Utc>>,
+}
+
+/// Structured telemetry extracted from one CLI JSON frame (`I24`, `I29`, `I32`, `I35`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StructuredFrameSignal {
     pub failure_kind: Option<CliFailureKind>,
@@ -67,6 +116,8 @@ pub struct StructuredFrameSignal {
     #[serde(default, with = "opt_rfc3339")]
     pub compacted_at: Option<DateTime<Utc>>,
     pub provider_code: Option<String>,
+    #[serde(default)]
+    pub subagent_events: Vec<SubagentFrameEvent>,
 }
 
 mod opt_rfc3339 {
@@ -107,6 +158,7 @@ impl StructuredFrameSignal {
             && self.retry_attempt.is_none()
             && !self.is_compaction
             && self.provider_code.is_none()
+            && self.subagent_events.is_empty()
     }
 }
 
@@ -125,6 +177,8 @@ pub enum CliFailureKind {
     ProviderUnavailable,
     /// Input exceeded context window after compaction failed or was unavailable (`I29`).
     ContextFull,
+    /// Native CLI created a subagent while forbidden by pipeline policy (`I35`, `N115`).
+    SubagentForbidden,
     ProcessFailed,
 }
 
@@ -239,6 +293,7 @@ impl CliFailureKind {
             Self::QuotaExhausted => "quota_exhausted",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::ContextFull => "cli_context_full",
+            Self::SubagentForbidden => "cli_subagent_forbidden",
             Self::ProcessFailed => "non_zero_exit",
             Self::Certificate => "cli_certificate",
         }
@@ -258,6 +313,14 @@ pub(super) trait CliAdapter: Sync {
         Vec::new()
     }
     fn classify_failure(&self, exit_code: Option<i32>, stderr: &str) -> CliFailureKind;
+    /// Honest guarantee level for `capability` proven by `build_process_spec` (`N53`, `I33`, `I35`).
+    fn permission_guarantee(&self, _capability: PermissionCapability) -> PermissionGuarantee {
+        PermissionGuarantee::PromptRequested
+    }
+    /// Whether this adapter can detect native CLI subagent creation from its JSON stream (`I35`).
+    fn supports_subagent_detection(&self) -> bool {
+        false
+    }
 }
 
 static CODEX: codex::CodexAdapter = codex::CodexAdapter;
@@ -316,7 +379,7 @@ pub(super) fn normalize_frame(
     adapter(backend).normalize_frame(stream, bytes)
 }
 
-/// Extracts structured failure, quota-reset, and compaction telemetry from one CLI frame (`I24`, `I29`, `I32`).
+/// Extracts structured failure, quota-reset, compaction, and subagent telemetry from one CLI frame (`I24`, `I29`, `I32`, `I35`).
 #[must_use]
 pub fn parse_structured_frame(
     backend: CliBackend,
@@ -324,6 +387,22 @@ pub fn parse_structured_frame(
     bytes: &[u8],
 ) -> StructuredFrameSignal {
     normalize_frame(backend, stream, bytes).signal
+}
+
+/// Reports whether `backend` structurally enforces `capability` in its real process launch
+/// configuration (`Enforced`) or relies on prompt instructions (`PromptRequested`) (`N53`).
+#[must_use]
+pub fn adapter_permission_guarantee(
+    backend: CliBackend,
+    capability: PermissionCapability,
+) -> PermissionGuarantee {
+    adapter(backend).permission_guarantee(capability)
+}
+
+/// Reports whether `backend` exposes structured stream telemetry to detect CLI subagent creation (`I35`).
+#[must_use]
+pub fn adapter_supports_subagent_detection(backend: CliBackend) -> bool {
+    adapter(backend).supports_subagent_detection()
 }
 
 pub(super) fn parse_timestamp_value(value: &Value) -> Option<DateTime<Utc>> {
@@ -1317,5 +1396,137 @@ mod tests {
         assert_eq!(stderr.finish_reason, None);
         let text = normalize_frame(CliBackend::Gemini, "stdout", b"not json");
         assert_eq!(text.finish_reason, None);
+    }
+
+    #[test]
+    fn adapter_permission_guarantees_match_real_built_argv_and_environment() {
+        let abs_exe = if cfg!(windows) {
+            std::path::PathBuf::from(r"C:\Tools\cli.exe")
+        } else {
+            std::path::PathBuf::from("/usr/bin/cli")
+        };
+        let make_req = |backend| CliInvocationRequest {
+            executable: abs_exe.clone(),
+            backend,
+            model: None,
+            model_profile: None,
+            thinking_level: ThinkingLevel::Default,
+            prompt: "inspect".into(),
+            schema_file: None,
+            schema: None,
+            custom_args: Vec::new(),
+            resume_session_id: None,
+        };
+
+        // Claude: `--tools Read,Glob,Grep` + `--disallowedTools mcp__*` structurally removes
+        // write, command, internet, external MCP, and subagent tools (`Task`, `Agent`, `SendMessage`).
+        let claude = build_process_spec(make_req(CliBackend::Claude)).unwrap();
+        assert!(
+            claude
+                .args
+                .windows(2)
+                .any(|w| w == ["--tools", "Read,Glob,Grep"])
+        );
+        assert!(
+            claude
+                .args
+                .windows(2)
+                .any(|w| w == ["--disallowedTools", "mcp__*"])
+        );
+        for cap in [
+            PermissionCapability::WriteFiles,
+            PermissionCapability::RunCommands,
+            PermissionCapability::Internet,
+            PermissionCapability::ExternalMcp,
+            PermissionCapability::ForbidSubagents,
+        ] {
+            assert_eq!(
+                adapter_permission_guarantee(CliBackend::Claude, cap),
+                PermissionGuarantee::Enforced,
+                "Claude enforces {cap:?} via --tools Read,Glob,Grep and --disallowedTools"
+            );
+        }
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Claude, PermissionCapability::ReadFiles),
+            PermissionGuarantee::PromptRequested
+        );
+        assert!(adapter_supports_subagent_detection(CliBackend::Claude));
+
+        // Codex: `--sandbox read-only` enforces no file writes / no network, but does not
+        // structurally strip subagent or read-only shell invocation -> PromptRequested for those.
+        let codex = build_process_spec(make_req(CliBackend::Codex)).unwrap();
+        assert!(
+            codex
+                .args
+                .windows(2)
+                .any(|w| w == ["--sandbox", "read-only"])
+        );
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Codex, PermissionCapability::WriteFiles),
+            PermissionGuarantee::Enforced
+        );
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Codex, PermissionCapability::Internet),
+            PermissionGuarantee::Enforced
+        );
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Codex, PermissionCapability::ForbidSubagents),
+            PermissionGuarantee::PromptRequested
+        );
+        assert!(!adapter_supports_subagent_detection(CliBackend::Codex));
+
+        // OpenCode: `OPENCODE_PERMISSION` denies `*` and only allows read/glob/grep/list/lsp.
+        let opencode = build_process_spec(make_req(CliBackend::Opencode)).unwrap();
+        let perm_env = opencode
+            .environment
+            .iter()
+            .find(|(k, _)| k == "OPENCODE_PERMISSION")
+            .map(|(_, v)| v.as_str())
+            .unwrap();
+        assert!(perm_env.contains(r#""*":"deny""#));
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Opencode, PermissionCapability::WriteFiles),
+            PermissionGuarantee::Enforced
+        );
+        assert_eq!(
+            adapter_permission_guarantee(
+                CliBackend::Opencode,
+                PermissionCapability::ForbidSubagents
+            ),
+            PermissionGuarantee::Enforced
+        );
+        assert!(!adapter_supports_subagent_detection(CliBackend::Opencode));
+
+        // Gemini: `--approval-mode plan` enforces read-only plan mode (WriteFiles Enforced),
+        // while subagent/command guarantees remain PromptRequested.
+        let gemini = build_process_spec(make_req(CliBackend::Gemini)).unwrap();
+        assert!(
+            gemini
+                .args
+                .windows(2)
+                .any(|w| w == ["--approval-mode", "plan"])
+        );
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Gemini, PermissionCapability::WriteFiles),
+            PermissionGuarantee::Enforced
+        );
+        assert_eq!(
+            adapter_permission_guarantee(CliBackend::Gemini, PermissionCapability::ForbidSubagents),
+            PermissionGuarantee::PromptRequested
+        );
+
+        // Antigravity & Custom: no native tool-denial flag in build_process_spec -> PromptRequested.
+        for backend in [CliBackend::Antigravity, CliBackend::Custom] {
+            for cap in [
+                PermissionCapability::WriteFiles,
+                PermissionCapability::RunCommands,
+                PermissionCapability::ForbidSubagents,
+            ] {
+                assert_eq!(
+                    adapter_permission_guarantee(backend, cap),
+                    PermissionGuarantee::PromptRequested
+                );
+            }
+        }
     }
 }

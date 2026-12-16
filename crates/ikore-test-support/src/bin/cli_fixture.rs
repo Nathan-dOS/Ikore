@@ -290,6 +290,23 @@ fn main() {
             emit_companion_envelope(backend, answer);
             return;
         }
+        if fixture_state == "stream_replay"
+            && let Ok(exe) = env::current_exe()
+            && let Ok(stream) = std::fs::read_to_string(
+                exe.with_file_name(format!("{backend}.fixture-stream.jsonl")),
+            )
+        {
+            let mut stdout = std::io::stdout().lock();
+            for line in stream.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let _ = writeln!(stdout, "{trimmed}");
+                let _ = stdout.flush();
+            }
+            return;
+        }
         if backend == "claude" && fixture_state == "synthetic_auth_error" {
             println!(
                 r#"{{"type":"system","subtype":"init","session_id":"fixture-auth-session","model":"claude-haiku-4-5-20251001"}}"#

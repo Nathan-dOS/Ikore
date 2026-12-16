@@ -47,6 +47,10 @@ pub struct AgentRuntimePolicy {
     pub may_exceed_quota: bool,
     /// Optional automatic quota fallback reserves for this agent (`N108`, `I28`).
     pub fallback: AgentFallbackConfigV1,
+    /// When true, this agent produces a typed 1-line summary artifact (`N114`, `I34`).
+    pub produces_summary: bool,
+    /// When true, native CLI subagents are permitted with full logging & canvas marking (`N115`, `I35`).
+    pub allow_cli_subagents: bool,
 }
 
 /// Resolves the effective [`AgentRuntimePolicy`] for a `(pipeline, agent)` pair.
@@ -61,16 +65,16 @@ pub fn resolve_agent_runtime_policy(
 ) -> AgentRuntimePolicy {
     match pipeline_file {
         Some(file) => {
-            let fallback = file
+            let agent = file
                 .agents
                 .iter()
-                .find(|agent| agent.id.as_str() == agent_id)
-                .map(|agent| agent.fallback.clone())
-                .unwrap_or_default();
+                .find(|agent| agent.id.as_str() == agent_id);
             AgentRuntimePolicy {
                 always_foreground: file.always_foreground,
                 may_exceed_quota: file.may_exceed_quota,
-                fallback,
+                fallback: agent.map(|a| a.fallback.clone()).unwrap_or_default(),
+                produces_summary: agent.is_some_and(|a| a.produces_summary),
+                allow_cli_subagents: agent.is_some_and(|a| a.allow_cli_subagents),
             }
         }
         None => AgentRuntimePolicy::default(),
@@ -99,6 +103,8 @@ mod tests {
         assert!(!default_policy.always_foreground);
         assert!(!default_policy.may_exceed_quota);
         assert!(default_policy.fallback.is_default());
+        assert!(!default_policy.produces_summary);
+        assert!(!default_policy.allow_cli_subagents);
         assert!(is_background_work(
             JobOrigin::Background,
             &default_policy,

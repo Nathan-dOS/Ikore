@@ -1,10 +1,11 @@
 use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
     CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame,
-    StructuredFrameSignal, TerminalError, TerminalEventKind, ThinkingLevel, Value, append_model,
-    base_capabilities, classify_failure_text, classify_structured_error, event_type,
-    extract_visible_text, normalize_json_frame_with, parse_timestamp_value, reported_status,
-    sanitize_cli_frame_text, version_supports_contract,
+    PermissionCapability, PermissionGuarantee, StructuredFrameSignal, TerminalError,
+    TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
+    classify_failure_text, classify_structured_error, event_type, extract_visible_text,
+    normalize_json_frame_with, parse_timestamp_value, reported_status, sanitize_cli_frame_text,
+    version_supports_contract,
 };
 
 pub(super) struct GeminiAdapter;
@@ -84,6 +85,13 @@ impl CliAdapter for GeminiAdapter {
             } else {
                 classify_failure_text(stderr)
             }
+        }
+    }
+
+    fn permission_guarantee(&self, capability: PermissionCapability) -> PermissionGuarantee {
+        match capability {
+            PermissionCapability::WriteFiles => PermissionGuarantee::Enforced,
+            _ => PermissionGuarantee::PromptRequested,
         }
     }
 }
@@ -180,6 +188,7 @@ fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
                 is_compaction: false,
                 compacted_at: None,
                 provider_code: code.map(str::to_owned),
+                subagent_events: Vec::new(),
             };
         }
         _ => {}

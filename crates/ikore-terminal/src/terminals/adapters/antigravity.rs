@@ -259,6 +259,7 @@ fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
                 is_compaction: false,
                 compacted_at: None,
                 provider_code: code.map(str::to_owned),
+                subagent_events: Vec::new(),
             };
         }
         _ => {}

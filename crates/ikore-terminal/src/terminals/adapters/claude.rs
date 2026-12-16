@@ -1,11 +1,16 @@
 use super::{
     ActionFrame, ActionStatus, CliAdapter, CliBackend, CliCapabilities, CliFailureKind,
-    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame, TerminalError,
+    CliInvocationRequest, CliOutputFormat, CliProcessSpec, NormalizedCliFrame,
+    PermissionCapability, PermissionGuarantee, SubagentFrameEvent, SubagentPhase, TerminalError,
     TerminalEventKind, ThinkingLevel, Value, append_model, base_capabilities,
     classify_failure_text, classify_structured_error, event_type, extract_visible_text,
     normalize_json_frame_with, parse_timestamp_value, sanitize_cli_frame_text,
     version_supports_contract,
 };
+
+/// Claude Code subagent tool names verified from 2.1.325 `init.tools` + legacy `Agent` (`I35`, `AGT-07`).
+pub(super) const CLAUDE_SUBAGENT_TOOLS: &[&str] =
+    &["Task", "Agent", "ListAgents", "SendMessage", "TaskStop"];
 
 pub(super) struct ClaudeAdapter;
 
@@ -141,6 +146,24 @@ impl CliAdapter for ClaudeAdapter {
         }
         classify_failure_text(stderr)
     }
+
+    fn permission_guarantee(&self, capability: PermissionCapability) -> PermissionGuarantee {
+        match capability {
+            PermissionCapability::WriteFiles
+            | PermissionCapability::RunCommands
+            | PermissionCapability::Internet
+            | PermissionCapability::ExternalMcp
+            | PermissionCapability::ForbidSubagents => PermissionGuarantee::Enforced,
+            PermissionCapability::ReadFiles
+            | PermissionCapability::SkySearch
+            | PermissionCapability::ConsultAgent
+            | PermissionCapability::AskDeveloper => PermissionGuarantee::PromptRequested,
+        }
+    }
+
+    fn supports_subagent_detection(&self) -> bool {
+        true
+    }
 }
 
 /// Reads the tool calls and results a frame carries, marks its thinking
@@ -148,6 +171,7 @@ impl CliAdapter for ClaudeAdapter {
 /// compaction signals directly from Claude's JSON fields (`I24`, `I29`, `I32`).
 fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
     refine_structured_signal(value, frame);
+    refine_subagent_signal(value, frame);
     if frame.kind == TerminalEventKind::Error {
         return;
     }
@@ -168,6 +192,139 @@ fn refine_frame(value: &Value, frame: &mut NormalizedCliFrame) {
         // 2.1.325 estimates the thinking it streams.
         "system" if value.get("subtype").and_then(Value::as_str) == Some("thinking_tokens") => {
             frame.is_reasoning = true;
+        }
+        _ => {}
+    }
+}
+
+fn refine_subagent_signal(value: &Value, frame: &mut NormalizedCliFrame) {
+    let ts = value.get("timestamp").and_then(parse_timestamp_value);
+    let parent_tool_use_id = value
+        .get("parent_tool_use_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned);
+
+    match event_type(value) {
+        "assistant" => {
+            let mut found_spawn = false;
+            if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
+                for block in blocks {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                        continue;
+                    }
+                    let tool_name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if !CLAUDE_SUBAGENT_TOOLS
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(tool_name))
+                    {
+                        continue;
+                    }
+                    found_spawn = true;
+                    let input = block.get("input").unwrap_or(&Value::Null);
+                    let subagent_name = input
+                        .get("subagent_type")
+                        .or_else(|| input.get("name"))
+                        .or_else(|| input.get("agent"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(tool_name)
+                        .to_owned();
+                    let task = input
+                        .get("description")
+                        .or_else(|| input.get("prompt"))
+                        .or_else(|| input.get("task"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(tool_name)
+                        .chars()
+                        .take(160)
+                        .collect();
+                    let tool_use_id = block.get("id").and_then(Value::as_str).map(str::to_owned);
+                    frame.signal.subagent_events.push(SubagentFrameEvent {
+                        name: subagent_name,
+                        task,
+                        phase: if tool_name.eq_ignore_ascii_case("TaskStop") {
+                            SubagentPhase::Finished
+                        } else {
+                            SubagentPhase::Started
+                        },
+                        tool_use_id,
+                        parent_tool_use_id: parent_tool_use_id.clone(),
+                        timestamp: ts,
+                    });
+                }
+            }
+            if !found_spawn && let Some(parent_id) = parent_tool_use_id {
+                frame.signal.subagent_events.push(SubagentFrameEvent {
+                    name: "subagent".to_owned(),
+                    task: "subagent turn".to_owned(),
+                    phase: SubagentPhase::Activity,
+                    tool_use_id: None,
+                    parent_tool_use_id: Some(parent_id),
+                    timestamp: ts,
+                });
+            }
+        }
+        "user" => {
+            if let Some(parent_id) = parent_tool_use_id {
+                frame.signal.subagent_events.push(SubagentFrameEvent {
+                    name: "subagent".to_owned(),
+                    task: "subagent tool result".to_owned(),
+                    phase: SubagentPhase::Activity,
+                    tool_use_id: None,
+                    parent_tool_use_id: Some(parent_id),
+                    timestamp: ts,
+                });
+            }
+            if let Some(blocks) = value.pointer("/message/content").and_then(Value::as_array) {
+                for block in blocks {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                        continue;
+                    }
+                    let has_agent_meta = value
+                        .pointer("/tool_use_result/agentId")
+                        .or_else(|| value.pointer("/tool_use_result/subagent"))
+                        .is_some();
+                    if has_agent_meta {
+                        let tool_use_id = block
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let name = value
+                            .pointer("/tool_use_result/agentId")
+                            .or_else(|| value.pointer("/tool_use_result/subagent"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("subagent")
+                            .to_owned();
+                        frame.signal.subagent_events.push(SubagentFrameEvent {
+                            name,
+                            task: "subagent completed".to_owned(),
+                            phase: SubagentPhase::Finished,
+                            tool_use_id,
+                            parent_tool_use_id: None,
+                            timestamp: ts,
+                        });
+                    }
+                }
+            }
+        }
+        "result" => {
+            let spawned = value
+                .pointer("/subagent_stats/spawned")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if spawned > 0 {
+                frame.signal.subagent_events.push(SubagentFrameEvent {
+                    name: "subagent".to_owned(),
+                    task: format!("spawned={spawned}"),
+                    phase: SubagentPhase::Finished,
+                    tool_use_id: None,
+                    parent_tool_use_id: None,
+                    timestamp: ts,
+                });
+            }
         }
         _ => {}
     }

@@ -429,6 +429,8 @@ fn priority_order_viewing_over_developer_over_background_and_always_foreground()
             limits: Default::default(),
             loop_config: None,
             fallback: Default::default(),
+            produces_summary: false,
+            allow_cli_subagents: false,
         }],
         links: Vec::new(),
         input: PipelineInputPort {

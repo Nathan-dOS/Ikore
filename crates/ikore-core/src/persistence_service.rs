@@ -6885,6 +6885,7 @@ impl PersistenceService {
                 &grant,
                 Some(&current.id),
             )
+            .map(|session| session.with_stage_permissions(stage))
             .map_err(|error| eprintln!("Sky is unavailable for this stage: {error}"))
             .ok()
         } else {

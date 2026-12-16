@@ -1181,6 +1181,15 @@ impl PersistenceService {
                                 grant,
                                 pulse.as_deref(),
                             )
+                            .map(|session| {
+                                // Legacy `AgentStep` carries no repository toolbox declaration (`N60` closed by default);
+                                // local permission overrides in `agent_permission_overrides` still apply when present.
+                                session.with_toolbox_permissions(
+                                    agent_step.id.clone(),
+                                    agent_step.label.clone(),
+                                    ikore_contracts::pipeline_file::AgentPermissionsV1::default(),
+                                )
+                            })
                             .map_err(|error| error.to_string())
                         });
                     match sky_session {

@@ -3721,6 +3721,7 @@ impl PersistenceService {
                 }),
                 strict_schema: Some(strict),
                 host_validated: true,
+                allow_cli_subagents: false,
             },
         };
         let dispatch_sha = comp::canonical_sha256(
@@ -3884,6 +3885,7 @@ impl PersistenceService {
                         &grant,
                         request.pulsation_id.as_deref(),
                     )
+                    .map(|session| session.with_stage_permissions(execution.stage))
                     .map_err(|error| error.to_string())
                 })
                 .map_err(|error| eprintln!("Sky is unavailable for this work unit: {error}"))

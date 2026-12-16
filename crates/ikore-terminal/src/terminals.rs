@@ -38,7 +38,9 @@ mod plan_usage;
 mod resume_changes;
 pub mod sky_mcp;
 pub use adapters::{
-    CliFailureKind, CliResumeCapability, StructuredFrameSignal, backend_resume_matrix,
+    CliFailureKind, CliResumeCapability, PermissionCapability, PermissionGuarantee,
+    SUBAGENT_FORBIDDEN_MESSAGE, StructuredFrameSignal, SubagentFrameEvent, SubagentPhase,
+    adapter_permission_guarantee, adapter_supports_subagent_detection, backend_resume_matrix,
     normalize_legacy_failure_code, parse_structured_frame, resume_capability,
 };
 pub use handoff::needs_handoff;
@@ -249,6 +251,8 @@ pub enum TerminalError {
     ProviderUnavailable(String),
     #[error("{0} context window is full; retry with a smaller context package")]
     ContextFull(String),
+    #[error("The CLI created a subagent, which this pipeline forbids. Execution stopped.")]
+    SubagentForbidden { backend: String, subagent: String },
     #[error("invalid CLI run transition: {from} -> {to}")]
     InvalidTransition { from: String, to: String },
     #[error("failed to redact secrets from CLI output: {0}")]
@@ -283,6 +287,7 @@ impl TerminalError {
             Self::QuotaExhausted { .. } => "quota_exhausted",
             Self::ProviderUnavailable(_) => "provider_unavailable",
             Self::ContextFull(_) => "cli_context_full",
+            Self::SubagentForbidden { .. } => "cli_subagent_forbidden",
             Self::Certificate => "cli_certificate",
             Self::ProcessGrowth(_) => "cli_process_growth",
             Self::InvalidTransition { .. } => "cli_invalid_state_transition",
@@ -314,6 +319,10 @@ fn terminal_error_for_failure(
         },
         adapters::CliFailureKind::ProviderUnavailable => TerminalError::ProviderUnavailable(label),
         adapters::CliFailureKind::ContextFull => TerminalError::ContextFull(label),
+        adapters::CliFailureKind::SubagentForbidden => TerminalError::SubagentForbidden {
+            backend: label,
+            subagent: "subagent".into(),
+        },
         adapters::CliFailureKind::ProcessFailed => TerminalError::Process(fallback_detail.into()),
     }
 }
@@ -339,6 +348,10 @@ fn terminal_error_from_persisted_code(
         },
         Some("provider_unavailable") => TerminalError::ProviderUnavailable(label.into()),
         Some("cli_context_full") => TerminalError::ContextFull(label.into()),
+        Some("cli_subagent_forbidden") => TerminalError::SubagentForbidden {
+            backend: label.into(),
+            subagent: "subagent".into(),
+        },
         _ => TerminalError::Process(fallback_detail),
     }
 }
@@ -4805,6 +4818,15 @@ pub struct ResumeManualRunRequest {
     pub prompt: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedSubagentRun {
+    pub name: String,
+    pub task: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct CliCompletion {
     pub terminal_run_id: String,
@@ -4815,6 +4837,7 @@ pub struct CliCompletion {
     pub response_payload: Value,
     pub native_session_id: Option<String>,
     pub compaction_events: Vec<String>,
+    pub subagent_runs: Vec<RecordedSubagentRun>,
 }
 
 impl std::fmt::Debug for CliCompletion {
@@ -4864,6 +4887,8 @@ struct CliProcessOutcome {
     structured_signal: Option<StructuredFrameSignal>,
     /// Context compaction lines recorded during this run (`I32`).
     compaction_events: Vec<String>,
+    /// Native CLI subagents recorded when `allow_cli_subagents` was enabled (`I35`).
+    subagent_runs: Vec<RecordedSubagentRun>,
 }
 
 impl std::fmt::Debug for CliProcessOutcome {
@@ -4901,6 +4926,7 @@ enum ProcessAbortReason {
     Persistence,
     ModelIntegrity,
     ProviderFailure,
+    SubagentForbidden,
 }
 
 /// How the CLI process ended, as the coordinator needs it to decide what the
@@ -4965,6 +4991,7 @@ struct ProcessEventSummary {
     structured_signal: Option<StructuredFrameSignal>,
     consecutive_auth_failures: u32,
     compaction_events: Vec<String>,
+    subagent_runs: Vec<RecordedSubagentRun>,
 }
 
 impl std::fmt::Debug for ProcessEventSummary {
@@ -7172,6 +7199,15 @@ impl TerminalService {
         let run = self
             .repository
             .set_adapter_metadata(&run.id, detected_version.as_deref())?;
+        if request.dispatch.allow_cli_subagents
+            && let Ok(conn) = self.repository.connection()
+        {
+            let _ = conn.execute(
+                "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,'1',?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                params![format!("cli.allow_subagents.{}", run.id), Utc::now().to_rfc3339()],
+            );
+        }
         self.record_prepared_cli_input(
             &run.project_id,
             run.pulsation_id.as_deref(),
@@ -7298,6 +7334,7 @@ impl TerminalService {
             }),
             response_payload: serde_json::json!({"terminalRunId":run.id,"exitCode":outcome.exit_code,"requestedModel":config.model,"observedModel":observed_model}),
             compaction_events: outcome.compaction_events,
+            subagent_runs: outcome.subagent_runs,
         }))
     }
 
@@ -7775,6 +7812,10 @@ impl TerminalService {
                 ProcessAbortReason::ProviderFailure => {
                     TerminalError::Process("stream stopped after a provider error".into())
                 }
+                ProcessAbortReason::SubagentForbidden => TerminalError::SubagentForbidden {
+                    backend: spec_backend(run).label().into(),
+                    subagent: "subagent".into(),
+                },
             });
         }
         let _ = self
@@ -7887,6 +7928,7 @@ impl TerminalService {
             finish_reason: process_events.finish_reason,
             structured_signal: process_events.structured_signal,
             compaction_events: process_events.compaction_events,
+            subagent_runs: process_events.subagent_runs,
         })
     }
 
@@ -8357,6 +8399,23 @@ fn coordinate_tracked(
             signal_process_abort(&abort_token, &abort_reason, ProcessAbortReason::Persistence);
             TerminalError::Database(error)
         })?;
+    // Subagent prohibition (`I35`, `N115`) applies to pipeline/automated runs; interactive manual
+    // sessions opened by the developer by hand are never blocked by pipeline subagent policy.
+    let allow_subagents = run.origin == ExecutionOrigin::Manual
+        || repository
+            .connection()
+            .ok()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT value FROM runtime_settings WHERE key=?1",
+                    [format!("cli.allow_subagents.{}", run.id)],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     loop {
         // A pulse goes out once something changed and its interval passed.
         if let Some(pulse) = tracker.poll(Instant::now()) {
@@ -8510,18 +8569,7 @@ fn coordinate_tracked(
                 timestamp.format("%H:%M")
             );
             summary.compaction_events.push(line.clone());
-            if let Err(error) = persist_and_emit(
-                &repository,
-                &event_sink,
-                &run,
-                repository.next_event_sequence(&run.id)?,
-                TerminalEventKind::System,
-                Some(stream),
-                &line,
-            ) {
-                signal_process_abort(&abort_token, &abort_reason, ProcessAbortReason::Persistence);
-                return Err(error);
-            }
+            writer.hold_notice(TerminalEventKind::System, Some(stream), &line);
         }
         if let Some(failure_kind) = signal.failure_kind {
             if failure_kind == CliFailureKind::AuthenticationRequired
@@ -8734,6 +8782,62 @@ fn coordinate_tracked(
                 }
             }
         }
+        if !signal.subagent_events.is_empty() {
+            if !allow_subagents {
+                let first_name = signal.subagent_events[0].name.clone();
+                signal_process_abort(
+                    &abort_token,
+                    &abort_reason,
+                    ProcessAbortReason::SubagentForbidden,
+                );
+                let _ =
+                    writer.finish_actions_only(WithheldReason::IncompleteExecution, &mut ledger);
+                if let Ok(seq) = repository.next_event_sequence(&run.id) {
+                    let _ = persist_and_emit(
+                        &repository,
+                        &event_sink,
+                        &run,
+                        seq,
+                        TerminalEventKind::Error,
+                        Some(stream),
+                        SUBAGENT_FORBIDDEN_MESSAGE,
+                    );
+                }
+                return Err(TerminalError::SubagentForbidden {
+                    backend: backend.label().into(),
+                    subagent: first_name,
+                });
+            }
+            for ev in &signal.subagent_events {
+                let ts = ev.timestamp.unwrap_or_else(Utc::now).to_rfc3339();
+                match ev.phase {
+                    SubagentPhase::Started => {
+                        summary.subagent_runs.push(RecordedSubagentRun {
+                            name: ev.name.clone(),
+                            task: ev.task.clone(),
+                            started_at: ts,
+                            finished_at: None,
+                        });
+                        let notice = format!(
+                            "The CLI created subagent {} ({}); allowed by agent policy (requested, not guaranteed).",
+                            ev.name, ev.task
+                        );
+                        writer.hold_notice(TerminalEventKind::Warning, Some(stream), &notice);
+                    }
+                    SubagentPhase::Finished => {
+                        if let Some(active) = summary
+                            .subagent_runs
+                            .iter_mut()
+                            .rev()
+                            .find(|r| r.finished_at.is_none())
+                        {
+                            active.finished_at = Some(ts);
+                        }
+                    }
+                    SubagentPhase::Activity => {}
+                }
+            }
+        }
         // The host's action summaries stand for the CLI's tool frames that
         // carry no text, and a tool frame without an action is only progress.
         let superseded = !is_text
@@ -8858,6 +8962,7 @@ fn coordinate_tracked(
             adapters::CliFailureKind::QuotaExhausted => "quota exhausted",
             adapters::CliFailureKind::ProviderUnavailable => "provider unavailable",
             adapters::CliFailureKind::ContextFull => "context window full",
+            adapters::CliFailureKind::SubagentForbidden => SUBAGENT_FORBIDDEN_MESSAGE,
             adapters::CliFailureKind::ProcessFailed => {
                 "CLI output withheld after incomplete execution"
             }
@@ -9055,6 +9160,21 @@ impl AuditWriter<'_> {
     /// Dates the events of the next frame.
     fn observe_frame(&mut self, received_at: Instant) {
         self.observed_at = self.clock.at(received_at);
+    }
+
+    /// Enqueues a host notice (compaction or subagent warning) into the held audit batch so
+    /// sequence numbering stays contiguous and secrets are redacted before persistence.
+    fn hold_notice(&mut self, kind: TerminalEventKind, stream: Option<&str>, content: &str) {
+        self.hold(HeldAuditEvent {
+            kind,
+            stream: stream.map(str::to_owned),
+            origin: EventOrigin::Host,
+            is_text: false,
+            content: content.to_owned(),
+            detail: None,
+            host_summary: None,
+            observed_at: self.observed_at.clone(),
+        });
     }
 
     fn buffer(

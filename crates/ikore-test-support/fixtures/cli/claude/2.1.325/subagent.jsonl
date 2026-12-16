@@ -1,0 +1,8 @@
+# provenance: synthetic-from-docs
+# cli: claude 2.1.325
+# note: grounded on real 2.1.325 init tools ["Task","ListAgents","SendMessage","TaskStop"] and result.subagent_stats; not captured from a live paid run
+{"type":"system","subtype":"init","cwd":"C:\\temp\\work","session_id":"claude-sub-1","tools":["Task","Read","Glob","Grep","ListAgents","SendMessage","TaskStop"],"model":"claude-sonnet-4-6","claude_code_version":"2.1.325"}
+{"type":"assistant","timestamp":"2026-12-15T16:10:00Z","session_id":"claude-sub-1","parent_tool_use_id":null,"message":{"id":"msg-1","model":"claude-sonnet-4-6","role":"assistant","content":[{"type":"tool_use","id":"toolu_sub_01","name":"Task","input":{"subagent_type":"Explore","description":"Scan auth middleware"}}]}}
+{"type":"assistant","timestamp":"2026-12-15T16:10:02Z","session_id":"claude-sub-1","parent_tool_use_id":"toolu_sub_01","message":{"id":"msg-2","model":"claude-sonnet-4-6","role":"assistant","content":[{"type":"text","text":"Inspecting src/auth/middleware.rs"}]}}
+{"type":"user","timestamp":"2026-12-15T16:10:05Z","session_id":"claude-sub-1","parent_tool_use_id":null,"tool_use_result":{"agentId":"Explore"},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_sub_01","content":"Found 3 auth handlers"}]}}
+{"type":"result","subtype":"success","is_error":false,"timestamp":"2026-12-15T16:10:06Z","session_id":"claude-sub-1","result":"Done scanning auth middleware.","subagent_stats":{"spawned":1}}

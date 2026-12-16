@@ -188,6 +188,9 @@ struct PathReservation {
     holders: HashSet<ExecutionId>,
 }
 
+/// Callback invoked while a [`SearchPool`] slot is actively held during `search`.
+pub type SearchPoolObserver = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The explicit host of the Sky tools (`4-Q49`).
 pub struct SkyToolHost {
     reservations: Mutex<HashMap<(String, String), PathReservation>>,
@@ -197,6 +200,7 @@ pub struct SkyToolHost {
     search_config: SearchConfig,
     pool: SearchPool,
     sink: Option<Arc<dyn ToolUseSink>>,
+    pool_observer: Option<SearchPoolObserver>,
 }
 
 impl std::fmt::Debug for SkyToolHost {
@@ -240,6 +244,7 @@ impl SkyToolHost {
             search_config: default_search_config(),
             pool: SearchPool::for_this_machine(),
             sink: None,
+            pool_observer: None,
         }
     }
 
@@ -266,6 +271,19 @@ impl SkyToolHost {
 
     pub fn set_tool_use_sink(&mut self, sink: Arc<dyn ToolUseSink>) {
         self.sink = Some(sink);
+    }
+
+    /// Optional callback invoked while a [`SearchPool`] slot is actively held during `search`.
+    /// Used by concurrency overlap tests (`I30`) to prove simultaneous pool execution without
+    /// wall-clock timing assertions.
+    pub fn set_pool_observer(&mut self, observer: SearchPoolObserver) {
+        self.pool_observer = Some(observer);
+    }
+
+    pub(crate) fn notify_pool_slot_held(&self, execution_id: &str) {
+        if let Some(observer) = &self.pool_observer {
+            observer(execution_id);
+        }
     }
 
     pub(crate) fn submit(&self, record: ToolUseRecord) {

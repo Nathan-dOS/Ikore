@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ikore_contracts::custom_pipeline::{AgentSkyGrantV1, AgentSkyRole};
 use ikore_contracts::exchange::{ExchangeItemV1, ExchangeKind, Producer, ToolProducer};
+use ikore_contracts::pipeline_file::AgentPermissionsV1;
 use ikore_contracts::stages::PulsationStage;
 use ikore_sky::tools::{
     CliTransportCapabilities, CliTransportDecision, ExecutionId, PATH_C_WARNING, ToolErrorCode,
@@ -54,12 +55,42 @@ pub(crate) fn sky_stage_transition_after_acceptance(
 
 pub(crate) struct AgentSkySession {
     app: Arc<SkyApp>,
+    service: PersistenceService,
     project: String,
     root: PathBuf,
     execution: ExecutionId,
     grant: AgentSkyGrantV1,
     feature: Option<ikore_sky::observatory::BootstrapFeatureInput>,
     pulse: Option<String>,
+    agent_id: String,
+    agent_label: String,
+    toolbox_permissions: AgentPermissionsV1,
+}
+
+struct ToolboxGrantGuard {
+    transport: Arc<super::listener::SkyTransportHost>,
+    execution: ExecutionId,
+}
+
+impl Drop for ToolboxGrantGuard {
+    fn drop(&mut self) {
+        self.transport.toolbox.clear(&self.execution);
+    }
+}
+
+fn default_toolbox_identity_from_sky(
+    grant: &AgentSkyGrantV1,
+) -> (String, String, AgentPermissionsV1) {
+    if let Some(role) = grant.stage.as_ref().and_then(|stage| stage.role) {
+        return (
+            role.as_str().to_ascii_lowercase(),
+            role.as_str().to_owned(),
+            crate::host::permissions::default_permissions_for_sky_role(role),
+        );
+    }
+    let mut permissions = AgentPermissionsV1::default();
+    permissions.read_files.folders.push(".".to_owned());
+    ("agent".to_owned(), "Agent".to_owned(), permissions)
 }
 
 pub(crate) fn custom_step_key(run_id: &str, index: u32) -> ExecutionId {
@@ -263,14 +294,19 @@ impl PersistenceService {
         // Step 7 of section 9 (`4-Q107`): reconcile active unresolved human-edit incidents
         // before handing the project's Sky session to a pulsation stage or custom pipeline step.
         app.reconcile_active_incidents_before_session(project, root);
+        let (agent_id, agent_label, toolbox_permissions) = default_toolbox_identity_from_sky(grant);
         Ok(AgentSkySession {
             app,
+            service: self.clone(),
             project: project.to_owned(),
             root: root.to_path_buf(),
             execution: execution.clone(),
             grant: grant.clone(),
             feature,
             pulse: pulse.map(str::to_owned),
+            agent_id,
+            agent_label,
+            toolbox_permissions,
         })
     }
 }
@@ -412,6 +448,28 @@ pub(crate) fn request_with_initial_package<'a>(
 }
 
 impl AgentSkySession {
+    /// Applies the fixed default toolbox permissions for a built-in pulsation stage (`2C`, `N60`).
+    pub(crate) fn with_stage_permissions(mut self, stage: PulsationStage) -> Self {
+        let label = format!("{stage:?}");
+        self.agent_id = stage.as_db_value().to_ascii_lowercase();
+        self.agent_label = label;
+        self.toolbox_permissions = crate::host::permissions::default_stage_permissions(stage);
+        self
+    }
+
+    /// Applies explicit agent identity and toolbox permissions (for custom pipelines or overrides).
+    pub(crate) fn with_toolbox_permissions(
+        mut self,
+        agent_id: impl Into<String>,
+        agent_label: impl Into<String>,
+        permissions: AgentPermissionsV1,
+    ) -> Self {
+        self.agent_id = agent_id.into();
+        self.agent_label = agent_label.into();
+        self.toolbox_permissions = permissions;
+        self
+    }
+
     /// Builds the free `Sky — initial feature package` block without opening a
     /// tool token or debiting query budget (`SS-R17`, `4-Q64`, `4-Q119`).
     ///
@@ -477,17 +535,31 @@ impl AgentSkySession {
         };
         let (version, supports_mcp, native_resume) =
             terminal.automation_sky_transport(backend).await;
-        self.run_cli(
-            CliTransportCapabilities {
-                backend: backend.as_str().to_owned(),
-                adapter_version: version.unwrap_or_default(),
-                supports_mcp,
-                native_resume,
-            },
-            &request.generation_id.0,
-            |turn| terminal.execute_llm_sky_turn(request, cancellation, turn),
-        )
-        .await
+        let result = self
+            .run_cli(
+                CliTransportCapabilities {
+                    backend: backend.as_str().to_owned(),
+                    adapter_version: version.unwrap_or_default(),
+                    supports_mcp,
+                    native_resume,
+                },
+                &request.generation_id.0,
+                |turn| terminal.execute_llm_sky_turn(request, cancellation, turn),
+            )
+            .await;
+        if let Ok(Some(ref completion)) = result
+            && !completion.subagent_runs.is_empty()
+        {
+            let _ = self.service.record_completion_subagent_runs(
+                &self.execution.0,
+                Some(&completion.terminal_run_id),
+                completion.backend,
+                &self.agent_id,
+                request.dispatch.allow_cli_subagents,
+                &completion.subagent_runs,
+            );
+        }
+        result
     }
 
     pub(crate) async fn run_cli<C, Call, Fut>(
@@ -514,7 +586,7 @@ impl AgentSkySession {
             })
             .await;
         }
-        let step = match self.app.prepare_pipeline_context(
+        let mut step = match self.app.prepare_pipeline_context(
             &self.project,
             &self.root,
             &self.execution,
@@ -530,6 +602,21 @@ impl AgentSkySession {
                 return call(SkyCliTurn::default()).await;
             }
         };
+        let effective_permissions = self
+            .service
+            .resolve_effective_agent_permissions(
+                &self.project,
+                &self.agent_id,
+                &self.toolbox_permissions,
+            )
+            .unwrap_or_else(|_| self.toolbox_permissions.clone());
+        let has_toolbox_scope = !effective_permissions.read_files.folders.is_empty()
+            || !effective_permissions.write_files.folders.is_empty()
+            || !effective_permissions.run_commands.is_empty();
+        if has_toolbox_scope {
+            // Steps that hold repository toolbox permissions are not host-context-only (`2C`).
+            step.transport.policy.host_context_only = false;
+        }
         let context = &step.transport.context;
         let policy = &step.transport.policy;
         if policy.capabilities.is_empty() {
@@ -564,6 +651,34 @@ impl AgentSkySession {
             .app
             .open_pipeline_step(&step, self.pulse.as_deref())
             .map_err(|error| TerminalError::Process(error.error.message))?;
+        // Production wiring of `SkyTransportHost::grant_tools` (2C, Lesson 4):
+        // install the resolved toolbox grant (`N9` overrides included) for this authenticated
+        // execution, and guarantee revocation on every exit path via RAII drop guard.
+        // Strictly additive: default native CLI tools are not disabled (`F28-Q32`).
+        let _toolbox_guard = if has_toolbox_scope {
+            let toolbox_grant = crate::toolbox::bridge::Grant::new(
+                self.service.clone(),
+                &self.project,
+                &effective_permissions,
+                None,
+            )
+            .with_writer(crate::mediated_writes::Actor::agent(
+                &self.execution.0,
+                &self.agent_id,
+                &self.agent_label,
+                "1",
+            ))
+            .with_agent(&self.agent_id, &self.agent_label);
+            self.app
+                .transport()
+                .grant_tools(&issued.plaintext_token, toolbox_grant)
+                .then(|| ToolboxGrantGuard {
+                    transport: Arc::clone(self.app.transport()),
+                    execution: self.execution.clone(),
+                })
+        } else {
+            None
+        };
         let package = self
             .app
             .initial_feature_package(&step)
@@ -589,7 +704,7 @@ impl AgentSkySession {
                 }
             }
             #[cfg(not(windows))]
-            let _ = (bridge_binary, issued);
+            let _ = bridge_binary;
             decision =
                 negotiate_cli_transport_with_bridge(&capabilities, policy, true, PathBuf::new());
         }
@@ -1073,12 +1188,16 @@ mod tests {
         // Force a fresh SkyApp over the unsupported observatory so ensure_project returns Err.
         let broken = AgentSkySession {
             app: Arc::new(SkyApp::new_with(service.database_path(), None, false)),
+            service: session.service.clone(),
             project: session.project.clone(),
             root: session.root.clone(),
             execution: key,
             grant: session.grant.clone(),
             feature: session.feature.clone(),
             pulse: session.pulse.clone(),
+            agent_id: session.agent_id.clone(),
+            agent_label: session.agent_label.clone(),
+            toolbox_permissions: session.toolbox_permissions.clone(),
         };
         let gateway = CaptureGateway::new();
         let req = sample_api_request(&project, Some(pulse_id));
@@ -1162,6 +1281,89 @@ mod tests {
                 .project_of(&key)
                 .is_err(),
             "CLI without transport must not open a tool token or step state"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_cli_grants_toolbox_tools_with_overrides_and_revokes_on_exit() {
+        let (_data, workspace, service, project) = fixture();
+        std::fs::create_dir_all(workspace.path().join("observatory")).unwrap();
+        let key = custom_step_key("toolbox-wire", 0);
+        // Persist a local developer override before starting the run (`N9`).
+        service
+            .apply_permission_override(
+                &crate::host::permissions::PermissionGrantActor::Developer,
+                &project,
+                "intake",
+                crate::host::permissions::PermissionOverrideKind::WriteFolder,
+                "docs",
+            )
+            .unwrap();
+        let session = service
+            .prepare_sky_agent_session(
+                &project,
+                workspace.path(),
+                &key,
+                &pulsation_grant(PulsationStage::Intake),
+                None,
+            )
+            .unwrap()
+            .with_stage_permissions(PulsationStage::Intake);
+        let transport = Arc::clone(session.app.transport());
+        let key_check = key.clone();
+        let saw_tools = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let saw_tools_clone = Arc::clone(&saw_tools);
+        let outcome = session
+            .run_cli(
+                CliTransportCapabilities {
+                    backend: "claude".to_owned(),
+                    adapter_version: "2.1.325".to_owned(),
+                    supports_mcp: true,
+                    native_resume: true,
+                },
+                "toolbox-wire",
+                move |_turn| {
+                    let transport = Arc::clone(&transport);
+                    let key_check = key_check.clone();
+                    let saw_tools = Arc::clone(&saw_tools_clone);
+                    async move {
+                        let names: Vec<String> = transport
+                            .toolbox
+                            .list(&key_check)
+                            .into_iter()
+                            .filter_map(|v| {
+                                v.get("name").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .collect();
+                        *saw_tools.lock().unwrap() = names;
+                        Ok(Some(AutomationStepCompletion {
+                            terminal_run_id: "toolbox-wire-run".to_owned(),
+                            raw_output: "Final".to_owned(),
+                            observed_model: "fake".to_owned(),
+                            native_session_id: None,
+                        }))
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.unwrap().raw_output, "Final");
+        let observed = saw_tools.lock().unwrap().clone();
+        assert!(
+            observed.iter().any(|name| name == "read_file"),
+            "run_cli must grant read_file via SkyTransportHost::grant_tools, got {observed:?}"
+        );
+        assert!(
+            observed.iter().any(|name| name == "write_file"),
+            "persisted WriteFolder override must enable write_file on next execution, got {observed:?}"
+        );
+        assert!(
+            observed.iter().any(|name| name == "git_status"),
+            "full-repo read grant must include git_status, got {observed:?}"
+        );
+        assert!(
+            session.app.transport().toolbox.list(&key).is_empty(),
+            "RAII guard must revoke toolbox grant when run_cli exits"
         );
     }
 }
