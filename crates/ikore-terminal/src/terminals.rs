@@ -64,13 +64,24 @@ pub use observation_report::{
 pub(crate) use plan_usage::read_codex_app_server_usage;
 pub use plan_usage::{CliConnectionStatus, CliConnectionsSnapshot};
 
+pub mod dock_buffer;
 pub mod isolation;
 mod process_tree;
+pub mod recording;
 pub mod resources;
+pub use dock_buffer::{
+    DOCK_COALESCE_CHUNK_BYTES, DOCK_MAX_PENDING_BYTES, DOCK_MAX_SLICES_PER_TICK, DockChunk,
+    DockStream, DockTerminalBuffer, DockTickBatch,
+};
 pub use process_tree::{
     AppliedBackgroundControl, BackgroundControl, BackgroundJobGroup, JobBasicAccounting,
     ProcessSpawnOptions, ProcessTreeJob, ProcessTreeSpawnError,
     query_shared_background_cpu_rate_control, set_shared_background_cpu_cap,
+};
+pub use recording::{
+    RECORDING_CAST_FILE, RECORDING_PROMPT_FILE, RECORDING_SEEK_INDEX_FILE, RecordedFrame,
+    RecordedStream, RecordingError, RecordingHeader, SeekIndexEntry, TimedRecordingReader,
+    TimedRecordingWriter, recording_dir_for_run,
 };
 pub use resources::{
     JobDetailedSample, JobLightSample, MemoryMetric, NativeResourceProbe, OsProcessIdentity,
@@ -2743,6 +2754,34 @@ impl TerminalRepository {
              WHERE id=?4",
             params![events.len() as u64, bytes, created_at, run_id],
         )?;
+        let run_meta = transaction
+            .query_row(
+                "SELECT project_id, pulsation_id, agent_role, slot_id, agent_run_id
+                 FROM terminal_runs WHERE id=?1",
+                [&run_id],
+                |row| {
+                    let project_id: String = row.get(0)?;
+                    let pulsation_id: Option<String> = row.get(1)?;
+                    let role_raw: Option<String> = row.get(2)?;
+                    let slot_id: String = row.get(3)?;
+                    let agent_run_id: Option<String> = row.get(4)?;
+                    let agent_role = role_raw.as_deref().and_then(AgentRole::parse);
+                    let execution_id = pulsation_id.unwrap_or_else(|| run_id.clone());
+                    Ok(crate::host::TimelineRunMetadata {
+                        run_id: run_id.clone(),
+                        project_id,
+                        execution_id,
+                        agent_role,
+                        slot_id,
+                        agent_run_id,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(meta) = run_meta {
+            self.host
+                .record_timeline_events(&transaction, &meta, &events)?;
+        }
         transaction.commit()?;
         Ok(events)
     }

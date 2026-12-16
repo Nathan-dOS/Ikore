@@ -581,8 +581,9 @@ impl PersistenceService {
         let until_iso = waiting_quota_until.map(|dt| dt.to_rfc3339());
         let next_attempt_iso = until_iso.clone();
         let priority_str = priority_to_str(priority);
-        let db = self.connection()?;
-        db.execute(
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO quota_wait_states(
                 execution_id, project_id, backend, account_id, session_id, priority,
                 waiting_quota_until, quota_window, auto_resume, consecutive_failed_resumes,
@@ -614,6 +615,37 @@ impl PersistenceService {
                 now_iso
             ],
         )?;
+        let display_status = format_quota_wait_status(waiting_quota_until, auto_resume);
+        let _ = super::timeline::append_host_event_in_tx(
+            &tx,
+            &super::timeline::TimelineEventInput {
+                execution_id: execution_id.to_owned(),
+                run_id: format!("host-quota:{execution_id}"),
+                project_id: project_id.to_owned(),
+                agent_id: super::agent_names::coerce_agent_id("host-quota"),
+                agent_label_at_event: Some("Host".to_owned()),
+                sequence: 0,
+                kind: super::timeline::TimelineEventKind::QuotaWait,
+                occurred_at: now_iso.clone(),
+                tokens: super::timeline::TimelineTokenUsage::default(),
+                summary: format!(
+                    "Waiting on {} ({account_id}) quota: {display_status}",
+                    backend.label()
+                ),
+                payload: serde_json::json!({
+                    "source": "host_quota_wait",
+                    "backend": backend.as_str(),
+                    "accountId": account_id,
+                    "sessionId": session_id,
+                    "waitingQuotaUntil": until_iso,
+                    "quotaWindow": quota_window,
+                    "autoResume": auto_resume,
+                    "displayStatus": display_status,
+                }),
+                identifiers: vec![backend.as_str().to_owned(), account_id.to_owned()],
+            },
+        )?;
+        tx.commit()?;
         self.record_wait_reason(
             execution_id,
             WaitReason::QuotaLimit {
@@ -635,7 +667,7 @@ impl PersistenceService {
             next_attempt_at: next_attempt_iso,
             status: QuotaWaitStatus::Waiting,
             last_error: None,
-            display_status: format_quota_wait_status(waiting_quota_until, auto_resume),
+            display_status,
             created_at: now_iso,
         })
     }
@@ -849,8 +881,9 @@ impl PersistenceService {
         compacted_at: DateTime<Utc>,
     ) -> Result<String, Error> {
         let display_text = format_compaction_event(agent_label, compacted_at);
-        let db = self.connection()?;
-        db.execute(
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO context_compaction_events(
                 execution_id, run_id, agent_label, backend, compacted_at, display_text, created_at
              ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -864,6 +897,41 @@ impl PersistenceService {
                 self.clock.now().to_rfc3339()
             ],
         )?;
+        let resolved_project: String = run_id
+            .and_then(|rid| {
+                tx.query_row(
+                    "SELECT project_id FROM terminal_runs WHERE id = ?1",
+                    [rid],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| "host".to_owned());
+        let _ = super::timeline::append_host_event_in_tx(
+            &tx,
+            &super::timeline::TimelineEventInput {
+                execution_id: execution_id.to_owned(),
+                run_id: run_id
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("host-compaction:{execution_id}")),
+                project_id: resolved_project,
+                agent_id: super::agent_names::coerce_agent_id(agent_label),
+                agent_label_at_event: Some(agent_label.to_owned()),
+                sequence: 0,
+                kind: super::timeline::TimelineEventKind::Compaction,
+                occurred_at: compacted_at.to_rfc3339(),
+                tokens: super::timeline::TimelineTokenUsage::default(),
+                summary: display_text.clone(),
+                payload: serde_json::json!({
+                    "source": "host_compaction",
+                    "backend": backend.as_str(),
+                    "agentLabel": agent_label,
+                    "compactedAt": compacted_at.to_rfc3339(),
+                }),
+                identifiers: vec![backend.as_str().to_owned(), agent_label.to_owned()],
+            },
+        )?;
+        tx.commit()?;
         Ok(display_text)
     }
 

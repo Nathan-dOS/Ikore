@@ -89,6 +89,14 @@ impl TerminalHost for CoreTerminalHost {
             other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
         })
     }
+    fn record_timeline_events(
+        &self,
+        transaction: &rusqlite::Connection,
+        run: &ikore_terminal::host::TimelineRunMetadata,
+        events: &[ikore_terminal::terminals::TerminalEvent],
+    ) -> rusqlite::Result<()> {
+        crate::host::timeline::append_terminal_events_in_tx(transaction, run, events)
+    }
     fn redact_context(&self, text: &str) -> Result<ContextRedaction, String> {
         secret_redactor::redact_context(text)
     }

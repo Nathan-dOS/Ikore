@@ -267,7 +267,7 @@ impl PersistenceService {
                     project,
                     pipeline,
                     run,
-                    chrono::Utc::now().timestamp_micros()
+                    self.clock.now().timestamp_micros()
                 ],
             )?;
             return Ok(());
@@ -357,6 +357,15 @@ impl PersistenceService {
         }
         Ok(())
     }
+
+    /// Enforces the editable `Limits::cache_bytes` budget across `stage_candidates/cache/`
+    /// using whole-directory LRU eviction (`N95`, `F17`).
+    pub fn enforce_cache_budget(&self) -> Result<(), Error> {
+        let base = self.data_root()?;
+        let db = self.connection()?;
+        self.evict_cache(&db, base, self.host().limits().cache_bytes)
+    }
+
     pub fn history_offer(&self) -> Result<HistoryOffer, Error> {
         let db = self.connection()?;
         let eligible=db.query_row("SELECT (SELECT count(*) FROM pulsations WHERE status IN ('done','failed') AND julianday(updated_at)<julianday('now','-90 days')) +

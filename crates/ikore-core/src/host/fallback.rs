@@ -326,8 +326,9 @@ impl PersistenceService {
             });
             if let Some(chosen) = candidate {
                 let now = self.clock.now().to_rfc3339();
-                let db = self.connection()?;
-                db.execute(
+                let mut db = self.connection()?;
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                tx.execute(
                     "INSERT INTO agent_fallback_history(
                         execution_id, project_id, agent_id,
                         from_backend, from_model, from_account_id,
@@ -347,7 +348,7 @@ impl PersistenceService {
                         now
                     ],
                 )?;
-                let history_id = db.last_insert_rowid();
+                let history_id = tx.last_insert_rowid();
                 let notice = format!(
                     "Switched {} from {} to reserve {} ({}) after {}.",
                     request.agent_id,
@@ -356,6 +357,37 @@ impl PersistenceService {
                     chosen.model,
                     request.trigger.as_str()
                 );
+                let _ = super::timeline::append_host_event_in_tx(
+                    &tx,
+                    &super::timeline::TimelineEventInput {
+                        execution_id: request.execution_id.to_owned(),
+                        run_id: format!("host-fallback:{}", request.execution_id),
+                        project_id: request.project_id.to_owned(),
+                        agent_id: super::agent_names::coerce_agent_id(request.agent_id),
+                        agent_label_at_event: None,
+                        sequence: 0,
+                        kind: super::timeline::TimelineEventKind::FallbackSwitch,
+                        occurred_at: now,
+                        tokens: super::timeline::TimelineTokenUsage::default(),
+                        summary: notice.clone(),
+                        payload: serde_json::json!({
+                            "source": "host_fallback",
+                            "fromBackend": request.current_backend.as_str(),
+                            "fromModel": request.current_model,
+                            "fromAccountId": current_account.account_id,
+                            "toBackend": chosen.backend.as_str(),
+                            "toModel": chosen.model,
+                            "toAccountId": chosen.account_id,
+                            "reason": request.trigger.as_str(),
+                        }),
+                        identifiers: vec![
+                            request.agent_id.to_owned(),
+                            chosen.backend.as_str().to_owned(),
+                            chosen.model.clone(),
+                        ],
+                    },
+                )?;
+                tx.commit()?;
                 return Ok(FallbackEvaluation::Switched {
                     to_backend: chosen.backend,
                     to_model: chosen.model.clone(),

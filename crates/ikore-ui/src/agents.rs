@@ -1145,6 +1145,8 @@ pub(crate) struct AgentsModel {
     pub(crate) fallbacks: Vec<CliFallbackCheckpoint>,
     pub(crate) free_form_bindings: Vec<FreeFormProviderRouteBinding>,
     pub(crate) events_by_run: HashMap<String, Vec<TerminalEvent>>,
+    /// Per-execution 2 MiB bounded dock terminal buffer (`I5`, `N207`).
+    pub(crate) dock_buffers: HashMap<String, ikore_core::terminals::DockTerminalBuffer>,
     pub(crate) selected_run_by_role: HashMap<AgentRole, String>,
     pub(crate) selected_run_by_slot: HashMap<String, String>,
     /// What each console shows, by surface key (ADR-040, M2).
@@ -1217,6 +1219,7 @@ impl Default for AgentsModel {
             fallbacks: Vec::new(),
             free_form_bindings: Vec::new(),
             events_by_run: HashMap::new(),
+            dock_buffers: HashMap::new(),
             selected_run_by_role: HashMap::new(),
             selected_run_by_slot: HashMap::new(),
             event_filters: HashMap::new(),
@@ -1692,9 +1695,24 @@ impl AgentsModel {
                 self.live.finish(&envelope.run_id);
             }
             self.consoles.append(&envelope.run_id, &envelope.event);
+            self.dock_buffers
+                .entry(envelope.run_id.clone())
+                .or_default()
+                .push_chunk(
+                    ikore_core::terminals::DockStream::from_stream_name(
+                        envelope.event.stream.as_deref(),
+                    ),
+                    &envelope.event.content,
+                );
             events.push(envelope.event);
             if events.len() > 500 {
                 events.drain(..events.len() - 500);
+            }
+            // Enforce the same 2 MiB pending ceiling on the retained event vec (`I5`).
+            let mut total_bytes: usize = events.iter().map(|ev| ev.content.len()).sum();
+            while total_bytes > ikore_core::terminals::DOCK_MAX_PENDING_BYTES && events.len() > 1 {
+                let removed = events.remove(0);
+                total_bytes = total_bytes.saturating_sub(removed.content.len());
             }
         }
         gap
@@ -2482,5 +2500,34 @@ mod tests {
         assert!(!activity[0].contains("fixture-"));
         assert!(!activity[0].contains("secret-token"));
         assert_eq!(legacy.api_sequences["execution-1"], 2);
+    }
+
+    #[test]
+    fn dock_buffer_in_agents_model_caps_pending_bytes_at_2mb_and_tracks_omitted_lines() {
+        let mut model = self::model();
+        let chunk_payload = format!("{}\n", "D".repeat(32 * 1024 - 1));
+        for seq in 1..=96u64 {
+            let mut env = event_envelope(TerminalRunStatus::Running, seq);
+            env.event.stream = Some("stdout".into());
+            env.event.content = format!("seq-{seq:03}:{chunk_payload}");
+            model.record_event(env);
+        }
+        let dock = model
+            .dock_buffers
+            .get("run-1")
+            .expect("dock buffer populated by record_event");
+        assert!(dock.pending_bytes() <= ikore_core::terminals::DOCK_MAX_PENDING_BYTES);
+        assert!(dock.peak_pending_bytes() <= ikore_core::terminals::DOCK_MAX_PENDING_BYTES);
+        assert!(dock.omitted_lines() > 0);
+        assert!(
+            dock.omitted_banner()
+                .as_deref()
+                .is_some_and(|banner| banner.ends_with("lines omitted"))
+        );
+        let retained_bytes: usize = model.events_by_run["run-1"]
+            .iter()
+            .map(|ev| ev.content.len())
+            .sum();
+        assert!(retained_bytes <= ikore_core::terminals::DOCK_MAX_PENDING_BYTES);
     }
 }
