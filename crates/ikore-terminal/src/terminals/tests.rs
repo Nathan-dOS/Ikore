@@ -4657,6 +4657,7 @@ async fn execute_automation_step_rejects_non_automation_origins_and_custom_backe
                 user_prompt: "user".into(),
                 schema: None,
                 deadline: Instant::now() + Duration::from_secs(30),
+                background: true,
             },
             &cancel,
         )
@@ -4686,6 +4687,7 @@ async fn execute_automation_step_rejects_non_automation_origins_and_custom_backe
                 user_prompt: "user".into(),
                 schema: None,
                 deadline: Instant::now() + Duration::from_secs(30),
+                background: true,
             },
             &cancel,
         )

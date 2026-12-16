@@ -1713,6 +1713,7 @@ impl AppModel {
     pub(crate) fn start_pipeline_run(&mut self, pipeline_id: String, cx: &mut Context<Self>) {
         self.agents
             .update(cx, |agents, _| agents.selected_pipeline_run = None);
+        self.sync_viewing_execution(cx);
         self.pipeline_command(
             move |backend, project| {
                 Box::pin(async move {
@@ -1781,6 +1782,7 @@ impl AppModel {
                 agents.selected_pipeline = None;
                 agents.selected_pipeline_run = None;
             });
+            self.sync_viewing_execution(cx);
         }
         self.pipeline_command(
             move |backend, project| {
@@ -1823,6 +1825,7 @@ impl AppModel {
                 agents.selected_pipeline = None;
             }
         });
+        self.sync_viewing_execution(cx);
         self.pipeline_command(
             move |backend, project| backend.delete_pipeline(project, pipeline_id),
             cx,
@@ -1839,6 +1842,7 @@ impl AppModel {
             agents.show_global_pipelines = false;
             agents.show_archived_pipelines = true;
         });
+        self.sync_viewing_execution(cx);
         cx.notify();
     }
 
@@ -1853,6 +1857,7 @@ impl AppModel {
             agents.show_archived_pipelines = false;
             agents.show_global_pipelines = true;
         });
+        self.sync_viewing_execution(cx);
         cx.notify();
     }
 
@@ -1878,6 +1883,7 @@ impl AppModel {
             }),
             _ => {}
         }
+        self.sync_viewing_execution(cx);
         self.pipeline_command(
             move |backend, project| {
                 Box::pin(async move {

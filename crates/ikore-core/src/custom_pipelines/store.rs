@@ -693,14 +693,22 @@ pub(super) fn insert_run(
     let json = definition_json(&definition)?;
     let sha = crate::exchange::render::sha256_hex(&json);
     let id = Uuid::new_v4().to_string();
-    let (kind, payload, pulsation, outbox, domain_event_id) = match trigger {
-        RunTrigger::Manual { payload } => ("manual", payload.as_str(), None, None, None),
+    let (kind, origin, payload, pulsation, outbox, domain_event_id) = match trigger {
+        RunTrigger::Manual { payload } => (
+            "manual",
+            crate::host::policy::JobOrigin::Developer.as_db_value(),
+            payload.as_str(),
+            None,
+            None,
+            None,
+        ),
         RunTrigger::DefaultEvent {
             payload,
             pulsation_id,
             outbox_id,
         } => (
             "default_event",
+            crate::host::policy::JobOrigin::Background.as_db_value(),
             payload.as_str(),
             Some(pulsation_id.as_str()),
             Some(outbox_id.as_str()),
@@ -708,6 +716,7 @@ pub(super) fn insert_run(
         ),
         RunTrigger::DomainEvent { payload, outbox_id } => (
             "domain_event",
+            crate::host::policy::JobOrigin::Background.as_db_value(),
             payload.as_str(),
             None,
             None,
@@ -717,8 +726,8 @@ pub(super) fn insert_run(
     tx.execute(
         "INSERT INTO custom_pipeline_runs(id,pipeline_id,version,project_id,trigger_kind,
            trigger_payload_json,source_pulsation_id,resolved_definition_json,resolved_sha256,
-           status,current_step,created_at,updated_at,trigger_outbox_id,domain_event_id)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'queued',0,?10,?10,?11,?12)",
+           status,current_step,created_at,updated_at,trigger_outbox_id,domain_event_id,origin)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'queued',0,?10,?10,?11,?12,?13)",
         params![
             id,
             pipeline_id,
@@ -731,7 +740,8 @@ pub(super) fn insert_run(
             sha,
             now,
             outbox,
-            domain_event_id
+            domain_event_id,
+            origin
         ],
     )?;
     open_next_step(tx, &id, &definition, None, now)?;
@@ -739,6 +749,48 @@ pub(super) fn insert_run(
 }
 
 impl PersistenceService {
+    /// Persists the `alwaysForeground` flag on a custom pipeline (`N153`, `G7`).
+    /// When enabled, scheduled/event runs of this pipeline receive foreground priority and skip
+    /// background `EcoQoS` / `BelowNormal` throttling.
+    pub fn set_custom_pipeline_always_foreground(
+        &self,
+        pipeline_id: &str,
+        always_foreground: bool,
+    ) -> Result<(), PersistenceServiceError> {
+        let pipeline_id = required(pipeline_id, "Pipeline")?;
+        let db = self.connection()?;
+        let changed = db.execute(
+            "UPDATE custom_pipelines SET always_foreground=?2, updated_at=?3 WHERE id=?1",
+            params![
+                pipeline_id,
+                i64::from(always_foreground),
+                self.clock.now().to_rfc3339()
+            ],
+        )?;
+        if changed == 0 {
+            return Err(PersistenceServiceError::NotFound("pipeline".into()));
+        }
+        self.wake_scheduler();
+        Ok(())
+    }
+
+    /// Reads the persisted `alwaysForeground` flag for a custom pipeline (`N153`, `G7`).
+    pub fn custom_pipeline_always_foreground(
+        &self,
+        pipeline_id: &str,
+    ) -> Result<bool, PersistenceServiceError> {
+        let pipeline_id = required(pipeline_id, "Pipeline")?;
+        let db = self.connection()?;
+        let flag: Option<i64> = db
+            .query_row(
+                "SELECT COALESCE(always_foreground, 0) FROM custom_pipelines WHERE id=?1",
+                [pipeline_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(flag.unwrap_or(0) != 0)
+    }
+
     /// The project's boxes, archived pipelines, recent runs and the lane's
     /// ceiling, for the Agents canvas.
     pub fn custom_pipelines_snapshot(

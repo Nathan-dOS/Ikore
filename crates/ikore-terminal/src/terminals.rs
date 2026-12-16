@@ -4909,6 +4909,10 @@ pub struct AutomationStepRequest {
     /// A verdict step's or stage verifier's schema.
     pub schema: Option<Value>,
     pub deadline: Instant,
+    /// True only for background/scheduled automation runs that should receive `BelowNormal` +
+    /// `EcoQoS` + background CPU cap (`N153`, `G7`). Developer-triggered and `alwaysForeground`
+    /// runs keep `false`.
+    pub background: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -6866,6 +6870,7 @@ impl TerminalService {
                 Some(request.deadline),
                 None,
                 Some(cli_output_ceiling(AUTOMATION_OUTPUT_TOKENS)),
+                Some(request.background),
             )
             .await;
         cancellation_bridge.abort();
@@ -7404,6 +7409,7 @@ impl TerminalService {
                 observation_trial
                     .is_none()
                     .then(|| cli_output_ceiling(request.max_output_tokens)),
+                None,
             )
             .await;
         cancellation_bridge.abort();
@@ -7551,8 +7557,17 @@ impl TerminalService {
                 Ok(guard)
             }) {
             Ok(_guard) => {
-                self.run_process_inner(&run, spec, workspace, &cancellation, deadline, None, None)
-                    .await
+                self.run_process_inner(
+                    &run,
+                    spec,
+                    workspace,
+                    &cancellation,
+                    deadline,
+                    None,
+                    None,
+                    Some(false),
+                )
+                .await
             }
             Err(error) => Err(error),
         };
@@ -7588,6 +7603,7 @@ impl TerminalService {
         isolate_antigravity(&directory, Hardening::Pipeline, spec)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_process_inner(
         &self,
         run: &TerminalRun,
@@ -7597,6 +7613,7 @@ impl TerminalService {
         deadline: Option<Instant>,
         policy_override: Option<AgentTimeoutPolicy>,
         output_ceiling: Option<u64>,
+        background_override: Option<bool>,
     ) -> Result<CliProcessOutcome, TerminalError> {
         if cancellation.is_cancelled() {
             return Err(TerminalError::Cancelled);
@@ -7719,7 +7736,8 @@ impl TerminalService {
         command.envs(spec.environment.iter().map(|(key, value)| (key, value)));
         let active_process_limit =
             process_limit(&self.repository.db_path, spec_backend(run), run.agent_role)?;
-        let background = background_control_for_run(&self.repository.db_path, run)?;
+        let background =
+            background_control_for_run(&self.repository.db_path, run, background_override)?;
         let is_background = background.is_some();
         let (mut child, process_tree) = ProcessTreeJob::spawn_with_options(
             &mut command,
@@ -10098,16 +10116,44 @@ fn process_limit(
         .map_or(crate::host_tools::breaker::DEFAULT_LIMIT, |v| v.get()))
 }
 
-fn background_control_for_run(
+/// Resolves whether a terminal run should launch under background OS controls (`BelowNormal`,
+/// `EcoQoS`, shared background CPU cap) (`N153`, `G7`).
+///
+/// Only true background work (e.g. `LearningAgent`, background stage jobs, or non-foreground
+/// scheduled/event automation runs) receives [`BackgroundControl`]; developer-triggered and
+/// `alwaysForeground` runs return `Ok(None)`.
+pub fn background_control_for_run(
     path: &Path,
     run: &TerminalRun,
+    background_override: Option<bool>,
 ) -> Result<Option<BackgroundControl>, TerminalError> {
-    let is_background = run.agent_role == Some(AgentRole::LearningAgent)
-        || matches!(run.origin, ExecutionOrigin::Automation);
+    let db = crate::history::open(path)?;
+    let is_background = match background_override {
+        Some(flag) => flag,
+        None => {
+            if run.agent_role == Some(AgentRole::LearningAgent)
+                || matches!(run.origin, ExecutionOrigin::Automation)
+            {
+                true
+            } else if let Some(job_id) = run.job_id.as_deref() {
+                let job_origin: Option<String> = db
+                    .query_row(
+                        "SELECT COALESCE(origin,'developer') FROM jobs WHERE id=?1",
+                        [job_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                job_origin.as_deref() == Some("background")
+            } else {
+                false
+            }
+        }
+    };
     if !is_background {
         return Ok(None);
     }
-    let db = crate::history::open(path)?;
     let raw: Option<String> = db
         .query_row(
             "SELECT value FROM runtime_settings WHERE key='host.limits.v1'",

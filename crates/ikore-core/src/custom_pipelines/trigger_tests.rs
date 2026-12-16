@@ -567,3 +567,246 @@ fn a_global_pipeline_follows_the_trigger_each_project_chose() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn g7_developer_and_always_foreground_custom_pipelines_outrank_background_and_respect_quota() {
+    let f = fixture();
+    let (_other_dir, other) = second_project(&f, "G7 Other");
+
+    // Pipeline A listens to Intake passing (background origin) with a real Claude CLI step.
+    let bg_pipe = saved(
+        f.service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: f.project.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "G7 Event Background".into(),
+                description: String::new(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: 1,
+                    trigger: passed("Intake"),
+                    steps: vec![agent("bg-step")],
+                },
+            })
+            .unwrap(),
+    );
+    // Pipeline B is manual (developer origin) on the second project.
+    let dev_pipe = saved(
+        f.service
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: other.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                scope: None,
+                parent_pipeline_id: None,
+                name: "G7 Manual Developer".into(),
+                description: String::new(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: 1,
+                    trigger: PipelineTrigger::Manual,
+                    steps: vec![agent("dev-step")],
+                },
+            })
+            .unwrap(),
+    );
+
+    // 1. Trigger background pipeline FIRST via real stage transition + outbox dispatch.
+    let pulse = f.pulsation(&f.project, "Trigger BG first");
+    f.passes(&pulse, PulsationStage::Intake);
+    assert!(f.service.dispatch_pipeline_triggers().unwrap());
+    let bg_run_id = f.runs_of(&f.project, &bg_pipe.id)[0].id.clone();
+
+    // 2. Trigger manual developer pipeline SECOND.
+    let dev_run_id = f
+        .service
+        .start_custom_pipeline_run(&other, &dev_pipe.id)
+        .unwrap();
+
+    // Verify V95 origin persisted accurately for both runs.
+    let origin_of = |run_id: &str| -> String {
+        f.db()
+            .query_row(
+                "SELECT origin FROM custom_pipeline_runs WHERE id=?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(origin_of(&bg_run_id), "background");
+    assert_eq!(origin_of(&dev_run_id), "developer");
+
+    // 3. Developer-triggered run MUST be claimed AHEAD of earlier background run!
+    let first_claim = f
+        .service
+        .claim_next_automation_step()
+        .unwrap()
+        .expect("developer run claimed first");
+    assert_eq!(
+        first_claim.run_id, dev_run_id,
+        "G7: developer-triggered custom pipeline MUST outrank earlier background run"
+    );
+    assert_eq!(
+        first_claim.origin,
+        crate::host::policy::JobOrigin::Developer
+    );
+    assert!(!first_claim.always_foreground);
+
+    // 4. With Claude quota at 92%, normal background run MUST be blocked by QuotaLimit!
+    let provider =
+        std::sync::Arc::new(crate::host::quota_runtime::InMemoryQuotaUsageProvider::new());
+    provider.set_known(
+        crate::terminals::CliBackend::Claude,
+        crate::host::accounts::PRIMARY_ACCOUNT_ID,
+        92.0,
+        Some("5h".to_owned()),
+        None,
+    );
+    f.service.set_quota_usage_provider(Some(provider));
+
+    let blocked = f.service.claim_next_automation_step().unwrap();
+    assert!(
+        blocked.is_none(),
+        "G7/G1: background custom pipeline MUST wait when Claude quota is 92%"
+    );
+    assert!(matches!(
+        f.service.admission_wait_reason(&bg_run_id),
+        Some(crate::host::admission::WaitReason::QuotaLimit { .. })
+    ));
+
+    // 5. Marking the background pipeline `alwaysForeground = true` promotes it to Developer
+    // priority -> passes the 92% quota gate with warning and runs in foreground!
+    f.service
+        .set_custom_pipeline_always_foreground(&bg_pipe.id, true)
+        .unwrap();
+    assert!(
+        f.service
+            .custom_pipeline_always_foreground(&bg_pipe.id)
+            .unwrap()
+    );
+    let promoted = f
+        .service
+        .claim_next_automation_step()
+        .unwrap()
+        .expect("alwaysForeground promotes scheduled/event custom pipeline past 92% quota");
+    assert_eq!(promoted.run_id, bg_run_id);
+    assert!(promoted.always_foreground);
+}
+
+#[test]
+fn g8_viewing_custom_pipeline_run_boosts_claim_order_until_ttl_expires() {
+    struct LocalClock(std::sync::Mutex<chrono::DateTime<chrono::Utc>>);
+    impl crate::llm::Clock for LocalClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            *self.0.lock().unwrap()
+        }
+    }
+    struct LocalJitter;
+    impl crate::llm::JitterSource for LocalJitter {
+        fn factor(&self, _key: &str, _attempt: u32) -> f64 {
+            0.0
+        }
+    }
+    struct LocalEmbed;
+    impl crate::embedding_service::EmbeddingGateway for LocalEmbed {
+        fn embed<'a>(
+            &'a self,
+            _model: &'a str,
+            _prompt: &'a str,
+        ) -> crate::embedding_service::EmbeddingFuture<'a> {
+            Box::pin(async { Ok(vec![0.0; 4]) })
+        }
+    }
+    struct LocalCreds;
+    impl crate::llm::CredentialStore for LocalCreds {
+        fn get(&self, _credential_ref: &str) -> Result<Option<String>, crate::llm::LlmError> {
+            Ok(None)
+        }
+        fn set(&self, _credential_ref: &str, _secret: &str) -> Result<(), crate::llm::LlmError> {
+            Ok(())
+        }
+        fn delete(&self, _credential_ref: &str) -> Result<bool, crate::llm::LlmError> {
+            Ok(false)
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let ws1 = tempfile::tempdir().unwrap();
+    let ws2 = tempfile::tempdir().unwrap();
+    let clock = std::sync::Arc::new(LocalClock(std::sync::Mutex::new(
+        "2026-12-16T10:00:00Z".parse().unwrap(),
+    )));
+    let service = PersistenceService::initialize_with_dependencies(
+        data.path(),
+        std::sync::Arc::new(crate::llm::NoopEventSink),
+        std::sync::Arc::new(LocalCreds),
+        std::sync::Arc::new(LocalEmbed),
+        clock.clone(),
+        std::sync::Arc::new(LocalJitter),
+        reqwest::Client::new(),
+    )
+    .unwrap();
+    let p1 = service
+        .create_project(crate::persistence_service::CreateProjectRequest {
+            workspace_path: ws1.path().to_string_lossy().into_owned(),
+            name: Some("G8 Pipe 1".into()),
+        })
+        .unwrap()
+        .project
+        .id;
+    let p2 = service
+        .create_project(crate::persistence_service::CreateProjectRequest {
+            workspace_path: ws2.path().to_string_lossy().into_owned(),
+            name: Some("G8 Pipe 2".into()),
+        })
+        .unwrap()
+        .project
+        .id;
+
+    let save_manual = |project: &str, name: &str| {
+        saved(
+            service
+                .save_custom_pipeline(SaveCustomPipelineRequest {
+                    project_id: project.into(),
+                    pipeline_id: None,
+                    expected_version: None,
+                    scope: None,
+                    parent_pipeline_id: None,
+                    name: name.into(),
+                    description: String::new(),
+                    definition: CustomPipelineDefinitionV1 {
+                        schema_version: 1,
+                        trigger: PipelineTrigger::Manual,
+                        steps: vec![agent("step")],
+                    },
+                })
+                .unwrap(),
+        )
+    };
+    let pipe1 = save_manual(&p1, "Older pipe");
+    let pipe2 = save_manual(&p2, "Newer pipe");
+
+    let run1 = service.start_custom_pipeline_run(&p1, &pipe1.id).unwrap();
+    let run2 = service.start_custom_pipeline_run(&p2, &pipe2.id).unwrap();
+
+    // Mark newer run2 as viewed: it MUST be claimed ahead of older run1!
+    service.set_viewing_execution(Some(run2.clone()));
+    let claimed = service
+        .claim_next_automation_step()
+        .unwrap()
+        .expect("viewed custom pipeline run claimed first");
+    assert_eq!(
+        claimed.run_id, run2,
+        "G8: viewing a custom pipeline run MUST promote it ahead of an older peer run"
+    );
+
+    // Advance past 30 s TTL -> viewing expires cleanly and older run1 is claimed next.
+    *clock.0.lock().unwrap() += chrono::Duration::seconds(31);
+    assert_eq!(service.viewing_execution(), None);
+    let next = service
+        .claim_next_automation_step()
+        .unwrap()
+        .expect("older run1 claimed after run2");
+    assert_eq!(next.run_id, run1);
+}

@@ -49,15 +49,31 @@ impl LlmEventSink for NullLlmSink {
 
 struct FakeProbe {
     total_bytes: u64,
-    available_bytes: u64,
+    available_bytes: Mutex<u64>,
+    job_sample: Mutex<JobLightSample>,
 }
 
 impl FakeProbe {
     fn new(total_gib: u64, available_gib: u64) -> Self {
         Self {
             total_bytes: total_gib * GIB,
-            available_bytes: available_gib * GIB,
+            available_bytes: Mutex::new(available_gib * GIB),
+            job_sample: Mutex::new(JobLightSample::default()),
         }
+    }
+
+    fn set_available_bytes(&self, bytes: u64) {
+        *self
+            .available_bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = bytes;
+    }
+
+    fn set_job_sample(&self, sample: JobLightSample) {
+        *self
+            .job_sample
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sample;
     }
 }
 
@@ -69,12 +85,18 @@ impl NativeResourceProbe for FakeProbe {
     fn system_memory(&self) -> std::io::Result<SystemMemory> {
         Ok(SystemMemory {
             total_bytes: self.total_bytes,
-            available_bytes: self.available_bytes,
+            available_bytes: *self
+                .available_bytes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
         })
     }
 
     fn sample_job_light(&self, _job: &ProcessTreeJob) -> std::io::Result<JobLightSample> {
-        Ok(JobLightSample::default())
+        Ok(*self
+            .job_sample
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     fn sample_job_detailed(&self, _job: &ProcessTreeJob) -> std::io::Result<JobDetailedSample> {
@@ -1407,4 +1429,358 @@ fn g3_quota_alert_lists_project_reserves_first_marks_shared_quota_and_offers_swi
         .unwrap();
     assert_eq!(bound.account_id, "primary");
     let _ = pulse;
+}
+
+// =============================================================================
+// GROUP 3 — G6, G7, G8 (Pending RAM Reservations, Custom Origin V95, View TTL)
+// =============================================================================
+
+#[test]
+fn g6_burst_admission_respects_pending_ram_reservations_and_avoids_double_counting() {
+    let t = TestEnv::new("G6 RAM Burst");
+    let service = t.service.clone();
+
+    // 16 GiB total RAM (10% reserve = 1,638 MiB), 4 GiB free (4,096 MiB) -> 2,457 MiB headroom!
+    // At 384 MiB default CLI weight, at most floor(2457 / 384) = 6 executions may be admitted in a burst!
+    let probe = Arc::new(FakeProbe::new(16, 4));
+    service
+        .host()
+        .resources()
+        .set_probe(probe.clone() as Arc<dyn NativeResourceProbe>);
+
+    // Queue 30 pending pulsations across 30 projects so per-project main-slot locking doesn't serialize them.
+    for idx in 0..30 {
+        let ws = t.env.workspace_dir().join(format!("g6-proj-{idx}"));
+        fs::create_dir_all(&ws).expect("create project dir");
+        let proj = service
+            .create_project(CreateProjectRequest {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                name: Some(format!("G6 Project {idx}")),
+            })
+            .expect("create project")
+            .project;
+        service
+            .create_pulsation(CreatePulsationRequest {
+                project_id: proj.id,
+                feature_name: format!("G6 Feature {idx}"),
+            })
+            .expect("create pulsation");
+    }
+
+    let mut admitted = Vec::new();
+    while let Some((job, _cancel)) = service
+        .claim_next_pending_job()
+        .expect("claim_next_pending_job")
+    {
+        admitted.push(job);
+    }
+
+    let reserve_bytes = (16 * GIB * 10) / 100;
+    let max_allowed = ((4 * GIB - reserve_bytes) / (384 * MIB)) as usize;
+    assert_eq!(max_allowed, 6);
+    assert_eq!(
+        admitted.len(),
+        max_allowed,
+        "G6: burst admission with 4 GiB free (reserve {} MiB, weight 384 MiB) MUST admit exactly {} CLIs, got {}",
+        reserve_bytes / MIB,
+        max_allowed,
+        admitted.len()
+    );
+
+    // Phase 2 (no double-counting): once those 6 Job Objects appear in live probe measurements
+    // and system available RAM drops accordingly, their pending reservations are retired instead
+    // of being counted twice. Give room for 1 more 384 MiB CLI above reserve and confirm a 7th
+    // candidate IS admitted!
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let (mut dummy_child, dummy_job) = rt.block_on(async {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("cmd.exe");
+            c.args(["/C", "exit 0"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = tokio::process::Command::new("true");
+        ProcessTreeJob::spawn(&mut cmd).expect("spawn harmless ProcessTreeJob")
+    });
+    let _ = rt.block_on(dummy_child.wait());
+    let shared_tree_job = Arc::new(dummy_job);
+
+    let mut job_owners = Vec::new();
+    for (idx, job) in admitted.iter().enumerate() {
+        let pulse_id = job.pulsation_id.clone().expect("pulsation id");
+        let owner_id = format!("g6-live-{idx}");
+        service.register_tracked_job(ikore_core::host::resources::TrackedJobRegistration {
+            owner_id: owner_id.clone(),
+            label: format!("G6 live {idx}"),
+            project_id: t.project_id.clone(),
+            execution_id: pulse_id.clone(),
+            agent_id: None,
+            identity: ikore_core::terminals::ProcessIdentity {
+                pid: 1000 + idx as u32,
+                creation_time_100ns: 1,
+                execution_id: pulse_id,
+                agent_id: None,
+            },
+            job: Arc::clone(&shared_tree_job),
+            background: false,
+        });
+        job_owners.push(owner_id);
+    }
+    probe.set_job_sample(JobLightSample {
+        active_processes: 1,
+        working_set_bytes: 384 * MIB,
+        private_bytes: 384 * MIB,
+        ..JobLightSample::default()
+    });
+    // Free RAM = reserve + 500 MiB -> room for exactly 1 more 384 MiB CLI.
+    // If the 6 pending reservations (2,304 MiB) were double-counted, this claim would wrongly fail!
+    probe.set_available_bytes(reserve_bytes + 500 * MIB);
+    let seventh = service
+        .claim_next_pending_job()
+        .expect("claim 7th after probe measures first 6");
+    assert!(
+        seventh.is_some(),
+        "G6: once Job Objects are measured, pending reservations MUST clear (no double-counting)"
+    );
+    // An 8th candidate must now be blocked because the 7th holds a pending 384 MiB reservation!
+    assert!(
+        service
+            .claim_next_pending_job()
+            .expect("claim 8th blocked by 7th reservation")
+            .is_none(),
+        "G6: 7th unmeasured reservation must block an 8th claim with only 500 MiB headroom"
+    );
+
+    // Phase 3 (live peak > idle weight): if live Job Objects report 900 MiB (> 384 MiB static
+    // idle weight), admission uses max(static_weight, live_peak) = 900 MiB.
+    // First advance clock past the 15 s grace window so the 7th unmeasured reservation expires.
+    t.clock.advance(chrono::Duration::seconds(16));
+    probe.set_job_sample(JobLightSample {
+        active_processes: 1,
+        working_set_bytes: 900 * MIB,
+        private_bytes: 900 * MIB,
+        ..JobLightSample::default()
+    });
+    // 600 MiB headroom above reserve: enough for static 384 MiB, NOT enough for live 900 MiB peak!
+    probe.set_available_bytes(reserve_bytes + 600 * MIB);
+    assert!(
+        service
+            .claim_next_pending_job()
+            .expect("live peak RAM override")
+            .is_none(),
+        "G6: live Job Object peak (900 MiB) > idle weight (384 MiB) must block 600 MiB headroom"
+    );
+
+    // Phase 4 (counted manual execution also reserves pending RAM until guard drops):
+    for owner_id in job_owners {
+        service.unregister_tracked_job(&owner_id);
+    }
+    probe.set_job_sample(JobLightSample::default());
+    // 500 MiB headroom: enough for 1 automatic CLI when no manual run holds pending RAM.
+    probe.set_available_bytes(reserve_bytes + 500 * MIB);
+    let manual_guard = service
+        .admit_manual_execution(&t.project_id, "manual-g6-run", None)
+        .expect("admit manual execution");
+    assert!(
+        service
+            .claim_next_pending_job()
+            .expect("blocked while manual run reserves RAM")
+            .is_none(),
+        "G6: counted manual execution must also reserve pending RAM against automatic claims"
+    );
+    drop(manual_guard);
+    assert!(
+        service
+            .claim_next_pending_job()
+            .expect("admitted once manual reservation drops")
+            .is_some(),
+        "G6: dropping manual execution guard must immediately release its pending RAM reservation"
+    );
+}
+
+#[test]
+fn g7_v95_migration_and_background_ecoqos_respect_origin_and_always_foreground() {
+    let t = TestEnv::new("G7 V95 and EcoQoS");
+    let service = t.service.clone();
+
+    // Additive V95 migration must keep PRAGMA user_version = 1 (Layer 1A schema policy).
+    let db = rusqlite::Connection::open(service.database_path()).expect("db conn");
+    let user_version: i64 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(
+        user_version, 1,
+        "G7: additive V95 must keep user_version = 1"
+    );
+
+    // Verify background_control_for_run applies EcoQoS ONLY to true background work:
+    let make_run = |origin: ikore_core::terminals::ExecutionOrigin,
+                    slot: ikore_core::terminals::SessionSlot,
+                    role: Option<AgentRole>| {
+        ikore_core::terminals::TerminalRun {
+            id: "run-g7".to_owned(),
+            slot_id: "slot-g7".to_owned(),
+            project_id: t.project_id.clone(),
+            slot,
+            agent_role: role,
+            origin,
+            execution_mode: AgentExecutionMode::CliProcess,
+            backend: Some(CliBackend::Claude),
+            model: Some("haiku".to_owned()),
+            requested_model_profile: None,
+            model_source: CliModelSelectionSource::Default,
+            observed_model: None,
+            native_session_id: None,
+            pulsation_id: None,
+            job_id: None,
+            agent_run_id: None,
+            llm_execution_id: None,
+            status: ikore_core::terminals::TerminalRunStatus::Running,
+            exit_code: None,
+            error_code: None,
+            error_message: None,
+            created_at: "2026-12-16T10:00:00Z".to_owned(),
+            started_at: None,
+            finished_at: None,
+            updated_at: "2026-12-16T10:00:00Z".to_owned(),
+            deadline_at: None,
+            termination_reason: None,
+            output_bytes: 0,
+            event_count: 0,
+            workspace_snapshot_hash: None,
+            launch_identity_sha256: None,
+            detected_cli_version: None,
+            adapter_contract_version: 1,
+            parent_run_id: None,
+            continuation_reason: None,
+            session_fingerprint: None,
+            observation_trial_id: None,
+        }
+    };
+    let db_path = service.database_path();
+    let custom_run = make_run(
+        ikore_core::terminals::ExecutionOrigin::Automation,
+        ikore_core::terminals::SessionSlot::Automation {
+            id: "pipe-step".to_owned(),
+        },
+        None,
+    );
+    // Developer-triggered or alwaysForeground custom pipeline -> NO EcoQoS!
+    assert!(
+        ikore_core::terminals::background_control_for_run(db_path, &custom_run, Some(false))
+            .expect("developer custom pipeline")
+            .is_none(),
+        "G7: developer-triggered or alwaysForeground custom pipeline MUST NOT receive EcoQoS"
+    );
+    // Event/scheduled background custom pipeline -> EcoQoS applied!
+    assert!(
+        ikore_core::terminals::background_control_for_run(db_path, &custom_run, Some(true))
+            .expect("background custom pipeline")
+            .is_some(),
+        "G7: background custom pipeline MUST receive EcoQoS"
+    );
+    // Learning agent -> EcoQoS applied!
+    let learning_run = make_run(
+        ikore_core::terminals::ExecutionOrigin::Learning,
+        ikore_core::terminals::SessionSlot::Canonical {
+            agent_role: AgentRole::LearningAgent,
+        },
+        Some(AgentRole::LearningAgent),
+    );
+    assert!(
+        ikore_core::terminals::background_control_for_run(db_path, &learning_run, None)
+            .expect("learning run")
+            .is_some(),
+        "G7: LearningAgent background job MUST receive EcoQoS"
+    );
+    // Developer stage job -> NO EcoQoS!
+    let dev_stage_run = make_run(
+        ikore_core::terminals::ExecutionOrigin::Pipeline,
+        ikore_core::terminals::SessionSlot::Canonical {
+            agent_role: AgentRole::BackendAgent,
+        },
+        Some(AgentRole::BackendAgent),
+    );
+    assert!(
+        ikore_core::terminals::background_control_for_run(db_path, &dev_stage_run, None)
+            .expect("developer stage run")
+            .is_none(),
+        "G7: developer stage run MUST NOT receive EcoQoS"
+    );
+}
+
+#[test]
+fn g8_viewing_execution_expires_on_manual_clock_and_renews_on_touch() {
+    let t = TestEnv::new("G8 Viewing TTL");
+    let service = t.service.clone();
+
+    // Two pulsations on separate projects, both queued as background so viewing priority decides.
+    let ws2 = t.env.workspace_dir().join("g8-proj-2");
+    fs::create_dir_all(&ws2).expect("create ws2");
+    let proj2 = service
+        .create_project(CreateProjectRequest {
+            workspace_path: ws2.to_string_lossy().into_owned(),
+            name: Some("G8 Project 2".to_owned()),
+        })
+        .expect("create proj2")
+        .project;
+    let _p1 = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: t.project_id.clone(),
+            feature_name: "G8 Older".to_owned(),
+        })
+        .expect("create p1")
+        .pulsation;
+    t.clock.advance(chrono::Duration::seconds(1));
+    let p2 = service
+        .create_pulsation(CreatePulsationRequest {
+            project_id: proj2.id.clone(),
+            feature_name: "G8 Newer".to_owned(),
+        })
+        .expect("create p2")
+        .pulsation;
+
+    // Mark p2 as viewed, advance 20 s (< 30 s default TTL), renew, advance another 20 s (40 s total,
+    // 20 s since renewal) -> MUST stay active!
+    service.set_viewing_execution(Some(p2.id.clone()));
+    assert_eq!(service.viewing_execution().as_deref(), Some(p2.id.as_str()));
+    t.clock.advance(chrono::Duration::seconds(20));
+    assert_eq!(
+        service.viewing_execution().as_deref(),
+        Some(p2.id.as_str()),
+        "G8: viewing signal must stay active before 30 s TTL"
+    );
+    service.set_viewing_execution(Some(p2.id.clone()));
+    t.clock.advance(chrono::Duration::seconds(20));
+    assert_eq!(
+        service.viewing_execution().as_deref(),
+        Some(p2.id.as_str()),
+        "G8: renewing viewing signal must extend TTL"
+    );
+
+    // While viewing p2 is fresh, p2 MUST be claimed ahead of older p1!
+    let mut limits = service.host().limits();
+    limits.max_concurrent_clis = 1;
+    service.update_host_limits(limits).expect("cap = 1");
+    let (claimed, _cancel) = service
+        .claim_next_pending_job()
+        .expect("claim while viewing p2")
+        .expect("one job claimed");
+    assert_eq!(
+        claimed.pulsation_id.as_deref(),
+        Some(p2.id.as_str()),
+        "G8: fresh viewing signal must promote p2 ahead of older p1"
+    );
+
+    // Now advance 31 s without renewing -> viewing signal MUST expire to None!
+    t.clock.advance(chrono::Duration::seconds(31));
+    assert_eq!(
+        service.viewing_execution(),
+        None,
+        "G8: viewing signal MUST expire after 30 s TTL without renewal"
+    );
 }

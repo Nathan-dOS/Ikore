@@ -53,6 +53,8 @@ pub(crate) struct AutomationClaim {
     pub(super) pipeline_name: String,
     pub(super) definition: CustomPipelineDefinitionV1,
     step: PipelineStep,
+    pub(super) origin: crate::host::policy::JobOrigin,
+    pub(super) always_foreground: bool,
 }
 
 impl AutomationClaim {
@@ -388,6 +390,8 @@ impl PersistenceService {
             json: String,
             kind: String,
             step_id: String,
+            origin_raw: String,
+            always_foreground: bool,
         }
         // 4-Q93: inspect queued candidates in FIFO order and skip writing steps whose project is
         // actively switching branches (leaving them queued without starving read-only steps or
@@ -395,7 +399,8 @@ impl PersistenceService {
         let mut candidates: Vec<(usize, QueuedStepCandidate)> = {
             let mut stmt = tx.prepare(
                 "SELECT s.run_id,s.step_index,s.attempt,r.project_id,r.pipeline_id,p.name,
-                        r.resolved_definition_json,s.kind,s.step_id
+                        r.resolved_definition_json,s.kind,s.step_id,
+                        COALESCE(r.origin,'developer'),COALESCE(p.always_foreground,0)
                    FROM custom_pipeline_step_runs s
                    JOIN custom_pipeline_runs r ON r.id=s.run_id
                    JOIN custom_pipelines p ON p.id=r.pipeline_id
@@ -416,6 +421,8 @@ impl PersistenceService {
                     json: row.get(6)?,
                     kind: row.get(7)?,
                     step_id: row.get(8)?,
+                    origin_raw: row.get(9)?,
+                    always_foreground: row.get::<_, i64>(10)? != 0,
                 })
             })?
             .enumerate()
@@ -423,14 +430,19 @@ impl PersistenceService {
             .collect::<Result<Vec<_>, _>>()?
         };
         let viewing = self.viewing_execution();
-        let default_policy = crate::host::policy::resolve_agent_runtime_policy(None, "automation");
+        let candidate_policy = |candidate: &QueuedStepCandidate| {
+            let mut policy =
+                crate::host::policy::resolve_agent_runtime_policy(None, &candidate.step_id);
+            policy.always_foreground = candidate.always_foreground;
+            policy
+        };
         candidates.sort_by_key(|(idx, candidate)| {
             let is_viewing = viewing.as_deref() == Some(candidate.run_id.as_str());
-            let priority = crate::host::admission::AdmissionPriority::classify(
-                crate::host::policy::JobOrigin::Background,
-                &default_policy,
-                is_viewing,
-            );
+            let origin = crate::host::policy::JobOrigin::parse_db_value(&candidate.origin_raw)
+                .unwrap_or(crate::host::policy::JobOrigin::Developer);
+            let policy = candidate_policy(candidate);
+            let priority =
+                crate::host::admission::AdmissionPriority::classify(origin, &policy, is_viewing);
             (priority, *idx)
         });
         let token = Uuid::new_v4().to_string();
@@ -451,11 +463,11 @@ impl PersistenceService {
                 continue;
             }
             let is_viewing = viewing.as_deref() == Some(candidate.run_id.as_str());
-            let priority = crate::host::admission::AdmissionPriority::classify(
-                crate::host::policy::JobOrigin::Background,
-                &default_policy,
-                is_viewing,
-            );
+            let origin = crate::host::policy::JobOrigin::parse_db_value(&candidate.origin_raw)
+                .unwrap_or(crate::host::policy::JobOrigin::Developer);
+            let policy = candidate_policy(&candidate);
+            let priority =
+                crate::host::admission::AdmissionPriority::classify(origin, &policy, is_viewing);
             let backend = Self::resolve_custom_step_cli_backend_in_tx(
                 &tx,
                 &candidate.project_id,
@@ -509,6 +521,8 @@ impl PersistenceService {
                 pipeline_id,
                 pipeline_name,
                 json,
+                origin_raw,
+                always_foreground,
                 ..
             },
             admission,
@@ -582,6 +596,8 @@ impl PersistenceService {
         )?;
         tx.commit()?;
         admission.committed();
+        let origin = crate::host::policy::JobOrigin::parse_db_value(&origin_raw)
+            .unwrap_or(crate::host::policy::JobOrigin::Developer);
         Ok(Some(AutomationClaim {
             token,
             run_id,
@@ -592,6 +608,8 @@ impl PersistenceService {
             pipeline_name,
             definition,
             step,
+            origin,
+            always_foreground,
         }))
     }
 
@@ -1154,6 +1172,12 @@ impl PersistenceService {
                     .as_deref()
                     .and_then(CliBackend::parse)
                     .ok_or_else(|| StepFailure::Failed("The step names no known CLI.".into()))?;
+                let is_viewing = self.viewing_execution().as_deref() == Some(claim.run_id.as_str());
+                let mut policy =
+                    crate::host::policy::resolve_agent_runtime_policy(None, &agent_step.id);
+                policy.always_foreground = claim.always_foreground;
+                let background =
+                    crate::host::policy::is_background_work(claim.origin, &policy, is_viewing);
                 let request = AutomationStepRequest {
                     project_id: claim.project_id.clone(),
                     slot_id,
@@ -1169,6 +1193,7 @@ impl PersistenceService {
                     user_prompt: user.to_owned(),
                     schema: verdict.then(stage_verdict_json_schema),
                     deadline,
+                    background,
                 };
                 let completion = if let Some(grant) = agent_step.sky.as_deref() {
                     let (version, mcp, resume) = terminals.automation_sky_transport(backend).await;

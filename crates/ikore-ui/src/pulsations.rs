@@ -95,6 +95,9 @@ pub(crate) trait PulsationsBackend: Send + Sync {
         project_id: String,
         detail_pulsation_id: Option<String>,
     ) -> PulsationsFuture<PulsationRuntimeSnapshot>;
+    /// Records which execution (pulsation or custom pipeline run) the developer
+    /// currently has open in detail (`G8` / `N78`), or `None` when none is shown.
+    fn set_viewing_execution(&self, _execution_id: Option<String>) {}
     fn artifacts(&self, pulsation_id: String) -> PulsationsFuture<Vec<Artifact>>;
     /// Every open clarification checkpoint across the project (ADR-022
     /// clarification loop, P4/A4.1) -- the resolution modal's chip list.
@@ -650,8 +653,6 @@ impl PulsationsBackend for CorePulsationsBackend {
     ) -> PulsationsFuture<PulsationRuntimeSnapshot> {
         let core = Arc::clone(&self.core);
         let runtime = core.runtime_handle().clone();
-        core.persistence()
-            .set_viewing_execution(detail_pulsation_id.clone());
         Box::pin(async move {
             runtime
                 .spawn_blocking(move || {
@@ -666,6 +667,10 @@ impl PulsationsBackend for CorePulsationsBackend {
                 .await
                 .map_err(|error| Self::worker_error("snapshot", error))?
         })
+    }
+
+    fn set_viewing_execution(&self, execution_id: Option<String>) {
+        self.core.persistence().set_viewing_execution(execution_id);
     }
 
     fn artifacts(&self, pulsation_id: String) -> PulsationsFuture<Vec<Artifact>> {

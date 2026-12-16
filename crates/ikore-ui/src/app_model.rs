@@ -1443,8 +1443,47 @@ impl AppModel {
             AppView::Home => self.refresh_home_stats(false, cx),
             _ => {}
         }
+        self.sync_viewing_execution(cx);
         self.schedule_session_persistence(cx);
         cx.notify();
+    }
+
+    /// Execution ID (pulsation or custom pipeline run) currently shown in
+    /// detail on screen, or `None` when the user is on another view (`G8`).
+    pub(crate) fn active_viewing_execution_id(&self, cx: &gpui::App) -> Option<String> {
+        match self.active_view {
+            AppView::Pulsations => self.pulsations.read(cx).active_id(),
+            AppView::Agents => {
+                let agents = self.agents.read(cx);
+                let pipeline_id = agents.selected_pipeline.as_deref().or(
+                    match agents.selected_agent.as_ref() {
+                        Some(crate::agents::AgentIdentifier::PipelineStep {
+                            pipeline_id, ..
+                        }) => Some(pipeline_id.as_str()),
+                        _ => None,
+                    },
+                )?;
+                let runs: Vec<_> = agents.pipelines.runs_of(pipeline_id).collect();
+                agents
+                    .selected_pipeline_run
+                    .as_ref()
+                    .and_then(|id| {
+                        runs.iter()
+                            .find(|run| &run.id == id)
+                            .map(|run| run.id.clone())
+                    })
+                    .or_else(|| runs.first().map(|run| run.id.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Pushes the active detail execution (or `None`) to the host admission
+    /// state so the viewing-priority lease is set, renewed, or cleared (`G8`).
+    pub(crate) fn sync_viewing_execution(&self, cx: &gpui::App) {
+        if let Some(backend) = &self.pulsations_backend {
+            backend.set_viewing_execution(self.active_viewing_execution_id(cx));
+        }
     }
 
     pub fn toggle_context_rail(&mut self, cx: &mut Context<Self>) {
@@ -2089,6 +2128,9 @@ impl AppModel {
         self.snapshot_in_flight = true;
         let revision = self.snapshot_revision;
         let selected = self.pulsations.read(cx).active_id();
+        if self.active_view == AppView::Pulsations {
+            self.sync_viewing_execution(cx);
+        }
         self.pulsations.update(cx, |state, _| {
             state.runtime_loading = state.pulsations.is_empty();
             state.error = None;
@@ -2130,6 +2172,9 @@ impl AppModel {
                                 model.apply_pulsation_snapshot(project_id, snapshot, preference, cx)
                             {
                                 model.refresh_pulsation_artifacts(id, cx);
+                            }
+                            if model.active_view == AppView::Pulsations {
+                                model.sync_viewing_execution(cx);
                             }
                             model.refresh_logs(cx);
                             model.finish_event_resync(cx);
@@ -3273,6 +3318,7 @@ impl AppModel {
         if !selected {
             return;
         }
+        self.sync_viewing_execution(cx);
         self.artifact_read.invalidate();
         self.backend_read.invalidate();
         self.cleanup_read.invalidate();
@@ -5897,6 +5943,9 @@ impl AppModel {
                             model.agent_dock.set_verifier_order(verifier_order);
                             model.agent_dock.set_step_order(steps);
                             model.follow_pipeline_runs(cx);
+                            if model.active_view == AppView::Agents {
+                                model.sync_viewing_execution(cx);
+                            }
                         }
                         if applied {
                             for (code, diagnostic, role) in arrived {
@@ -9251,6 +9300,9 @@ impl AppModel {
 
     fn flush_pending_session(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let companion = self.flush_companion_for_shutdown(cx);
+        if let Some(backend) = &self.pulsations_backend {
+            backend.set_viewing_execution(None);
+        }
         self.lifecycle.dispose();
         self.event_task.take();
         self.llm_delta_task.take();
@@ -10055,6 +10107,7 @@ mod tests {
         snapshot: Arc<Mutex<PulsationRuntimeSnapshot>>,
         artifacts: Arc<Mutex<Vec<Artifact>>>,
         resolution_chips: Arc<Mutex<Vec<ikore_core::orchestration::SpecificationQuestionSet>>>,
+        viewing_calls: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     impl RecordingPulsationsBackend {
@@ -10089,6 +10142,7 @@ mod tests {
                 })),
                 artifacts: Arc::new(Mutex::new(vec![test_artifact("Plan")])),
                 resolution_chips: Arc::new(Mutex::new(Vec::new())),
+                viewing_calls: Arc::new(Mutex::new(Vec::new())),
             }
         }
     }
@@ -10147,6 +10201,13 @@ mod tests {
                 }
                 Ok(snapshot)
             })
+        }
+
+        fn set_viewing_execution(&self, execution_id: Option<String>) {
+            self.viewing_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(execution_id);
         }
 
         fn artifacts(&self, pulsation_id: String) -> PulsationsFuture<Vec<Artifact>> {
@@ -12525,5 +12586,91 @@ mod tests {
                 Some("# Login")
             );
         });
+    }
+
+    #[gpui::test]
+    fn g8_viewing_execution_clears_when_leaving_screen_and_tracks_custom_pipeline_run(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let pulsations_backend = Arc::new(RecordingPulsationsBackend::new());
+        let viewing_calls = Arc::clone(&pulsations_backend.viewing_calls);
+        let vault_backend = Arc::new(RecordingVaultBackend::new());
+        let model = cx.new(|cx| {
+            AppModel::new_for_test_with_domain_backends(pulsations_backend, vault_backend, cx)
+        });
+
+        let pulse_id = test_pulsation().id;
+        model.update(cx, |model, cx| {
+            model.pulsations.update(cx, |pulsations, _| {
+                pulsations.pulsations = vec![test_pulsation()];
+                pulsations.select(&pulse_id);
+            });
+            model.select_view(AppView::Pulsations, cx);
+        });
+        assert_eq!(
+            viewing_calls.lock().unwrap().last().cloned().flatten(),
+            Some(pulse_id),
+            "entering Pulsations must mark the active pulsation as viewed"
+        );
+
+        // Leaving Pulsations must clear viewing priority immediately (G8).
+        model.update(cx, |model, cx| {
+            model.select_view(AppView::Home, cx);
+        });
+        assert_eq!(
+            viewing_calls.lock().unwrap().last().cloned().flatten(),
+            None,
+            "leaving Pulsations must clear the viewed execution"
+        );
+
+        // Opening a custom pipeline in detail on Agents marks its run as viewed.
+        let run_id = "custom-run-viewing-1".to_owned();
+        let pipeline_id = "custom-pipe-viewing-1".to_owned();
+        model.update(cx, |model, cx| {
+            model.agents.update(cx, |agents, _| {
+                agents
+                    .pipelines
+                    .runs
+                    .push(ikore_core::custom_pipelines::PipelineRunView {
+                        id: run_id.clone(),
+                        pipeline_id: pipeline_id.clone(),
+                        version: 1,
+                        trigger_kind: "manual".to_owned(),
+                        status: ikore_core::custom_pipelines::PipelineRunStatus::Running,
+                        current_step: 0,
+                        error: None,
+                        created_at: "2026-12-16T10:00:00Z".to_owned(),
+                        updated_at: "2026-12-16T10:00:00Z".to_owned(),
+                        finished_at: None,
+                        definition: ikore_core::custom_pipelines::CustomPipelineDefinitionV1 {
+                            schema_version: 1,
+                            trigger: ikore_core::custom_pipelines::PipelineTrigger::Manual,
+                            steps: Vec::new(),
+                        },
+                        steps: Vec::new(),
+                        source_pulsation_id: None,
+                        source_pulsation_title: None,
+                        trigger_label: None,
+                        source_pulsation_failed: false,
+                    });
+            });
+            model.select_view(AppView::Agents, cx);
+            model.select_canvas_pipeline(pipeline_id.clone(), cx);
+        });
+        assert_eq!(
+            viewing_calls.lock().unwrap().last().cloned().flatten(),
+            Some(run_id),
+            "opening a custom pipeline synthesis must mark its shown run as viewed"
+        );
+
+        // Closing the synthesis clears the viewed custom pipeline run.
+        model.update(cx, |model, cx| {
+            model.close_agents_synthesis(cx);
+        });
+        assert_eq!(
+            viewing_calls.lock().unwrap().last().cloned().flatten(),
+            None,
+            "closing the custom pipeline synthesis must clear the viewed execution"
+        );
     }
 }
