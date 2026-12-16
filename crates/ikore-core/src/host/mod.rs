@@ -71,6 +71,9 @@ pub struct Limits {
     pub ram_reservation_grace_ms: u64,
     /// Expiration TTL (ms) for the "currently viewing execution" priority signal if not renewed (`G8`, `N78`).
     pub viewing_execution_ttl_ms: u64,
+    /// Per-run ceiling (bytes) for live timed terminal recordings (`stream.cast`) before truncating
+    /// cleanly with a `"recording truncated"` marker (`G9`, `N95`, `N207`, `F28-Q36`). Default 256 MiB.
+    pub max_recording_bytes_per_run: u64,
 }
 
 impl Default for Limits {
@@ -95,6 +98,7 @@ impl Default for Limits {
             quota_limit_percent: 90,
             ram_reservation_grace_ms: 15_000,
             viewing_execution_ttl_ms: 30_000,
+            max_recording_bytes_per_run: 256 * 1024 * 1024,
         }
     }
 }
@@ -143,6 +147,9 @@ impl Limits {
         }
         if !(1_000..=600_000).contains(&self.viewing_execution_ttl_ms) {
             self.viewing_execution_ttl_ms = defaults.viewing_execution_ttl_ms;
+        }
+        if !(1024 * 1024..=10 * GB).contains(&self.max_recording_bytes_per_run) {
+            self.max_recording_bytes_per_run = defaults.max_recording_bytes_per_run;
         }
         self
     }
@@ -211,6 +218,11 @@ impl Limits {
                 "Viewing execution TTL must be between 1,000 ms and 600,000 ms.".into(),
             ));
         }
+        if !(1024 * 1024..=10 * GB).contains(&self.max_recording_bytes_per_run) {
+            return Err(Error::Validation(
+                "Per-run recording limit must be between 1 MiB and 10 GB.".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -227,6 +239,9 @@ pub struct Host {
     pub(crate) quota_runtime: Mutex<quota_runtime::QuotaRuntimeState>,
     pub(crate) permissions: Mutex<permissions::PermissionAlertState>,
     pub(crate) resources: resources::ResourceMonitor,
+    /// Serializes FTS5 cache writes/deletes between the background supervisor and explicit syncs
+    /// (`G11`). Never held by `search_history_fts`, admission, UI, or main DB writes.
+    pub(crate) fts_sync_lock: Mutex<()>,
 }
 
 impl Host {

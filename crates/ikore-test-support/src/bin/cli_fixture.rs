@@ -297,12 +297,48 @@ fn main() {
             )
         {
             let mut stdout = std::io::stdout().lock();
+            let mut stderr = std::io::stderr().lock();
             let mut exit_code: Option<i32> = None;
             for line in stream.lines() {
                 let trimmed = line.trim();
                 if let Some(code_str) = trimmed.strip_prefix("# exit:") {
                     exit_code = code_str.trim().parse::<i32>().ok();
                     continue;
+                }
+                if let Some(err_line) = trimmed.strip_prefix("# stderr:") {
+                    let _ = writeln!(stderr, "{err_line}");
+                    let _ = stderr.flush();
+                    continue;
+                }
+                if let Some(spec_str) = trimmed.strip_prefix("# repeat:") {
+                    let parts: Vec<&str> = spec_str.trim().split(':').collect();
+                    if parts.len() == 2
+                        && let (Ok(count), Ok(payload_bytes)) =
+                            (parts[0].parse::<usize>(), parts[1].parse::<usize>())
+                    {
+                        let filler = "x".repeat(payload_bytes);
+                        for idx in 0..count {
+                            let _ = writeln!(
+                                stdout,
+                                "{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"line-{idx}:{filler}\\n\"}}}}}}"
+                            );
+                        }
+                        let _ = writeln!(
+                            stdout,
+                            "{{\"type\":\"assistant\",\"message\":{{\"id\":\"rep-final\",\"model\":\"claude-haiku-4-5-20251001\",\"content\":[{{\"type\":\"text\",\"text\":\"completed {count} frames\"}}]}}}}"
+                        );
+                        let _ = stdout.flush();
+                    }
+                    continue;
+                }
+                if trimmed == "# hang" {
+                    let _ = stdout.flush();
+                    let _ = stderr.flush();
+                    drop(stdout);
+                    drop(stderr);
+                    loop {
+                        thread::sleep(Duration::from_secs(1));
+                    }
                 }
                 if trimmed.is_empty() || trimmed.starts_with('#') {
                     continue;

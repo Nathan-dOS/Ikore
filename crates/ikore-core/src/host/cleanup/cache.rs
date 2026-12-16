@@ -42,98 +42,94 @@ fn measure(path: &Path) -> Result<u64, Error> {
     Ok(size)
 }
 
-impl PersistenceService {
-    pub(super) fn evict_cache(
-        &self,
-        db: &Connection,
-        base: &Path,
-        limit: u64,
-    ) -> Result<(), Error> {
-        let mut entries = Vec::new();
-        let mut total = 0u64;
-        // The raw process streams are disposable. Keep every event row,
-        // transcript, summary and tool result, including their sequence numbers.
-        let mut stmt = db.prepare(
-            "SELECT r.id, CAST(strftime('%s',r.updated_at) AS INTEGER), r.status,
+pub(super) fn evict_cache_for_host(
+    host: &super::super::Host,
+    db: &Connection,
+    base: &Path,
+    limit: u64,
+) -> Result<(), Error> {
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    // The raw process streams are disposable. Keep every event row,
+    // transcript, summary and tool result, including their sequence numbers.
+    let mut stmt = db.prepare(
+        "SELECT r.id, CAST(strftime('%s',r.updated_at) AS INTEGER), r.status,
                 sum(length(CAST(e.content AS BLOB)))
              FROM terminal_runs r JOIN terminal_events e ON r.id=e.run_id
              WHERE e.kind IN ('stdout','stderr') AND e.content<>''
              GROUP BY r.id",
-        )?;
-        let logs = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<i64>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, u64>(3)?,
-            ))
-        })?;
-        for log in logs {
-            let (id, time, status, size) = log?;
+    )?;
+    let logs = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, u64>(3)?,
+        ))
+    })?;
+    for log in logs {
+        let (id, time, status, size) = log?;
+        total = total.saturating_add(size);
+        if matches!(status.as_str(), "completed" | "cancelled" | "failed") {
+            entries.push((
+                time.unwrap_or(0).saturating_mul(1_000_000),
+                size,
+                Entry::Log(id),
+            ));
+        }
+    }
+    drop(stmt);
+    let mut used = HashMap::<PathBuf, i64>::new();
+    let mut stmt =
+        db.prepare("SELECT relative_path,last_used FROM host_owned_files WHERE category='cache'")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+        let (relative, time) = row?;
+        // Also honor legacy per-file timestamps, without trusting their sizes.
+        let parent = Path::new("stage_candidates/cache");
+        if let Ok(tail) = Path::new(&relative).strip_prefix(parent)
+            && let Some(part) = tail.components().next()
+        {
+            let value = used.entry(parent.join(part)).or_default();
+            *value = (*value).max(time);
+        }
+    }
+    drop(stmt);
+    let parent = checked(base, Path::new("stage_candidates/cache"))?;
+    if parent.try_exists()? {
+        for dir in fs::read_dir(&parent)? {
+            let dir = dir?;
+            if !dir.file_type()?.is_dir() {
+                continue;
+            }
+            let path = dir.path();
+            let Ok(key) = cache_key(base, &path) else {
+                continue;
+            };
+            let Ok(size) = measure(&path) else { continue };
+            let time = used.get(&key).copied().unwrap_or_else(|| {
+                dir.metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(|mtime| chrono::DateTime::<chrono::Utc>::from(mtime).timestamp_micros())
+                    .unwrap_or(0)
+            });
             total = total.saturating_add(size);
-            if matches!(status.as_str(), "completed" | "cancelled" | "failed") {
-                entries.push((
-                    time.unwrap_or(0).saturating_mul(1_000_000),
-                    size,
-                    Entry::Log(id),
-                ));
-            }
+            entries.push((
+                time,
+                size,
+                Entry::Cargo {
+                    path,
+                    key: key.to_string_lossy().into_owned(),
+                },
+            ));
         }
-        drop(stmt);
-        let mut used = HashMap::<PathBuf, i64>::new();
-        let mut stmt = db.prepare(
-            "SELECT relative_path,last_used FROM host_owned_files WHERE category='cache'",
-        )?;
-        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (relative, time) = row?;
-            // Also honor legacy per-file timestamps, without trusting their sizes.
-            let parent = Path::new("stage_candidates/cache");
-            if let Ok(tail) = Path::new(&relative).strip_prefix(parent)
-                && let Some(part) = tail.components().next()
-            {
-                let value = used.entry(parent.join(part)).or_default();
-                *value = (*value).max(time);
-            }
+    }
+    entries.sort_by_key(|(time, _, _)| *time);
+    for (_, size, item) in entries {
+        if total <= limit {
+            break;
         }
-        drop(stmt);
-        let parent = checked(base, Path::new("stage_candidates/cache"))?;
-        if parent.try_exists()? {
-            for dir in fs::read_dir(&parent)? {
-                let dir = dir?;
-                if !dir.file_type()?.is_dir() {
-                    continue;
-                }
-                let path = dir.path();
-                let Ok(key) = cache_key(base, &path) else {
-                    continue;
-                };
-                let Ok(size) = measure(&path) else { continue };
-                let time = used.get(&key).copied().unwrap_or_else(|| {
-                    dir.metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .map(|mtime| {
-                            chrono::DateTime::<chrono::Utc>::from(mtime).timestamp_micros()
-                        })
-                        .unwrap_or(0)
-                });
-                total = total.saturating_add(size);
-                entries.push((
-                    time,
-                    size,
-                    Entry::Cargo {
-                        path,
-                        key: key.to_string_lossy().into_owned(),
-                    },
-                ));
-            }
-        }
-        entries.sort_by_key(|(time, _, _)| *time);
-        for (_, size, item) in entries {
-            if total <= limit {
-                break;
-            }
-            match item {
+        match item {
                 Entry::Log(id)=>{
                     if db.execute("UPDATE terminal_events SET content='' WHERE run_id=?1
                         AND kind IN ('stdout','stderr') AND content<>''
@@ -145,7 +141,10 @@ impl PersistenceService {
                     // see an empty destination even if deletion is interrupted.
                     let retired=parent.join(format!(".retired-{}",uuid::Uuid::new_v4()));
                     {
-                        let state=self.host().cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let state = host
+                            .cleanup
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if state.leases.keys().any(|p|p.starts_with(&path)||path.starts_with(p))
                            || fs::rename(&path,&retired).is_err() {continue;}
                     }
@@ -155,8 +154,18 @@ impl PersistenceService {
                         AND (relative_path=?1 OR substr(relative_path,1,length(?2))=?2)",params![key,prefix])?;
                 }
             }
-            total = total.saturating_sub(size);
-        }
-        Ok(())
+        total = total.saturating_sub(size);
+    }
+    Ok(())
+}
+
+impl PersistenceService {
+    pub(super) fn evict_cache(
+        &self,
+        db: &Connection,
+        base: &Path,
+        limit: u64,
+    ) -> Result<(), Error> {
+        evict_cache_for_host(self.host(), db, base, limit)
     }
 }

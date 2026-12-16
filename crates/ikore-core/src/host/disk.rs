@@ -70,6 +70,42 @@ pub fn full_failure(error: &Error) -> bool {
     }
 }
 
+pub(crate) fn pause_volume_for_host(
+    host: &super::Host,
+    db: &Connection,
+    db_path: &Path,
+    root: &Path,
+    project: &str,
+    execution: &str,
+) -> Result<(), Error> {
+    let known = host
+        .state()
+        .running
+        .values()
+        .find(|run| run.execution == execution && run.path == root)
+        .map(|run| run.volume.clone());
+    let volume = match known {
+        Some(volume) => volume,
+        None => host.sample(root)?.0,
+    };
+    let shared_data = db_path.parent() == Some(root);
+    let affected = host
+        .state()
+        .pause(&volume, (project, execution), shared_data);
+    for (id, owner) in affected {
+        if let Err(e) = db.execute(
+            "INSERT OR IGNORE INTO host_pauses(project_id,execution,reason,volume) VALUES(?1,?2,'disk_full',?3)",
+            params![owner, id, volume],
+        ) {
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                break;
+            }
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn physical(path: &Path) -> io::Result<(String, Space)> {
     use std::os::windows::ffi::OsStrExt;
@@ -531,31 +567,14 @@ impl PersistenceService {
         project: &str,
         execution: &str,
     ) -> Result<(), Error> {
-        let known = self
-            .host()
-            .state()
-            .running
-            .values()
-            .find(|run| run.execution == execution && run.path == root)
-            .map(|run| run.volume.clone());
-        let volume = match known {
-            Some(volume) => volume,
-            None => self.host().sample(root)?.0,
-        };
-        let shared_data = self.database_path().parent() == Some(root);
-        let affected = self
-            .host()
-            .state()
-            .pause(&volume, (project, execution), shared_data);
-        for (id, owner) in affected {
-            if let Err(e)=db.execute("INSERT OR IGNORE INTO host_pauses(project_id,execution,reason,volume) VALUES(?1,?2,'disk_full',?3)",params![owner,id,volume]){
-                // Keep the in-memory hold and the durable, unapplied outbox when
-                // the history itself shares the exhausted volume.
-                if e.sqlite_error_code()==Some(rusqlite::ErrorCode::DiskFull){break;}
-                return Err(e.into());
-            }
-        }
-        Ok(())
+        pause_volume_for_host(
+            self.host(),
+            db,
+            self.database_path(),
+            root,
+            project,
+            execution,
+        )
     }
     pub(crate) fn pause_git_volume(
         &self,

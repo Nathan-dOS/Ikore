@@ -66,6 +66,74 @@ impl Drop for CacheUse<'_> {
     }
 }
 
+/// `'static` cache directory lease owned by long-lived background workers (such as live terminal
+/// recording sessions in `TerminalService::run_process_inner`, `G9`).
+pub(crate) struct OwnedCacheUse {
+    host: std::sync::Arc<super::Host>,
+    path: PathBuf,
+}
+
+impl OwnedCacheUse {
+    pub(crate) fn acquire(host: std::sync::Arc<super::Host>, path: &Path) -> Self {
+        let mut state = host
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state.leases.entry(path.to_owned()).or_default() += 1;
+        drop(state);
+        Self {
+            host,
+            path: path.to_owned(),
+        }
+    }
+}
+
+impl Drop for OwnedCacheUse {
+    fn drop(&mut self) {
+        let mut state = self
+            .host
+            .cleanup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = state.leases.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                state.leases.remove(&self.path);
+            }
+        }
+    }
+}
+
+pub(crate) fn evict_cache_for_host(
+    host: &super::Host,
+    db: &rusqlite::Connection,
+    base: &Path,
+    limit: u64,
+) -> Result<(), Error> {
+    cache::evict_cache_for_host(host, db, base, limit)
+}
+
+pub(crate) fn record_owned_cache_in_db(
+    db: &rusqlite::Connection,
+    base: &Path,
+    now_micros: i64,
+    project: &str,
+    pipeline: &str,
+    run: &str,
+    dir: &Path,
+) -> Result<(), Error> {
+    let root = base.join("stage_candidates");
+    if !dir.starts_with(root.join("cache")) {
+        return Err(invalid("Unexpected host output directory."));
+    }
+    let key = cache::cache_key(base, dir)?;
+    db.execute(
+        "INSERT OR REPLACE INTO host_owned_files VALUES(?1,?2,?3,?4,'cache','',0,?5)",
+        params![key.to_string_lossy(), project, pipeline, run, now_micros],
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryOffer {
     pub bytes: u64,

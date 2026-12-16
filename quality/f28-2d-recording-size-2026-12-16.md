@@ -1,43 +1,41 @@
 # Feature 28 Sublayer 2D — Timed Terminal Recording Size & Retention Measurement (2026-12-16)
 
-Date: 2026-12-16
-Branch: `feat/f28-2d-unified-events-recording-fts5`
-Scope: `N95`, `N207` — timed raw terminal recording (`stream.cast` asciinema v2 + `seek.idx` + redacted `prompt.txt`) stored per run under `<data_root>/stage_candidates/cache/rec-<run_id>/`.
+Date: 2026-12-16 (updated in Layer 2 post-review `G9` with real `cli_fixture` runs through `TerminalService::run_process_inner`)
+Branch: `fix/f28-camada-2-review` (original 2D delivery: `feat/f28-2d-unified-events-recording-fts5`, PR #60)
+Scope: `N95`, `N207`, `G9`, `F28-Q36` — live timed raw terminal recording (`stream.cast` asciinema v2 + `seek.idx` + redacted `prompt.txt`) opened per CLI run by `TerminalService::run_process_inner` via `CoreTerminalHost::open_recording_session` under `<data_root>/stage_candidates/cache/rec-<run_id>/`.
 
-## Method
+## Method (Real `cli_fixture` End-to-End Runs)
 
-Measurements were produced directly by `TimedRecordingWriter` / `TimedRecordingReader` in the deterministic test `ikore-test-support::unified_events_recording_fts5_e2e::n207_recording_size_measurement_quiet_and_heavy_extremes` (injected timestamps, zero network, zero model calls):
+Measurements were collected from **real `cli_fixture` child processes** executed end-to-end through `TerminalService::start_manual` -> `run_process_inner` -> `CoreTerminalHost::open_recording_session` -> `OwnedRunRecordingSession` (`TimedRecordingWriter`) using real Claude Code `stream-json` frames (`content_block_delta` + `assistant` + `result`), with zero network and zero live model calls:
 
 ```powershell
-cargo nt --profile strict --nocapture -E 'test(=n207_recording_size_measurement_quiet_and_heavy_extremes)'
+cargo nt --profile strict --nocapture -E 'test(=g9_real_cli_fixture_recording_size_measurement_profiles)'
 ```
 
 Three workload profiles were measured on disk (`stream.cast` + `seek.idx` + `prompt.txt`):
 
-1. **Quiet extreme (1 full hour):** 1 short status line per minute (60 frames, ~44 B payload each) + 4 KiB redacted prompt.
-2. **Active coding / build stream (1 full hour):** 10 lines/second (36,000 frames, 120 B payload each) + 32 KiB redacted prompt.
-3. **Runaway continuous output extreme (10 s real write at 1 MiB/s in 16 KiB chunks, projected to 1 hour):** 640 frames of 16,384 B (10,485,760 B raw stream) + 32 KiB redacted prompt, measuring exact `stream.cast` JSON framing overhead and `seek.idx` index overhead.
+1. **Quiet extreme (1 full hour):** 60 `cli_fixture` stream frames (1 frame/min, 44 B text payload each) + 4 KiB redacted prompt.
+2. **Active coding / build stream (6-minute real `cli_fixture` run projected ×10 to 1 hour):** 3,600 `cli_fixture` stream frames (10 frames/s, 120 B text payload each) + 32 KiB redacted prompt.
+3. **Runaway continuous output extreme (10-second real `cli_fixture` burst at 1 MiB/s projected ×360 to 1 hour):** 640 `cli_fixture` stream frames of 16,384 B raw text payload (~10.0 MiB raw payload) + 32 KiB redacted prompt.
 
-## Measured Results
+## Measured Results (Real `cli_fixture` Through `TerminalService`)
 
-| Profile | Prompt (`prompt.txt`) | Measured window | Total bytes in window | Projected bytes / hour | Capacity in default 20 GiB (`21,474,836,480` B) cache cap |
-|---|---:|---|---:|---:|---:|
-| Quiet command (1 line/min) | 4,096 B | 1 hour (real) | 8,495 B | 8,495 B (~8.3 KiB/h) | ~2,527,937 hours (~288 years) |
-| Active build/test stream (10 lines/s) | 32,768 B | 1 hour (real) | 5,715,356 B | 5,715,356 B (~5.45 MiB/h) | ~3,757 hours (~156 continuous days) |
-| Runaway stream (1 MiB/s sustained) | 32,768 B | 10 s (real) | 10,539,164 B (`stream.cast`: 10,495,740 B; `seek.idx`: 10,656 B) | 3,794,099,040 B (~3.53 GiB/h) | ~5.66 hours |
+| Profile | `prompt.txt` | Measured `cli_fixture` window | `stream.cast` | `seek.idx` | Window total | Projected bytes / hour (uncapped) | Capacity in default 20 GiB (`21,474,836,480` B) cache cap |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Quiet command (1 frame/min) | 4,110 B | 1 hour (60 frames) | 12,010 B | 626 B | 16,746 B | 16,746 B (~16.4 KiB/h) | ~1,282,385 hours (~146 years) |
+| Active build/test stream (10 frames/s) | 32,783 B | 6 min (3,600 frames) | 971,394 B | 48,920 B | 1,053,097 B | 10,235,923 B (~9.76 MiB/h) | ~2,098 hours (~87 continuous days) |
+| Runaway stream (1 MiB/s sustained) | 32,784 B | 10 s (640 frames) | 10,581,515 B | 8,857 B | 10,623,156 B | 3,812,566,704 B (~3.55 GiB/h) | Bounded at **256 MiB / run** (`F28-Q36`) |
 
-### Overhead breakdown (Runaway 10 s sample)
+### Real `stream-json` vs Synthetic Framing Note
 
-- Raw stream payload: `10,485,760` B
-- `stream.cast` on disk: `10,495,740` B (+`9,980` B = **0.095%** asciinema v2 JSON framing overhead)
-- `seek.idx` on disk: `10,656` B (**0.102%** seek-index overhead for direct `SeekFrom::Start` replay jumps)
+Compared to the earlier synthetic writer-only probe (`n207_recording_size_measurement_quiet_and_heavy_extremes`: 8.3 KiB/h quiet, 5.45 MiB/h active, 3.53 GiB/h runaway), real `cli_fixture` `stream-json` frames are ~1.8× larger on quiet/active workloads (16.4 KiB/h quiet, 9.76 MiB/h active) because each raw CLI frame carries the adapter's JSON envelope (`{"type":"stream_event","event":{"type":"content_block_delta",...}}`). On 16 KiB runaway chunks, envelope + asciinema framing + `seek.idx` overhead totals **1.00%** (`10,590,372` B on disk vs `10,485,760` B raw payload).
 
-## Retention Policy Decision (`N95`, `N207`)
+## Retention Policy & Per-Run Cap Decision (`N95`, `N207`, `G9`, `F28-Q36`)
 
-- **Unified timeline events (`execution_timeline_events` in `ikore.db`)**: retained permanently (never auto-deleted by cache eviction).
-- **Raw terminal recordings (`rec-<run_id>/`) and full CLI prompts (`prompt.txt`)**: retained **as long as total app cache fits inside the editable `Limits::cache_bytes` ceiling (default 20 GiB)**, with **no calendar age expiry by default**.
-- Once cache exceeds `Limits::cache_bytes`, the existing `F17` whole-directory LRU evictor (`cleanup/cache.rs`) atomically retires the least-recently-used `rec-<run_id>/` directory while skipping any directory protected by an active `CacheUse` lease.
-- Rationale: quiet and normal coding sessions stay in the KiB/h to ~5.5 MiB/h range (retaining months of continuous work inside 20 GiB), while runaway multi-gigabyte floods are bounded automatically within hours without risking disk exhaustion or prematurely expiring useful older sessions via an arbitrary day cutoff.
+- **Unified timeline events (`execution_timeline_events` in `ikore.db`)**: retained permanently (never auto-deleted by cache eviction), with per-event terminal content bounded to **8 KiB prefix + up to 2 KiB extracted error lines** (`TIMELINE_EVENT_CONTENT_MAX_BYTES`, `G10`) plus a `terminalEventId` reference so permanent database growth is decoupled from raw output volume.
+- **Per-run recording cap (`F28-Q36`, `Limits::max_recording_bytes_per_run`)**: editable via `Limits` (`#[serde(default)]`, valid range `1 MiB..=10 GB`), defaulting to **256 MiB per run**. Because an active run holds a `CacheUse` lease that protects its directory from LRU eviction, an uncapped runaway process at ~3.55 GiB/h could fill the entire 20 GiB app cache alone; with the 256 MiB cap, a runaway run writes one final `"[recording truncated: per-run limit reached]"` marker frame, emits one visible `TerminalEventKind::Warning`, halts recording in O(1) memory, and lets the CLI process complete normally.
+- **Raw terminal recordings (`rec-<run_id>/`) and full CLI prompts (`prompt.txt`)**: retained **as long as total app cache fits inside the editable `Limits::cache_bytes` ceiling (default 20 GiB)**, with **no calendar age expiry by default**. `enforce_cache_budget` runs on recording open, periodically every 4 MiB written, and on recording close/drop after releasing the `CacheUse` lease, atomically retiring the least-recently-used whole `rec-<run_id>/` directory (`F17`).
+- **Disk-full resilience**: recording write/open failures route through the single 1A classifier (`host::disk::full_failure`) to pause the data volume cleanly without crashing or aborting the active CLI run (emitting one visible warning per run).
 
 ## ADR-039 UI Frame-Time Verification (`ikore-ui` dock buffer wiring)
 

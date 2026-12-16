@@ -390,6 +390,7 @@ fn pulse_strings_match_closed_grammar_and_bracket_the_run() {
             None,
             Some(Arc::new(Mutex::new(Some(StreamEnd::Succeeded)))),
             vec![PathBuf::from("<workspace>")],
+            None,
         );
         let log = sink.log.lock().unwrap().clone();
         let pulses = log

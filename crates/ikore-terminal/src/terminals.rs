@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::agent_timeout::{AgentTimeoutPolicy, ProgressWatchdog, TimeoutReason};
 use crate::host::{
-    LlmRequest, MAX_REDACTION_SPANS, PreparedModelInput, RedactionResult,
-    SANITIZATION_POLICY_VERSION, TerminalHost,
+    LlmRequest, MAX_REDACTION_SPANS, PreparedModelInput, RecordingWriteOutcome, RedactionResult,
+    SANITIZATION_POLICY_VERSION, TerminalHost, TerminalRecordingSession,
 };
 use ikore_contracts::{AgentRole, ResponseFormat, UnitContextScope};
 
@@ -79,9 +79,9 @@ pub use process_tree::{
     query_shared_background_cpu_rate_control, set_shared_background_cpu_cap,
 };
 pub use recording::{
-    RECORDING_CAST_FILE, RECORDING_PROMPT_FILE, RECORDING_SEEK_INDEX_FILE, RecordedFrame,
-    RecordedStream, RecordingError, RecordingHeader, SeekIndexEntry, TimedRecordingReader,
-    TimedRecordingWriter, recording_dir_for_run,
+    AppendFrameOutcome, RECORDING_CAST_FILE, RECORDING_PROMPT_FILE, RECORDING_SEEK_INDEX_FILE,
+    RECORDING_TRUNCATED_MARKER, RecordedFrame, RecordedStream, RecordingError, RecordingHeader,
+    SeekIndexEntry, TimedRecordingReader, TimedRecordingWriter, recording_dir_for_run,
 };
 pub use resources::{
     JobDetailedSample, JobLightSample, MemoryMetric, NativeResourceProbe, OsProcessIdentity,
@@ -7853,6 +7853,39 @@ impl TerminalService {
             None,
             "Run in progress.",
         )?;
+        // G9 / N207: open the host-managed timed recording session off the UI thread and write
+        // the exact redacted prompt sent to stdin. A recording failure emits ONE visible warning
+        // and never aborts the CLI run.
+        let (recording_session, recording_init_warning) = {
+            let host_for_rec = self.host.clone();
+            let db_for_rec = self.repository.db_path.clone();
+            let run_for_rec = running.clone();
+            let prompt_for_rec = String::from_utf8_lossy(&spec.stdin_payload).into_owned();
+            match tokio::task::spawn_blocking(move || {
+                match host_for_rec.open_recording_session(&db_for_rec, &run_for_rec) {
+                    Ok(Some(mut session)) => match session.write_prompt(&prompt_for_rec) {
+                        Ok(()) => (Some(session), None),
+                        Err(err) => (None, Some(err)),
+                    },
+                    Ok(None) => (None, None),
+                    Err(err) => (None, Some(err)),
+                }
+            })
+            .await
+            {
+                Ok(pair) => pair,
+                Err(err) => (None, Some(format!("recording worker interrupted: {err}"))),
+            }
+        };
+        if let Some(warning) = recording_init_warning {
+            let _ = self.emit(
+                &running,
+                self.repository.next_event_sequence(&run.id)?,
+                TerminalEventKind::Warning,
+                None,
+                &format!("Terminal recording unavailable: {warning}"),
+            );
+        }
         self.record_quota_boundary(run, crate::quota::SampleKind::RunStart);
         let (stream_sender, stream_receiver) = mpsc::channel(PROCESS_EVENT_CHANNEL_CAPACITY);
         let abort_token = CancellationToken::new();
@@ -7900,6 +7933,7 @@ impl TerminalService {
                 .iter()
                 .find(|(k, _)| k == "CODEX_HOME")
                 .map(|(_, v)| PathBuf::from(v).join("sessions")),
+            recording_session,
         ));
         let stdout_task = tokio::spawn(read_process_stream(
             "stdout",
@@ -8437,6 +8471,7 @@ async fn coordinate_process_events(
         None,
         Vec::new(),
         None,
+        None,
     )
     .await
 }
@@ -8465,6 +8500,7 @@ fn coordinate_process_events_blocking(
         output_ceiling,
         None,
         Vec::new(),
+        None,
     )
 }
 
@@ -8481,6 +8517,7 @@ async fn coordinate_process_events_with_completion(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     codex_sessions_root: Option<PathBuf>,
+    recording_session: Option<Box<dyn TerminalRecordingSession>>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let failure_token = abort_token.clone();
     let failure_reason = abort_reason.clone();
@@ -8497,6 +8534,7 @@ async fn coordinate_process_events_with_completion(
             output_ceiling,
             output_completion,
             workspace_roots,
+            recording_session,
         )
     })
     .await
@@ -8527,6 +8565,7 @@ fn coordinate_process_events_blocking_inner(
     output_ceiling: Option<u64>,
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
+    recording_session: Option<Box<dyn TerminalRecordingSession>>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let mut tracker = ActivityTracker::start(
         PulseIdentity {
@@ -8554,6 +8593,7 @@ fn coordinate_process_events_blocking_inner(
         output_completion,
         workspace_roots,
         &mut tracker,
+        recording_session,
     );
     sink.emit_activity(&tracker.finish(Instant::now()));
     result
@@ -8573,6 +8613,7 @@ fn coordinate_tracked(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     tracker: &mut ActivityTracker,
+    mut recording_session: Option<Box<dyn TerminalRecordingSession>>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let host_owner = repository.host.clone();
     let host = host_owner.as_ref();
@@ -8600,6 +8641,8 @@ fn coordinate_tracked(
     let mut incomplete_stream = false;
     let mut codex_session_id: Option<String> = None;
     let mut persisted_session_id: Option<String> = None;
+    let mut recording_warned = false;
+    let mut recording_truncated_warned = false;
     let usage = host
         .create_usage_recorder(
             &repository.db_path,
@@ -8685,6 +8728,41 @@ fn coordinate_tracked(
         let (frame, stream, input_bytes) = match item {
             ProcessStreamItem::Frame { stream, bytes, .. } => {
                 let input_bytes = bytes.len();
+                if let Some(rec) = recording_session.as_mut() {
+                    let recorded_stream = if stream == "stderr" {
+                        RecordedStream::Stderr
+                    } else {
+                        RecordedStream::Stdout
+                    };
+                    let raw_text = String::from_utf8_lossy(&bytes);
+                    match rec.append_chunk(recorded_stream, &raw_text) {
+                        Ok(RecordingWriteOutcome::Written) => {}
+                        Ok(RecordingWriteOutcome::Truncated { limit_bytes }) => {
+                            if !recording_truncated_warned {
+                                recording_truncated_warned = true;
+                                let mib = (limit_bytes / (1024 * 1024)).max(1);
+                                writer.hold_notice(
+                                    TerminalEventKind::Warning,
+                                    None,
+                                    &format!(
+                                        "Terminal recording truncated at {mib} MiB per-run limit."
+                                    ),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            recording_session = None;
+                            if !recording_warned {
+                                recording_warned = true;
+                                writer.hold_notice(
+                                    TerminalEventKind::Warning,
+                                    None,
+                                    &format!("Terminal recording stopped: {err}"),
+                                );
+                            }
+                        }
+                    }
+                }
                 if stream == "stdout"
                     && backend == CliBackend::Claude
                     && let Some(quota) = &repository.quota
@@ -9293,6 +9371,16 @@ fn coordinate_tracked(
             tracker.result(result.ordinal, result.status, 0, Instant::now());
         }
         writer.hold_action(&entry, None);
+    }
+    if let Some(rec) = recording_session.take()
+        && let Err(err) = rec.finish()
+        && !recording_warned
+    {
+        writer.hold_notice(
+            TerminalEventKind::Warning,
+            None,
+            &format!("Terminal recording failed to close cleanly: {err}"),
+        );
     }
     writer.finish(&mut summary)?;
     Ok(summary)

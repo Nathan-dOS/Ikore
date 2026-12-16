@@ -1868,6 +1868,7 @@ async fn cli_sanitization_discards_incomplete_output_without_emitting_fragments(
         Some(Arc::new(Mutex::new(Some(StreamEnd::Failed)))),
         Vec::new(),
         None,
+        None,
     )
     .await
     .unwrap();

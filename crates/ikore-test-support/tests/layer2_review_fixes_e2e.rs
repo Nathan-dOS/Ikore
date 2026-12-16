@@ -1784,3 +1784,761 @@ fn g8_viewing_execution_expires_on_manual_clock_and_renews_on_touch() {
         "G8: viewing signal MUST expire after 30 s TTL without renewal"
     );
 }
+
+// =============================================================================
+// GROUP 4 — G9, G10, G11 (Live Timed Recording, Bounded Timeline, BG FTS5)
+// =============================================================================
+
+#[test]
+fn g9_live_cli_fixture_run_writes_redacted_timed_recording_and_enforces_per_run_cap() {
+    let t = TestEnv::new("G9 Live Recording");
+    let service = t.service.clone();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let sink = Arc::new(CollectSink::default());
+    let terminals = Arc::new(
+        TerminalService::new(service.database_path(), rt.handle().clone(), sink)
+            .expect("terminal service"),
+    );
+    service.attach_terminal_service(Arc::clone(&terminals));
+
+    let secret = "sk-ant-api03-g9-live-secret-99887766554433221100AA";
+    let bin_dir = t.env.data_dir().join("g9-fake-bin");
+    let stream = format!(
+        "# stderr:g9 stderr diagnostic token={secret}\n\
+         {{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"g9-rec-sess\",\"model\":\"claude-haiku-4-5-20251001\"}}\n\
+         {{\"type\":\"assistant\",\"message\":{{\"id\":\"g9-m1\",\"model\":\"claude-haiku-4-5-20251001\",\"content\":[{{\"type\":\"text\",\"text\":\"hello live recording token={secret}\"}}]}}}}\n\
+         {{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"hello live recording\"}}\n"
+    );
+    install_all_fake_clis(&bin_dir, &stream);
+    let _ = rt.block_on(terminals.refresh_discovery());
+
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::BackendAgent,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-haiku-4-5-20251001"),
+    );
+
+    let wait_terminal = |run_id: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let current = terminals
+                .repository()
+                .get_run(run_id)
+                .expect("get terminal run");
+            if current.status.is_terminal() {
+                return current;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "G9 cli_fixture run {run_id} timed out"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    // 1. Real cli_fixture run writes stream.cast, seek.idx, and prompt.txt with planted secret redacted.
+    let run1 = rt
+        .block_on(
+            terminals.start_manual(ikore_core::terminals::StartManualRunRequest {
+                project_id: t.project_id.clone(),
+                agent_role: AgentRole::BackendAgent,
+                prompt: format!("Inspect codebase with {secret}"),
+            }),
+        )
+        .expect("start manual run 1");
+    let done1 = wait_terminal(&run1.id);
+    assert_eq!(
+        done1.status,
+        ikore_core::terminals::TerminalRunStatus::Completed,
+        "manual run 1 should complete cleanly (err: {:?})",
+        done1.error_message
+    );
+
+    let rec_dir1 = service.run_recording_dir(&run1.id).expect("rec dir 1");
+    assert!(
+        rec_dir1
+            .join(ikore_core::terminals::RECORDING_CAST_FILE)
+            .exists(),
+        "G9: real cli_fixture run MUST produce stream.cast at {:?}",
+        rec_dir1
+    );
+    assert!(
+        rec_dir1
+            .join(ikore_core::terminals::RECORDING_SEEK_INDEX_FILE)
+            .exists(),
+        "G9: real cli_fixture run MUST produce seek.idx"
+    );
+    assert!(
+        rec_dir1
+            .join(ikore_core::terminals::RECORDING_PROMPT_FILE)
+            .exists(),
+        "G9: real cli_fixture run MUST produce prompt.txt"
+    );
+
+    let reader1 = service
+        .open_run_recording_reader(&run1.id)
+        .expect("open reader 1")
+        .expect("recording exists");
+    let header1 = reader1.read_header().expect("read header 1");
+    assert_eq!(header1.version, 2);
+    assert_eq!(header1.run_id, run1.id);
+    let prompt1 = reader1
+        .read_prompt()
+        .expect("read prompt 1")
+        .expect("prompt present");
+    assert!(
+        prompt1.contains("Inspect codebase with"),
+        "prompt.txt must contain the sent prompt"
+    );
+    assert!(
+        !prompt1.contains(secret),
+        "G9: planted secret MUST be redacted in prompt.txt"
+    );
+    let frames1 = reader1.read_all_frames().expect("read frames 1");
+    assert!(
+        frames1.iter().any(
+            |f| f.stream == ikore_core::terminals::RecordedStream::Stdout
+                && f.text.contains("hello live recording")
+        ),
+        "G9: stdout frames must be recorded in stream.cast"
+    );
+    assert!(
+        frames1.iter().any(
+            |f| f.stream == ikore_core::terminals::RecordedStream::Stderr
+                && f.text.contains("g9 stderr diagnostic")
+        ),
+        "G9: stderr frames must be recorded in stream.cast"
+    );
+    for frame in &frames1 {
+        assert!(
+            !frame.text.contains(secret),
+            "G9: planted secret MUST be redacted in stream.cast frame"
+        );
+    }
+    assert!(
+        !reader1.read_seek_index().expect("seek idx 1").is_empty(),
+        "G9: seek.idx must have entries for recorded frames"
+    );
+
+    // 2. Killing/cancelling a live cli_fixture mid-run leaves a readable partial recording!
+    t.clock.advance(chrono::Duration::seconds(10));
+    let hang_stream = "# stderr:partial stderr before kill\n\
+        {\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"g9-hang-sess\",\"model\":\"claude-haiku-4-5-20251001\"}\n\
+        {\"type\":\"assistant\",\"message\":{\"id\":\"g9-hang-1\",\"model\":\"claude-haiku-4-5-20251001\",\"content\":[{\"type\":\"text\",\"text\":\"partial stdout before kill\"}]}}\n\
+        # hang\n";
+    fs::write(bin_dir.join("claude.fixture-stream.jsonl"), hang_stream).expect("write hang stream");
+    let run_hang = rt
+        .block_on(
+            terminals.start_manual(ikore_core::terminals::StartManualRunRequest {
+                project_id: t.project_id.clone(),
+                agent_role: AgentRole::BackendAgent,
+                prompt: "Run that will be killed mid-stream".to_owned(),
+            }),
+        )
+        .expect("start hang run");
+    // Wait until the recording file has received at least the header + partial bytes before cancelling.
+    let rec_dir_hang = service
+        .run_recording_dir(&run_hang.id)
+        .expect("rec dir hang");
+    let wait_output = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let events = terminals
+            .repository()
+            .list_events(&run_hang.id, 0, 50)
+            .expect("list hang events");
+        if events.iter().any(|e| e.content.contains("partial stdout"))
+            || rec_dir_hang
+                .join(ikore_core::terminals::RECORDING_CAST_FILE)
+                .metadata()
+                .is_ok_and(|m| m.len() > 120)
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < wait_output,
+            "hang run did not emit partial output before cancel"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        terminals.cancel_run(&run_hang.id),
+        "cancel mid-run cli_fixture"
+    );
+    let done_hang = wait_terminal(&run_hang.id);
+    assert_eq!(
+        done_hang.status,
+        ikore_core::terminals::TerminalRunStatus::Cancelled
+    );
+    let reader_hang = service
+        .open_run_recording_reader(&run_hang.id)
+        .expect("open partial reader")
+        .expect("partial recording exists after mid-run kill");
+    assert_eq!(
+        reader_hang.read_header().expect("partial header").version,
+        2
+    );
+    assert!(
+        reader_hang
+            .read_prompt()
+            .expect("partial prompt")
+            .expect("prompt present")
+            .contains("Run that will be killed mid-stream")
+    );
+    let partial_frames = reader_hang
+        .read_all_frames()
+        .expect("partial recording must remain readable after mid-run kill");
+    assert!(
+        !partial_frames.is_empty(),
+        "G9: killed mid-run cli_fixture must leave readable partial frames"
+    );
+
+    // 3. Per-run recording ceiling (F28-Q36) on a REAL cli_fixture emitting > 1 MiB:
+    // run still completes cleanly and recording halts at the cap with "recording truncated".
+    t.clock.advance(chrono::Duration::seconds(10));
+    let mut limits = service.host().limits();
+    limits.max_recording_bytes_per_run = MIB; // 1 MiB editable cap
+    service
+        .update_host_limits(limits)
+        .expect("set 1 MiB per-run recording cap");
+    let heavy_stream = "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"g9-cap-sess\",\"model\":\"claude-haiku-4-5-20251001\"}\n\
+         # repeat:220:8192\n\
+         {\"type\":\"result\",\"subtype\":\"success\",\"result\":\"capped ok\"}\n";
+    fs::write(bin_dir.join("claude.fixture-stream.jsonl"), heavy_stream)
+        .expect("write heavy stream");
+    let run_capped = rt
+        .block_on(
+            terminals.start_manual(ikore_core::terminals::StartManualRunRequest {
+                project_id: t.project_id.clone(),
+                agent_role: AgentRole::BackendAgent,
+                prompt: "Run exceeding per-run recording ceiling".to_owned(),
+            }),
+        )
+        .expect("start capped run");
+    let done_capped = wait_terminal(&run_capped.id);
+    assert_eq!(
+        done_capped.status,
+        ikore_core::terminals::TerminalRunStatus::Completed,
+        "G9: hitting the per-run recording cap MUST NEVER fail the CLI run"
+    );
+    let reader_capped = service
+        .open_run_recording_reader(&run_capped.id)
+        .expect("open capped reader")
+        .expect("capped recording exists");
+    let capped_frames = reader_capped.read_all_frames().expect("read capped frames");
+    assert!(
+        capped_frames
+            .iter()
+            .any(|f| f.text.contains("recording truncated")),
+        "G9: capped live recording MUST contain 'recording truncated' marker"
+    );
+    let capped_bytes = reader_capped.total_bytes().expect("capped bytes");
+    assert!(
+        capped_bytes <= MIB + 64 * 1024,
+        "G9: capped recording must stay near 1 MiB limit, got {capped_bytes} bytes"
+    );
+
+    // 4. 200 MB streaming output through TimedRecordingWriter stays O(1) memory and stops at cap.
+    let big_dir = t.env.data_dir().join("g9-200mb-cap-check");
+    let mut big_writer = ikore_core::terminals::TimedRecordingWriter::create_with_cap(
+        &big_dir,
+        "run-200mb",
+        t.clock.now().timestamp(),
+        120,
+        40,
+        Some(2 * MIB),
+    )
+    .expect("create 200mb capped writer");
+    let chunk_64k = "A".repeat(64 * 1024);
+    let mut total_fed = 0u64;
+    for step in 0..3_200u64 {
+        let _ = big_writer
+            .append_frame_capped(
+                step,
+                ikore_core::terminals::RecordedStream::Stdout,
+                &chunk_64k,
+                |s| Ok(s.to_owned()),
+            )
+            .expect("append capped 64k chunk");
+        total_fed += chunk_64k.len() as u64;
+    }
+    assert_eq!(total_fed, 200 * MIB);
+    assert!(big_writer.is_truncated());
+    big_writer.close().expect("close 200mb writer");
+    let big_reader = ikore_core::terminals::TimedRecordingReader::open(&big_dir);
+    assert!(big_reader.total_bytes().expect("200mb total bytes") <= 2 * MIB + 16 * 1024);
+    assert!(
+        big_reader
+            .read_all_frames()
+            .expect("read 200mb frames")
+            .last()
+            .is_some_and(|f| f.text.contains("recording truncated"))
+    );
+
+    // 5. LRU eviction removes the oldest whole recording dir and NEVER evicts an active leased dir.
+    t.clock.advance(chrono::Duration::seconds(60));
+    let mut active_session = service
+        .start_run_recording(&t.project_id, "pipe-g9", "active-leased-run", 120, 40)
+        .expect("start leased recording");
+    active_session
+        .write_prompt("active leased prompt")
+        .expect("write leased prompt");
+    for idx in 0..10u64 {
+        active_session
+            .append_at_ms(
+                idx * 10,
+                ikore_core::terminals::RecordedStream::Stdout,
+                &"Z".repeat(64 * 1024),
+            )
+            .expect("write leased data");
+    }
+    active_session.flush().expect("flush leased recording");
+    let active_dir = active_session.dir().to_path_buf();
+
+    // Shrink cache cap to 800 KiB so oldest idle dirs (rec_dir1, rec_dir_hang, run_capped ~1 MiB)
+    // must be evicted whole, while `active_dir` (~640 KiB, leased) MUST stay untouched!
+    let mut tight = service.host().limits();
+    tight.cache_bytes = 800 * 1024;
+    service
+        .update_host_limits(tight)
+        .expect("tighten cache cap for LRU test");
+    service
+        .enforce_cache_budget()
+        .expect("enforce cache budget with active lease");
+
+    assert!(
+        !rec_dir1.exists(),
+        "G9: oldest idle recording directory MUST be evicted whole when over cache cap"
+    );
+    assert!(
+        active_dir.exists()
+            && active_dir
+                .join(ikore_core::terminals::RECORDING_CAST_FILE)
+                .exists(),
+        "G9: active leased recording directory MUST NEVER be evicted while in use"
+    );
+    drop(active_session);
+}
+
+#[test]
+fn g9_real_cli_fixture_recording_size_measurement_profiles() {
+    let t = TestEnv::new("G9 Real Measurement");
+    let service = t.service.clone();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let terminals = Arc::new(
+        TerminalService::new(
+            service.database_path(),
+            rt.handle().clone(),
+            Arc::new(CollectSink::default()),
+        )
+        .expect("terminal service"),
+    );
+    service.attach_terminal_service(Arc::clone(&terminals));
+    let bin_dir = t.env.data_dir().join("g9-measure-bin");
+    install_all_fake_clis(&bin_dir, "");
+    let _ = rt.block_on(terminals.refresh_discovery());
+    configure_role_cli(
+        &terminals,
+        &t.project_id,
+        AgentRole::BackendAgent,
+        AgentExecutionMode::CliProcess,
+        CliBackend::Claude,
+        Some("claude-haiku-4-5-20251001"),
+    );
+
+    let run_profile = |name: &str,
+                       prompt_bytes: usize,
+                       repeat_count: usize,
+                       payload_bytes: usize| {
+        let stream = format!(
+            "{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"m-{name}\",\"model\":\"claude-haiku-4-5-20251001\"}}\n\
+             # repeat:{repeat_count}:{payload_bytes}\n\
+             {{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done-{name}\"}}\n"
+        );
+        fs::write(bin_dir.join("claude.fixture-stream.jsonl"), stream).expect("write profile");
+        let run = rt
+            .block_on(
+                terminals.start_manual(ikore_core::terminals::StartManualRunRequest {
+                    project_id: t.project_id.clone(),
+                    agent_role: AgentRole::BackendAgent,
+                    prompt: format!("profile-{name}:{}", "p".repeat(prompt_bytes)),
+                }),
+            )
+            .expect("start profile run");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let cur = terminals.repository().get_run(&run.id).expect("get run");
+            if cur.status.is_terminal() {
+                assert_eq!(
+                    cur.status,
+                    ikore_core::terminals::TerminalRunStatus::Completed
+                );
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let dir = service.run_recording_dir(&run.id).expect("dir");
+        let cast_bytes = dir
+            .join(ikore_core::terminals::RECORDING_CAST_FILE)
+            .metadata()
+            .expect("cast meta")
+            .len();
+        let seek_bytes = dir
+            .join(ikore_core::terminals::RECORDING_SEEK_INDEX_FILE)
+            .metadata()
+            .expect("seek meta")
+            .len();
+        let prompt_file_bytes = dir
+            .join(ikore_core::terminals::RECORDING_PROMPT_FILE)
+            .metadata()
+            .expect("prompt meta")
+            .len();
+        let total = cast_bytes + seek_bytes + prompt_file_bytes;
+        println!(
+            "G9_REAL_MEASURE profile={name} frames={repeat_count} payload_per_frame={payload_bytes} prompt_bytes={prompt_file_bytes} cast_bytes={cast_bytes} seek_bytes={seek_bytes} total_bytes={total}"
+        );
+        assert!(cast_bytes > 0 && seek_bytes > 0 && prompt_file_bytes >= prompt_bytes as u64);
+        (cast_bytes, seek_bytes, prompt_file_bytes, total)
+    };
+
+    // Quiet: 60 status frames (44 B payload each) + 4 KiB prompt (1 full hour @ 1 frame/min).
+    let quiet = run_profile("quiet", 4096, 60, 44);
+    // Active: 3,600 frames (120 B payload each) + 32 KiB prompt (6 min window @ 10 frames/s -> ×10 for 1 hour).
+    let active = run_profile("active", 32768, 3600, 120);
+    // Runaway: 640 frames (16 KiB payload each, ~10 MiB raw) + 32 KiB prompt (10 s @ 1 MiB/s -> ×360 for 1 hour).
+    let runaway = run_profile("runaway", 32768, 640, 16384);
+    assert!(quiet.3 < active.3 && active.3 < runaway.3);
+}
+
+#[test]
+fn g10_timeline_event_bounds_large_terminal_output_while_preserving_errors_and_redaction() {
+    let t = TestEnv::new("G10 Bounded Timeline");
+    let service = t.service.clone();
+    let repo = ikore_core::terminals::TerminalRepository::new(service.database_path());
+    repo.ensure_project_configs(&t.project_id, true)
+        .expect("ensure canonical slots");
+    let run = repo
+        .create_run(ikore_core::terminals::CreateTerminalRunRequest {
+            project_id: t.project_id.clone(),
+            agent_role: AgentRole::BackendAgent,
+            origin: ikore_core::terminals::ExecutionOrigin::Manual,
+            execution_mode: AgentExecutionMode::CliProcess,
+            backend: Some(CliBackend::Claude),
+            model: Some("haiku".to_owned()),
+            pulsation_id: None,
+            job_id: None,
+            agent_run_id: None,
+            llm_execution_id: None,
+        })
+        .expect("create run");
+
+    let secret = "sk-ant-api03-g10-timeline-secret-11223344556677889900BB";
+    // Emit 1 MiB across 16 x 64 KiB terminal events (the real chunk size of `TerminalRepository`),
+    // placing a critical error line at byte 50 KiB inside chunk 14 (well beyond the 8 KiB prefix).
+    let mut filler_chunk = String::with_capacity(64 * 1024);
+    while filler_chunk.len() < 60 * 1024 {
+        filler_chunk.push_str("compiling verbose crate target object line 0123456789abcdef\n");
+    }
+    for seq in 1..=16u64 {
+        let content = if seq == 14 {
+            let mut chunk = String::with_capacity(64 * 1024);
+            chunk.push_str("start of build chunk 14\n");
+            while chunk.len() < 50 * 1024 {
+                chunk.push_str("compiling verbose crate target object line 0123456789abcdef\n");
+            }
+            chunk.push_str(&format!(
+                "error[E0425]: cannot find value `needle_g10_symbol` in `src/auth/login.rs` token={secret}\n"
+            ));
+            while chunk.len() < 62 * 1024 {
+                chunk.push_str("trailing filler line 0123456789abcdef0123456789abcdef\n");
+            }
+            chunk
+        } else {
+            filler_chunk.clone()
+        };
+        repo.append_event(
+            &run.id,
+            seq,
+            ikore_core::terminals::TerminalEventKind::Stdout,
+            Some("stdout"),
+            &content,
+        )
+        .expect("append large event chunk");
+    }
+
+    let db = rusqlite::Connection::open(service.database_path()).expect("db conn");
+    let rows: Vec<(i64, String)> = db
+        .prepare(
+            "SELECT LENGTH(CAST(payload_json AS BLOB)), payload_json
+               FROM execution_timeline_events
+              WHERE run_id = ?1
+              ORDER BY id ASC",
+        )
+        .expect("prepare")
+        .query_map([&run.id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    assert!(!rows.is_empty());
+
+    let max_payload = rows.iter().map(|(len, _)| *len).max().unwrap_or(0);
+    assert!(
+        max_payload <= 16 * 1024,
+        "G10: EVERY permanent execution_timeline_events.payload_json MUST be bounded (<= 16 KiB), got max {} bytes",
+        max_payload
+    );
+    let combined: String = rows
+        .iter()
+        .map(|(_, p)| p.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("needle_g10_symbol"),
+        "G10: error line at byte 900 KiB MUST be preserved in bounded timeline payload"
+    );
+    assert!(
+        combined.contains("terminalEventId"),
+        "G10: timeline payload must keep terminalEventId reference"
+    );
+    assert!(
+        !combined.contains(secret),
+        "G10: planted secret MUST stay redacted in timeline payload"
+    );
+
+    // FTS5 indexing finds the preserved error symbol & file path, and deterministic summary +
+    // failure pattern aggregator continue to operate cleanly on bounded timeline events.
+    service.sync_history_fts_incremental(100).expect("sync fts");
+    let hit = service
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "needle_g10_symbol",
+        ))
+        .expect("search preserved error");
+    assert_eq!(
+        hit.status,
+        ikore_core::host::history_fts::HistorySearchStatus::Ready
+    );
+    assert!(
+        !hit.hits.is_empty(),
+        "G10: FTS5 search must still find the preserved error line"
+    );
+    let summary = service
+        .summarize_execution_deterministic(&run.id)
+        .expect("summarize execution");
+    assert!(!summary.summary_line.is_empty());
+    let _patterns = service
+        .aggregate_failure_patterns(&t.project_id, 20)
+        .expect("aggregate failure patterns");
+}
+
+#[test]
+fn g11_supervisor_indexes_fts5_in_background_never_rebuilds_inline_and_resumes_cursor() {
+    let t = TestEnv::new("G11 Background FTS5");
+    let service = t.service.clone();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let agent_id = ikore_contracts::identity::AgentId::try_new("g11-agent-1").expect("agent id");
+    let append_ev = |svc: &PersistenceService, exec_id: &str, seq: u64, msg: &str| {
+        svc.append_timeline_batch(
+            &[ikore_core::host::timeline::TimelineEventInput {
+                execution_id: exec_id.to_owned(),
+                run_id: format!("run-{exec_id}"),
+                project_id: t.project_id.clone(),
+                agent_id: agent_id.clone(),
+                agent_label_at_event: Some("G11 Indexer".to_owned()),
+                sequence: seq,
+                kind: ikore_core::host::timeline::TimelineEventKind::AssistantMessage,
+                occurred_at: "2026-12-16T10:00:00Z".to_owned(),
+                tokens: Default::default(),
+                summary: msg.to_owned(),
+                payload: serde_json::json!({ "text": msg }),
+                identifiers: vec!["src/auth/login.rs".to_owned()],
+            }],
+            50,
+        )
+        .expect("append timeline event");
+    };
+
+    append_ev(
+        &service,
+        "exec-g11-1",
+        1,
+        "g11_first_token touched src/auth/login.rs",
+    );
+    let fts_path = service.history_fts_db_path().expect("fts path");
+    assert!(!fts_path.exists());
+
+    // 1. Before supervisor runs, search_history_fts MUST NOT rebuild inline!
+    let pre = service
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "g11_first_token",
+        ))
+        .expect("pre search");
+    assert_eq!(
+        pre.status,
+        ikore_core::host::history_fts::HistorySearchStatus::Rebuilding,
+        "G11: search_history_fts must report Rebuilding when cache is absent"
+    );
+    assert!(
+        !fts_path.exists(),
+        "G11: search_history_fts MUST NEVER synchronously create/rebuild the FTS5 DB inline"
+    );
+
+    // 2. Real supervisor background lane automatically indexes new timeline events!
+    run_supervisor_until(&rt, &service, || {
+        service
+            .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+                &t.project_id,
+                "g11_first_token",
+            ))
+            .is_ok_and(|res| {
+                res.status == ikore_core::host::history_fts::HistorySearchStatus::Ready
+                    && res.hits.len() == 1
+            })
+    });
+    let ready = service
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "g11_first_token",
+        ))
+        .expect("post supervisor search");
+    assert_eq!(
+        ready.status,
+        ikore_core::host::history_fts::HistorySearchStatus::Ready
+    );
+    assert!(!ready.partial);
+    assert_eq!(ready.hits.len(), 1);
+    assert_eq!(ready.hits[0].execution_id, "exec-g11-1");
+
+    // 3. Adding a new event before the next supervisor round makes search return `Partial` with
+    // already-indexed hits (never blocking inline!).
+    append_ev(
+        &service,
+        "exec-g11-2",
+        1,
+        "g11_second_token pending background index",
+    );
+    let partial = service
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "g11_first_token",
+        ))
+        .expect("partial search");
+    assert_eq!(
+        partial.status,
+        ikore_core::host::history_fts::HistorySearchStatus::Partial,
+        "G11: lagging FTS5 index must return Partial with existing hits"
+    );
+    assert!(partial.partial);
+    assert_eq!(partial.hits.len(), 1);
+
+    // 4. Deleting the FTS5 file and letting the supervisor rebuild yields identical results!
+    service
+        .delete_history_fts_cache()
+        .expect("delete fts cache");
+    assert!(!fts_path.exists());
+    let after_delete = service
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "g11_second_token",
+        ))
+        .expect("search after delete");
+    assert_eq!(
+        after_delete.status,
+        ikore_core::host::history_fts::HistorySearchStatus::Rebuilding
+    );
+    assert!(!fts_path.exists());
+
+    run_supervisor_until(&rt, &service, || {
+        service
+            .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+                &t.project_id,
+                "g11_second_token",
+            ))
+            .is_ok_and(|res| {
+                res.status == ikore_core::host::history_fts::HistorySearchStatus::Ready
+                    && res.hits.len() == 1
+            })
+    });
+    let rebuilt_first = service
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "g11_first_token",
+        ))
+        .expect("rebuilt first hit");
+    assert_eq!(rebuilt_first.hits[0].event_id, ready.hits[0].event_id);
+
+    // 5. Closing and restarting the app mid-indexing resumes cleanly from persisted `cursor_event_id`!
+    service
+        .delete_history_fts_cache()
+        .expect("reset for cursor test");
+    for idx in 3..=12u64 {
+        append_ev(
+            &service,
+            &format!("exec-g11-{idx}"),
+            1,
+            &format!("g11_cursor_batch_token_{idx}"),
+        );
+    }
+    // Index 1 batch of 5 events (out of 12 total) and simulate app close.
+    let half = service
+        .step_history_fts_background(1, 5)
+        .expect("first partial batch");
+    assert_eq!(half.indexed_events, 5);
+    assert_eq!(half.batches_run, 1);
+    let cursor_after_first = half.cursor_event_id;
+    assert!(cursor_after_first > 0);
+    drop(service);
+
+    // Reopen a brand new PersistenceService on the same data_dir (app restart).
+    let reopened = PersistenceService::initialize_with_dependencies(
+        t.env.data_dir(),
+        Arc::new(NullLlmSink),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(FixedEmbeddingGateway::default()),
+        t.clock.clone(),
+        Arc::new(FixedJitter::default()),
+        reqwest::Client::new(),
+    )
+    .expect("reopen persistence service after mid-index restart");
+    let resumed = reopened
+        .step_history_fts_background(1, 5)
+        .expect("resume batch after restart");
+    assert!(
+        !resumed.rebuilt_from_scratch,
+        "G11: restart MUST resume from persisted cursor"
+    );
+    assert_eq!(resumed.indexed_events, 5);
+    assert!(resumed.cursor_event_id > cursor_after_first);
+
+    // Finish remaining 2 events -> total indexed across all rows, zero duplicates.
+    let tail = reopened
+        .step_history_fts_background(2, 5)
+        .expect("finish tail");
+    assert_eq!(tail.indexed_events, 2);
+    let final_hit = reopened
+        .search_history_fts(&ikore_core::host::history_fts::HistorySearchOptions::new(
+            &t.project_id,
+            "g11_cursor_batch_token_12",
+        ))
+        .expect("final hit after cursor resume");
+    assert_eq!(
+        final_hit.status,
+        ikore_core::host::history_fts::HistorySearchStatus::Ready
+    );
+    assert_eq!(final_hit.hits.len(), 1);
+}

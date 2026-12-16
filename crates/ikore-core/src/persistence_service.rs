@@ -1778,6 +1778,11 @@ impl PersistenceService {
             git_locks: Arc::new(crate::git_tool::GitProjectLocks::default()),
             git_events: Arc::new(Mutex::new(None)),
         };
+        crate::host::recording::register_persistence_host(
+            &db_path,
+            Arc::downgrade(&service.host),
+            Arc::downgrade(&service.clock),
+        );
         if !service.history_is_read_only()
             && let Some(sky) = crate::sky_host::app::existing_sky_app(&db_path)
         {

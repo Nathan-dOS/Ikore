@@ -114,6 +114,39 @@ pub trait TerminalHost: Debug + Send + Sync {
     ) -> rusqlite::Result<()> {
         Ok(())
     }
+
+    /// Opens a host-managed timed recording session (`stream.cast` + `seek.idx` + `prompt.txt`)
+    /// for a live CLI process run (`N95`, `N207`, `G9`). Default returns `Ok(None)` for standalone
+    /// terminal unit tests.
+    fn open_recording_session(
+        &self,
+        _db_path: &Path,
+        _run: &TerminalRun,
+    ) -> Result<Option<Box<dyn TerminalRecordingSession>>, String> {
+        Ok(None)
+    }
+}
+
+/// Outcome of writing one chunk to a live timed recording (`G9`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingWriteOutcome {
+    Written,
+    Truncated { limit_bytes: u64 },
+}
+
+/// Host-managed timed recording session held on the background event coordinator thread
+/// for one CLI run (`N95`, `N207`, `G9`).
+///
+/// Implementations hold the `CacheUse` lease until closed or dropped, flush/close cleanly on
+/// both `finish` and `Drop`, and never run on the UI thread.
+pub trait TerminalRecordingSession: Send {
+    fn write_prompt(&mut self, prompt: &str) -> Result<(), String>;
+    fn append_chunk(
+        &mut self,
+        stream: crate::terminals::RecordedStream,
+        text: &str,
+    ) -> Result<RecordingWriteOutcome, String>;
+    fn finish(self: Box<Self>) -> Result<(), String>;
 }
 
 /// Minimal run identity metadata passed into [`TerminalHost::record_timeline_events`]
