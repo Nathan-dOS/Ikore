@@ -28,6 +28,7 @@ pub mod mcp;
 pub mod mediated_writes;
 pub mod orchestration;
 pub mod persistence_service;
+pub mod pipeline_files;
 pub mod project_deletion;
 pub mod quota;
 pub mod reports;

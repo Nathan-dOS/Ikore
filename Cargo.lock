@@ -2968,6 +2968,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "unsafe-libyaml",
  "uuid",
  "walkdir",
  "windows-sys 0.61.2",

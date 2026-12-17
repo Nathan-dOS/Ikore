@@ -49,6 +49,9 @@ rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
+# F28 3A: the strict pipeline reader reads libyaml events directly (positions and aliases);
+# the same engine `serde_yaml` already uses, so no package is added.
+unsafe-libyaml = "0.2.11"
 sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
