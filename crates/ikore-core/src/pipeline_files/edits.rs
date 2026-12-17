@@ -302,9 +302,17 @@ impl PersistenceService {
         };
         // An agent whose earlier run delivered nothing has nothing to reuse.
         for index in 0..graph.len() {
-            let delivered = old_nodes
-                .get(graph.id(index).as_str())
-                .is_some_and(|node| node.status.delivered());
+            // A run that asked a question, or whose checkpoint was stopped or still waits,
+            // delivered nothing the developer approved.
+            let delivered = match old_nodes.get(graph.id(index).as_str()) {
+                Some(node) if node.status.delivered() => !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints
+                                    WHERE node_run_id=?1 AND state <> 'approved')",
+                    [&node.id],
+                    |row| row.get::<_, bool>(0),
+                )?,
+                _ => false,
+            };
             if !delivered {
                 rerun.extend(graph.with_downstream(index));
             }

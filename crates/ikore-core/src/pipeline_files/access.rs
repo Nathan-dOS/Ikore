@@ -88,6 +88,24 @@ fn destinations(block: &AgentBlockV1) -> Vec<DataDestination> {
             });
         }
     }
+    // The checkpoint's Visualizer reads the agent's output: its model is a data destination too
+    // (`N228`, `F28-Q47`), so adding or changing it needs the developer's confirmation.
+    if let Some(visualizer) = block
+        .checkpoint
+        .as_ref()
+        .and_then(|checkpoint| checkpoint.visualizer.as_ref())
+    {
+        out.insert(DataDestination {
+            transport: match visualizer.transport {
+                ikore_contracts::custom_pipeline::StepTransport::Cli => "cli",
+                ikore_contracts::custom_pipeline::StepTransport::Api => "api",
+            }
+            .to_owned(),
+            backend: visualizer.backend.clone(),
+            model: visualizer.model.clone(),
+            api_route_id: visualizer.api_route_id.clone(),
+        });
+    }
     out.into_iter().collect()
 }
 

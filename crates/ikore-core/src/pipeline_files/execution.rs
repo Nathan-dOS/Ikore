@@ -369,6 +369,11 @@ pub(crate) fn output_contract(file: &PipelineFileV1, agent: &AgentBlockV1) -> St
             author.to
         );
     }
+    if agent.permissions.ask_developer {
+        text.push_str(
+            "\nIf you cannot go on without the developer, answer only with one line: `ASK {\"prompt\": \"your question\", \"options\": [{\"label\": \"a suggestion\", \"recommended\": true}]}`. Their answer reaches your next run.",
+        );
+    }
     if agent.produces_summary {
         text.push_str(&format!(
             "\nEnd with one last line `{SUMMARY_PREFIX}{{\"action\":\"…\",\"where\":\"…\",\"nextStep\":\"…\"}}`."

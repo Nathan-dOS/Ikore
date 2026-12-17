@@ -213,6 +213,7 @@ pub(crate) fn stop_execution_in(
           WHERE execution_id=?1 AND state IN ('exhausted','round_scheduled')",
         params![execution_id, now],
     )?;
+    crate::persistence_service::pipeline_checkpoints::stop_checkpoints_in(db, execution_id, now)?;
     Ok(running)
 }
 
@@ -379,6 +380,19 @@ impl PersistenceService {
         if let Some(agent) = waiting {
             return Err(Error::Validation(format!(
                 "`{agent}` is waiting for your decision: one more round, edit and approve, or stop."
+            )));
+        }
+        let checkpoint: Option<String> = tx
+            .query_row(
+                "SELECT agent_id FROM pipeline_checkpoints
+                  WHERE execution_id=?1 AND state='pending' LIMIT 1",
+                [execution_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(agent) = checkpoint {
+            return Err(Error::Validation(format!(
+                "The checkpoint of `{agent}` is waiting for your answer."
             )));
         }
         let now = now_text(self);
@@ -607,11 +621,21 @@ impl PersistenceService {
                 if node.status != NodeStatus::Waiting || editing.contains(agent_id) {
                     continue;
                 }
-                let ready = graph.predecessors(index).iter().all(|&before| {
+                let mut ready = graph.predecessors(index).iter().all(|&before| {
                     nodes
                         .get(graph.id(before).as_str())
                         .is_some_and(|row| row.status.delivered())
                 });
+                for &before in graph.predecessors(index) {
+                    if ready
+                        && let Some(row) = nodes.get(graph.id(before).as_str())
+                        && crate::persistence_service::pipeline_checkpoints::pending_for_run(
+                            &tx, &row.id,
+                        )?
+                    {
+                        ready = false;
+                    }
+                }
                 if !ready
                     || crate::persistence_service::pipeline_loops::held_until_later(
                         &tx, &node.id, &now,
@@ -1054,7 +1078,10 @@ impl PersistenceService {
             ) => (raw, terminal_run_id),
             (other, None) => return other,
         };
-        if !config.triggers.host_check_failed
+        let asks = claim.agent.permissions.ask_developer
+            && crate::persistence_service::pipeline_checkpoints::split_question(&raw).is_some();
+        if asks
+            || !config.triggers.host_check_failed
             || config.checks.is_empty()
             || parse_node_output(&claim.file, &claim.agent, &raw).is_err()
         {
@@ -1341,6 +1368,29 @@ impl PersistenceService {
             user.push('\n');
             user.push_str(&render_for_model(&item, &title, &content).text);
         }
+        if let Some((kind, text)) = crate::persistence_service::pipeline_checkpoints::guidance_for(
+            &db,
+            &claim.execution_id,
+            claim.agent.id.as_str(),
+            claim.run_index,
+        )? {
+            let (exchange, title) = match kind {
+                crate::persistence_service::pipeline_checkpoints::CheckpointKind::Question => (
+                    ExchangeKind::ClarificationAnswer,
+                    "## The developer answered your question",
+                ),
+                _ => (
+                    ExchangeKind::RevisionFeedback,
+                    "## The developer asked for an adjustment",
+                ),
+            };
+            let item = ExchangeItemV1::new(
+                exchange,
+                Producer::Host(ikore_contracts::exchange::HostComponent::PipelineState),
+            );
+            user.push('\n');
+            user.push_str(&render_for_model(&item, title, &text).text);
+        }
         let round = crate::persistence_service::pipeline_loops::round_of(&db, &claim.node_run_id)?;
         if let Some(digest) = &round {
             let item = ExchangeItemV1::new(
@@ -1615,6 +1665,46 @@ impl PersistenceService {
     ) -> Result<(), Error> {
         use crate::persistence_service::pipeline_loops as loops;
         use ikore_contracts::loop_contract::LoopTrigger;
+        // An agent allowed to ask the developer stops at a question (`N47`): its run ends, it
+        // hands nothing on, and its next run gets the answer.
+        if claim.agent.permissions.ask_developer
+            && let NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            } = &answer
+            && let Some(question) =
+                crate::persistence_service::pipeline_checkpoints::split_question(raw)
+        {
+            let mut db = self.connection()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = now_text(self);
+            tx.execute(
+                "DELETE FROM runtime_slots WHERE token=?1",
+                [&claim.slot_token],
+            )?;
+            let changed = tx.execute(
+                "UPDATE pipeline_node_runs
+                    SET status='completed', output_text=?2, terminal_run_id=?3, finished_at=?4,
+                        slot_token=NULL, error='Asked the developer.'
+                  WHERE id=?1 AND status='running'",
+                params![claim.node_run_id, question.prompt, terminal_run_id, now],
+            )?;
+            if changed == 1 && execution_status(&tx, &claim.execution_id)?.is_active() {
+                crate::persistence_service::pipeline_checkpoints::create_checkpoint_in(
+                    &tx,
+                    &claim.execution_id,
+                    &claim.agent,
+                    crate::persistence_service::pipeline_checkpoints::CheckpointKind::Question,
+                    None,
+                    Some(&question),
+                    None,
+                    &now,
+                )?;
+            }
+            settle_execution(&tx, &claim.execution_id, &now)?;
+            tx.commit()?;
+            return Ok(());
+        }
         // The host's judgement, decided before the transaction opens (`N214`).
         let config = loops::active_loop(&claim.agent).cloned();
         let mut round: Option<(
@@ -1625,6 +1715,7 @@ impl PersistenceService {
         let mut developer: Option<String> = None;
         let mut requeue: Option<(loops::WaitReason, String)> = None;
         let mut contests: Option<std::collections::BTreeMap<String, String>> = None;
+        let mut reviewed_and_passed: Option<AgentBlockV1> = None;
         let mut disagreement: Option<String> = None;
         let answer = match answer {
             NodeAnswer::Rejected {
@@ -1759,7 +1850,11 @@ impl PersistenceService {
                                     crate::pipeline_files::digest::from_reviewer(&opinion),
                                 ));
                             }
-                            Ok(_) => {}
+                            Ok(_) => {
+                                if author_block.checkpoint.is_some() {
+                                    reviewed_and_passed = Some(author_block.clone());
+                                }
+                            }
                             Err(error) => {
                                 developer = Some(format!(
                                     "The reviewer `{}` did not return a verdict: {error}",
@@ -1959,6 +2054,47 @@ impl PersistenceService {
                             handoff.content,
                             now
                         ],
+                    )?;
+                }
+                // The developer's checkpoint comes once the loop passed (`N218`): at once for
+                // an agent no reviewer judges, after the reviewer's approval otherwise.
+                let reviewed = claim.file.links.iter().any(|link| {
+                    link.kind == ikore_contracts::pipeline_file::LinkKind::ReviewerReturnsToAuthor
+                        && link.to == claim.agent.id
+                }) && loops::active_loop(&claim.agent)
+                    .is_some_and(|config| config.triggers.reviewer_rejected);
+                if claim.agent.checkpoint.is_some() && !reviewed {
+                    crate::persistence_service::pipeline_checkpoints::create_checkpoint_in(
+                        &tx,
+                        &claim.execution_id,
+                        &claim.agent,
+                        crate::persistence_service::pipeline_checkpoints::CheckpointKind::AgentReview,
+                        Some(&outputs.text),
+                        None,
+                        None,
+                        &now,
+                    )?;
+                }
+                if let Some(author) = &reviewed_and_passed {
+                    let author_output: Option<String> = tx
+                        .query_row(
+                            "SELECT output_text FROM pipeline_node_runs
+                              WHERE execution_id=?1 AND agent_id=?2 AND status='completed'
+                              ORDER BY run_index DESC LIMIT 1",
+                            params![claim.execution_id, author.id.as_str()],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                        .flatten();
+                    crate::persistence_service::pipeline_checkpoints::create_checkpoint_in(
+                        &tx,
+                        &claim.execution_id,
+                        author,
+                        crate::persistence_service::pipeline_checkpoints::CheckpointKind::AgentReview,
+                        author_output.as_deref(),
+                        None,
+                        None,
+                        &now,
                     )?;
                 }
             }
@@ -2443,11 +2579,25 @@ pub(crate) fn settle_execution(
         .any(|node| node.status == NodeStatus::Running);
     match status {
         ExecutionStatus::Running => {
-            if !nodes.is_empty() && nodes.values().all(|node| node.status.delivered()) {
+            let waiting_checkpoint: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints
+                                WHERE execution_id=?1 AND state='pending')",
+                [execution_id],
+                |row| row.get(0),
+            )?;
+            if !nodes.is_empty()
+                && nodes.values().all(|node| node.status.delivered())
+                && !waiting_checkpoint
+            {
                 db.execute(
                     "UPDATE pipeline_executions SET status='completed', finished_at=?2, updated_at=?2
                       WHERE id=?1",
                     params![execution_id, now],
+                )?;
+                crate::persistence_service::pipeline_checkpoints::notify_completed_in(
+                    db,
+                    execution_id,
+                    now,
                 )?;
             } else if !running {
                 let pausing: bool = db.query_row(

@@ -1289,3 +1289,11 @@ Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_files::) | test(
 - CLI failure reactions (`N41`) are unit tests on `TerminalError` values: quota waits for its reset (`pipeline_node_waits.not_before`), a crash retries once, and a full context, an expired login or a spent time limit pause for the developer. No test calls a real model.
 - `definition_folder_is_recognised_by_any_spelling` uses the volume's 8.3 short names when they exist; on a volume without them it checks only case and separators.
 - In the default `Implementação` pipeline the return rounds are paid by the stage plan's loop reserve (`StageBudgetV1.loopReserve`, F28-Q57). `f28_implementation_loop` makes the implementer and every repair keep a bug the host check rejects and expects two rounds from the reserve, no extra-pool reservation, and a parked stage with `loop_exhausted` that still offers Retry. The budget unit tests check that a plan without the reserve keeps its canonical bytes, so plans frozen before it keep their hash and their single correction.
+
+## Feature 28 pipeline checkpoints
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_checkpoints::) | test(pipeline_visualizer::) | test(/a_checkpoint_waits_for_the_developer/)'` for the focused tests.
+
+- A checkpoint is written in the transaction that records the agent's delivery. `a_pending_checkpoint_survives_the_app_dying_and_the_first_answer_wins` opens a second service on the same data, as a new process after a kill would, and makes two threads answer at once: exactly one answer is applied.
+- Reminders use an injected clock: one at 30 minutes and one at 4 hours, never more, also after a restart. The text counts the files the execution holds and the executions waiting for them.
+- The Visualizer is a real CLI process in `a_checkpoint_waits_for_the_developer_and_its_visualizer_never_holds_it`: `cli_fixture` answers the Visualizer prompt with an agent-written tree. The unit tests feed invalid, tampered and late trees straight to `finish_checkpoint_visualizer`.

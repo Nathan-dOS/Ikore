@@ -556,3 +556,70 @@ fn walk(root: std::path::PathBuf) -> Vec<(String, String)> {
     }
     found
 }
+
+/// `I58`, `I37` through the production lane: the writer's checkpoint is written with its delivery,
+/// the host's card is there at once, the Visualizer (a real CLI process) adds its agent-written
+/// tree beside it, and nothing after the writer runs until the developer approves.
+const CHECKPOINTED: &str = "\
+schemaVersion: 1
+name: Reviewed docs
+agents:
+  - id: writer
+    instructions: Write the docs. pipeline-step-fixture:text
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+    checkpoint:
+      visualizer: {transport: cli, backend: claude, model: haiku}
+  - id: publisher
+    instructions: Publish. pipeline-step-fixture:text
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+links:
+  - {from: writer, to: publisher, kind: forward}
+input: {delivery: [writer], trigger: {kind: manual}}
+";
+
+#[test]
+fn a_checkpoint_waits_for_the_developer_and_its_visualizer_never_holds_it() {
+    let _fixtures = Fixtures::install();
+    let mut harness = Harness::start();
+    activate(&harness, "reviewed", CHECKPOINTED);
+    let execution = harness.start_manual("reviewed", "Write the guide.");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let checkpoint = loop {
+        let pending = harness
+            .service
+            .pending_pipeline_checkpoints(&harness.project)
+            .unwrap();
+        if let Some(checkpoint) = pending
+            .into_iter()
+            .find(|checkpoint| checkpoint.visualizer_state == "ready")
+        {
+            break checkpoint;
+        }
+        assert!(Instant::now() < deadline, "no presented checkpoint");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        checkpoint.agent_tree.unwrap().provenance,
+        ikore_contracts::component_tree::TreeProvenance::AgentWritten
+    );
+    let view = harness
+        .service
+        .pipeline_execution(&execution)
+        .unwrap()
+        .unwrap();
+    assert!(
+        view.node("publisher").unwrap().terminal_run_id.is_none(),
+        "the publisher waits for the developer"
+    );
+    harness
+        .service
+        .resolve_pipeline_checkpoint(
+            &checkpoint.id,
+            ikore_core::persistence_service::CheckpointDecision::Approve,
+            "approve-guide",
+        )
+        .unwrap();
+    let view = harness.wait_finished(&execution);
+    assert_eq!(view.status, ExecutionStatus::Completed, "{view:#?}");
+    harness.shut_down();
+}

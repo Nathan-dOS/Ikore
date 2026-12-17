@@ -411,6 +411,7 @@ fn priority_order_viewing_over_developer_over_background_and_always_foreground()
         retrigger: RetriggerPolicy::Queue,
         always_foreground: true,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: None,
         artifact_types: Vec::new(),
         agents: vec![AgentBlockV1 {
@@ -431,6 +432,7 @@ fn priority_order_viewing_over_developer_over_background_and_always_foreground()
             fallback: Default::default(),
             produces_summary: false,
             allow_cli_subagents: false,
+            checkpoint: None,
         }],
         links: Vec::new(),
         input: PipelineInputPort {
