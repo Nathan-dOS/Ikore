@@ -766,8 +766,10 @@ impl PersistenceService {
             .map_err(|error| error.to_string())?;
         loops::protected_snapshot(std::path::Path::new(&root), config)
             .map(|hashes| {
+                let originals = loops::protected_originals(std::path::Path::new(&root), &hashes);
                 Some(RoundGuard {
                     hashes,
+                    originals,
                     refusal_mark,
                 })
             })
@@ -856,10 +858,13 @@ impl PersistenceService {
                 };
             }
         }
-        if let (Some(before), Some(root)) = (before.map(|guard| guard.hashes), root.clone()) {
+        if let (Some(guard), Some(root)) = (before, root.clone()) {
+            let before = guard.hashes;
+            let originals = guard.originals;
             let snapshot_config = config.clone();
+            let snapshot_root = root.clone();
             let after = tokio::task::spawn_blocking(move || {
-                loops::protected_snapshot(&root, &snapshot_config)
+                loops::protected_snapshot(&snapshot_root, &snapshot_config)
             })
             .await
             .ok()
@@ -867,6 +872,19 @@ impl PersistenceService {
             .unwrap_or_default();
             let changed = loops::protected_changes(&before, &after);
             if !changed.is_empty() {
+                // The originals go back; the round's versions are kept in the app's data, so no
+                // edit is lost, whoever made it (`N216`, `I53`).
+                let keep = self.database_path().parent().map(|data| {
+                    data.join("pipeline-loops")
+                        .join(&claim.execution_id)
+                        .join(&claim.node_run_id)
+                });
+                let restored = keep
+                    .as_deref()
+                    .map(|keep| {
+                        loops::restore_protected(&root, &changed, &before, &originals, keep)
+                    })
+                    .unwrap_or_default();
                 // Counts as a failed round with a visible warning; the files are not reverted,
                 // since a person may have changed them (`N216`).
                 let _ = self.record_permission_refusal(
@@ -878,7 +896,15 @@ impl PersistenceService {
                         .display_name
                         .as_deref()
                         .unwrap_or(claim.agent.id.as_str()),
-                    &format!("changed protected check files: {}", changed.join(", ")),
+                    &format!(
+                        "changed protected check files: {}; restored: {}",
+                        changed.join(", "),
+                        if restored.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            restored.join(", ")
+                        }
+                    ),
                     None,
                 );
                 let mut digest = crate::pipeline_files::digest::from_check_output(
@@ -1188,6 +1214,11 @@ impl PersistenceService {
                 .text,
             );
             user.push_str("Fix only what failed. The repository holds your earlier changes.\n");
+            if digest.trigger == ikore_contracts::loop_contract::LoopTrigger::ReviewerRejected {
+                user.push_str(
+                    "If you disagree with a finding, keep your answer as it should be and add, after it, one line per finding: `CONTEST <finding id>: <your evidence>`. A contested finding goes to the developer with both sides; it does not cost another round.\n",
+                );
+            }
         }
         let protected = match (
             &round,
@@ -1449,6 +1480,8 @@ impl PersistenceService {
         )> = None;
         let mut developer: Option<String> = None;
         let mut requeue: Option<(loops::WaitReason, String)> = None;
+        let mut contests: Option<std::collections::BTreeMap<String, String>> = None;
+        let mut disagreement: Option<String> = None;
         let answer = match answer {
             NodeAnswer::Rejected {
                 trigger,
@@ -1495,6 +1528,27 @@ impl PersistenceService {
             }
             other => other,
         };
+        // An author answering a reviewer's rejection may contest findings (`N299`); the contests
+        // are not part of its answer.
+        let answer = match answer {
+            NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            } if self
+                .connection()
+                .ok()
+                .and_then(|db| loops::round_of(&db, &claim.node_run_id).ok().flatten())
+                .is_some_and(|digest| digest.trigger == LoopTrigger::ReviewerRejected) =>
+            {
+                let (kept, contested) = loops::split_contests(&raw);
+                contests = Some(contested);
+                NodeAnswer::Answered {
+                    raw: kept,
+                    terminal_run_id,
+                }
+            }
+            other => other,
+        };
         let parsed: Result<(NodeOutputs, Option<String>), (String, Option<String>)> = match answer {
             NodeAnswer::Answered {
                 raw,
@@ -1517,6 +1571,25 @@ impl PersistenceService {
                                 if verdict.verdict
                                     == ikore_contracts::custom_pipeline::Verdict::Reject =>
                             {
+                                let blocking: Vec<(String, String)> = verdict
+                                    .findings
+                                    .iter()
+                                    .filter(|finding| {
+                                        finding.severity
+                                            == ikore_contracts::custom_pipeline::FindingSeverity::Blocking
+                                    })
+                                    .map(|finding| (finding.id.clone(), finding.message.clone()))
+                                    .collect();
+                                disagreement = self.connection().ok().and_then(|db| {
+                                    loops::contested_disagreement(
+                                        &db,
+                                        &claim.execution_id,
+                                        author,
+                                        &blocking,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                });
                                 let opinion = std::iter::once(verdict.summary.clone())
                                     .chain(verdict.findings.iter().map(|finding| {
                                         format!("- {}: {}", finding.id, finding.message)
@@ -1623,14 +1696,28 @@ impl PersistenceService {
                     params![claim.node_run_id, outputs.text, terminal_run_id, now],
                 )?;
                 if let Some((author, trigger, digest)) = &round {
-                    match loops::schedule_round_in(
-                        &tx,
-                        &claim.execution_id,
-                        author,
-                        *trigger,
-                        digest,
-                        &now,
-                    )? {
+                    let decision = match &disagreement {
+                        // Contested findings never spend a round (`N299`).
+                        Some(reason) => {
+                            loops::pause_for_developer_in(
+                                &tx,
+                                &claim.execution_id,
+                                author.id.as_str(),
+                                reason,
+                                &now,
+                            )?;
+                            loops::RoundDecision::Scheduled
+                        }
+                        None => loops::schedule_round_in(
+                            &tx,
+                            &claim.execution_id,
+                            author,
+                            *trigger,
+                            digest,
+                            &now,
+                        )?,
+                    };
+                    match decision {
                         loops::RoundDecision::Scheduled => {
                             let nodes = latest_nodes(&tx, &claim.execution_id)?;
                             if let Some(reviewer) = nodes.get(claim.agent.id.as_str()) {
@@ -1656,6 +1743,15 @@ impl PersistenceService {
             }
             Ok((outputs, terminal_run_id)) if execution.is_active() => {
                 loops::mark_passed(&tx, &claim.execution_id, claim.agent.id.as_str(), &now)?;
+                if let Some(contested) = &contests {
+                    loops::record_contests(
+                        &tx,
+                        &claim.execution_id,
+                        claim.agent.id.as_str(),
+                        contested,
+                        &now,
+                    )?;
+                }
                 tx.execute(
                     "UPDATE pipeline_node_runs
                         SET status='completed', output_text=?2, terminal_run_id=?3, finished_at=?4,
@@ -1814,6 +1910,8 @@ struct ExecutionRow {
 /// refusal recorded before it, so the round's own write attempts are found after it.
 pub(crate) struct RoundGuard {
     hashes: std::collections::BTreeMap<String, String>,
+    /// The protected files' bytes before the round, to put back what the round changed.
+    originals: std::collections::BTreeMap<String, Vec<u8>>,
     refusal_mark: i64,
 }
 

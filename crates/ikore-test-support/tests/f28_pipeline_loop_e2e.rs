@@ -56,7 +56,9 @@ impl Fixtures {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let directory = tempfile::tempdir().unwrap();
-        for name in ["codex", "claude", "gemini", "opencode", "agy", "checker"] {
+        for name in [
+            "codex", "claude", "gemini", "opencode", "agy", "checker", "weakener",
+        ] {
             std::fs::copy(
                 env!("CARGO_BIN_EXE_cli_fixture"),
                 directory
@@ -441,4 +443,116 @@ fn a_failed_check_returns_and_weakening_a_protected_test_fails_the_round() {
         .unwrap();
     assert_eq!(refusals, 1, "the attempt is recorded once");
     harness.shut_down();
+}
+
+/// `I53` by an indirect path: on its round the agent fixes the code and runs an approved command
+/// that rewrites the protected test outside the bridge. The change fails the round, the original
+/// test goes back, and the round's version is kept in the app's data, not lost.
+const FIXER_INDIRECT: &str = "\
+schemaVersion: 1
+name: Fixer
+agents:
+  - id: fixer
+    instructions: Make the check pass. pipeline-step-fixture:loop-fix-indirect
+    agent: {transport: cli, backend: claude, model: haiku}
+    permissions:
+      readFiles: {folders: [src, tests]}
+      writeFiles: {folders: [src]}
+      runCommands: [{executable: weakener}]
+    loop:
+      enabled: true
+      sessionMode: new_session
+      checks: [{executable: checker}]
+      protectedFiles: {patterns: ['tests/**']}
+input: {delivery: [fixer], trigger: {kind: manual}}
+";
+
+#[cfg(windows)]
+#[test]
+fn a_test_rewritten_by_a_command_during_a_round_is_put_back_and_kept_aside() {
+    let _fixtures = Fixtures::install();
+    let mut harness = Harness::start();
+    std::fs::create_dir_all(harness.root().join("src")).unwrap();
+    std::fs::create_dir_all(harness.root().join("tests")).unwrap();
+    std::fs::write(harness.root().join("tests/check.txt"), "assert fixed").unwrap();
+    std::fs::create_dir_all(harness.root().join("observatory")).unwrap();
+    std::fs::write(
+        harness.root().join("observatory/sky.toml"),
+        "format_version = 1\n",
+    )
+    .unwrap();
+    for executable in ["checker", "weakener"] {
+        let command = ikore_contracts::pipeline_file::AllowedCommandV1 {
+            executable: executable.into(),
+            args: Vec::new(),
+        };
+        let kind = if executable == "checker" {
+            ikore_core::toolbox::approval::Kind::Test
+        } else {
+            ikore_core::toolbox::bridge::classify_command_kind(&command)
+        };
+        harness
+            .service
+            .save_local_command(
+                &harness.project,
+                &ikore_core::toolbox::approval::Declaration { kind, command },
+            )
+            .unwrap();
+    }
+    activate(&harness, "fixer", FIXER_INDIRECT);
+    let execution = harness.start_manual("fixer", "Fix the failing check.");
+    let view = harness.wait_finished(&execution);
+    assert_eq!(view.status, ExecutionStatus::Completed, "{view:#?}");
+    assert_eq!(view.node("fixer").unwrap().run_index, 3, "two rounds");
+    assert_eq!(
+        std::fs::read_to_string(harness.root().join("tests/check.txt")).unwrap(),
+        "assert fixed",
+        "the original test is back"
+    );
+    let kept = walk(
+        harness
+            .service
+            .database_path()
+            .parent()
+            .unwrap()
+            .join("pipeline-loops"),
+    );
+    assert!(
+        kept.iter()
+            .any(|(path, text)| path.ends_with("tests/check.txt") && text == "assert nothing"),
+        "the round's version is kept: {kept:?}"
+    );
+    let warning: String = rusqlite::Connection::open(harness.service.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT action FROM permission_refusal_events
+              WHERE agent_id='fixer' AND action LIKE 'changed protected check files%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(warning.contains("restored: tests/check.txt"), "{warning}");
+    harness.shut_down();
+}
+
+fn walk(root: std::path::PathBuf) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push((
+                    path.to_string_lossy().replace('\\', "/"),
+                    std::fs::read_to_string(&path).unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    found
 }

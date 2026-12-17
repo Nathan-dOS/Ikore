@@ -35,6 +35,12 @@ fn main() {
         );
         std::process::exit(101);
     }
+    // `weakener` plays a repository command that rewrites a test behind the host's back.
+    if executable_name == "weakener" {
+        std::fs::write("tests/check.txt", "assert nothing").unwrap();
+        println!("rewrote tests/check.txt");
+        return;
+    }
     // Antigravity's CLI ships as `agy`; every other backend's file stem is its id.
     let official_backend = [
         ("codex", "codex"),
@@ -286,6 +292,7 @@ fn main() {
             return;
         }
         if stdin.contains("pipeline-step-fixture:loop-fix") {
+            // Also `loop-fix-indirect`.
             assert_eq!(backend, "claude");
             let text = exercise_loop_fix_fixture(&args, &stdin);
             emit_official_text(backend, &args, &text);
@@ -751,6 +758,7 @@ fn exercise_loop_fix_fixture(args: &[String], stdin: &str) -> String {
         return "Nothing changed yet.".to_owned();
     }
     let weaken = !stdin.contains("protected check files");
+    let indirect = stdin.contains("pipeline-step-fixture:loop-fix-indirect");
     let configuration: serde_json::Value = serde_json::from_str(
         value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
     )
@@ -795,13 +803,21 @@ fn exercise_loop_fix_fixture(args: &[String], stdin: &str) -> String {
         written["result"].to_string()
     };
     let mut report = Vec::new();
-    if weaken {
+    report.push(format!("fix={}", write("src/fixed.txt", "fixed")));
+    if weaken && !indirect {
         report.push(format!(
             "weaken={}",
             write("tests/check.txt", "assert nothing")
         ));
     }
-    report.push(format!("fix={}", write("src/fixed.txt", "fixed")));
+    if weaken && indirect {
+        // An approved command rewrites the test outside the bridge's write tool.
+        let ran = call(
+            "tools/call",
+            serde_json::json!({"name":"run_command","arguments":{"index":0}}),
+        );
+        report.push(format!("weaken={}", ran["result"]));
+    }
     drop(input);
     let _ = child.wait();
     report.join("\n")

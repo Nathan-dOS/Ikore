@@ -499,3 +499,75 @@ fn a_limit_of_three_makes_the_third_round_automatic_and_a_reviewer_never_loops_f
         "no further round without the developer"
     );
 }
+
+#[test]
+fn a_contested_finding_goes_to_the_developer_without_spending_a_round() {
+    let f = fixture(REVIEWED);
+    let execution = f.started();
+    let author = f.claim().unwrap();
+    f.answer(&author, r#"{"steps": ["build"]}"#);
+    let reviewer = f.claim().unwrap();
+    f.answer(&reviewer, REJECT);
+    // The round tells the author how to contest.
+    let again = f.claim().unwrap();
+    let context = f.service.node_context(&again).unwrap();
+    assert!(
+        context.user.contains("CONTEST <finding id>"),
+        "{}",
+        context.user
+    );
+    f.answer(
+        &again,
+        "{\"steps\": [\"build\"]}\nCONTEST f1: The release job already runs the tests in CI.",
+    );
+    let review = f.claim().unwrap();
+    let context = f.service.node_context(&review).unwrap();
+    assert!(
+        !context.user.contains("CONTEST"),
+        "the contest is not part of the artifact"
+    );
+    f.answer(&review, REJECT);
+    // Every blocking finding was contested: no third run, the developer decides.
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Paused);
+    let state = f.loop_of(&execution, "author");
+    assert_eq!(state.auto_rounds_used, 1, "the contest spent no round");
+    let reason = state.exhausted_reason.unwrap();
+    assert!(
+        reason.contains("Add a step that runs the tests."),
+        "{reason}"
+    );
+    assert!(reason.contains("already runs the tests in CI"), "{reason}");
+    assert!(f.claim().is_none());
+    // The developer sides with the author: the edited result goes on to a new review.
+    assert_eq!(
+        f.service
+            .resolve_loop_exhausted(
+                &execution,
+                "author",
+                LoopExhaustedAction::EditAndApprove,
+                "approve-1",
+                Some(r#"{"steps": ["build"]}"#.into()),
+            )
+            .unwrap(),
+        LoopActionOutcome::Applied
+    );
+    let last = f.claim().unwrap();
+    assert_eq!(last.agent.id.as_str(), "reviewer");
+}
+
+#[test]
+fn an_uncontested_blocking_finding_still_spends_a_round() {
+    let f = fixture(REVIEWED);
+    let execution = f.started();
+    let author = f.claim().unwrap();
+    f.answer(&author, r#"{"steps": ["build"]}"#);
+    let reviewer = f.claim().unwrap();
+    f.answer(&reviewer, REJECT);
+    let again = f.claim().unwrap();
+    // A contest of a finding the reviewer did not raise does not cover `t1`.
+    f.answer(&again, "{\"steps\": [\"build\"]}\nCONTEST t9: Not raised.");
+    let review = f.claim().unwrap();
+    f.answer(&review, REJECT);
+    assert_eq!(f.loop_of(&execution, "author").auto_rounds_used, 2);
+    assert_eq!(f.claim().unwrap().run_index, 3, "the author's third run");
+}

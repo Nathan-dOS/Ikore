@@ -136,3 +136,33 @@ fn a_unit_that_keeps_failing_its_check_gets_two_rounds_from_the_loop_reserve_the
         ORIGINAL_SOURCE
     );
 }
+
+#[test]
+fn an_operational_fault_is_retried_from_the_extra_pool_and_spends_no_round() {
+    // The first Code call fails at the provider: that is a transport retry (N41), never a
+    // return round, so the loop reserve stays untouched (I59).
+    let harness = Harness::start(|facts, ordinal, _| {
+        if facts.executor == "code_implementer" && ordinal == 4 {
+            ikore_test_support::ScriptedResponse::json(
+                500,
+                r#"{"error":{"message":"fixture outage"}}"#,
+            )
+        } else {
+            completed_reply(facts)
+        }
+    });
+    for stage in ["SPECIFICATION", "Contract", "Test"] {
+        harness.wait_for_checkpoint(stage);
+        harness.approve();
+    }
+    let db = harness.db();
+    let (rounds, retries): (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM stage_loop_reservations l JOIN stage_invocation_reservations r ON r.id=l.reservation_id JOIN stage_executions e ON e.id=r.execution_id WHERE e.pulsation_id=?1),
+                    (SELECT COUNT(*) FROM stage_invocation_reservations r JOIN stage_executions e ON e.id=r.execution_id WHERE e.pulsation_id=?1 AND e.stage='Code' AND r.pool='extra')",
+            [&harness.pulse],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rounds, retries), (0, 1));
+}

@@ -110,6 +110,70 @@ pub(crate) fn protected_snapshot(
     Some(hashes)
 }
 
+/// The bytes of the protected files before a round, bounded so a large test tree never fills
+/// memory: files above 1 MiB, or past 8 MiB in all, are only hashed (their change still fails
+/// the round, but they are not put back).
+pub(crate) fn protected_originals(
+    root: &Path,
+    hashes: &BTreeMap<String, String>,
+) -> BTreeMap<String, Vec<u8>> {
+    const MAX_FILE: u64 = 1024 * 1024;
+    const MAX_TOTAL: usize = 8 * 1024 * 1024;
+    let mut total = 0;
+    let mut originals = BTreeMap::new();
+    for path in hashes.keys() {
+        let full = root.join(path);
+        if std::fs::metadata(&full).map_or(true, |meta| meta.len() > MAX_FILE) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        if total + bytes.len() > MAX_TOTAL {
+            break;
+        }
+        total += bytes.len();
+        originals.insert(path.clone(), bytes);
+    }
+    originals
+}
+
+/// Puts the protected files a round changed back as they were, after keeping the round's
+/// version under `keep`. A file the round created is moved there. Returns the paths restored.
+pub(crate) fn restore_protected(
+    root: &Path,
+    changed: &[String],
+    before: &BTreeMap<String, String>,
+    originals: &BTreeMap<String, Vec<u8>>,
+    keep: &Path,
+) -> Vec<String> {
+    let mut restored = Vec::new();
+    for path in changed {
+        let full = root.join(path);
+        let kept = keep.join(path);
+        // Nothing is overwritten unless the round's version is safe.
+        if full.is_file()
+            && (kept
+                .parent()
+                .is_none_or(|parent| std::fs::create_dir_all(parent).is_err())
+                || std::fs::copy(&full, &kept).is_err())
+        {
+            continue;
+        }
+        let done = match originals.get(path) {
+            Some(bytes) => std::fs::write(&full, bytes).is_ok(),
+            // Too large to hold: its change fails the round but it is not put back.
+            None if before.contains_key(path) || !full.exists() => false,
+            // Created by the round: its copy is kept, the repository goes back to without it.
+            None => std::fs::remove_file(&full).is_ok(),
+        };
+        if done {
+            restored.push(path.clone());
+        }
+    }
+    restored
+}
+
 /// Protected files a round changed, created or deleted.
 pub(crate) fn protected_changes(
     before: &BTreeMap<String, String>,
@@ -502,6 +566,92 @@ pub(crate) fn requeue_in(
         ],
     )?;
     Ok(())
+}
+
+/// The marker an author puts on its own line to contest a reviewer's finding (`N299`).
+pub(crate) const CONTEST_MARKER: &str = "CONTEST ";
+
+/// Splits an author's answer into the answer proper and the findings it contests, each with its
+/// evidence: lines `CONTEST <finding id>: <evidence>` (`N299`).
+pub(crate) fn split_contests(raw: &str) -> (String, BTreeMap<String, String>) {
+    let mut kept = Vec::new();
+    let mut contested = BTreeMap::new();
+    for line in raw.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix(CONTEST_MARKER)
+            && let Some((id, evidence)) = rest.split_once(':')
+            && !id.trim().is_empty()
+        {
+            contested.insert(id.trim().to_owned(), evidence.trim().to_owned());
+            continue;
+        }
+        kept.push(line);
+    }
+    (kept.join("\n"), contested)
+}
+
+/// Records what the author contested on this round, replacing what it contested before.
+pub(crate) fn record_contests(
+    db: &Connection,
+    execution_id: &str,
+    agent_id: &str,
+    contested: &BTreeMap<String, String>,
+    now: &str,
+) -> Result<(), Error> {
+    ensure_state(db, execution_id, agent_id, now)?;
+    db.execute(
+        "UPDATE pipeline_node_loops SET contested_json=?3, updated_at=?4
+          WHERE execution_id=?1 AND agent_id=?2",
+        params![
+            execution_id,
+            agent_id,
+            (!contested.is_empty())
+                .then(|| json(contested))
+                .transpose()?,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// The author's contested findings, when every blocking finding of the reviewer's verdict is one
+/// of them: the disagreement goes to the developer with both sides instead of spending a round
+/// (`N299`). `None` when at least one blocking finding is not contested.
+pub(crate) fn contested_disagreement(
+    db: &Connection,
+    execution_id: &str,
+    author: &str,
+    blocking: &[(String, String)],
+) -> Result<Option<String>, Error> {
+    if blocking.is_empty() {
+        return Ok(None);
+    }
+    let text: Option<String> = db
+        .query_row(
+            "SELECT contested_json FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
+            params![execution_id, author],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let contested: BTreeMap<String, String> = text
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    if blocking.iter().any(|(id, _)| !contested.contains_key(id)) {
+        return Ok(None);
+    }
+    let sides = blocking
+        .iter()
+        .map(|(id, message)| {
+            format!(
+                "`{id}`: the reviewer says \"{message}\"; `{author}` contests: \"{}\"",
+                contested.get(id).map_or("", String::as_str)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    Ok(Some(format!(
+        "`{author}` contested every blocking finding; the developer decides: {sides}"
+    )))
 }
 
 /// Marks the loop of a block that delivered and passed every check.

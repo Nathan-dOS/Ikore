@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS pipeline_node_loops (
     last_trigger TEXT,
     last_digest_json TEXT,
     exhausted_reason TEXT,
+    -- Findings the author contested on its last round, with its evidence (N299).
+    contested_json TEXT CHECK (contested_json IS NULL OR json_valid(contested_json)),
     updated_at TEXT NOT NULL,
     PRIMARY KEY (execution_id, agent_id)
 );
