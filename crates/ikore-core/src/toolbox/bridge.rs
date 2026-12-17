@@ -87,7 +87,7 @@ pub struct Grant {
     receipts: Mutex<HashMap<String, Receipt>>,
     rewrites: HashMap<usize, Vec<Receipt>>,
     git: bool,
-    definition: Option<PathBuf>,
+    definition: Option<crate::toolbox::approval::CommandSource>,
     stop: CancellationToken,
 }
 impl Grant {
@@ -123,9 +123,16 @@ impl Grant {
                 .iter()
                 .any(|p| p == "." || p == "**")
                 && permissions.read_files.extensions.is_empty(),
-            definition,
+            definition: definition.map(|path| {
+                crate::toolbox::approval::CommandSource::Definition { path, sha256: None }
+            }),
             stop: CancellationToken::new(),
         }
+    }
+    /// The full source of the grant's commands, for the developer's trust question (`N100`).
+    pub fn with_source(mut self, source: Option<crate::toolbox::approval::CommandSource>) -> Self {
+        self.definition = source;
+        self
     }
     /// Associates an explicit agent identity and display label with this grant for refusal auditing (`I33`).
     pub fn with_agent(
@@ -380,10 +387,10 @@ impl Bridge {
             Some(
                 grant
                     .service
-                    .authorize_command(
+                    .authorize_command_from(
                         &grant.project,
                         command,
-                        grant.definition.as_deref(),
+                        grant.definition.as_ref(),
                         &grant.stop,
                     )
                     .await

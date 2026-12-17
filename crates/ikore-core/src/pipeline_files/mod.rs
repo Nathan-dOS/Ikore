@@ -40,6 +40,39 @@ pub(crate) fn is_definition_path(relative: &str) -> bool {
     normalized == PIPELINES_DIR || normalized.starts_with(".ikore/pipelines/")
 }
 
+/// True when `relative` reaches [`PIPELINES_DIR`] on disk under `root`, whatever its spelling:
+/// Windows resolves 8.3 short names (`IKORE~1/PIPELI~1`) and differing case to the same folder,
+/// so the text alone is not enough. The existing part of the path is resolved by the file
+/// system; the part still missing is compared as written.
+pub(crate) fn resolves_to_definition(root: &std::path::Path, relative: &str) -> bool {
+    if is_definition_path(relative) {
+        return true;
+    }
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let segments: Vec<&str> = relative
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    let mut existing = root.clone();
+    let mut resolved = 0;
+    for segment in &segments {
+        let next = existing.join(segment);
+        if std::fs::symlink_metadata(&next).is_err() {
+            break;
+        }
+        existing = next;
+        resolved += 1;
+    }
+    let mut full = existing.canonicalize().unwrap_or(existing);
+    for segment in &segments[resolved..] {
+        full.push(segment);
+    }
+    full.strip_prefix(&root)
+        .is_ok_and(|rest| is_definition_path(&rest.to_string_lossy()))
+}
+
 /// One reason a pipeline file was refused, with the line the editor shows (`N98`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

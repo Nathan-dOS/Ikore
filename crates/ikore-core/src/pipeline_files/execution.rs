@@ -311,9 +311,10 @@ pub(crate) fn output_contract(file: &PipelineFileV1, agent: &AgentBlockV1) -> St
             None => format!("`{name}`"),
         }
     };
+    let untyped = has_untyped_handoff(file, id);
     let mut text = if typed.is_empty() && !exporter {
         "OUTPUT: Return Markdown. It is handed to the next agents as your result.".to_owned()
-    } else if typed.len() == 1 && !exporter {
+    } else if typed.len() == 1 && !exporter && !untyped {
         let name = typed.iter().next().map(String::as_str).unwrap_or_default();
         format!("OUTPUT: Return only the artifact {}.", describe(name))
     } else {
@@ -349,8 +350,13 @@ pub(crate) fn output_contract(file: &PipelineFileV1, agent: &AgentBlockV1) -> St
             ));
         }
         format!(
-            "OUTPUT: Return only one JSON object with these keys: {}. Add `text` for a short Markdown result if useful.",
-            keys.join("; ")
+            "OUTPUT: Return only one JSON object with these keys: {}. {}",
+            keys.join("; "),
+            if untyped {
+                "Also add `text`, required: the Markdown result the agents linked without an artifact receive; it must not repeat the artifacts."
+            } else {
+                "Add `text` for a short Markdown result if useful."
+            }
         )
     };
     if agent.produces_summary {
@@ -441,6 +447,13 @@ fn split_summary(raw: &str) -> (String, Option<String>) {
     (raw.to_owned(), None)
 }
 
+/// True when a forward link without an artifact leaves `id`.
+fn has_untyped_handoff(file: &PipelineFileV1, id: &str) -> bool {
+    file.links.iter().any(|link| {
+        link.kind == LinkKind::Forward && link.from.as_str() == id && link.artifact.is_none()
+    })
+}
+
 /// Turns one node's answer into what each linked agent receives, refusing an answer that breaks
 /// the contract the prompt stated (the `3B` loop sends it back; until then the node fails).
 pub(crate) fn parse_node_output(
@@ -461,12 +474,15 @@ pub(crate) fn parse_node_output(
     };
     let typed = typed_artifacts(file, id);
     let exporter = is_exporter(file, id);
+    // Each artifact reaches only its declared recipients (`N15`): when typed and untyped links
+    // leave the same agent, the untyped ones receive only the separate `text`.
+    let untyped = has_untyped_handoff(file, id);
     let mut contents: BTreeMap<String, (ArtifactFormat, String)> = BTreeMap::new();
     let mut exported = None;
     let text;
     if typed.is_empty() && !exporter {
         text = sanitized(&body)?;
-    } else if typed.len() == 1 && !exporter {
+    } else if typed.len() == 1 && !exporter && !untyped {
         let name = typed.iter().next().cloned().unwrap_or_default();
         let value = value_of(file, &name, &body)?;
         let (format, content) = artifact_content(file, &name, value)?;
@@ -518,6 +534,13 @@ pub(crate) fn parse_node_output(
         text = match object.get("text") {
             Some(Value::String(text)) => sanitized(text)?,
             Some(_) => return Err("`text` must be a string.".to_owned()),
+            None if untyped => {
+                return Err(
+                    "The answer lacks `text`, which the agents linked without an artifact receive."
+                        .to_owned(),
+                );
+            }
+            // Kept for the run's own record only; no link receives it.
             None => sanitized(&body)?,
         };
     }
@@ -654,6 +677,47 @@ output:
         );
         let found = parse_node_output(&file, d, r#"{"message": {"title": "Done"}}"#).unwrap();
         assert_eq!(found.exported.unwrap()["title"], "Done");
+    }
+
+    #[test]
+    fn untyped_recipients_never_receive_an_artifact() {
+        let yaml = "\
+schemaVersion: 1
+name: Mixed
+artifactTypes:
+  - name: report
+    format: markdown
+agents:
+  - {id: a, instructions: A., agent: {transport: cli, backend: codex, model: m}}
+  - {id: b, instructions: B., agent: {transport: cli, backend: codex, model: m}}
+  - {id: c, instructions: C., agent: {transport: cli, backend: codex, model: m}}
+links:
+  - {from: a, to: b, kind: forward, artifact: report}
+  - {from: a, to: c, kind: forward}
+input: {delivery: [a], trigger: {kind: manual}}
+";
+        let file = crate::pipeline_files::parse_pipeline_file(yaml.as_bytes())
+            .unwrap()
+            .file;
+        let a = &file.agents[0];
+        assert!(output_contract(&file, a).contains("`text`, required"));
+        // The single artifact is no longer the whole answer: `text` is separate and required.
+        assert!(
+            parse_node_output(&file, a, r#"{"report": "Secret findings."}"#)
+                .unwrap_err()
+                .contains("lacks `text`")
+        );
+        let found = parse_node_output(
+            &file,
+            a,
+            r#"{"report": "Secret findings.", "text": "Docs updated."}"#,
+        )
+        .unwrap();
+        let to_c = found.handoffs.iter().find(|h| h.recipient == "c").unwrap();
+        assert_eq!(to_c.content, "Docs updated.");
+        assert!(to_c.artifact_type.is_none());
+        let to_b = found.handoffs.iter().find(|h| h.recipient == "b").unwrap();
+        assert_eq!(to_b.content, "Secret findings.");
     }
 
     #[test]

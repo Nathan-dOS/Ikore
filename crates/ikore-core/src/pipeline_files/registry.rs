@@ -358,6 +358,34 @@ fn read_repository_one(root: &Path, pipeline_id: &str) -> Reading {
     }
 }
 
+/// Reads one repository definition again inside the caller's transaction (an event dispatcher)
+/// and records the verdict, so the start that follows judges the file as it is now: a revision
+/// that became invalid, widened or vanished since the last read never starts (`N98`, `F28-Q47`).
+/// Definitions the app stores are already current in the database.
+pub(crate) fn resync_repository_one_in(
+    db: &Connection,
+    project_id: &str,
+    pipeline_id: &str,
+    branch: Option<String>,
+    now: &str,
+) -> Result<(), Error> {
+    let root: String = db.query_row(
+        "SELECT workspace_path FROM projects WHERE id=?1",
+        [project_id],
+        |row| row.get(0),
+    )?;
+    if !ceiling_in(db, project_id)?.repository_edit {
+        return Ok(());
+    }
+    let source = Source {
+        storage: DefinitionStorage::Repository,
+        root: PathBuf::from(root),
+        branch,
+    };
+    let read = read_repository_one(&source.root, pipeline_id);
+    sync_in(db, project_id, &source, &read, now)
+}
+
 /// Every `*.yaml` (and misnamed `*.yml`) directly in `.ikore/pipelines/`.
 fn read_repository_all(root: &Path) -> Result<Vec<Reading>, Error> {
     let directory = match crate::orchestration::publication::safe_target(root, PIPELINES_DIR, false)
@@ -990,11 +1018,14 @@ impl PersistenceService {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = self.clock.now().to_rfc3339();
         let pipeline_id = request.pipeline_id.clone();
+        // Only an approved pipeline takes the developer's own save as approval (`F28-Q53`). A
+        // revision still waiting for confirmation keeps waiting: an unrelated save must not
+        // approve a widening the developer never saw as a diff (`F28-Q47`).
         let was_active = matches!(
             activation_in(&tx, &request.project_id, &pipeline_id)?
                 .map(|a| a.state)
                 .as_deref(),
-            Some("active" | "needs_confirmation")
+            Some("active")
         );
         sync_in(
             &tx,

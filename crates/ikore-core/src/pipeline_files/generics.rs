@@ -76,6 +76,10 @@ pub struct AddGenericRequest {
     pub agent_id: String,
     /// The revision of the pipeline the canvas shows.
     pub expected_sha256: Option<String>,
+    /// The developer accepted that the file is written again in the app's layout, losing its
+    /// comments and own formatting. Without it such a file is not rewritten.
+    #[serde(default)]
+    pub allow_reformat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +97,11 @@ pub enum AddGenericOutcome {
     },
     Conflict {
         actual_sha256: Option<String>,
+    },
+    /// Adding the block would rewrite the file in the app's layout and lose its comments or
+    /// formatting: nothing was written; `yaml` is the text that would be saved.
+    WouldReformat {
+        yaml: String,
     },
 }
 
@@ -236,6 +245,15 @@ fn yaml_of(file: &PipelineFileV1) -> Result<String, Error> {
         .map_err(|error| Error::Runtime(format!("The pipeline could not be written: {error}")))
 }
 
+/// True when writing the definition again in the app's layout keeps its text: the file holds
+/// no comment, formatting or key order of its own that a rewrite would drop.
+fn rewrite_keeps_text(current: &str) -> bool {
+    crate::pipeline_files::parse_pipeline_file(current.as_bytes())
+        .ok()
+        .and_then(|parsed| yaml_of(&parsed.file).ok())
+        .is_some_and(|canonical| canonical == current)
+}
+
 impl PersistenceService {
     pub fn generic_agents(&self) -> Result<Vec<GenericAgentView>, Error> {
         let db = self.connection()?;
@@ -344,6 +362,13 @@ impl PersistenceService {
         block.permissions = permissions;
         file.agents.push(block.clone());
         let yaml = yaml_of(&file)?;
+        if !request.allow_reformat
+            && let Some(current) =
+                self.definition_text(&request.project_id, &request.pipeline_id, view.storage)?
+            && !rewrite_keeps_text(&current)
+        {
+            return Ok(AddGenericOutcome::WouldReformat { yaml });
+        }
         let saved = self.save_pipeline_definition(SavePipelineDefinitionRequest {
             project_id: request.project_id.clone(),
             pipeline_id: request.pipeline_id.clone(),
@@ -444,6 +469,39 @@ impl PersistenceService {
         })
     }
 
+    /// The definition's text as its source holds it now.
+    fn definition_text(
+        &self,
+        project_id: &str,
+        pipeline_id: &str,
+        storage: DefinitionStorage,
+    ) -> Result<Option<String>, Error> {
+        let db = self.connection()?;
+        match storage {
+            DefinitionStorage::Repository => {
+                let root: String = db.query_row(
+                    "SELECT workspace_path FROM projects WHERE id=?1",
+                    [project_id],
+                    |row| row.get(0),
+                )?;
+                drop(db);
+                crate::mediated_writes::current(
+                    std::path::Path::new(&root),
+                    &definition_relative_path(pipeline_id),
+                )
+                .map_err(|error| Error::Runtime(error.to_string()))
+            }
+            DefinitionStorage::App => Ok(db
+                .query_row(
+                    "SELECT yaml_text FROM pipeline_app_definitions
+                      WHERE project_id=?1 AND pipeline_id=?2",
+                    params![project_id, pipeline_id],
+                    |row| row.get(0),
+                )
+                .optional()?),
+        }
+    }
+
     /// Writes the generic's new block into one pipeline, without approving its access.
     fn rewrite_linked_block(
         &self,
@@ -474,6 +532,14 @@ impl PersistenceService {
         *slot = next.clone();
         let yaml = yaml_of(&file)?;
         if parse_pipeline_file(yaml.as_bytes()).is_err() {
+            return Ok(false);
+        }
+        // An automatic update never drops the developer's comments or formatting: such a
+        // pipeline keeps its block and is listed as kept.
+        if !self
+            .definition_text(&usage.project_id, &usage.pipeline_id, view.storage)?
+            .is_some_and(|current| rewrite_keeps_text(&current))
+        {
             return Ok(false);
         }
         let relative = definition_relative_path(&usage.pipeline_id);

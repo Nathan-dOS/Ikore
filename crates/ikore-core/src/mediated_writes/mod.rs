@@ -164,12 +164,14 @@ impl PersistenceService {
         if review_policy::is_review_policy_path(&relative) && actor.author != Author::Developer {
             return Err(invalid("REVIEW.md is developer policy."));
         }
-        // F28 3A: an agent never rewrites a pipeline definition, its own included.
-        if crate::pipeline_files::is_definition_path(&relative) && actor.author != Author::Developer
+        let db = self.connection()?;
+        // F28 3A: an agent never rewrites a pipeline definition, its own included, by any
+        // spelling of the path (short names, case).
+        if actor.author != Author::Developer
+            && crate::pipeline_files::resolves_to_definition(&root(&db, project)?, &relative)
         {
             return Err(invalid("Pipeline definitions are developer policy."));
         }
-        let db = self.connection()?;
         ownership::active(&db, project, &actor.execution)?;
         crate::git_tool::base::guard(&db, project, &actor.execution)?;
         let before = current(&root(&db, project)?, &relative)?;

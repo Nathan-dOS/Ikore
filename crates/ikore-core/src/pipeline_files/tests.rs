@@ -248,3 +248,64 @@ fn malformed_yaml_and_a_non_mapping_root_are_refused_with_a_line() {
         ("pipeline_file.root_not_mapping", Some(1))
     );
 }
+
+#[test]
+fn definition_folder_is_recognised_by_any_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipelines = dir.path().join(".ikore").join("pipelines");
+    std::fs::create_dir_all(&pipelines).unwrap();
+    std::fs::write(pipelines.join("review.yaml"), "schemaVersion: 1\n").unwrap();
+    let root = dir.path();
+    assert!(resolves_to_definition(root, ".ikore/pipelines/review.yaml"));
+    assert!(resolves_to_definition(root, ".IKORE\\Pipelines/new.yaml"));
+    assert!(resolves_to_definition(root, "./.ikore/pipelines"));
+    assert!(!resolves_to_definition(root, ".ikore/other.yaml"));
+    assert!(!resolves_to_definition(root, "docs/pipelines/review.yaml"));
+    #[cfg(windows)]
+    {
+        // The 8.3 short names of `.ikore` and `pipelines`, when the volume creates them.
+        let segment = |path: &std::path::Path| {
+            short_name(path).and_then(|short| {
+                std::path::Path::new(&short)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+        };
+        if let (Some(ikore), Some(folder)) =
+            (segment(pipelines.parent().unwrap()), segment(&pipelines))
+            && ikore != ".ikore"
+        {
+            let relative = format!("{ikore}\\{folder}");
+            assert!(
+                resolves_to_definition(root, &format!("{relative}\\review.yaml")),
+                "{relative}"
+            );
+            assert!(resolves_to_definition(
+                root,
+                &format!("{relative}\\fresh.yaml")
+            ));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn short_name(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let long = path.canonicalize().ok()?;
+    let text = long
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
+    let wide: Vec<u16> = std::ffi::OsStr::new(&text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut buffer = vec![0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated and `buffer` holds the length passed.
+    let length = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), 1024) };
+    if length == 0 || length >= 1024 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buffer[..length as usize]))
+}
