@@ -1,0 +1,593 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Engine tests drive a temporary project through claims and finishes."
+)]
+
+use std::sync::{Arc, Barrier};
+
+use super::*;
+use crate::persistence_service::CreateProjectRequest;
+use crate::pipeline_files::execution::ExecutionTrigger;
+use crate::pipeline_files::registry::definition_relative_path;
+
+/// Two branches between a planner and a join: `plan → docs`, `plan → code`, `docs + code → join`.
+const DIAMOND: &str = "\
+schemaVersion: 1
+name: Diamond
+artifactTypes:
+  - {name: plan, format: markdown}
+agents:
+  - {id: plan, instructions: Plan., agent: {transport: cli, backend: codex, model: gpt-5}}
+  - id: docs
+    instructions: Docs.
+    agent: {transport: cli, backend: codex, model: gpt-5}
+  - id: code
+    instructions: Code.
+    agent: {transport: cli, backend: codex, model: gpt-5}
+  - {id: join, instructions: Join., agent: {transport: cli, backend: codex, model: gpt-5}}
+links:
+  - {from: plan, to: docs, kind: forward, artifact: plan}
+  - {from: plan, to: code, kind: forward}
+  - {from: docs, to: join, kind: forward}
+  - {from: code, to: join, kind: forward}
+input: {delivery: [plan], hiddenFrom: [code], trigger: {kind: manual}}
+";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    service: PersistenceService,
+    project: String,
+}
+
+fn fixture(yaml: &str) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let service = PersistenceService::initialize(dir.path()).unwrap();
+    let project = service
+        .create_project(CreateProjectRequest {
+            workspace_path: root.to_string_lossy().into_owned(),
+            name: None,
+        })
+        .unwrap()
+        .project
+        .id;
+    let f = Fixture {
+        _dir: dir,
+        root,
+        service,
+        project,
+    };
+    f.write("flow", yaml);
+    let sha = f
+        .service
+        .pipeline_definition(&f.project, "flow")
+        .unwrap()
+        .unwrap()
+        .content_sha256
+        .unwrap();
+    f.service
+        .activate_pipeline(&f.project, "flow", &sha)
+        .unwrap();
+    f
+}
+
+impl Fixture {
+    fn write(&self, id: &str, yaml: &str) {
+        let path = self.root.join(definition_relative_path(id));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, yaml).unwrap();
+    }
+
+    fn start(&self, trigger: ExecutionTrigger, input: Option<&str>) -> StartPipelineOutcome {
+        self.service
+            .start_pipeline_execution(StartPipelineRequest {
+                project_id: self.project.clone(),
+                pipeline_id: "flow".into(),
+                branch: None,
+                trigger,
+                origin: JobOrigin::Developer,
+                input: input.map(str::to_owned),
+            })
+            .unwrap()
+    }
+
+    fn started(&self) -> String {
+        match self.start(ExecutionTrigger::Manual, Some("Write the guide.")) {
+            StartPipelineOutcome::Started { execution_id, .. } => execution_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn view(&self, id: &str) -> PipelineExecutionView {
+        self.service.pipeline_execution(id).unwrap().unwrap()
+    }
+
+    fn claim(&self) -> Option<NodeClaim> {
+        self.service.claim_next_pipeline_node().unwrap()
+    }
+
+    fn answer(&self, claim: &NodeClaim, raw: &str) {
+        self.service
+            .finish_pipeline_node(
+                claim,
+                NodeAnswer::Answered {
+                    raw: raw.into(),
+                    terminal_run_id: None,
+                },
+                false,
+            )
+            .unwrap();
+        self.service.disk_finished(&claim.slot_token).unwrap();
+    }
+}
+
+#[test]
+fn a_join_waits_for_both_branches_and_each_agent_sees_only_what_was_sent_to_it() {
+    let f = fixture(DIAMOND);
+    let execution = f.started();
+    let plan = f.claim().unwrap();
+    assert_eq!(plan.agent.id.as_str(), "plan");
+    assert!(f.claim().is_none(), "the branches wait for the planner");
+    let context = f.service.node_context(&plan).unwrap();
+    assert!(context.user.contains("## Task input"), "{}", context.user);
+    f.answer(&plan, "The plan.");
+
+    let first = f.claim().unwrap();
+    let second = f.claim().unwrap();
+    let mut branches = [first.agent.id.as_str(), second.agent.id.as_str()];
+    branches.sort_unstable();
+    assert_eq!(branches, ["code", "docs"], "both branches run at once");
+    assert!(f.claim().is_none(), "the join waits for both branches");
+
+    // `docs` receives the typed artifact, `code` the plain result, and `code` never sees the
+    // input it is hidden from (N3, N15).
+    let (docs, code) = if first.agent.id.as_str() == "docs" {
+        (&first, &second)
+    } else {
+        (&second, &first)
+    };
+    let docs_context = f.service.node_context(docs).unwrap();
+    assert!(docs_context.user.contains("## Artifact `plan` from `plan`"));
+    assert!(
+        docs_context
+            .user
+            .contains("## Pipeline input (context only")
+    );
+    let code_context = f.service.node_context(code).unwrap();
+    assert!(code_context.user.contains("## Result from `plan`"));
+    assert!(!code_context.user.contains("Write the guide."));
+
+    f.answer(docs, "Docs done.");
+    assert!(f.claim().is_none(), "one branch is not enough for the join");
+    f.answer(code, "Code done.");
+    let join = f.claim().unwrap();
+    assert_eq!(join.agent.id.as_str(), "join");
+    let join_context = f.service.node_context(&join).unwrap();
+    assert!(join_context.user.contains("Docs done.") && join_context.user.contains("Code done."));
+    assert!(
+        !join_context.user.contains("The plan."),
+        "the plan was never sent to the join"
+    );
+    f.answer(&join, "All joined.");
+
+    let view = f.view(&execution);
+    assert_eq!(view.status, ExecutionStatus::Completed);
+    assert!(
+        view.nodes
+            .iter()
+            .all(|node| node.status == NodeStatus::Completed)
+    );
+    let no_slots: i64 = f
+        .service
+        .connection()
+        .unwrap()
+        .query_row("SELECT count(*) FROM runtime_slots", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(no_slots, 0, "every slot was released");
+}
+
+#[test]
+fn concurrent_claimers_admit_each_ready_node_once() {
+    let f = fixture(DIAMOND);
+    f.started();
+    let plan = f.claim().unwrap();
+    f.answer(&plan, "The plan.");
+    let service = f.service.clone();
+    let barrier = Arc::new(Barrier::new(4));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let service = service.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                service
+                    .claim_next_pipeline_node()
+                    .unwrap()
+                    .map(|claim| claim.agent.id.as_str().to_owned())
+            })
+        })
+        .collect();
+    let mut claimed: Vec<String> = handles
+        .into_iter()
+        .filter_map(|handle| handle.join().unwrap())
+        .collect();
+    claimed.sort();
+    assert_eq!(claimed, ["code", "docs"]);
+    let running: i64 = f
+        .service
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM pipeline_node_runs WHERE status='running'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(running, 2);
+}
+
+#[test]
+fn simultaneous_triggers_follow_the_retrigger_policy() {
+    // Queue (default): two real concurrent triggers start one execution and queue the other.
+    let f = fixture(DIAMOND);
+    let service = f.service.clone();
+    let project = f.project.clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let starts: Vec<_> = (0..2)
+        .map(|_| {
+            let (service, project, barrier) =
+                (service.clone(), project.clone(), Arc::clone(&barrier));
+            std::thread::spawn(move || {
+                barrier.wait();
+                service
+                    .start_pipeline_execution(StartPipelineRequest {
+                        project_id: project,
+                        pipeline_id: "flow".into(),
+                        branch: None,
+                        trigger: ExecutionTrigger::Manual,
+                        origin: JobOrigin::Developer,
+                        input: None,
+                    })
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut statuses: Vec<ExecutionStatus> = starts
+        .into_iter()
+        .map(|handle| match handle.join().unwrap() {
+            StartPipelineOutcome::Started { status, .. } => status,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    statuses.sort_by_key(|status| status.as_db());
+    assert_eq!(
+        statuses,
+        [ExecutionStatus::Queued, ExecutionStatus::Running]
+    );
+
+    // Cancel previous: the new trigger stops the running one.
+    let cancelling = fixture(&DIAMOND.replacen(
+        "name: Diamond",
+        "name: Diamond\nretrigger: cancel_previous",
+        1,
+    ));
+    let first = cancelling.started();
+    let running = cancelling.claim().unwrap();
+    let StartPipelineOutcome::Started { cancelled, .. } =
+        cancelling.start(ExecutionTrigger::Manual, None)
+    else {
+        panic!("the second trigger starts");
+    };
+    assert_eq!(cancelled, vec![first.clone()]);
+    // The late answer of the cancelled run hands nothing on.
+    cancelling.answer(&running, "Too late.");
+    let view = cancelling.view(&first);
+    assert_eq!(view.status, ExecutionStatus::Cancelled);
+    assert!(view.artifacts.is_empty());
+
+    // Parallel is only possible for a pipeline that writes nothing: here both run.
+    let parallel =
+        fixture(&DIAMOND.replacen("name: Diamond", "name: Diamond\nretrigger: parallel", 1));
+    for _ in 0..2 {
+        let StartPipelineOutcome::Started { status, .. } =
+            parallel.start(ExecutionTrigger::Manual, None)
+        else {
+            panic!("parallel starts");
+        };
+        assert_eq!(status, ExecutionStatus::Running);
+    }
+}
+
+#[test]
+fn a_queued_execution_starts_when_the_previous_one_ends() {
+    let f = fixture(DIAMOND);
+    let first = f.started();
+    let second = f.started();
+    assert_eq!(f.view(&second).status, ExecutionStatus::Queued);
+    for _ in 0..4 {
+        let claim = f.claim().unwrap();
+        assert_eq!(claim.execution_id, first, "the queued one waits");
+        f.answer(&claim, "Done.");
+    }
+    assert_eq!(f.view(&first).status, ExecutionStatus::Completed);
+    let next = f.claim().unwrap();
+    assert_eq!(next.execution_id, second);
+}
+
+#[test]
+fn an_event_delivered_twice_starts_one_execution() {
+    let f = fixture(DIAMOND);
+    let trigger = ExecutionTrigger::DefaultEvent {
+        key: "outbox-1".into(),
+        payload: "{}".into(),
+    };
+    let StartPipelineOutcome::Started { execution_id, .. } = f.start(trigger.clone(), None) else {
+        panic!("first delivery starts");
+    };
+    assert_eq!(
+        f.start(trigger, None),
+        StartPipelineOutcome::Duplicate { execution_id }
+    );
+}
+
+#[test]
+fn an_inactive_invalid_or_unconfirmed_definition_never_starts() {
+    let f = fixture(DIAMOND);
+    // A pull adds an internet grant: nothing starts until the developer confirms.
+    f.write(
+        "flow",
+        &DIAMOND.replacen(
+            "  - id: docs\n    instructions: Docs.\n",
+            "  - id: docs\n    instructions: Docs.\n    permissions: {internet: true}\n",
+            1,
+        ),
+    );
+    assert!(matches!(
+        f.start(ExecutionTrigger::Manual, None),
+        StartPipelineOutcome::Refused {
+            reason: NotRunnable::NeedsConfirmation { .. }
+        }
+    ));
+    // A duplicate key refuses the file whole, even though an earlier revision was approved.
+    f.write(
+        "flow",
+        &DIAMOND.replacen("name: Diamond", "name: Diamond\nname: Again", 1),
+    );
+    assert!(matches!(
+        f.start(ExecutionTrigger::Manual, None),
+        StartPipelineOutcome::Refused {
+            reason: NotRunnable::Invalid { .. }
+        }
+    ));
+    let count: i64 = f
+        .service
+        .connection()
+        .unwrap()
+        .query_row("SELECT count(*) FROM pipeline_executions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    // Another branch is read-only.
+    f.write("flow", DIAMOND);
+    assert!(matches!(
+        f.service
+            .start_pipeline_execution(StartPipelineRequest {
+                project_id: f.project.clone(),
+                pipeline_id: "flow".into(),
+                branch: Some("other".into()),
+                trigger: ExecutionTrigger::Manual,
+                origin: JobOrigin::Developer,
+                input: None,
+            })
+            .unwrap(),
+        StartPipelineOutcome::Refused {
+            reason: NotRunnable::ReadOnlyBranch { .. }
+        }
+    ));
+}
+
+#[test]
+fn pause_waits_for_running_agents_and_stop_cancels_them() {
+    let f = fixture(DIAMOND);
+    let execution = f.started();
+    let plan = f.claim().unwrap();
+    assert_eq!(
+        f.service.pause_pipeline_execution(&execution).unwrap(),
+        ExecutionStatus::Running,
+        "the running agent finishes its run"
+    );
+    f.answer(&plan, "The plan.");
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Paused);
+    assert!(f.claim().is_none(), "no agent starts while paused");
+    f.service.resume_pipeline_execution(&execution).unwrap();
+    let branch = f.claim().unwrap();
+    assert_eq!(
+        f.service.stop_pipeline_execution(&execution).unwrap(),
+        ExecutionStatus::Cancelled
+    );
+    f.answer(&branch, "Late.");
+    let view = f.view(&execution);
+    assert_eq!(view.status, ExecutionStatus::Cancelled);
+    assert!(view.finished_at.is_some());
+    assert!(f.claim().is_none());
+}
+
+#[test]
+fn a_crash_interrupts_running_agents_and_resume_runs_them_again() {
+    let f = fixture(DIAMOND);
+    let execution = f.started();
+    let plan = f.claim().unwrap();
+    // The app closed with the planner running.
+    f.service.recover_pipeline_executions().unwrap();
+    let view = f.view(&execution);
+    assert_eq!(view.status, ExecutionStatus::Interrupted);
+    assert_eq!(view.node("plan").unwrap().status, NodeStatus::Interrupted);
+    assert!(f.claim().is_none());
+    // The process that was cut answers late: nothing changes.
+    f.answer(&plan, "Ghost answer.");
+    assert_eq!(
+        f.view(&execution).node("plan").unwrap().status,
+        NodeStatus::Interrupted
+    );
+    f.service.resume_pipeline_execution(&execution).unwrap();
+    let again = f.claim().unwrap();
+    assert_eq!((again.agent.id.as_str(), again.run_index), ("plan", 2));
+}
+
+#[test]
+fn a_failed_agent_fails_the_execution_and_an_invalid_artifact_is_a_failure() {
+    let schema = DIAMOND.replacen(
+        "  - {name: plan, format: markdown}",
+        "  - {name: plan, format: json, jsonSchema: {type: object, required: [steps]}}",
+        1,
+    );
+    let f = fixture(&schema);
+    let execution = f.started();
+    let plan = f.claim().unwrap();
+    f.answer(&plan, r#"{"wrong": true}"#);
+    let view = f.view(&execution);
+    assert_eq!(view.status, ExecutionStatus::Failed);
+    assert!(view.error.unwrap().contains("does not match its schema"));
+    assert!(
+        view.nodes
+            .iter()
+            .filter(|node| node.agent_id != "plan")
+            .all(|node| node.status == NodeStatus::Cancelled)
+    );
+}
+
+#[test]
+fn the_project_ceiling_reduces_what_an_agent_may_do() {
+    let permissions = AgentPermissionsV1 {
+        write_files: PathScopeV1 {
+            folders: vec!["docs".into()],
+            extensions: Vec::new(),
+        },
+        internet: true,
+        ..AgentPermissionsV1::default()
+    };
+    let (reduced, removed) = apply_ceiling(
+        &permissions,
+        ProjectAccessCeiling {
+            repository_edit: false,
+            internet: false,
+            ..ProjectAccessCeiling::default()
+        },
+    );
+    assert!(reduced.write_files.folders.is_empty());
+    assert!(!reduced.internet);
+    assert_eq!(removed, ["writing files", "internet"]);
+}
+
+const NOTES: &str = "\
+schemaVersion: 1
+name: Notes
+agents:
+  - {id: scribe, instructions: Tidy the note., agent: {transport: cli, backend: codex, model: gpt-5}}
+input: {delivery: [scribe], trigger: {kind: manual}}
+";
+
+fn record_note_event(f: &Fixture, note: &str) -> bool {
+    let db = f.service.connection().unwrap();
+    PersistenceService::record_domain_event_in_tx(
+        &db,
+        &f.project,
+        crate::custom_pipelines::DomainEvent::NoteCaptured,
+        None,
+        Some(note),
+        serde_json::json!({"kind": "domain_event", "event": "note_captured", "noteId": note}),
+        &now_text(&f.service),
+    )
+    .unwrap()
+}
+
+fn dispatch(f: &Fixture) -> usize {
+    f.service.refresh_event_listeners().unwrap();
+    f.service.dispatch_domain_triggers().unwrap()
+}
+
+fn executions(f: &Fixture) -> i64 {
+    f.service
+        .connection()
+        .unwrap()
+        .query_row("SELECT count(*) FROM pipeline_executions", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_external_widening_launches_nothing_until_confirmed_then_runs_once_per_event() {
+    let f = fixture(NOTES);
+    // A manual pipeline listens to no event.
+    assert!(!record_note_event(&f, "n0"));
+    // A pull turns it into an automatic one and grants the internet.
+    let wider = NOTES
+        .replacen(
+            "trigger: {kind: manual}",
+            "trigger: {kind: domain_event, event: note_captured}",
+            1,
+        )
+        .replacen(
+            "instructions: Tidy the note., agent",
+            "instructions: Tidy the note., permissions: {internet: true}, agent",
+            1,
+        );
+    f.write("flow", &wider);
+    // The registry still holds the approved manual revision: no event is even queued, and a
+    // read of the files suspends the pipeline instead of activating the new trigger.
+    assert!(!record_note_event(&f, "n1"));
+    f.service.scan_pipeline_definitions(&f.project).unwrap();
+    assert!(!record_note_event(&f, "n2"));
+    assert_eq!(dispatch(&f), 0);
+    assert_eq!(
+        executions(&f),
+        0,
+        "zero automatic launches before confirmation"
+    );
+
+    let sha = f
+        .service
+        .pipeline_definition(&f.project, "flow")
+        .unwrap()
+        .unwrap()
+        .content_sha256
+        .unwrap();
+    f.service
+        .activate_pipeline(&f.project, "flow", &sha)
+        .unwrap();
+    assert!(record_note_event(&f, "n3"));
+    assert_eq!(dispatch(&f), 1);
+    assert_eq!(dispatch(&f), 0, "a dispatched event never starts twice");
+    assert_eq!(executions(&f), 1);
+    let (kind, origin): (String, String) = f
+        .service
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT trigger_kind, origin FROM pipeline_executions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (kind.as_str(), origin.as_str()),
+        ("domain_event", "background")
+    );
+
+    // An edit that breaks the file, made after the event was queued, is judged before dispatch.
+    assert!(record_note_event(&f, "n4"));
+    f.write(
+        "flow",
+        &wider.replacen("name: Notes", "name: Notes\nname: Twice", 1),
+    );
+    assert_eq!(dispatch(&f), 0);
+    assert_eq!(
+        executions(&f),
+        1,
+        "an invalid revision never runs from the cache"
+    );
+}

@@ -178,3 +178,56 @@ fn an_interrupted_v96_leaves_nothing_behind_and_applies_cleanly_on_the_next_star
             .is_empty()
     );
 }
+
+#[test]
+fn v96_to_v97_adds_executions_and_keeps_definitions_and_their_activation() {
+    let (data, workspace, path) = legacy_database(96);
+    fs::create_dir_all(workspace.join(".ikore/pipelines")).unwrap();
+    fs::write(workspace.join(".ikore/pipelines/docs.yaml"), DOCS_YAML).unwrap();
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO pipeline_definitions(project_id,pipeline_id,storage,relative_path,state,
+                 discovered_at,updated_at)
+             VALUES('upgrade-project','docs','repository','.ikore/pipelines/docs.yaml','valid',
+                 'before','before')",
+            [],
+        )
+        .unwrap();
+    }
+    let before = table_sql(&path);
+    let service = PersistenceService::initialize(data.path()).unwrap();
+    let views = service
+        .scan_pipeline_definitions("upgrade-project")
+        .unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].state, DefinitionState::Valid);
+    assert!(
+        service
+            .pipeline_executions("upgrade-project", "docs")
+            .unwrap()
+            .is_empty()
+    );
+    drop(service);
+    drop(PersistenceService::initialize(data.path()).unwrap());
+    let after = table_sql(&path);
+    for (table, sql) in &before {
+        let kept = after
+            .iter()
+            .find(|(name, _)| name == table)
+            .map(|(_, sql)| sql.as_str());
+        assert_eq!(
+            kept,
+            Some(sql.as_str()),
+            "V97 is additive and keeps {table}"
+        );
+    }
+    for table in [
+        "pipeline_executions",
+        "pipeline_node_runs",
+        "pipeline_artifacts",
+        "pipeline_node_edits",
+    ] {
+        assert!(after.iter().any(|(name, _)| name == table), "{table}");
+    }
+}

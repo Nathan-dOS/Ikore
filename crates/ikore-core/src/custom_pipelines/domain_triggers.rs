@@ -43,8 +43,10 @@ impl PersistenceService {
         payload: Value,
         at: &str,
     ) -> Result<bool, PersistenceServiceError> {
+        // F28 3A: an activated repository pipeline listens like a legacy box.
         if !listeners(tx, project_id)?
             .iter()
+            .chain(super::pipeline_engine::file_listeners(tx, project_id)?.iter())
             .any(|(_, trigger)| trigger_matches(trigger, event, stage))
         {
             return Ok(false);
@@ -95,6 +97,7 @@ impl PersistenceService {
         }
 
         let mut started = 0usize;
+        let mut processes = Vec::new();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let at = now();
         for (outbox_id, project_id, event_raw, stage, payload) in pending {
@@ -122,7 +125,38 @@ impl PersistenceService {
                 .filter(|(_, trigger)| trigger_matches(trigger, event, stage.as_deref()))
                 .map(|(pipeline_id, _)| pipeline_id)
                 .collect();
-            if matching.is_empty() {
+            let files: Vec<String> = super::pipeline_engine::file_listeners(&tx, &project_id)?
+                .into_iter()
+                .filter(|(_, trigger)| trigger_matches(trigger, event, stage.as_deref()))
+                .map(|(pipeline_id, _)| pipeline_id)
+                .collect();
+            let mut started_any = false;
+            for pipeline_id in &files {
+                let start = super::pipeline_engine::start_from_registry_in_tx(
+                    &tx,
+                    &project_id,
+                    pipeline_id,
+                    crate::pipeline_files::execution::ExecutionTrigger::DomainEvent {
+                        key: outbox_id.clone(),
+                        payload: payload.clone(),
+                    },
+                    &at,
+                )?;
+                match start.outcome {
+                    crate::pipeline_files::execution::StartPipelineOutcome::Started { .. } => {
+                        started += 1;
+                        started_any = true;
+                    }
+                    crate::pipeline_files::execution::StartPipelineOutcome::Duplicate {
+                        ..
+                    } => {
+                        started_any = true;
+                    }
+                    crate::pipeline_files::execution::StartPipelineOutcome::Refused { .. } => {}
+                }
+                processes.extend(start.processes);
+            }
+            if matching.is_empty() && !started_any {
                 tx.execute(
                     "UPDATE domain_trigger_outbox
                         SET state='discarded', discard_reason=?2, dispatched_at=?3
@@ -135,7 +169,6 @@ impl PersistenceService {
                 payload,
                 outbox_id: outbox_id.clone(),
             };
-            let mut started_any = false;
             for pipeline_id in matching {
                 let already: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM custom_pipeline_runs WHERE pipeline_id=?1 AND domain_event_id=?2)",
@@ -164,6 +197,7 @@ impl PersistenceService {
             )?;
         }
         tx.commit()?;
+        self.cancel_node_processes(&processes);
         if started > 0 {
             self.runtime_control.wakeup.notify_waiters();
         }

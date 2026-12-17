@@ -1,0 +1,1557 @@
+//! Executions of repository pipeline definitions as a graph (`F28 3A`). A module of
+//! `persistence_service`, next to the automation lane that drives it.
+//!
+//! An execution pins the revision it started from (`N66`); a later edit of the file only reaches
+//! the next execution. Each agent is a node: it starts once every agent linked into it finished
+//! (a join waits for all branches), takes one unified admission slot like any CLI run (`2A`),
+//! and hands its answer only to the agents its links name (`N15`). A new trigger while the
+//! pipeline runs follows `retrigger` (`N44`): queue behind it (default), cancel it, or run in
+//! parallel, which the strict reader only allows when no agent writes. Claims, retriggers and
+//! finishes are each one IMMEDIATE transaction, so two concurrent triggers or claimers admit
+//! each ready node once. No transaction is held while an agent, Git or a file is awaited.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use ikore_contracts::custom_pipeline::StepTransport;
+use ikore_contracts::exchange::{
+    AgentProducer, ExchangeItemV1, ExchangeKind, HumanSource, Producer,
+};
+use ikore_contracts::pipeline_file::{
+    AgentBlockV1, AgentPermissionsV1, PathScopeV1, PipelineFileV1, RetriggerPolicy,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{PersistenceService, PersistenceServiceError as Error};
+use crate::custom_pipelines::prompt;
+use crate::exchange::render::{PROVENANCE_LEGEND, render_for_model};
+use crate::host::policy::{JobOrigin, resolve_agent_runtime_policy};
+use crate::pipeline_files::execution::{
+    ArtifactView, ExecutionStatus, ExecutionTrigger, NodeOutputs, NodeRunView, NodeStatus,
+    PipelineExecutionView, StartPipelineOutcome, StartPipelineRequest, agent_version,
+    output_contract, parse_node_output,
+};
+use crate::pipeline_files::graph::PipelineGraph;
+use crate::pipeline_files::registry::{NotRunnable, ProjectAccessCeiling, RunnableDefinition};
+use crate::terminals::{
+    AutomationStepRequest, CliBackend, ExecutionOrigin, TerminalError, ThinkingLevel,
+};
+
+/// Token prefix of the unified admission slot a running node holds.
+pub(crate) const NODE_SLOT_PREFIX: &str = "pipeline-node:";
+/// Cancellation-registry key of a running node.
+fn node_cancellation_key(node_run_id: &str) -> String {
+    format!("{NODE_SLOT_PREFIX}{node_run_id}")
+}
+
+const INTERRUPTED: &str = "The app closed while this agent ran.";
+
+/// One node the lane admitted, with what it runs.
+#[derive(Debug, Clone)]
+pub(crate) struct NodeClaim {
+    pub(crate) node_run_id: String,
+    pub(crate) execution_id: String,
+    pub(crate) project_id: String,
+    pub(crate) pipeline_id: String,
+    pub(crate) run_index: u32,
+    pub(crate) agent: AgentBlockV1,
+    pub(crate) agent_version: String,
+    pub(crate) file: PipelineFileV1,
+    pub(crate) relative_path: String,
+    pub(crate) repository: bool,
+    pub(crate) origin: JobOrigin,
+    pub(crate) trigger_kind: String,
+    pub(crate) trigger_payload: Option<String>,
+    pub(crate) input: Option<String>,
+    pub(crate) slot_token: String,
+}
+
+/// What a node's agent answered, or why it did not.
+pub(crate) enum NodeAnswer {
+    Answered {
+        raw: String,
+        terminal_run_id: Option<String>,
+    },
+    Failed {
+        error: String,
+        terminal_run_id: Option<String>,
+    },
+    Cancelled,
+}
+
+/// The effective permissions of one agent in one project: the block's own, reduced to the
+/// project's ceiling (`N40`), plus the developer's local overrides (`N9`, `I33`).
+pub(crate) fn apply_ceiling(
+    permissions: &AgentPermissionsV1,
+    ceiling: ProjectAccessCeiling,
+) -> (AgentPermissionsV1, Vec<String>) {
+    let mut reduced = permissions.clone();
+    let mut removed = Vec::new();
+    if !ceiling.repository_edit && !reduced.write_files.folders.is_empty() {
+        reduced.write_files = PathScopeV1::default();
+        removed.push("writing files".to_owned());
+    }
+    if !ceiling.run_commands && !reduced.run_commands.is_empty() {
+        reduced.run_commands.clear();
+        removed.push("running commands".to_owned());
+    }
+    if !ceiling.internet && reduced.internet {
+        reduced.internet = false;
+        removed.push("internet".to_owned());
+    }
+    if !ceiling.external_mcp && !reduced.external_mcp.is_empty() {
+        reduced.external_mcp.clear();
+        removed.push("external MCP servers".to_owned());
+    }
+    (reduced, removed)
+}
+
+fn has_toolbox_scope(permissions: &AgentPermissionsV1) -> bool {
+    !permissions.read_files.folders.is_empty()
+        || !permissions.write_files.folders.is_empty()
+        || !permissions.run_commands.is_empty()
+}
+
+struct NodeRow {
+    id: String,
+    agent_id: String,
+    run_index: u32,
+    status: NodeStatus,
+    agent_json: String,
+    agent_version: String,
+}
+
+fn latest_nodes(db: &Connection, execution_id: &str) -> Result<HashMap<String, NodeRow>, Error> {
+    let mut statement = db.prepare(
+        "SELECT id, agent_id, run_index, status, agent_json, agent_version
+           FROM pipeline_node_runs WHERE execution_id=?1 ORDER BY run_index",
+    )?;
+    let rows = statement
+        .query_map([execution_id], |row| {
+            Ok(NodeRow {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                run_index: row.get(2)?,
+                status: NodeStatus::parse(&row.get::<_, String>(3)?).unwrap_or(NodeStatus::Failed),
+                agent_json: row.get(4)?,
+                agent_version: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut latest = HashMap::new();
+    for row in rows {
+        latest.insert(row.agent_id.clone(), row);
+    }
+    Ok(latest)
+}
+
+fn now_text(service: &PersistenceService) -> String {
+    service.clock.now().to_rfc3339()
+}
+
+fn json<T: serde::Serialize>(value: &T) -> Result<String, Error> {
+    serde_json::to_string(value).map_err(|error| Error::Runtime(error.to_string()))
+}
+
+/// Ends every waiting node of an execution and returns the running ones, whose processes the
+/// caller cancels once the transaction committed.
+fn stop_execution_in(
+    db: &Connection,
+    execution_id: &str,
+    status: ExecutionStatus,
+    error: Option<&str>,
+    now: &str,
+) -> Result<Vec<String>, Error> {
+    db.execute(
+        "UPDATE pipeline_node_runs SET status='cancelled', finished_at=?2
+          WHERE execution_id=?1 AND status='waiting'",
+        params![execution_id, now],
+    )?;
+    let running: Vec<String> = db
+        .prepare("SELECT id FROM pipeline_node_runs WHERE execution_id=?1 AND status='running'")?
+        .query_map([execution_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    db.execute(
+        "UPDATE pipeline_executions
+            SET status=?2, error=COALESCE(?3, error), updated_at=?4,
+                finished_at=CASE WHEN ?5 THEN ?4 ELSE finished_at END
+          WHERE id=?1",
+        params![execution_id, status.as_db(), error, now, running.is_empty()],
+    )?;
+    Ok(running)
+}
+
+impl PersistenceService {
+    pub(crate) fn cancel_node_processes(&self, node_run_ids: &[String]) {
+        let Ok(guard) = self.runtime_control.cancellations.lock() else {
+            return;
+        };
+        for id in node_run_ids {
+            if let Some(token) = guard.get(&node_cancellation_key(id)) {
+                token.cancel();
+            }
+        }
+    }
+
+    /// Reads again, before a dispatcher decides, the definitions of every project with a pending
+    /// event: an external edit, pull or branch switch since the last read is judged now, so an
+    /// unconfirmed widening or an invalid file is never started by an event (`F28-Q47`, `N98`).
+    pub(crate) fn refresh_event_listeners(&self) -> Result<(), Error> {
+        let projects: Vec<String> = {
+            let db = self.connection()?;
+            db.prepare(
+                "SELECT DISTINCT project_id FROM (
+                     SELECT project_id FROM pipeline_trigger_outbox WHERE state='pending'
+                     UNION SELECT project_id FROM domain_trigger_outbox WHERE state='pending')
+                  WHERE project_id IN (SELECT project_id FROM pipeline_definitions)",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?
+        };
+        for project in projects {
+            if let Err(error) = self.scan_pipeline_definitions(&project) {
+                eprintln!("pipeline definitions of {project}: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts an execution of a definition, as a developer click, an app action or an event
+    /// asks. The definition is read again from its source first: an invalid, inactive or
+    /// unconfirmed revision never starts (`N98`, `F28-Q47`, `F28-Q53`).
+    pub fn start_pipeline_execution(
+        &self,
+        request: StartPipelineRequest,
+    ) -> Result<StartPipelineOutcome, Error> {
+        let runnable =
+            match self.resolve_runnable_pipeline(&request.project_id, &request.pipeline_id)? {
+                Ok(runnable) => runnable,
+                Err(reason) => return Ok(StartPipelineOutcome::Refused { reason }),
+            };
+        if let Some(branch) = request.branch.as_deref()
+            && runnable.branch.as_deref() != Some(branch)
+        {
+            return Ok(StartPipelineOutcome::Refused {
+                reason: NotRunnable::ReadOnlyBranch {
+                    branch: branch.to_owned(),
+                },
+            });
+        }
+        let input = request
+            .input
+            .as_deref()
+            .map(crate::llm::adapter::sanitize_model_text)
+            .transpose()
+            .map_err(|error| Error::Validation(error.to_string()))?;
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        let started = start_in_tx(&tx, &request, &runnable, input.as_deref(), &now)?;
+        tx.commit()?;
+        self.cancel_node_processes(&started.processes);
+        if matches!(started.outcome, StartPipelineOutcome::Started { .. }) {
+            self.runtime_control.wakeup.notify_waiters();
+        }
+        Ok(started.outcome)
+    }
+
+    /// One execution with every node run and artifact.
+    pub fn pipeline_execution(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<PipelineExecutionView>, Error> {
+        let db = self.connection()?;
+        execution_view(&db, execution_id)
+    }
+
+    /// The executions of one pipeline, newest first.
+    pub fn pipeline_executions(
+        &self,
+        project_id: &str,
+        pipeline_id: &str,
+    ) -> Result<Vec<PipelineExecutionView>, Error> {
+        let db = self.connection()?;
+        let ids: Vec<String> = db
+            .prepare(
+                "SELECT id FROM pipeline_executions WHERE project_id=?1 AND pipeline_id=?2
+                  ORDER BY created_at DESC, id DESC",
+            )?
+            .query_map(params![project_id, pipeline_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut views = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(view) = execution_view(&db, &id)? {
+                views.push(view);
+            }
+        }
+        Ok(views)
+    }
+
+    /// Asks a running execution to stop at its next safe point: running agents finish their
+    /// current run, and no new agent starts until it resumes (`N66`).
+    pub fn pause_pipeline_execution(&self, execution_id: &str) -> Result<ExecutionStatus, Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = execution_status(&tx, execution_id)?;
+        if !matches!(status, ExecutionStatus::Running | ExecutionStatus::Queued) {
+            return Ok(status);
+        }
+        let now = now_text(self);
+        let running: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_node_runs WHERE execution_id=?1 AND status='running')",
+            [execution_id],
+            |row| row.get(0),
+        )?;
+        let next = if running {
+            ExecutionStatus::Running
+        } else {
+            ExecutionStatus::Paused
+        };
+        tx.execute(
+            "UPDATE pipeline_executions SET pause_requested=1, status=?2, updated_at=?3 WHERE id=?1",
+            params![execution_id, next.as_db(), now],
+        )?;
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// Resumes a paused or interrupted execution: interrupted agents run again as a new run.
+    pub fn resume_pipeline_execution(&self, execution_id: &str) -> Result<ExecutionStatus, Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = execution_status(&tx, execution_id)?;
+        if !matches!(
+            status,
+            ExecutionStatus::Paused | ExecutionStatus::Interrupted | ExecutionStatus::Running
+        ) {
+            return Ok(status);
+        }
+        let now = now_text(self);
+        for node in latest_nodes(&tx, execution_id)?.into_values() {
+            if node.status == NodeStatus::Interrupted {
+                tx.execute(
+                    "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index,
+                         agent_version, agent_json, status, created_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        execution_id,
+                        node.agent_id,
+                        node.run_index + 1,
+                        node.agent_version,
+                        node.agent_json,
+                        now
+                    ],
+                )?;
+            }
+        }
+        tx.execute(
+            "UPDATE pipeline_executions
+                SET pause_requested=0, status='running', error=NULL, updated_at=?2
+              WHERE id=?1",
+            params![execution_id, now],
+        )?;
+        tx.commit()?;
+        self.runtime_control.wakeup.notify_waiters();
+        Ok(ExecutionStatus::Running)
+    }
+
+    /// "Stop now" (`N66`, `N45`): cancels the execution and its running agents. Files the agents
+    /// already wrote stay as they are, for the developer to review.
+    pub fn stop_pipeline_execution(&self, execution_id: &str) -> Result<ExecutionStatus, Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = execution_status(&tx, execution_id)?;
+        if !(status.is_active() || status == ExecutionStatus::Interrupted) {
+            return Ok(status);
+        }
+        let now = now_text(self);
+        let running = stop_execution_in(
+            &tx,
+            execution_id,
+            ExecutionStatus::Cancelled,
+            Some("The developer stopped this execution."),
+            &now,
+        )?;
+        tx.commit()?;
+        self.cancel_node_processes(&running);
+        self.runtime_control.wakeup.notify_waiters();
+        Ok(ExecutionStatus::Cancelled)
+    }
+
+    /// A closed app left no process: a running agent is interrupted, its execution offers
+    /// `Resume`, and the slots it held are free again.
+    pub(crate) fn recover_pipeline_executions(&self) -> Result<(), Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        tx.execute(
+            "DELETE FROM runtime_slots WHERE token LIKE ?1",
+            [format!("{NODE_SLOT_PREFIX}%")],
+        )?;
+        let interrupted: Vec<String> = tx
+            .prepare("SELECT DISTINCT execution_id FROM pipeline_node_runs WHERE status='running'")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        tx.execute(
+            "UPDATE pipeline_node_runs SET status='interrupted', error=?2, finished_at=?1,
+                    slot_token=NULL
+              WHERE status='running'",
+            params![now, INTERRUPTED],
+        )?;
+        for execution_id in interrupted {
+            tx.execute(
+                "UPDATE pipeline_executions SET status='interrupted', error=?2, updated_at=?3
+                  WHERE id=?1 AND status IN ('running','paused')",
+                params![execution_id, INTERRUPTED, now],
+            )?;
+            tx.execute(
+                "UPDATE pipeline_executions SET status='cancelled', finished_at=?2, updated_at=?2
+                  WHERE id=?1 AND status='cancelled' AND finished_at IS NULL",
+                params![execution_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Admits the next ready node: its execution runs and is not pausing, every agent linked
+    /// into it delivered, no developer edit of it is open (`N8`), and unified admission and disk
+    /// allow one more run. The node is marked running in the same transaction that takes the
+    /// slot, so a concurrent claimer never admits it twice.
+    pub(crate) fn claim_next_pipeline_node(&self) -> Result<Option<NodeClaim>, Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        promote_queued(&tx, &now)?;
+        let executions: Vec<ExecutionRow> = tx
+            .prepare(
+                "SELECT id, project_id, pipeline_id, definition_json, relative_path, storage,
+                        origin, trigger_kind, trigger_payload, input_text
+                   FROM pipeline_executions
+                  WHERE status='running' AND pause_requested=0
+                  ORDER BY created_at, id",
+            )?
+            .query_map([], |row| {
+                Ok(ExecutionRow {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    pipeline_id: row.get(2)?,
+                    definition_json: row.get(3)?,
+                    relative_path: row.get(4)?,
+                    repository: row.get::<_, String>(5)? == "repository",
+                    origin: JobOrigin::parse_db_value(&row.get::<_, String>(6)?)
+                        .unwrap_or(JobOrigin::Developer),
+                    trigger_kind: row.get(7)?,
+                    trigger_payload: row.get(8)?,
+                    input: row.get(9)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let viewing = self.viewing_execution();
+        for execution in executions {
+            let Ok(file) = serde_json::from_str::<PipelineFileV1>(&execution.definition_json)
+            else {
+                stop_execution_in(
+                    &tx,
+                    &execution.id,
+                    ExecutionStatus::Failed,
+                    Some("The stored definition of this execution is unreadable."),
+                    &now,
+                )?;
+                continue;
+            };
+            let graph = PipelineGraph::new(&file);
+            let nodes = latest_nodes(&tx, &execution.id)?;
+            let editing: HashSet<String> = tx
+                .prepare(
+                    "SELECT agent_id FROM pipeline_node_edits
+                      WHERE execution_id=?1 AND state='editing'",
+                )?
+                .query_map([&execution.id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for &index in graph.order() {
+                let agent_id = graph.id(index).as_str();
+                let Some(node) = nodes.get(agent_id) else {
+                    continue;
+                };
+                if node.status != NodeStatus::Waiting || editing.contains(agent_id) {
+                    continue;
+                }
+                let ready = graph.predecessors(index).iter().all(|&before| {
+                    nodes
+                        .get(graph.id(before).as_str())
+                        .is_some_and(|row| row.status.delivered())
+                });
+                if !ready {
+                    continue;
+                }
+                let Ok(agent) = serde_json::from_str::<AgentBlockV1>(&node.agent_json) else {
+                    continue;
+                };
+                let policy = resolve_agent_runtime_policy(Some(&file), agent_id);
+                let is_viewing = viewing.as_deref() == Some(execution.id.as_str());
+                let priority = crate::host::admission::AdmissionPriority::classify(
+                    execution.origin,
+                    &policy,
+                    is_viewing,
+                );
+                let backend = match agent.agent.transport {
+                    StepTransport::Cli => {
+                        agent.agent.backend.as_deref().and_then(CliBackend::parse)
+                    }
+                    StepTransport::Api => None,
+                };
+                let decision = self.admit_execution_in_tx(
+                    &tx,
+                    &execution.project_id,
+                    &execution.id,
+                    priority,
+                    backend,
+                )?;
+                if !decision.is_admitted() {
+                    // Admission is per app: nothing else may start before the next wakeup.
+                    tx.commit()?;
+                    return Ok(None);
+                }
+                let slot_token = format!("{NODE_SLOT_PREFIX}{}", node.id);
+                let writes = !agent.permissions.write_files.folders.is_empty();
+                let access = if writes {
+                    crate::host::disk::Access::Write
+                } else {
+                    crate::host::disk::Access::Read
+                };
+                let Some(admission) = self.disk_admission(
+                    &tx,
+                    &execution.project_id,
+                    &execution.pipeline_id,
+                    &execution.id,
+                    access,
+                    &slot_token,
+                )?
+                else {
+                    continue;
+                };
+                let claimed = tx.execute(
+                    "UPDATE pipeline_node_runs SET status='running', started_at=?2, slot_token=?3
+                      WHERE id=?1 AND status='waiting'",
+                    params![node.id, now, slot_token],
+                )?;
+                if claimed == 0 {
+                    continue;
+                }
+                let class = if crate::host::policy::is_background_work(
+                    execution.origin,
+                    &policy,
+                    is_viewing,
+                ) {
+                    "background"
+                } else {
+                    "main"
+                };
+                tx.execute(
+                    "INSERT INTO runtime_slots(token, job_class, project_id, job_id, acquired_at)
+                     VALUES(?1, ?2, ?3, NULL, ?4)",
+                    params![slot_token, class, execution.project_id, now],
+                )?;
+                tx.execute(
+                    "UPDATE pipeline_executions SET updated_at=?2 WHERE id=?1",
+                    params![execution.id, now],
+                )?;
+                tx.commit()?;
+                admission.committed();
+                return Ok(Some(NodeClaim {
+                    node_run_id: node.id.clone(),
+                    execution_id: execution.id.clone(),
+                    project_id: execution.project_id.clone(),
+                    pipeline_id: execution.pipeline_id.clone(),
+                    run_index: node.run_index,
+                    agent_version: node.agent_version.clone(),
+                    agent,
+                    file,
+                    relative_path: execution.relative_path.clone(),
+                    repository: execution.repository,
+                    origin: execution.origin,
+                    trigger_kind: execution.trigger_kind.clone(),
+                    trigger_payload: execution.trigger_payload.clone(),
+                    input: execution.input.clone(),
+                    slot_token,
+                }));
+            }
+        }
+        tx.commit()?;
+        Ok(None)
+    }
+
+    /// Runs one admitted node to its end and records the outcome.
+    pub(crate) async fn run_pipeline_node(&self, claim: NodeClaim, shutdown: CancellationToken) {
+        let key = node_cancellation_key(&claim.node_run_id);
+        let token = CancellationToken::new();
+        self.register_job_cancellation(&key, token.clone());
+        // A stop that landed between the claim and the registration.
+        let service = self.clone();
+        let node = claim.node_run_id.clone();
+        if matches!(
+            tokio::task::spawn_blocking(move || service.node_status(&node)).await,
+            Ok(Ok(Some(status))) if status != NodeStatus::Running
+        ) {
+            token.cancel();
+        }
+        let answer = {
+            let work = self.answer_pipeline_node(&claim, &token);
+            tokio::pin!(work);
+            tokio::select! {
+                answer = &mut work => answer,
+                _ = shutdown.cancelled() => {
+                    token.cancel();
+                    work.await
+                }
+            }
+        };
+        self.unregister_job_cancellation(&key);
+        let stopping = shutdown.is_cancelled();
+        let service = self.clone();
+        match tokio::task::spawn_blocking(move || {
+            let recorded = service.finish_pipeline_node(&claim, answer, stopping);
+            service.disk_finished(&claim.slot_token)?;
+            recorded
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("pipeline node not recorded: {error}"),
+            Err(error) => eprintln!("pipeline node not recorded: {error}"),
+        }
+        self.runtime_control.wakeup.notify_waiters();
+    }
+
+    fn node_status(&self, node_run_id: &str) -> Result<Option<NodeStatus>, Error> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT status FROM pipeline_node_runs WHERE id=?1",
+                [node_run_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|status| NodeStatus::parse(&status)))
+    }
+
+    /// Asks the node's agent, with only what was delivered to it.
+    async fn answer_pipeline_node(
+        &self,
+        claim: &NodeClaim,
+        token: &CancellationToken,
+    ) -> NodeAnswer {
+        if token.is_cancelled() {
+            return NodeAnswer::Cancelled;
+        }
+        let service = self.clone();
+        let owned = claim.clone();
+        let context = match tokio::task::spawn_blocking(move || service.node_context(&owned)).await
+        {
+            Ok(Ok(context)) => context,
+            Ok(Err(error)) => {
+                return NodeAnswer::Failed {
+                    error: error.to_string(),
+                    terminal_run_id: None,
+                };
+            }
+            Err(error) => {
+                return NodeAnswer::Failed {
+                    error: error.to_string(),
+                    terminal_run_id: None,
+                };
+            }
+        };
+        if token.is_cancelled() {
+            return NodeAnswer::Cancelled;
+        }
+        self.call_pipeline_agent(claim, &context, token).await
+    }
+
+    /// The prompts of one node: its instructions, the trigger, the input when delivered or
+    /// visible to it (`N3`), and the artifacts sent to it (`N15`), each with its provenance.
+    fn node_context(&self, claim: &NodeClaim) -> Result<NodeContext, Error> {
+        let db = self.connection()?;
+        let workspace: String = db.query_row(
+            "SELECT workspace_path FROM projects WHERE id=?1",
+            [&claim.project_id],
+            |row| row.get(0),
+        )?;
+        let ceiling = self.project_access_ceiling(&claim.project_id)?;
+        let (reduced, _) = apply_ceiling(&claim.agent.permissions, ceiling);
+        let permissions = self.resolve_effective_agent_permissions(
+            &claim.project_id,
+            claim.agent.id.as_str(),
+            &reduced,
+        )?;
+        let label = claim
+            .agent
+            .display_name
+            .clone()
+            .unwrap_or_else(|| claim.agent.id.as_str().to_owned());
+        let toolbox = has_toolbox_scope(&permissions);
+        let tools = if toolbox {
+            "TOOLS: Your native file and shell tools are disabled. Use only the host tools you are given (`read_file`, `write_file`, `run_command`, `git_status`, `git_diff`); a request outside your permissions is refused and recorded."
+        } else {
+            prompt::STEP_TOOL_CONTRACT
+        };
+        let system = format!(
+            "You are `{}`, the agent `{}` of the developer-defined pipeline `{}` in Ikore.\n{tools}\n{}\n{PROVENANCE_LEGEND}",
+            prompt::quoted_name(&label),
+            claim.agent.id,
+            prompt::quoted_name(&claim.file.name),
+            output_contract(&claim.file, &claim.agent),
+        );
+        let mut user = String::new();
+        let instructions = ExchangeItemV1::new(
+            ExchangeKind::DeveloperInstructions,
+            Producer::Human(HumanSource::PipelineDefinition),
+        );
+        user.push_str(
+            &render_for_model(
+                &instructions,
+                "## Developer instructions",
+                &claim.agent.instructions,
+            )
+            .text,
+        );
+        user.push('\n');
+        user.push_str(&match (
+            claim.trigger_kind.as_str(),
+            claim.trigger_payload.as_deref(),
+        ) {
+            ("default_event", Some(payload)) => prompt::event_trigger(payload),
+            ("domain_event", Some(payload)) => prompt::domain_event_trigger(payload),
+            _ => prompt::manual_trigger(),
+        });
+        let id = claim.agent.id.as_str();
+        if let Some(input) = claim
+            .input
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            let delivered = claim
+                .file
+                .input
+                .delivery
+                .iter()
+                .any(|agent| agent.as_str() == id);
+            let hidden = claim
+                .file
+                .input
+                .hidden_from
+                .iter()
+                .any(|agent| agent.as_str() == id);
+            if !hidden {
+                let item = ExchangeItemV1::new(
+                    ExchangeKind::DeveloperInstructions,
+                    Producer::Human(HumanSource::CliPrompt),
+                );
+                let title = if delivered {
+                    "## Task input"
+                } else {
+                    "## Pipeline input (context only, delivered to another agent)"
+                };
+                user.push('\n');
+                user.push_str(&render_for_model(&item, title, input).text);
+            }
+        }
+        let mut statement = db.prepare(
+            "SELECT producer_agent, artifact_type, content FROM pipeline_artifacts
+              WHERE execution_id=?1 AND recipient_agent=?2 ORDER BY created_at, id",
+        )?;
+        let artifacts = statement
+            .query_map(params![claim.execution_id, id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (producer, artifact_type, content) in artifacts {
+            let item = ExchangeItemV1::new(
+                ExchangeKind::HandoffArtifact,
+                Producer::agent(AgentProducer::PipelineStep),
+            );
+            let title = match artifact_type {
+                Some(name) => format!("## Artifact `{name}` from `{producer}`"),
+                None => format!("## Result from `{producer}`"),
+            };
+            user.push('\n');
+            user.push_str(&render_for_model(&item, &title, &content).text);
+        }
+        Ok(NodeContext {
+            system,
+            user,
+            workspace: PathBuf::from(workspace),
+            permissions,
+            label,
+            definition: claim
+                .repository
+                .then(|| PathBuf::from(&claim.relative_path)),
+        })
+    }
+
+    /// Calls the node's agent through the official CLI adapters, or the API route. An agent
+    /// that may read, write, run commands or search Sky gets the host toolbox over the Sky
+    /// transport, with the definition's path so a new command shows its provenance (`N100`).
+    async fn call_pipeline_agent(
+        &self,
+        claim: &NodeClaim,
+        context: &NodeContext,
+        token: &CancellationToken,
+    ) -> NodeAnswer {
+        let agent = &claim.agent.agent;
+        let deadline = Instant::now()
+            + claim
+                .agent
+                .limits
+                .max_duration_secs
+                .map(|secs| Duration::from_secs(u64::from(secs)))
+                .unwrap_or_else(|| {
+                    ikore_contracts::timeout::AgentTimeoutPolicy::automation().max_timeout()
+                });
+        let policy = resolve_agent_runtime_policy(Some(&claim.file), claim.agent.id.as_str());
+        match agent.transport {
+            StepTransport::Cli => {
+                let terminals = self
+                    .terminal_service
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let Some(terminals) = terminals else {
+                    return NodeAnswer::Failed {
+                        error: "The CLI runtime is not ready.".into(),
+                        terminal_run_id: None,
+                    };
+                };
+                let Some(backend) = agent.backend.as_deref().and_then(CliBackend::parse) else {
+                    return NodeAnswer::Failed {
+                        error: "The agent names no known CLI.".into(),
+                        terminal_run_id: None,
+                    };
+                };
+                let is_viewing =
+                    self.viewing_execution().as_deref() == Some(claim.execution_id.as_str());
+                let request = AutomationStepRequest {
+                    project_id: claim.project_id.clone(),
+                    slot_id: format!(
+                        "pipeline:{}:{}:{}",
+                        claim.project_id, claim.pipeline_id, claim.agent.id
+                    ),
+                    label: format!(
+                        "{} \u{b7} {} \u{b7} run {}",
+                        claim.file.name, context.label, claim.run_index
+                    ),
+                    origin: ExecutionOrigin::Automation,
+                    pulsation_id: None,
+                    backend,
+                    model: agent.model.clone(),
+                    model_profile: agent.model_profile.clone(),
+                    thinking_level: ThinkingLevel::parse(&agent.thinking_level)
+                        .unwrap_or(ThinkingLevel::Default),
+                    system_prompt: context.system.clone(),
+                    user_prompt: context.user.clone(),
+                    schema: None,
+                    deadline,
+                    background: crate::host::policy::is_background_work(
+                        claim.origin,
+                        &policy,
+                        is_viewing,
+                    ),
+                };
+                let needs_session = claim.agent.permissions.sky.is_some()
+                    || has_toolbox_scope(&context.permissions);
+                let completion = if needs_session {
+                    let grant = claim.agent.permissions.sky.clone().unwrap_or_default();
+                    let sky_key =
+                        ikore_sky::tools::ExecutionId(node_cancellation_key(&claim.node_run_id));
+                    let session = self
+                        .prepare_sky_agent_session(
+                            &claim.project_id,
+                            &context.workspace,
+                            &sky_key,
+                            &grant,
+                            None,
+                        )
+                        .map(|session| {
+                            session
+                                .with_toolbox_permissions(
+                                    claim.agent.id.as_str(),
+                                    context.label.clone(),
+                                    context.permissions.clone(),
+                                )
+                                .with_writer(&claim.execution_id, &claim.agent_version)
+                                .with_definition(context.definition.clone())
+                        });
+                    match session {
+                        Ok(session) => {
+                            let (version, mcp, resume) =
+                                terminals.automation_sky_transport(backend).await;
+                            let capabilities = ikore_sky::tools::CliTransportCapabilities {
+                                backend: backend.as_str().to_owned(),
+                                adapter_version: version.unwrap_or_default(),
+                                supports_mcp: mcp,
+                                native_resume: resume,
+                            };
+                            session
+                                .run_cli(capabilities, &claim.node_run_id, |turn| {
+                                    let request = request.clone();
+                                    let terminals = &terminals;
+                                    async move {
+                                        terminals
+                                            .execute_automation_sky_turn(request, token, turn)
+                                            .await
+                                            .map(Some)
+                                    }
+                                })
+                                .await
+                                .and_then(|value| {
+                                    value.ok_or_else(|| {
+                                        TerminalError::Process("No CLI response.".into())
+                                    })
+                                })
+                        }
+                        Err(error) if has_toolbox_scope(&context.permissions) => {
+                            return NodeAnswer::Failed {
+                                error: format!(
+                                    "The host tools could not be installed for this agent: {error}"
+                                ),
+                                terminal_run_id: None,
+                            };
+                        }
+                        Err(error) => {
+                            eprintln!("Sky is unavailable for this agent: {error}");
+                            terminals.execute_automation_step(request, token).await
+                        }
+                    }
+                } else {
+                    terminals.execute_automation_step(request, token).await
+                };
+                match completion {
+                    Ok(completion) => NodeAnswer::Answered {
+                        raw: completion.raw_output,
+                        terminal_run_id: Some(completion.terminal_run_id),
+                    },
+                    Err(TerminalError::Cancelled) => NodeAnswer::Cancelled,
+                    Err(error) => NodeAnswer::Failed {
+                        error: error.to_string(),
+                        terminal_run_id: None,
+                    },
+                }
+            }
+            StepTransport::Api => NodeAnswer::Failed {
+                error:
+                    "API agents in repository pipelines arrive with the 3B loop; use a CLI agent."
+                        .into(),
+                terminal_run_id: None,
+            },
+        }
+    }
+
+    /// Records a node's end: its answer becomes artifacts for the agents it links to, its slot
+    /// is released, and the execution completes, fails, pauses or goes on.
+    pub(crate) fn finish_pipeline_node(
+        &self,
+        claim: &NodeClaim,
+        answer: NodeAnswer,
+        stopping: bool,
+    ) -> Result<(), Error> {
+        // The answer is parsed before the transaction opens.
+        let parsed: Result<(NodeOutputs, Option<String>), (String, Option<String>)> = match answer {
+            NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            } => match parse_node_output(&claim.file, &claim.agent, &raw) {
+                Ok(outputs) => Ok((outputs, terminal_run_id)),
+                Err(error) => Err((error, terminal_run_id)),
+            },
+            NodeAnswer::Failed {
+                error,
+                terminal_run_id,
+            } => Err((error, terminal_run_id)),
+            NodeAnswer::Cancelled => Err((
+                if stopping { INTERRUPTED } else { "Cancelled." }.to_owned(),
+                None,
+            )),
+        };
+        let label = claim
+            .agent
+            .display_name
+            .clone()
+            .unwrap_or_else(|| claim.agent.id.as_str().to_owned());
+        if let Ok((outputs, _)) = &parsed
+            && claim.agent.produces_summary
+            && let Some(summary) = outputs.summary.as_deref()
+        {
+            // An invalid line is recorded as such and never fails the node (`I34`).
+            let _ = self.record_agent_summary(
+                &claim.execution_id,
+                claim.agent.id.as_str(),
+                &label,
+                summary,
+            );
+        }
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        tx.execute(
+            "DELETE FROM runtime_slots WHERE token=?1",
+            [&claim.slot_token],
+        )?;
+        let execution = execution_status(&tx, &claim.execution_id)?;
+        let mut running_to_cancel = Vec::new();
+        match parsed {
+            Ok((outputs, terminal_run_id)) if execution.is_active() => {
+                tx.execute(
+                    "UPDATE pipeline_node_runs
+                        SET status='completed', output_text=?2, terminal_run_id=?3, finished_at=?4,
+                            slot_token=NULL
+                      WHERE id=?1 AND status='running'",
+                    params![claim.node_run_id, outputs.text, terminal_run_id, now],
+                )?;
+                for handoff in &outputs.handoffs {
+                    tx.execute(
+                        "INSERT INTO pipeline_artifacts(id, execution_id, node_run_id, producer_agent,
+                             recipient_agent, artifact_type, format, content, created_at)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            claim.execution_id,
+                            claim.node_run_id,
+                            claim.agent.id.as_str(),
+                            handoff.recipient,
+                            handoff.artifact_type,
+                            match handoff.format {
+                                ikore_contracts::pipeline_file::ArtifactFormat::Json => "json",
+                                ikore_contracts::pipeline_file::ArtifactFormat::Markdown => "markdown",
+                                ikore_contracts::pipeline_file::ArtifactFormat::Text => "text",
+                            },
+                            handoff.content,
+                            now
+                        ],
+                    )?;
+                }
+            }
+            Ok((outputs, terminal_run_id)) => {
+                // The execution was stopped meanwhile: keep the answer, hand nothing on.
+                tx.execute(
+                    "UPDATE pipeline_node_runs
+                        SET status='cancelled', output_text=?2, terminal_run_id=?3, finished_at=?4,
+                            slot_token=NULL
+                      WHERE id=?1 AND status='running'",
+                    params![claim.node_run_id, outputs.text, terminal_run_id, now],
+                )?;
+            }
+            Err((error, terminal_run_id)) => {
+                let status = if stopping {
+                    NodeStatus::Interrupted
+                } else if execution.is_active() && error != "Cancelled." {
+                    NodeStatus::Failed
+                } else {
+                    NodeStatus::Cancelled
+                };
+                tx.execute(
+                    "UPDATE pipeline_node_runs
+                        SET status=?2, error=?3, terminal_run_id=?4, finished_at=?5, slot_token=NULL
+                      WHERE id=?1 AND status='running'",
+                    params![
+                        claim.node_run_id,
+                        status.as_db(),
+                        error,
+                        terminal_run_id,
+                        now
+                    ],
+                )?;
+                if status == NodeStatus::Failed {
+                    running_to_cancel = stop_execution_in(
+                        &tx,
+                        &claim.execution_id,
+                        ExecutionStatus::Failed,
+                        Some(&format!("Agent `{}` failed: {error}", claim.agent.id)),
+                        &now,
+                    )?;
+                } else if status == NodeStatus::Interrupted {
+                    tx.execute(
+                        "UPDATE pipeline_executions SET status='interrupted', error=?2, updated_at=?3
+                          WHERE id=?1 AND status IN ('running','paused')",
+                        params![claim.execution_id, INTERRUPTED, now],
+                    )?;
+                }
+            }
+        }
+        settle_execution(&tx, &claim.execution_id, &now)?;
+        let finished = execution_status(&tx, &claim.execution_id)?;
+        tx.commit()?;
+        self.cancel_node_processes(&running_to_cancel);
+        if matches!(
+            finished,
+            ExecutionStatus::Completed | ExecutionStatus::Failed | ExecutionStatus::Cancelled
+        ) {
+            // The execution held its files from the first write to its end (`N51` rule 2).
+            let _ = self.finish_writes(&claim.project_id, &claim.execution_id);
+        }
+        Ok(())
+    }
+}
+
+struct ExecutionRow {
+    id: String,
+    project_id: String,
+    pipeline_id: String,
+    definition_json: String,
+    relative_path: String,
+    repository: bool,
+    origin: JobOrigin,
+    trigger_kind: String,
+    trigger_payload: Option<String>,
+    input: Option<String>,
+}
+
+pub(crate) struct NodeContext {
+    pub(crate) system: String,
+    pub(crate) user: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) permissions: AgentPermissionsV1,
+    pub(crate) label: String,
+    /// Repository-relative path of the definition, for command provenance (`N100`).
+    pub(crate) definition: Option<PathBuf>,
+}
+
+/// What one start decided inside its transaction; the caller cancels `processes` after commit.
+pub(crate) struct Started {
+    pub(crate) outcome: StartPipelineOutcome,
+    pub(crate) processes: Vec<String>,
+}
+
+/// Starts an execution inside the caller's transaction: one per event key, only for the
+/// approved revision, and following `retrigger` against what is active now (`N44`).
+fn start_in_tx(
+    db: &Connection,
+    request: &StartPipelineRequest,
+    runnable: &RunnableDefinition,
+    input: Option<&str>,
+    now: &str,
+) -> Result<Started, Error> {
+    if let Some(key) = request.trigger.key() {
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT id FROM pipeline_executions
+                  WHERE project_id=?1 AND pipeline_id=?2 AND trigger_key=?3",
+                params![request.project_id, request.pipeline_id, key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(execution_id) = existing {
+            return Ok(Started {
+                outcome: StartPipelineOutcome::Duplicate { execution_id },
+                processes: Vec::new(),
+            });
+        }
+    }
+    // The activation may have changed since the definition was read.
+    let still_approved: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pipeline_activations
+            WHERE project_id=?1 AND pipeline_id=?2 AND state='active' AND approved_sha256=?3)",
+        params![
+            request.project_id,
+            request.pipeline_id,
+            runnable.content_sha256
+        ],
+        |row| row.get(0),
+    )?;
+    if !still_approved {
+        return Ok(Started {
+            outcome: StartPipelineOutcome::Refused {
+                reason: NotRunnable::NotActivated,
+            },
+            processes: Vec::new(),
+        });
+    }
+    let active: Vec<String> = db
+        .prepare(
+            "SELECT id FROM pipeline_executions
+              WHERE project_id=?1 AND pipeline_id=?2 AND status IN ('queued','running','paused')
+              ORDER BY created_at, id",
+        )?
+        .query_map(params![request.project_id, request.pipeline_id], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut cancelled = Vec::new();
+    let mut processes = Vec::new();
+    let status = match runnable.file.retrigger {
+        RetriggerPolicy::Queue if !active.is_empty() => ExecutionStatus::Queued,
+        RetriggerPolicy::Queue | RetriggerPolicy::Parallel => ExecutionStatus::Running,
+        RetriggerPolicy::CancelPrevious => {
+            for id in &active {
+                processes.extend(stop_execution_in(
+                    db,
+                    id,
+                    ExecutionStatus::Cancelled,
+                    Some("A newer trigger cancelled this execution."),
+                    now,
+                )?);
+                cancelled.push(id.clone());
+            }
+            ExecutionStatus::Running
+        }
+    };
+    let execution_id = insert_execution(db, request, runnable, input, status, now)?;
+    Ok(Started {
+        outcome: StartPipelineOutcome::Started {
+            execution_id,
+            status,
+            cancelled,
+        },
+        processes,
+    })
+}
+
+/// The project's activated repository pipelines and the event each listens to, from the
+/// registry as the last read left it. Event producers call this inside their own transaction.
+pub(crate) fn file_listeners(
+    db: &Connection,
+    project_id: &str,
+) -> Result<Vec<(String, crate::custom_pipelines::PipelineTrigger)>, Error> {
+    use crate::custom_pipelines::PipelineTrigger;
+    use ikore_contracts::pipeline_file::PortTrigger;
+    let mut statement = db.prepare_cached(
+        "SELECT d.pipeline_id, d.definition_json FROM pipeline_definitions d
+           JOIN pipeline_activations a ON a.project_id=d.project_id AND a.pipeline_id=d.pipeline_id
+          WHERE d.project_id=?1 AND d.state='valid' AND a.state='active'
+            AND a.approved_sha256=d.content_sha256
+          ORDER BY d.pipeline_id",
+    )?;
+    let rows = statement
+        .query_map([project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(pipeline_id, json)| {
+            let file: PipelineFileV1 = serde_json::from_str(json.as_deref()?).ok()?;
+            let trigger = match file.input.trigger {
+                PortTrigger::DefaultEvent { event, stage } => {
+                    PipelineTrigger::DefaultEvent { event, stage }
+                }
+                PortTrigger::DomainEvent { event, stage } => {
+                    PipelineTrigger::DomainEvent { event, stage }
+                }
+                PortTrigger::Manual | PortTrigger::AppAction { .. } => return None,
+            };
+            Some((pipeline_id, trigger))
+        })
+        .collect())
+}
+
+/// Starts an event-triggered execution from the registry inside a dispatcher's transaction.
+/// The dispatcher refreshed the registry from the files just before (`refresh_event_listeners`),
+/// so an unconfirmed widening or an invalid file is never active here.
+pub(crate) fn start_from_registry_in_tx(
+    db: &Connection,
+    project_id: &str,
+    pipeline_id: &str,
+    trigger: ExecutionTrigger,
+    now: &str,
+) -> Result<Started, Error> {
+    let row = db
+        .query_row(
+            "SELECT d.definition_json, d.content_sha256, d.relative_path, d.branch, d.storage
+               FROM pipeline_definitions d
+               JOIN pipeline_activations a ON a.project_id=d.project_id AND a.pipeline_id=d.pipeline_id
+              WHERE d.project_id=?1 AND d.pipeline_id=?2 AND d.state='valid' AND a.state='active'
+                AND a.approved_sha256=d.content_sha256",
+            params![project_id, pipeline_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((json, sha, relative_path, branch, storage)) = row else {
+        return Ok(Started {
+            outcome: StartPipelineOutcome::Refused {
+                reason: NotRunnable::NotActivated,
+            },
+            processes: Vec::new(),
+        });
+    };
+    let file: PipelineFileV1 = serde_json::from_str(&json)
+        .map_err(|error| Error::Runtime(format!("Registry definition unreadable: {error}")))?;
+    let repository = storage == "repository";
+    let runnable = RunnableDefinition {
+        pipeline_id: pipeline_id.to_owned(),
+        file,
+        content_sha256: sha,
+        storage: if repository {
+            crate::pipeline_files::registry::DefinitionStorage::Repository
+        } else {
+            crate::pipeline_files::registry::DefinitionStorage::App
+        },
+        absolute_path: None,
+        relative_path,
+        branch,
+    };
+    let request = StartPipelineRequest {
+        project_id: project_id.to_owned(),
+        pipeline_id: pipeline_id.to_owned(),
+        branch: None,
+        trigger,
+        origin: JobOrigin::Background,
+        input: None,
+    };
+    start_in_tx(db, &request, &runnable, None, now)
+}
+
+fn insert_execution(
+    db: &Connection,
+    request: &StartPipelineRequest,
+    runnable: &RunnableDefinition,
+    input: Option<&str>,
+    status: ExecutionStatus,
+    now: &str,
+) -> Result<String, Error> {
+    let execution_id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO pipeline_executions(id, project_id, pipeline_id, storage, relative_path,
+             branch, content_sha256, definition_json, trigger_kind, trigger_key, trigger_payload,
+             origin, input_text, status, created_at, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+        params![
+            execution_id,
+            request.project_id,
+            request.pipeline_id,
+            match runnable.storage {
+                crate::pipeline_files::registry::DefinitionStorage::Repository => "repository",
+                crate::pipeline_files::registry::DefinitionStorage::App => "app",
+            },
+            runnable.relative_path,
+            runnable.branch,
+            runnable.content_sha256,
+            json(&runnable.file)?,
+            request.trigger.kind(),
+            request.trigger.key(),
+            request.trigger.payload(),
+            request.origin.as_db_value(),
+            input,
+            status.as_db(),
+            now
+        ],
+    )?;
+    for block in &runnable.file.agents {
+        db.execute(
+            "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index, agent_version,
+                 agent_json, status, created_at)
+             VALUES(?1, ?2, ?3, 1, ?4, ?5, 'waiting', ?6)",
+            params![
+                Uuid::new_v4().to_string(),
+                execution_id,
+                block.id.as_str(),
+                agent_version(block),
+                json(block)?,
+                now
+            ],
+        )?;
+    }
+    Ok(execution_id)
+}
+
+fn execution_status(db: &Connection, execution_id: &str) -> Result<ExecutionStatus, Error> {
+    let status: Option<String> = db
+        .query_row(
+            "SELECT status FROM pipeline_executions WHERE id=?1",
+            [execution_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    status
+        .as_deref()
+        .and_then(ExecutionStatus::parse)
+        .ok_or_else(|| Error::NotFound(format!("Execution {execution_id} was not found.")))
+}
+
+/// Starts the oldest queued execution of a pipeline once nothing else of it is active (`N44`).
+fn promote_queued(db: &Connection, now: &str) -> Result<(), Error> {
+    db.execute(
+        "UPDATE pipeline_executions SET status='running', updated_at=?1
+          WHERE status='queued'
+            AND id = (SELECT q.id FROM pipeline_executions q
+                       WHERE q.project_id=pipeline_executions.project_id
+                         AND q.pipeline_id=pipeline_executions.pipeline_id
+                         AND q.status='queued'
+                       ORDER BY q.created_at, q.id LIMIT 1)
+            AND NOT EXISTS(SELECT 1 FROM pipeline_executions r
+                            WHERE r.project_id=pipeline_executions.project_id
+                              AND r.pipeline_id=pipeline_executions.pipeline_id
+                              AND r.status IN ('running','paused','interrupted'))",
+        [now],
+    )?;
+    Ok(())
+}
+
+/// Moves an execution to its final or paused state once its nodes allow it.
+fn settle_execution(db: &Connection, execution_id: &str, now: &str) -> Result<(), Error> {
+    let status = execution_status(db, execution_id)?;
+    let nodes = latest_nodes(db, execution_id)?;
+    let running = nodes
+        .values()
+        .any(|node| node.status == NodeStatus::Running);
+    match status {
+        ExecutionStatus::Running => {
+            if !nodes.is_empty() && nodes.values().all(|node| node.status.delivered()) {
+                db.execute(
+                    "UPDATE pipeline_executions SET status='completed', finished_at=?2, updated_at=?2
+                      WHERE id=?1",
+                    params![execution_id, now],
+                )?;
+            } else if !running {
+                let pausing: bool = db.query_row(
+                    "SELECT pause_requested FROM pipeline_executions WHERE id=?1",
+                    [execution_id],
+                    |row| row.get(0),
+                )?;
+                if pausing {
+                    db.execute(
+                        "UPDATE pipeline_executions SET status='paused', updated_at=?2 WHERE id=?1",
+                        params![execution_id, now],
+                    )?;
+                }
+            }
+        }
+        ExecutionStatus::Failed | ExecutionStatus::Cancelled if !running => {
+            db.execute(
+                "UPDATE pipeline_executions SET finished_at=COALESCE(finished_at, ?2), updated_at=?2
+                  WHERE id=?1",
+                params![execution_id, now],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn execution_view(
+    db: &Connection,
+    execution_id: &str,
+) -> Result<Option<PipelineExecutionView>, Error> {
+    let row = db
+        .query_row(
+            "SELECT project_id, pipeline_id, content_sha256, branch, status, trigger_kind, origin,
+                    pause_requested, rerun_of, rerun_from_agent, error, created_at, finished_at,
+                    definition_json
+               FROM pipeline_executions WHERE id=?1",
+            [execution_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, bool>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
+                    row.get::<_, String>(11)?,
+                    row.get::<_, Option<String>>(12)?,
+                    row.get::<_, String>(13)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        project_id,
+        pipeline_id,
+        content_sha256,
+        branch,
+        status,
+        trigger_kind,
+        origin,
+        pause_requested,
+        rerun_of,
+        rerun_from_agent,
+        error,
+        created_at,
+        finished_at,
+        definition,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let nodes = db
+        .prepare(
+            "SELECT id, agent_id, run_index, agent_version, status, reused_from, output_text,
+                    terminal_run_id, error, started_at, finished_at
+               FROM pipeline_node_runs WHERE execution_id=?1 ORDER BY created_at, run_index, agent_id",
+        )?
+        .query_map([execution_id], |row| {
+            Ok(NodeRunView {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                run_index: row.get(2)?,
+                agent_version: row.get(3)?,
+                status: NodeStatus::parse(&row.get::<_, String>(4)?).unwrap_or(NodeStatus::Failed),
+                reused_from: row.get(5)?,
+                output_text: row.get(6)?,
+                terminal_run_id: row.get(7)?,
+                error: row.get(8)?,
+                started_at: row.get(9)?,
+                finished_at: row.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let artifacts = db
+        .prepare(
+            "SELECT producer_agent, recipient_agent, artifact_type, format, content
+               FROM pipeline_artifacts WHERE execution_id=?1 ORDER BY created_at, id",
+        )?
+        .query_map([execution_id], |row| {
+            Ok(ArtifactView {
+                producer_agent: row.get(0)?,
+                recipient_agent: row.get(1)?,
+                artifact_type: row.get(2)?,
+                format: row.get(3)?,
+                content: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(PipelineExecutionView {
+        id: execution_id.to_owned(),
+        project_id,
+        pipeline_id,
+        content_sha256,
+        branch,
+        status: ExecutionStatus::parse(&status).unwrap_or(ExecutionStatus::Failed),
+        trigger_kind,
+        origin,
+        pause_requested,
+        rerun_of,
+        rerun_from_agent,
+        error,
+        created_at,
+        finished_at,
+        nodes,
+        artifacts,
+        definition: serde_json::from_str(&definition)
+            .map_err(|error| Error::Runtime(format!("Stored definition unreadable: {error}")))?,
+    }))
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

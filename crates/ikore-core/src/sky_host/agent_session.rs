@@ -65,6 +65,11 @@ pub(crate) struct AgentSkySession {
     agent_id: String,
     agent_label: String,
     toolbox_permissions: AgentPermissionsV1,
+    /// The execution and agent version mediated writes are attributed to (`N51` rules 2 and 8);
+    /// the Sky step key and version "1" when unset.
+    writer: Option<(String, String)>,
+    /// Repository path of the definition that granted the commands (`N100`, `F28 3A`).
+    definition: Option<PathBuf>,
 }
 
 struct ToolboxGrantGuard {
@@ -307,6 +312,8 @@ impl PersistenceService {
             agent_id,
             agent_label,
             toolbox_permissions,
+            writer: None,
+            definition: None,
         })
     }
 }
@@ -470,6 +477,20 @@ impl AgentSkySession {
         self
     }
 
+    /// Attributes mediated writes to a pipeline execution and the agent version it runs
+    /// (`N51` rules 2 and 8), instead of this Sky step.
+    pub(crate) fn with_writer(mut self, execution: &str, version: &str) -> Self {
+        self.writer = Some((execution.to_owned(), version.to_owned()));
+        self
+    }
+
+    /// The repository path of the definition whose commands this agent may run: a new command
+    /// shows the commit that last changed it, never an arbitrary `HEAD` (`N100`).
+    pub(crate) fn with_definition(mut self, definition: Option<PathBuf>) -> Self {
+        self.definition = definition;
+        self
+    }
+
     /// Builds the free `Sky — initial feature package` block without opening a
     /// tool token or debiting query budget (`SS-R17`, `4-Q64`, `4-Q119`).
     ///
@@ -622,7 +643,9 @@ impl AgentSkySession {
         }
         let context = &step.transport.context;
         let policy = &step.transport.policy;
-        if policy.capabilities.is_empty() {
+        // An agent with host tools and no Sky search still needs the authenticated pipe: the
+        // toolbox travels on it (`F28 3A`).
+        if policy.capabilities.is_empty() && !has_toolbox_scope {
             return call(SkyCliTurn::default()).await;
         }
         let bridge = bridge_binary();
@@ -659,17 +682,21 @@ impl AgentSkySession {
         // execution, and guarantee revocation on every exit path via RAII drop guard.
         // Strictly additive: default native CLI tools are not disabled (`F28-Q32`).
         let _toolbox_guard = if has_toolbox_scope {
+            let (writer_execution, writer_version) = self
+                .writer
+                .clone()
+                .unwrap_or_else(|| (self.execution.0.clone(), "1".to_owned()));
             let toolbox_grant = crate::toolbox::bridge::Grant::new(
                 self.service.clone(),
                 &self.project,
                 &effective_permissions,
-                None,
+                self.definition.clone(),
             )
             .with_writer(crate::mediated_writes::Actor::agent(
-                &self.execution.0,
+                &writer_execution,
                 &self.agent_id,
                 &self.agent_label,
-                "1",
+                &writer_version,
             ))
             .with_agent(&self.agent_id, &self.agent_label);
             self.app
@@ -1206,6 +1233,8 @@ mod tests {
             agent_id: session.agent_id.clone(),
             agent_label: session.agent_label.clone(),
             toolbox_permissions: session.toolbox_permissions.clone(),
+            writer: None,
+            definition: None,
         };
         let gateway = CaptureGateway::new();
         let req = sample_api_request(&project, Some(pulse_id));

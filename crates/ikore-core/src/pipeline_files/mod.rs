@@ -9,6 +9,7 @@
 
 pub mod access;
 mod de;
+pub mod execution;
 pub mod graph;
 mod libyaml;
 pub mod registry;

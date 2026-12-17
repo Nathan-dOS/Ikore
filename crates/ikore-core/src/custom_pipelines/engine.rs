@@ -199,7 +199,13 @@ impl PersistenceService {
     /// the ceilings allow and waits for one to finish or for a wakeup.
     pub(super) async fn run_automation_lane(&self, shutdown: &CancellationToken) {
         let service = self.clone();
-        match tokio::task::spawn_blocking(move || service.recover_automation_lane()).await {
+        match tokio::task::spawn_blocking(move || {
+            service.recover_automation_lane()?;
+            // F28 3A: repository pipelines left running by a closed app.
+            service.recover_pipeline_executions()
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => eprintln!("automation lane recovery: {error}"),
             Err(error) => eprintln!("automation lane recovery: {error}"),
@@ -215,6 +221,13 @@ impl PersistenceService {
             }
             if !self.host().can_claim() {
                 tokio::select! { _=shutdown.cancelled()=>break, _=tokio::time::sleep(Duration::from_millis(250))=>continue }
+            }
+            // F28 3A: the files of projects with pending events are read again first.
+            let service = self.clone();
+            match tokio::task::spawn_blocking(move || service.refresh_event_listeners()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("pipeline definitions: {error}"),
+                Err(error) => eprintln!("pipeline definitions: {error}"),
             }
             // M3: events of the Ikore pipeline become runs before admission.
             let service = self.clone();
@@ -267,6 +280,27 @@ impl PersistenceService {
                     }
                     Err(error) => {
                         eprintln!("automation lane: {error}");
+                        break;
+                    }
+                }
+            }
+            // F28 3A: ready agents of repository pipelines, through unified admission.
+            loop {
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.claim_next_pipeline_node()).await
+                {
+                    Ok(Ok(Some(claim))) => {
+                        let service = self.clone();
+                        let stop = shutdown.clone();
+                        steps.spawn(async move { service.run_pipeline_node(claim, stop).await });
+                    }
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        eprintln!("pipeline files lane: {error}");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("pipeline files lane: {error}");
                         break;
                     }
                 }

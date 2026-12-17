@@ -156,6 +156,8 @@ mod custom_pipeline_tests;
 mod custom_pipeline_trigger_tests;
 #[path = "custom_pipelines/triggers.rs"]
 mod custom_pipeline_triggers;
+#[path = "pipeline_files/engine.rs"]
+mod pipeline_engine;
 // Feature 25 (M4): stage verifiers behind project Labs.
 #[path = "stage_verifiers/engine.rs"]
 mod stage_verifier_engine;
