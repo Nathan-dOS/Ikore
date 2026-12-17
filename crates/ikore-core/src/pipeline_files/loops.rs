@@ -561,6 +561,16 @@ pub(crate) fn schedule_round_in(
         "UPDATE pipeline_executions SET status='paused', updated_at=?2 WHERE id=?1 AND status='running'",
         params![execution_id, now],
     )?;
+    super::pipeline_checkpoints::create_checkpoint_in(
+        db,
+        execution_id,
+        block,
+        super::pipeline_checkpoints::CheckpointKind::LoopExhausted,
+        None,
+        None,
+        Some(&digest::render(digest)),
+        now,
+    )?;
     Ok(RoundDecision::Exhausted)
 }
 
@@ -594,6 +604,20 @@ pub(crate) fn pause_for_developer_in(
         "UPDATE pipeline_executions SET status='paused', updated_at=?2 WHERE id=?1 AND status='running'",
         params![execution_id, now],
     )?;
+    if let Some(node) = latest_nodes(db, execution_id)?.get(agent_id)
+        && let Ok(block) = serde_json::from_str::<AgentBlockV1>(&node.agent_json)
+    {
+        super::pipeline_checkpoints::create_checkpoint_in(
+            db,
+            execution_id,
+            &block,
+            super::pipeline_checkpoints::CheckpointKind::LoopExhausted,
+            None,
+            None,
+            Some(reason),
+            now,
+        )?;
+    }
     Ok(())
 }
 
@@ -1103,6 +1127,17 @@ impl PersistenceService {
                 )?;
             }
         }
+        super::pipeline_checkpoints::settle_loop_checkpoint_in(
+            &tx,
+            execution_id,
+            agent_id,
+            match action {
+                LoopExhaustedAction::MoreRound => "adjust",
+                LoopExhaustedAction::EditAndApprove => "edit_and_approve",
+                LoopExhaustedAction::Stop => "stop",
+            },
+            &now,
+        )?;
         tx.execute(
             "INSERT INTO pipeline_loop_actions(command_id, execution_id, agent_id, action, outcome, applied_at)
              VALUES(?1, ?2, ?3, ?4, 'applied', ?5)",

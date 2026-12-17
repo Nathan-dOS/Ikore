@@ -62,6 +62,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
         retrigger: RetriggerPolicy::Queue,
         always_foreground: false,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: Some(50_000),
         artifact_types: Vec::new(),
         agents: vec![
@@ -86,6 +87,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 fallback: Default::default(),
                 produces_summary: false,
                 allow_cli_subagents: false,
+                checkpoint: None,
             },
             AgentBlockV1 {
                 id: integrator_id.clone(),
@@ -98,6 +100,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 fallback: Default::default(),
                 produces_summary: false,
                 allow_cli_subagents: false,
+                checkpoint: None,
             },
         ],
         links: vec![AgentLinkV1 {
@@ -251,6 +254,7 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
         retrigger: RetriggerPolicy::Queue,
         always_foreground: false,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: Some(0),
         artifact_types: Vec::new(),
         agents: vec![AgentBlockV1 {
@@ -264,6 +268,7 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
             fallback: Default::default(),
             produces_summary: false,
             allow_cli_subagents: false,
+            checkpoint: None,
         }],
         links: (0..=MAX_LIST_ITEMS)
             .map(|_| AgentLinkV1 {
@@ -388,6 +393,7 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
             fallback: Default::default(),
             produces_summary: false,
             allow_cli_subagents: false,
+            checkpoint: None,
         })
         .collect();
 
@@ -436,6 +442,7 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
         retrigger: RetriggerPolicy::Queue,
         always_foreground: false,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: None,
         artifact_types,
         agents,

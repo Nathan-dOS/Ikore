@@ -291,6 +291,15 @@ fn main() {
             emit_official_text(backend, &args, &text);
             return;
         }
+        // Feature 28 3C: the checkpoint Visualizer answers with an agent-written tree.
+        if stdin.contains("You present a checkpoint of an Ikore pipeline") {
+            emit_official_text(
+                backend,
+                &args,
+                r#"{"schemaVersion": 1, "provenance": "agent_written", "root": [{"kind": "checkpoint_card", "title": "Fixture presentation", "tone": "info", "children": [{"kind": "callout", "tone": "ok", "text": "Presented by the fixture."}]}]}"#,
+            );
+            return;
+        }
         if stdin.contains("pipeline-step-fixture:loop-fix") {
             // Also `loop-fix-indirect`.
             assert_eq!(backend, "claude");

@@ -132,6 +132,7 @@ fn invalid_block(block: &AgentBlockV1) -> Vec<PipelineFileProblem> {
         retrigger: Default::default(),
         always_foreground: false,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: None,
         artifact_types: Vec::new(),
         agents: vec![block.clone()],

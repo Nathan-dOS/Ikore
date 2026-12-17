@@ -1171,3 +1171,54 @@ fn decisions_after_the_end_are_refused_and_failure_waits_are_bounded() {
     );
     assert_eq!(h.view(&execution).status, ExecutionStatus::Paused);
 }
+
+#[test]
+fn a_question_asked_during_a_round_keeps_the_round_and_its_guard() {
+    let f = fixture(&GUARDED.replacen(
+        "permissions: {writeFiles: {folders: [src]}}",
+        "permissions: {writeFiles: {folders: [src]}, askDeveloper: true}",
+        1,
+    ));
+    std::fs::create_dir_all(f.root.join("tests")).unwrap();
+    std::fs::write(f.root.join("tests/check.txt"), "assert fixed").unwrap();
+    let (execution, round) = guarded_round(&f);
+    // The round's answer is a question: it is the developer's, never judged by the checks.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let answer = runtime.block_on(f.service.judge_pipeline_answer(
+        &round,
+        NodeAnswer::Answered {
+            raw: r#"ASK {"prompt": "May I change the API?", "options": []}"#.into(),
+            terminal_run_id: None,
+        },
+        &CancellationToken::new(),
+    ));
+    assert!(matches!(answer, NodeAnswer::Answered { .. }));
+    f.finish(&round, answer);
+    let question = f
+        .service
+        .pending_pipeline_checkpoints(&f.project)
+        .unwrap()
+        .remove(0);
+    f.service
+        .resolve_pipeline_checkpoint(
+            &question.id,
+            crate::persistence_service::CheckpointDecision::Answer { text: "No.".into() },
+            "q",
+        )
+        .unwrap();
+    let next = f.claim().unwrap();
+    assert_eq!(next.run_index, 3);
+    let db = f.service.connection().unwrap();
+    assert!(
+        crate::persistence_service::pipeline_loops::round_of(&db, &next.node_run_id)
+            .unwrap()
+            .is_some(),
+        "the answer's run is still the round"
+    );
+    drop(db);
+    assert!(
+        f.service.round_guard(&next).unwrap(),
+        "and still guards the check files"
+    );
+    let _ = execution;
+}

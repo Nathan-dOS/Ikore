@@ -301,6 +301,22 @@ pub struct AgentBlockV1 {
     /// default (`N19`). Consumed by `2C` and wired directly from repository definitions in `3A`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_cli_subagents: bool,
+    /// A human checkpoint on this agent (`N11`, `N35`, `N48`): after it delivers (and its return
+    /// loop passes, `N218`), the execution waits for the developer before anything after it
+    /// runs. Absent by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<AgentCheckpointV1>,
+}
+
+/// The human checkpoint of one agent block (`N11`, `N73`, `N228`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentCheckpointV1 {
+    /// The generic `Visualizer` that presents the checkpoint as an agent-written component tree,
+    /// in parallel with the host's own tree. It only reads the agent's output, has no tools,
+    /// repository or Sky access, and is not a pipeline step (`N73`, `N228`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visualizer: Option<StepAgent>,
 }
 
 /// Semantic kind of a directed link between two agent blocks (`N14`, `N15`, `N214`).
@@ -555,6 +571,11 @@ pub struct PipelineFileV1 {
     /// and wired directly from repository definitions in `3A`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub may_exceed_quota: bool,
+    /// When true, the pipeline makes no sound and never appears under "needs you" (`N227`,
+    /// the default `Notes` pipeline): its checkpoints, completions and handoffs are recorded
+    /// silent. Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub silent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens_per_execution: Option<u64>,
     #[serde(default)]
@@ -751,6 +772,26 @@ impl PipelineFileV1 {
                 "agent",
                 &mut step_errors,
             );
+            if let Some(visualizer) = block
+                .checkpoint
+                .as_ref()
+                .and_then(|checkpoint| checkpoint.visualizer.as_ref())
+            {
+                let mut visualizer_errors = Vec::new();
+                validate_step_agent(
+                    visualizer,
+                    Some(block.id.as_str()),
+                    "visualizer",
+                    &mut visualizer_errors,
+                );
+                for err in visualizer_errors {
+                    violations.push(ContractViolation::new(
+                        format!("pipeline_file.{}", err.code),
+                        format!("{base}.checkpoint.visualizer"),
+                        err.message,
+                    ));
+                }
+            }
             for err in step_errors {
                 violations.push(ContractViolation::new(
                     format!("pipeline_file.{}", err.code),
@@ -1312,6 +1353,7 @@ mod tests {
             retrigger: RetriggerPolicy::Queue,
             always_foreground: false,
             may_exceed_quota: false,
+            silent: false,
             max_tokens_per_execution: None,
             artifact_types: Vec::new(),
             agents: vec![AgentBlockV1 {
@@ -1325,6 +1367,7 @@ mod tests {
                 fallback: AgentFallbackConfigV1::default(),
                 produces_summary: false,
                 allow_cli_subagents: false,
+                checkpoint: None,
             }],
             links: Vec::new(),
             input: PipelineInputPort {
@@ -1349,6 +1392,7 @@ mod tests {
             fallback: AgentFallbackConfigV1::default(),
             produces_summary: false,
             allow_cli_subagents: false,
+            checkpoint: None,
         });
         pipeline
     }
@@ -1364,6 +1408,7 @@ mod tests {
             retrigger: RetriggerPolicy::CancelPrevious,
             always_foreground: false,
             may_exceed_quota: false,
+            silent: false,
             max_tokens_per_execution: Some(120_000),
             artifact_types: vec![ArtifactTypeV1 {
                 name: "draft_plan".to_owned(),
@@ -1417,6 +1462,7 @@ mod tests {
                     fallback: AgentFallbackConfigV1::default(),
                     produces_summary: false,
                     allow_cli_subagents: false,
+                    checkpoint: None,
                 },
                 AgentBlockV1 {
                     id: reviewer.clone(),
@@ -1429,6 +1475,7 @@ mod tests {
                     fallback: AgentFallbackConfigV1::default(),
                     produces_summary: false,
                     allow_cli_subagents: false,
+                    checkpoint: None,
                 },
                 AgentBlockV1 {
                     id: exporter.clone(),
@@ -1441,6 +1488,7 @@ mod tests {
                     fallback: AgentFallbackConfigV1::default(),
                     produces_summary: false,
                     allow_cli_subagents: false,
+                    checkpoint: None,
                 },
             ],
             links: vec![
@@ -1835,6 +1883,7 @@ mod tests {
                     fallback: AgentFallbackConfigV1::default(),
                     produces_summary: false,
                     allow_cli_subagents: false,
+                    checkpoint: None,
                 });
             }
         },
@@ -2416,6 +2465,7 @@ mod tests {
                 fallback: AgentFallbackConfigV1::default(),
                 produces_summary: false,
                 allow_cli_subagents: false,
+                checkpoint: None,
             });
         }
         // Build 257 distinct non-self Forward links across the 21 agents (21 * 20 = 420 pairs).
@@ -2938,6 +2988,7 @@ mod tests {
                 fallback: AgentFallbackConfigV1::default(),
                 produces_summary: false,
                 allow_cli_subagents: false,
+                checkpoint: None,
             })
             .collect();
 
@@ -2958,6 +3009,7 @@ mod tests {
             retrigger: RetriggerPolicy::Queue,
             always_foreground: false,
             may_exceed_quota: false,
+            silent: false,
             max_tokens_per_execution: None,
             artifact_types: Vec::new(),
             agents,

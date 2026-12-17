@@ -156,6 +156,8 @@ mod custom_pipeline_tests;
 mod custom_pipeline_trigger_tests;
 #[path = "custom_pipelines/triggers.rs"]
 mod custom_pipeline_triggers;
+#[path = "pipeline_files/checkpoints.rs"]
+pub(crate) mod pipeline_checkpoints;
 #[path = "pipeline_files/edits.rs"]
 mod pipeline_edits;
 #[path = "pipeline_files/engine.rs"]
@@ -166,6 +168,12 @@ mod pipeline_generics;
 mod pipeline_legacy;
 #[path = "pipeline_files/loops.rs"]
 pub(crate) mod pipeline_loops;
+#[path = "pipeline_files/visualizer.rs"]
+pub(crate) mod pipeline_visualizer;
+pub use pipeline_checkpoints::{
+    CheckpointDecision, CheckpointKind, CheckpointNoteView, CheckpointOutcome, CheckpointQuestion,
+    PipelineCheckpointView, PipelineNotification, QuestionChoice,
+};
 pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
 pub use pipeline_generics::{
     AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,

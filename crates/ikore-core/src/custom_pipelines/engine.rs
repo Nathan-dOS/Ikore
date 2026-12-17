@@ -204,6 +204,7 @@ impl PersistenceService {
             // F28 3A: repository pipelines left running by a closed app, and conversions
             // from the database it left half done (F28-Q41).
             service.recover_pipeline_executions()?;
+            service.requeue_running_visualizers()?;
             service.reconcile_legacy_exports()
         })
         .await
@@ -285,6 +286,26 @@ impl PersistenceService {
                         break;
                     }
                 }
+            }
+            // F28 3C: long-wait reminders of checkpoints, and their Visualizers, which nothing
+            // waits for.
+            let service = self.clone();
+            match tokio::task::spawn_blocking(move || {
+                // A reminder that cannot be written never stops the Visualizers.
+                if let Err(error) = service.tick_checkpoint_reminders() {
+                    eprintln!("checkpoint reminders: {error}");
+                }
+                service.claim_checkpoint_visualizer()
+            })
+            .await
+            {
+                Ok(Ok(Some(claim))) => {
+                    let service = self.clone();
+                    steps.spawn(async move { service.run_checkpoint_visualizer(claim).await });
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => eprintln!("pipeline checkpoints: {error}"),
+                Err(error) => eprintln!("pipeline checkpoints: {error}"),
             }
             // F28 3A: ready agents of repository pipelines, through unified admission.
             loop {

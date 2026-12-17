@@ -140,6 +140,7 @@ fn convert(
                         fallback: Default::default(),
                         produces_summary: false,
                         allow_cli_subagents: false,
+                        checkpoint: None,
                     }),
                     Err(_) => unrepresentable.push(format!(
                         "Step id `{}` is not a valid agent id.",
@@ -185,6 +186,7 @@ fn convert(
         retrigger: Default::default(),
         always_foreground: false,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: None,
         artifact_types: Vec::new(),
         agents,
