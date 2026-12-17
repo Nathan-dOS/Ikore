@@ -207,6 +207,10 @@ mod tests {
 
     #[test]
     fn never_compresses_normative_content() {
+        // A fresh test process compiles the redaction patterns on first use, which alone can
+        // exceed the 50 ms budget (docs/testing.md, "Wall-clock budget"): warm them first so
+        // the assertion is about eligibility, not about this machine's load.
+        let _ = redact("warm-up");
         let preview = preview_compression(CompressionPreviewRequest {
             content: "MUST preserve every clause".repeat(20),
             content_kind: ContentKind::Contract,
