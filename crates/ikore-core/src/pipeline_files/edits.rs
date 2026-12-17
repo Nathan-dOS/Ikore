@@ -121,6 +121,20 @@ fn with_edited_agent(
     }
 }
 
+/// Project, pipeline, storage, path, branch, revision, origin, input and trigger payload of
+/// the execution a re-run copies.
+type ExecutionSource = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 impl PersistenceService {
     /// The developer opens an agent of a live execution for editing.
     pub fn begin_node_edit(
@@ -295,22 +309,34 @@ impl PersistenceService {
                 rerun.extend(graph.with_downstream(index));
             }
         }
-        let (project_id, pipeline_id, storage, relative_path, branch, sha, origin, input): (
-            String, String, String, String, Option<String>, String, String, Option<String>,
-        ) = tx.query_row(
-            "SELECT project_id, pipeline_id, storage, relative_path, branch, content_sha256, origin, input_text
+        let (project_id, pipeline_id, storage, relative_path, branch, sha, origin, input, payload): ExecutionSource = tx.query_row(
+            "SELECT project_id, pipeline_id, storage, relative_path, branch, content_sha256, origin,
+                    input_text, trigger_payload
                FROM pipeline_executions WHERE id=?1",
             [execution_id],
             |row| {
                 Ok((
                     row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?,
-                    row.get(6)?, row.get(7)?,
+                    row.get(6)?, row.get(7)?, row.get(8)?,
                 ))
             },
         )?;
+        // A disabled or removed pipeline starts neither automatically nor by hand (`N51`).
+        let activated: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_activations
+                WHERE project_id=?1 AND pipeline_id=?2 AND state='active')",
+            params![project_id, pipeline_id],
+            |row| row.get(0),
+        )?;
+        if !activated {
+            return Err(Error::Validation(
+                "This pipeline is not active; activate it before running it again.".into(),
+            ));
+        }
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pipeline_executions
-                WHERE project_id=?1 AND pipeline_id=?2 AND status IN ('queued','running','paused'))",
+                WHERE project_id=?1 AND pipeline_id=?2
+                  AND status IN ('queued','running','paused','interrupted'))",
             params![project_id, pipeline_id],
             |row| row.get(0),
         )?;
@@ -319,8 +345,8 @@ impl PersistenceService {
         tx.execute(
             "INSERT INTO pipeline_executions(id, project_id, pipeline_id, storage, relative_path,
                  branch, content_sha256, definition_json, trigger_kind, origin, input_text, status,
-                 rerun_of, rerun_from_agent, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'rerun', ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+                 rerun_of, rerun_from_agent, created_at, updated_at, trigger_payload)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'rerun', ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
             params![
                 new_id,
                 project_id,
@@ -335,7 +361,8 @@ impl PersistenceService {
                 if active { "queued" } else { "running" },
                 execution_id,
                 from_agent,
-                now
+                now,
+                payload
             ],
         )?;
         let mut reused_ids: HashMap<String, String> = HashMap::new();

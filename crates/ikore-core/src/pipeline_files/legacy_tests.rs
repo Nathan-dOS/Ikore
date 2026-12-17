@@ -311,3 +311,107 @@ fn a_crash_after_writing_the_file_is_finished_and_one_before_it_is_undone() {
     .unwrap();
     assert_eq!(listeners.len(), 1, "one source answers the trigger");
 }
+
+#[test]
+fn the_box_gets_its_own_state_back_and_a_removed_box_is_not_restored() {
+    let f = fixture();
+    let box_ = f.legacy("Tidy notes", vec![agent("tidy", "Tidy the note.")]);
+    let db = || f.service.connection().unwrap();
+    // A box already waiting for an edit before the conversion.
+    db().execute(
+        "UPDATE custom_pipeline_activations SET state='needs_edit', needs_edit_reason='Model retired'
+          WHERE project_id=?1 AND pipeline_id=?2",
+        params![f.project, box_.id],
+    )
+    .unwrap();
+    let preview = f
+        .service
+        .preview_legacy_export(&f.project, &box_.id)
+        .unwrap();
+    assert!(matches!(
+        f.service
+            .export_legacy_pipeline(&f.project, &preview)
+            .unwrap(),
+        LegacyExportOutcome::Exported { .. }
+    ));
+    f.service
+        .restore_legacy_pipeline(&f.project, &box_.id)
+        .unwrap();
+    let reason: Option<String> = db()
+        .query_row(
+            "SELECT needs_edit_reason FROM custom_pipeline_activations
+              WHERE project_id=?1 AND pipeline_id=?2",
+            params![f.project, box_.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(f.legacy_state(&box_.id), "needs_edit");
+    assert_eq!(
+        reason.as_deref(),
+        Some("Model retired"),
+        "not made runnable"
+    );
+
+    // The app died between retiring the box and activating the file, and the file is gone:
+    // the box answers again as before.
+    let other = f.legacy("Other notes", vec![agent("tidy", "Tidy the note.")]);
+    let preview = f
+        .service
+        .preview_legacy_export(&f.project, &other.id)
+        .unwrap();
+    db().execute(
+        "INSERT INTO legacy_pipeline_exports(project_id, legacy_pipeline_id, pipeline_id,
+             legacy_version, legacy_definition_json, yaml_sha256, state, created_at, updated_at)
+         VALUES(?1, ?2, ?3, 1, '{}', ?4, 'planned', 'x', 'x')",
+        params![
+            f.project,
+            other.id,
+            preview.pipeline_id,
+            preview.yaml_sha256
+        ],
+    )
+    .unwrap();
+    db().execute(
+        "UPDATE custom_pipeline_activations SET state='needs_edit', needs_edit_reason=?3
+          WHERE project_id=?1 AND pipeline_id=?2",
+        params![
+            f.project,
+            other.id,
+            format!("Converted to .ikore/pipelines/{}.yaml", preview.pipeline_id)
+        ],
+    )
+    .unwrap();
+    f.service.reconcile_legacy_exports().unwrap();
+    assert_eq!(f.legacy_state(&other.id), "ready");
+
+    // A box archived after its conversion cannot answer again: the file stays active.
+    let third = f.legacy("Third notes", vec![agent("tidy", "Tidy the note.")]);
+    let preview = f
+        .service
+        .preview_legacy_export(&f.project, &third.id)
+        .unwrap();
+    assert!(matches!(
+        f.service
+            .export_legacy_pipeline(&f.project, &preview)
+            .unwrap(),
+        LegacyExportOutcome::Exported { .. }
+    ));
+    db().execute(
+        "UPDATE custom_pipelines SET archived=1 WHERE id=?1",
+        [&third.id],
+    )
+    .unwrap();
+    let refused = f
+        .service
+        .restore_legacy_pipeline(&f.project, &third.id)
+        .unwrap_err();
+    assert!(refused.to_string().contains("archived"), "{refused}");
+    assert_eq!(
+        f.service
+            .pipeline_definition(&f.project, &preview.pipeline_id)
+            .unwrap()
+            .unwrap()
+            .activation,
+        ActivationState::Active
+    );
+}

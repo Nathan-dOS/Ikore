@@ -252,6 +252,11 @@ fn legacy_box(db: &Connection, project_id: &str, legacy_id: &str) -> Result<Lega
     })
 }
 
+/// The reason a converted box shows; it also marks a box this conversion retired.
+fn converted_reason(pipeline_id: &str) -> String {
+    format!("Converted to {}", definition_relative_path(pipeline_id))
+}
+
 impl PersistenceService {
     /// What converting a database pipeline would write and reach (`F28-Q41`). Nothing changes.
     pub fn preview_legacy_export(
@@ -336,14 +341,24 @@ impl PersistenceService {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let now = now_text(self);
             // The durable intent, with the copy that brings the database box back.
+            // The box's own state, given back if the switch is abandoned or undone.
+            let (box_state, box_reason): (String, Option<String>) = tx.query_row(
+                "SELECT state, needs_edit_reason FROM custom_pipeline_activations
+                  WHERE project_id=?1 AND pipeline_id=?2",
+                params![project_id, preview.legacy_pipeline_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             tx.execute(
                 "INSERT INTO legacy_pipeline_exports(project_id, legacy_pipeline_id, pipeline_id,
-                     legacy_version, legacy_definition_json, yaml_sha256, state, created_at, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'planned', ?7, ?7)
+                     legacy_version, legacy_definition_json, yaml_sha256, state, created_at, updated_at,
+                     legacy_activation_state, legacy_needs_edit_reason)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'planned', ?7, ?7, ?8, ?9)
                  ON CONFLICT(project_id, legacy_pipeline_id) DO UPDATE SET
                      pipeline_id=excluded.pipeline_id, legacy_version=excluded.legacy_version,
                      legacy_definition_json=excluded.legacy_definition_json,
-                     yaml_sha256=excluded.yaml_sha256, state='planned', updated_at=excluded.updated_at",
+                     yaml_sha256=excluded.yaml_sha256, state='planned', updated_at=excluded.updated_at,
+                     legacy_activation_state=excluded.legacy_activation_state,
+                     legacy_needs_edit_reason=excluded.legacy_needs_edit_reason",
                 params![
                     project_id,
                     preview.legacy_pipeline_id,
@@ -351,7 +366,9 @@ impl PersistenceService {
                     legacy.version,
                     json(&legacy.definition)?,
                     fresh.yaml_sha256,
-                    now
+                    now,
+                    box_state,
+                    box_reason
                 ],
             )?;
             tx.commit()?;
@@ -387,6 +404,36 @@ impl PersistenceService {
             .optional()?)
     }
 
+    /// Gives the box its own state back, if the conversion had retired it, and records the
+    /// conversion as abandoned.
+    fn abandon_legacy_export(
+        &self,
+        project_id: &str,
+        legacy_id: &str,
+        pipeline_id: &str,
+    ) -> Result<(), Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        tx.execute(
+            "UPDATE custom_pipeline_activations
+                SET state=(SELECT legacy_activation_state FROM legacy_pipeline_exports
+                            WHERE project_id=?1 AND legacy_pipeline_id=?2),
+                    needs_edit_reason=(SELECT legacy_needs_edit_reason FROM legacy_pipeline_exports
+                            WHERE project_id=?1 AND legacy_pipeline_id=?2),
+                    updated_at=?4
+              WHERE project_id=?1 AND pipeline_id=?2 AND needs_edit_reason=?3",
+            params![project_id, legacy_id, converted_reason(pipeline_id), now],
+        )?;
+        tx.execute(
+            "UPDATE legacy_pipeline_exports SET state='abandoned', updated_at=?3
+              WHERE project_id=?1 AND legacy_pipeline_id=?2",
+            params![project_id, legacy_id, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn set_export_state(
         &self,
         project_id: &str,
@@ -401,8 +448,9 @@ impl PersistenceService {
         Ok(())
     }
 
-    /// The switch after the file is on disk: activate exactly the planned revision and retire
-    /// the database box here, in that order, so at most one source answers a trigger.
+    /// The switch after the file is on disk: retire the database box first, then activate
+    /// exactly the planned revision. Between the two, no source answers a trigger; never both.
+    /// If the activation is refused, the box gets its own state back.
     fn finish_legacy_export(
         &self,
         project_id: &str,
@@ -411,11 +459,26 @@ impl PersistenceService {
         let Some((pipeline_id, _, sha)) = self.legacy_export_state(project_id, legacy_id)? else {
             return Err(Error::NotFound("No conversion is recorded.".into()));
         };
+        {
+            let db = self.connection()?;
+            db.execute(
+                "UPDATE custom_pipeline_activations
+                    SET state='needs_edit', needs_edit_reason=?3, updated_at=?4
+                  WHERE project_id=?1 AND pipeline_id=?2",
+                params![
+                    project_id,
+                    legacy_id,
+                    converted_reason(&pipeline_id),
+                    now_text(self)
+                ],
+            )?;
+        }
         match self.activate_pipeline(project_id, &pipeline_id, &sha)? {
             DefinitionChangeOutcome::Applied => {}
             DefinitionChangeOutcome::Conflict { .. } | DefinitionChangeOutcome::Refused { .. } => {
-                // The file is not what was planned: the developer's bytes win; the box stays.
-                self.set_export_state(project_id, legacy_id, "abandoned")?;
+                // The file is not what was planned: the developer's bytes win; the box answers
+                // again as it did before.
+                self.abandon_legacy_export(project_id, legacy_id, &pipeline_id)?;
                 return Ok(LegacyExportOutcome::Refused {
                     reasons: vec![format!(
                         "`{}` no longer holds the previewed revision; the database pipeline keeps running.",
@@ -424,26 +487,7 @@ impl PersistenceService {
                 });
             }
         }
-        let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = now_text(self);
-        tx.execute(
-            "UPDATE custom_pipeline_activations
-                SET state='needs_edit', needs_edit_reason=?3, updated_at=?4
-              WHERE project_id=?1 AND pipeline_id=?2",
-            params![
-                project_id,
-                legacy_id,
-                format!("Converted to {}", definition_relative_path(&pipeline_id)),
-                now
-            ],
-        )?;
-        tx.execute(
-            "UPDATE legacy_pipeline_exports SET state='switched', updated_at=?3
-              WHERE project_id=?1 AND legacy_pipeline_id=?2",
-            params![project_id, legacy_id, now],
-        )?;
-        tx.commit()?;
+        self.set_export_state(project_id, legacy_id, "switched")?;
         let definition = self
             .pipeline_definition(project_id, &pipeline_id)?
             .ok_or_else(|| Error::Runtime("The converted definition vanished.".into()))?;
@@ -471,7 +515,7 @@ impl PersistenceService {
                 self.finish_legacy_export(&project_id, &legacy_id)?;
             } else {
                 // The file never landed, or someone else's file is there: keep the database box.
-                self.set_export_state(&project_id, &legacy_id, "abandoned")?;
+                self.abandon_legacy_export(&project_id, &legacy_id, &pipeline_id)?;
             }
         }
         Ok(())
@@ -488,12 +532,37 @@ impl PersistenceService {
                 "Only a finished conversion can be undone.".into(),
             ));
         }
+        // The box comes back as it was: the version it had adopted, in its own state. A box
+        // removed or archived since cannot answer again; the file stays active then.
+        let usable: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM custom_pipeline_activations a
+                JOIN custom_pipelines p ON p.id=a.pipeline_id
+                JOIN legacy_pipeline_exports x
+                  ON x.project_id=a.project_id AND x.legacy_pipeline_id=a.pipeline_id
+                JOIN custom_pipeline_versions v
+                  ON v.pipeline_id=a.pipeline_id AND v.version=x.legacy_version
+               WHERE a.project_id=?1 AND a.pipeline_id=?2 AND p.archived=0)",
+            params![project_id, legacy_id],
+            |row| row.get(0),
+        )?;
+        if !usable {
+            return Err(Error::Validation(
+                "The database pipeline was removed or archived since the conversion; the file stays active.".into(),
+            ));
+        }
         self.disable_pipeline(project_id, &pipeline_id)?;
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_text(self);
         tx.execute(
-            "UPDATE custom_pipeline_activations SET state='ready', needs_edit_reason=NULL, updated_at=?3
+            "UPDATE custom_pipeline_activations
+                SET state=(SELECT legacy_activation_state FROM legacy_pipeline_exports
+                            WHERE project_id=?1 AND legacy_pipeline_id=?2),
+                    needs_edit_reason=(SELECT legacy_needs_edit_reason FROM legacy_pipeline_exports
+                            WHERE project_id=?1 AND legacy_pipeline_id=?2),
+                    adopted_version=(SELECT legacy_version FROM legacy_pipeline_exports
+                            WHERE project_id=?1 AND legacy_pipeline_id=?2),
+                    updated_at=?3
               WHERE project_id=?1 AND pipeline_id=?2",
             params![project_id, legacy_id, now],
         )?;

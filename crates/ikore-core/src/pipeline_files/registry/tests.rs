@@ -263,6 +263,33 @@ fn saving_writes_atomically_over_the_opened_revision_and_never_writes_invalid_te
         SavePipelineDefinitionOutcome::Saved { .. }
     ));
     assert!(f.resolve("docs").is_ok());
+
+    // A widening that arrived from outside (a pull) waits for its diff; an unrelated save made
+    // afterwards in the app does not approve it.
+    let pulled = wider.replacen(
+        "readFiles: {folders: [docs, src]}",
+        "readFiles: {folders: [docs, src, secrets]}",
+        1,
+    );
+    f.write_externally("docs", &pulled);
+    assert!(
+        f.resolve("docs").is_err(),
+        "a widening waits for confirmation"
+    );
+    assert_eq!(
+        f.view("docs").activation,
+        ActivationState::NeedsConfirmation
+    );
+    let typo = pulled.replacen("Write the docs.", "Write the documentation.", 1);
+    assert!(matches!(
+        save(&typo, f.view("docs").content_sha256),
+        SavePipelineDefinitionOutcome::Saved { .. }
+    ));
+    assert_eq!(
+        f.view("docs").activation,
+        ActivationState::NeedsConfirmation
+    );
+    assert!(f.resolve("docs").is_err());
 }
 
 #[test]
@@ -507,6 +534,20 @@ fn a_command_approval_shows_the_commit_of_the_definition_never_an_unrelated_head
     assert_eq!(
         crate::toolbox::approval::origin_commit(&f.root, Some(path)).as_deref(),
         Some(definition_commit.as_str())
+    );
+    // Pinned to the revision it runs: the committed file holds it, so the commit is shown.
+    let committed = crate::orchestration::ContentSha256::of(&fs::read(f.root.join(path)).unwrap());
+    assert_eq!(
+        crate::toolbox::approval::origin_commit_pinned(&f.root, path, Some(committed.as_str()))
+            .as_deref(),
+        Some(definition_commit.as_str())
+    );
+    // An execution pinned to another revision (a local one the developer has since reverted)
+    // shows no commit: none of them granted its commands.
+    let other = crate::orchestration::ContentSha256::of(b"a revision never committed");
+    assert_eq!(
+        crate::toolbox::approval::origin_commit_pinned(&f.root, path, Some(other.as_str())),
+        None
     );
     // A local, uncommitted edit of the definition has no commit to show.
     f.write_externally(

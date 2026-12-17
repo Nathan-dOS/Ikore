@@ -145,6 +145,12 @@ pub(crate) fn publish_mediated(
             "REVIEW.md is the project's review policy; no pipeline stage may publish it.",
         ));
     }
+    // Pipeline definitions are developer policy too (F28 3A), by any spelling of the path.
+    if crate::pipeline_files::resolves_to_definition(root, relative) {
+        return Err(forbidden(
+            "Pipeline definitions are developer policy; no pipeline stage may publish them.",
+        ));
+    }
     if content.len() as u64 > MAX_ARTIFACT_BYTES || content.as_bytes().contains(&0) {
         return Err(forbidden("The artifact is binary or over the 1 MiB limit."));
     }

@@ -62,6 +62,8 @@ pub(crate) struct NodeClaim {
     pub(crate) file: PipelineFileV1,
     pub(crate) relative_path: String,
     pub(crate) repository: bool,
+    /// The revision the execution pinned (`N52`).
+    pub(crate) content_sha256: String,
     pub(crate) origin: JobOrigin,
     pub(crate) trigger_kind: String,
     pub(crate) trigger_payload: Option<String>,
@@ -310,6 +312,10 @@ impl PersistenceService {
         )?;
         let next = if running {
             ExecutionStatus::Running
+        } else if status == ExecutionStatus::Queued {
+            // A queued execution has not started: it keeps its place, held until resumed, so
+            // resuming never jumps the queue (`retrigger: queue`).
+            ExecutionStatus::Queued
         } else {
             ExecutionStatus::Paused
         };
@@ -328,11 +334,32 @@ impl PersistenceService {
         let status = execution_status(&tx, execution_id)?;
         if !matches!(
             status,
-            ExecutionStatus::Paused | ExecutionStatus::Interrupted | ExecutionStatus::Running
+            ExecutionStatus::Paused
+                | ExecutionStatus::Interrupted
+                | ExecutionStatus::Running
+                | ExecutionStatus::Queued
         ) {
             return Ok(status);
         }
         let now = now_text(self);
+        // With `retrigger: queue` only one execution of a pipeline runs; another one already
+        // running makes this one wait its turn instead (`N47`).
+        let file = definition_of_execution(&tx, execution_id)?;
+        let others_running: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_executions o
+                JOIN pipeline_executions e ON e.id=?1
+               WHERE o.project_id=e.project_id AND o.pipeline_id=e.pipeline_id AND o.id<>e.id
+                 AND o.status IN ('running','paused','interrupted'))",
+            [execution_id],
+            |row| row.get(0),
+        )?;
+        let next = if status == ExecutionStatus::Queued
+            || (file.retrigger == RetriggerPolicy::Queue && others_running)
+        {
+            ExecutionStatus::Queued
+        } else {
+            ExecutionStatus::Running
+        };
         for node in latest_nodes(&tx, execution_id)?.into_values() {
             if node.status == NodeStatus::Interrupted {
                 tx.execute(
@@ -353,13 +380,13 @@ impl PersistenceService {
         }
         tx.execute(
             "UPDATE pipeline_executions
-                SET pause_requested=0, status='running', error=NULL, updated_at=?2
+                SET pause_requested=0, status=?3, error=NULL, updated_at=?2
               WHERE id=?1",
-            params![execution_id, now],
+            params![execution_id, now, next.as_db()],
         )?;
         tx.commit()?;
         self.runtime_control.wakeup.notify_waiters();
-        Ok(ExecutionStatus::Running)
+        Ok(next)
     }
 
     /// "Stop now" (`N66`, `N45`): cancels the execution and its running agents. Files the agents
@@ -433,7 +460,7 @@ impl PersistenceService {
         let executions: Vec<ExecutionRow> = tx
             .prepare(
                 "SELECT id, project_id, pipeline_id, definition_json, relative_path, storage,
-                        origin, trigger_kind, trigger_payload, input_text
+                        origin, trigger_kind, trigger_payload, input_text, content_sha256
                    FROM pipeline_executions
                   WHERE status='running' AND pause_requested=0
                   ORDER BY created_at, id",
@@ -451,9 +478,16 @@ impl PersistenceService {
                     trigger_kind: row.get(7)?,
                     trigger_payload: row.get(8)?,
                     input: row.get(9)?,
+                    content_sha256: row.get(10)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let mut executions = executions;
+        for execution in &mut executions {
+            if execution.trigger_kind == "rerun" {
+                execution.trigger_kind = original_trigger_kind(&tx, &execution.id)?;
+            }
+        }
         let viewing = self.viewing_execution();
         for execution in executions {
             let Ok(file) = serde_json::from_str::<PipelineFileV1>(&execution.definition_json)
@@ -591,6 +625,7 @@ impl PersistenceService {
                     file,
                     relative_path: execution.relative_path.clone(),
                     repository: execution.repository,
+                    content_sha256: execution.content_sha256.clone(),
                     origin: execution.origin,
                     trigger_kind: execution.trigger_kind.clone(),
                     trigger_payload: execution.trigger_payload.clone(),
@@ -820,9 +855,14 @@ impl PersistenceService {
             workspace: PathBuf::from(workspace),
             permissions,
             label,
-            definition: claim
-                .repository
-                .then(|| PathBuf::from(&claim.relative_path)),
+            definition: Some(if claim.repository {
+                crate::toolbox::approval::CommandSource::Definition {
+                    path: PathBuf::from(&claim.relative_path),
+                    sha256: Some(claim.content_sha256.clone()),
+                }
+            } else {
+                crate::toolbox::approval::CommandSource::Local
+            }),
         })
     }
 
@@ -1106,6 +1146,20 @@ impl PersistenceService {
                         Some(&format!("Agent `{}` failed: {error}", claim.agent.id)),
                         &now,
                     )?;
+                } else if status == NodeStatus::Cancelled && execution.is_active() {
+                    // The agent's run was stopped outside the pipeline controls (its terminal):
+                    // nothing after it can run, so the execution stops with it instead of
+                    // waiting forever and holding the queue.
+                    running_to_cancel = stop_execution_in(
+                        &tx,
+                        &claim.execution_id,
+                        ExecutionStatus::Cancelled,
+                        Some(&format!(
+                            "Agent `{}` was stopped from its terminal; the execution stopped with it.",
+                            claim.agent.id
+                        )),
+                        &now,
+                    )?;
                 } else if status == NodeStatus::Interrupted {
                     tx.execute(
                         "UPDATE pipeline_executions SET status='interrupted', error=?2, updated_at=?3
@@ -1137,6 +1191,7 @@ struct ExecutionRow {
     definition_json: String,
     relative_path: String,
     repository: bool,
+    content_sha256: String,
     origin: JobOrigin,
     trigger_kind: String,
     trigger_payload: Option<String>,
@@ -1149,8 +1204,8 @@ pub(crate) struct NodeContext {
     pub(crate) workspace: PathBuf,
     pub(crate) permissions: AgentPermissionsV1,
     pub(crate) label: String,
-    /// Repository-relative path of the definition, for command provenance (`N100`).
-    pub(crate) definition: Option<PathBuf>,
+    /// Source of the definition, for command provenance (`N100`).
+    pub(crate) definition: Option<crate::toolbox::approval::CommandSource>,
 }
 
 /// What one start decided inside its transaction; the caller cancels `processes` after commit.
@@ -1206,7 +1261,8 @@ fn start_in_tx(
     let active: Vec<String> = db
         .prepare(
             "SELECT id FROM pipeline_executions
-              WHERE project_id=?1 AND pipeline_id=?2 AND status IN ('queued','running','paused')
+              WHERE project_id=?1 AND pipeline_id=?2
+                AND status IN ('queued','running','paused','interrupted')
               ORDER BY created_at, id",
         )?
         .query_map(params![request.project_id, request.pipeline_id], |row| {
@@ -1282,8 +1338,9 @@ pub(crate) fn file_listeners(
 }
 
 /// Starts an event-triggered execution from the registry inside a dispatcher's transaction.
-/// The dispatcher refreshed the registry from the files just before (`refresh_event_listeners`),
-/// so an unconfirmed widening or an invalid file is never active here.
+/// A repository definition is read again here, inside the same transaction: the listeners came
+/// from an earlier read, and the file may have changed since, so an unconfirmed widening or an
+/// invalid file is never started from a stale record.
 pub(crate) fn start_from_registry_in_tx(
     db: &Connection,
     project_id: &str,
@@ -1291,6 +1348,24 @@ pub(crate) fn start_from_registry_in_tx(
     trigger: ExecutionTrigger,
     now: &str,
 ) -> Result<Started, Error> {
+    let cached: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT storage, branch FROM pipeline_definitions WHERE project_id=?1 AND pipeline_id=?2",
+            params![project_id, pipeline_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((storage, branch)) = cached
+        && storage == "repository"
+    {
+        crate::pipeline_files::registry::resync_repository_one_in(
+            db,
+            project_id,
+            pipeline_id,
+            branch,
+            now,
+        )?;
+    }
     let row = db
         .query_row(
             "SELECT d.definition_json, d.content_sha256, d.relative_path, d.branch, d.storage
@@ -1416,6 +1491,35 @@ pub(crate) fn execution_status(
 }
 
 /// Starts the oldest queued execution of a pipeline once nothing else of it is active (`N44`).
+/// The trigger a re-run descends from: agents of a re-run of an event execution still see the
+/// event (`N65`). A chain of re-runs is followed to its first execution.
+fn original_trigger_kind(db: &Connection, execution_id: &str) -> Result<String, Error> {
+    let mut current = execution_id.to_owned();
+    for _ in 0..64 {
+        let (kind, parent): (String, Option<String>) = db.query_row(
+            "SELECT trigger_kind, rerun_of FROM pipeline_executions WHERE id=?1",
+            [&current],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        match (kind.as_str(), parent) {
+            ("rerun", Some(parent)) => current = parent,
+            ("rerun", None) => return Ok("manual".into()),
+            _ => return Ok(kind),
+        }
+    }
+    Ok("manual".into())
+}
+
+/// The definition an execution pinned when it started.
+fn definition_of_execution(db: &Connection, execution_id: &str) -> Result<PipelineFileV1, Error> {
+    let text: String = db.query_row(
+        "SELECT definition_json FROM pipeline_executions WHERE id=?1",
+        [execution_id],
+        |row| row.get(0),
+    )?;
+    serde_json::from_str(&text).map_err(|error| Error::Runtime(error.to_string()))
+}
+
 fn promote_queued(db: &Connection, now: &str) -> Result<(), Error> {
     db.execute(
         "UPDATE pipeline_executions SET status='running', updated_at=?1
@@ -1423,7 +1527,7 @@ fn promote_queued(db: &Connection, now: &str) -> Result<(), Error> {
             AND id = (SELECT q.id FROM pipeline_executions q
                        WHERE q.project_id=pipeline_executions.project_id
                          AND q.pipeline_id=pipeline_executions.pipeline_id
-                         AND q.status='queued'
+                         AND q.status='queued' AND q.pause_requested=0
                        ORDER BY q.created_at, q.id LIMIT 1)
             AND NOT EXISTS(SELECT 1 FROM pipeline_executions r
                             WHERE r.project_id=pipeline_executions.project_id

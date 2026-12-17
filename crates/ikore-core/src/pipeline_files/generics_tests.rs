@@ -95,6 +95,7 @@ impl Fixture {
                 generic_id: generic.into(),
                 agent_id: "reviewer".into(),
                 expected_sha256: self.sha(project),
+                allow_reformat: true,
             })
             .unwrap()
     }
@@ -389,5 +390,66 @@ fn a_forbidden_model_waits_for_a_permitted_choice_with_a_suggestion() {
     assert_eq!(
         f.block(&project, "reviewer").agent.model.as_deref(),
         Some("gpt-5")
+    );
+}
+
+#[test]
+fn a_commented_file_is_never_rewritten_without_the_developer_accepting_it() {
+    let f = Fixture::new();
+    let generic = f
+        .service
+        .create_generic_agent("Reviewer", reviewer())
+        .unwrap()
+        .unwrap();
+    let project = f.project("commented");
+    let path = project.root.join(".ikore/pipelines/docs.yaml");
+    let commented = format!("# Keep the lead first: it plans for the others.\n{BASE}");
+    std::fs::write(&path, &commented).unwrap();
+    // The registry sees the new text; its access did not change, so it stays active.
+    let sha = f.sha(&project);
+    let add = |allow_reformat: bool| {
+        f.service
+            .add_generic_agent_to_pipeline(AddGenericRequest {
+                project_id: project.id.clone(),
+                pipeline_id: "docs".into(),
+                generic_id: generic.id.clone(),
+                agent_id: "reviewer".into(),
+                expected_sha256: f.sha(&project),
+                allow_reformat,
+            })
+            .unwrap()
+    };
+    let AddGenericOutcome::WouldReformat { yaml } = add(false) else {
+        panic!("the comment would be lost");
+    };
+    assert!(!yaml.contains("Keep the lead first"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        commented,
+        "nothing written"
+    );
+    assert_eq!(f.sha(&project), sha);
+
+    // Once added (accepted), the file is in the app's layout; a comment written afterwards
+    // keeps an automatic update of the generic from rewriting it.
+    assert!(matches!(add(true), AddGenericOutcome::Added { .. }));
+    let laid_out = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("# Reviewed by hand.\n{laid_out}")).unwrap();
+    f.sha(&project);
+    let mut wider = reviewer();
+    wider.instructions = "Review the docs and the notes.".into();
+    let GenericAgentSaved::Saved { updated, kept, .. } = f
+        .service
+        .update_generic_agent(&generic.id, 1, wider)
+        .unwrap()
+    else {
+        panic!("the generic saves");
+    };
+    assert!(updated.is_empty());
+    assert_eq!(kept.len(), 1);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("# Reviewed by hand.")
     );
 }

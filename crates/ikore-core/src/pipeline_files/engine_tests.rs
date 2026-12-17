@@ -109,6 +109,18 @@ impl Fixture {
     }
 
     fn answer(&self, claim: &NodeClaim, raw: &str) {
+        // In DIAMOND `plan` has a typed and an untyped link: its answer is the JSON object
+        // with the artifact and the separate `text` (N15). Plain test answers are wrapped.
+        let wrapped;
+        let raw = if claim.agent.id.as_str() == "plan"
+            && claim.file.name == "Diamond"
+            && !raw.trim_start().starts_with('{')
+        {
+            wrapped = serde_json::json!({"plan": raw, "text": raw}).to_string();
+            wrapped.as_str()
+        } else {
+            raw
+        };
         self.service
             .finish_pipeline_node(
                 claim,
@@ -447,7 +459,7 @@ fn a_failed_agent_fails_the_execution_and_an_invalid_artifact_is_a_failure() {
     let f = fixture(&schema);
     let execution = f.started();
     let plan = f.claim().unwrap();
-    f.answer(&plan, r#"{"wrong": true}"#);
+    f.answer(&plan, r#"{"plan": {"wrong": true}, "text": "Plan."}"#);
     let view = f.view(&execution);
     assert_eq!(view.status, ExecutionStatus::Failed);
     assert!(view.error.unwrap().contains("does not match its schema"));
@@ -590,6 +602,23 @@ fn an_external_widening_launches_nothing_until_confirmed_then_runs_once_per_even
         1,
         "an invalid revision never runs from the cache"
     );
+
+    // The race: the file widens after the listeners were read and before the dispatcher
+    // decides. The dispatch itself reads the file again.
+    f.write("flow", &wider);
+    f.service.scan_pipeline_definitions(&f.project).unwrap();
+    assert!(record_note_event(&f, "n5"));
+    f.service.refresh_event_listeners().unwrap();
+    f.write(
+        "flow",
+        &wider.replacen(
+            "permissions: {internet: true}",
+            "permissions: {internet: true, runCommands: [{executable: cargo, args: [test]}]}",
+            1,
+        ),
+    );
+    assert_eq!(f.service.dispatch_domain_triggers().unwrap(), 0);
+    assert_eq!(executions(&f), 1, "a widening never runs from the cache");
 }
 
 #[test]
@@ -629,4 +658,121 @@ fn may_exceed_quota_written_in_the_file_reaches_quota_admission() {
     let (_free, admitted) =
         background(&DIAMOND.replacen("name: Diamond", "name: Diamond\nmayExceedQuota: true", 1));
     assert!(admitted, "mayExceedQuota in the file lets it start (N106)");
+}
+
+#[test]
+fn queue_and_cancel_previous_count_an_interrupted_execution() {
+    // Queue: an interrupted execution still holds the pipeline; a new trigger waits.
+    let f = fixture(DIAMOND);
+    let first = f.started();
+    let _plan = f.claim().unwrap();
+    f.service.recover_pipeline_executions().unwrap();
+    assert_eq!(f.view(&first).status, ExecutionStatus::Interrupted);
+    let second = f.started();
+    assert_eq!(f.view(&second).status, ExecutionStatus::Queued);
+    assert_eq!(
+        f.service.resume_pipeline_execution(&first).unwrap(),
+        ExecutionStatus::Running
+    );
+    let claim = f.claim().unwrap();
+    assert_eq!(claim.execution_id, first, "only the resumed one runs");
+    f.answer(&claim, "The plan.");
+    for _ in 0..3 {
+        let claim = f.claim().unwrap();
+        assert_eq!(claim.execution_id, first, "the queued one still waits");
+        f.answer(&claim, "Done.");
+    }
+    assert_eq!(f.view(&first).status, ExecutionStatus::Completed);
+    assert_eq!(
+        f.claim().unwrap().execution_id,
+        second,
+        "then the queue moves on"
+    );
+
+    // Pausing a queued execution holds it in the queue; resuming never jumps the queue.
+    let g = fixture(DIAMOND);
+    let running = g.started();
+    let queued = g.started();
+    assert_eq!(
+        g.service.pause_pipeline_execution(&queued).unwrap(),
+        ExecutionStatus::Queued
+    );
+    assert_eq!(
+        g.service.resume_pipeline_execution(&queued).unwrap(),
+        ExecutionStatus::Queued
+    );
+    let claim = g.claim().unwrap();
+    assert_eq!(claim.execution_id, running);
+
+    // Cancel previous also cancels an interrupted execution.
+    let h = fixture(&DIAMOND.replacen(
+        "name: Diamond",
+        "name: Diamond\nretrigger: cancel_previous",
+        1,
+    ));
+    let old = h.started();
+    let _plan = h.claim().unwrap();
+    h.service.recover_pipeline_executions().unwrap();
+    let StartPipelineOutcome::Started { cancelled, .. } = h.start(ExecutionTrigger::Manual, None)
+    else {
+        panic!("the new trigger starts");
+    };
+    assert_eq!(cancelled, vec![old.clone()]);
+    assert_eq!(h.view(&old).status, ExecutionStatus::Cancelled);
+}
+
+#[test]
+fn an_agent_stopped_from_its_terminal_stops_the_execution_and_frees_the_queue() {
+    let f = fixture(DIAMOND);
+    let first = f.started();
+    let second = f.started();
+    let plan = f.claim().unwrap();
+    f.service
+        .finish_pipeline_node(&plan, NodeAnswer::Cancelled, false)
+        .unwrap();
+    f.service.disk_finished(&plan.slot_token).unwrap();
+    let view = f.view(&first);
+    assert_eq!(view.status, ExecutionStatus::Cancelled);
+    assert!(view.error.unwrap().contains("stopped from its terminal"));
+    let next = f.claim().unwrap();
+    assert_eq!(next.execution_id, second, "the queue moves on");
+}
+
+#[test]
+fn a_rerun_needs_an_active_pipeline_and_keeps_the_event() {
+    let f = fixture(DIAMOND);
+    let StartPipelineOutcome::Started { execution_id, .. } = f.start(
+        ExecutionTrigger::DefaultEvent {
+            key: "outbox-7".into(),
+            payload: r#"{"event":"note_saved","note":"Guide"}"#.into(),
+        },
+        None,
+    ) else {
+        panic!("the event starts");
+    };
+    while let Some(claim) = f.claim() {
+        f.answer(&claim, "Done.");
+    }
+    assert_eq!(f.view(&execution_id).status, ExecutionStatus::Completed);
+    let rerun = f
+        .service
+        .rerun_pipeline_execution(&execution_id, None)
+        .unwrap();
+    let claim = f.claim().unwrap();
+    assert_eq!(claim.execution_id, rerun);
+    assert_eq!(claim.trigger_kind, "default_event");
+    assert_eq!(
+        claim.trigger_payload.as_deref(),
+        Some(r#"{"event":"note_saved","note":"Guide"}"#)
+    );
+    let context = f.service.node_context(&claim).unwrap();
+    assert!(context.user.contains("note_saved"), "{}", context.user);
+    f.service.stop_pipeline_execution(&rerun).unwrap();
+    f.service.disk_finished(&claim.slot_token).unwrap();
+    f.service.disable_pipeline(&f.project, "flow").unwrap();
+    let refused = f
+        .service
+        .rerun_pipeline_execution(&execution_id, None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("not active"), "{refused}");
 }

@@ -68,8 +68,8 @@ pub(crate) struct AgentSkySession {
     /// The execution and agent version mediated writes are attributed to (`N51` rules 2 and 8);
     /// the Sky step key and version "1" when unset.
     writer: Option<(String, String)>,
-    /// Repository path of the definition that granted the commands (`N100`, `F28 3A`).
-    definition: Option<PathBuf>,
+    /// Source of the definition that granted the commands (`N100`, `F28 3A`).
+    definition: Option<crate::toolbox::approval::CommandSource>,
 }
 
 struct ToolboxGrantGuard {
@@ -484,9 +484,12 @@ impl AgentSkySession {
         self
     }
 
-    /// The repository path of the definition whose commands this agent may run: a new command
-    /// shows the commit that last changed it, never an arbitrary `HEAD` (`N100`).
-    pub(crate) fn with_definition(mut self, definition: Option<PathBuf>) -> Self {
+    /// The definition whose commands this agent may run: a new command shows the commit that
+    /// holds the running revision, never an arbitrary `HEAD` (`N100`).
+    pub(crate) fn with_definition(
+        mut self,
+        definition: Option<crate::toolbox::approval::CommandSource>,
+    ) -> Self {
         self.definition = definition;
         self
     }
@@ -690,8 +693,9 @@ impl AgentSkySession {
                 self.service.clone(),
                 &self.project,
                 &effective_permissions,
-                self.definition.clone(),
+                None,
             )
+            .with_source(self.definition.clone())
             .with_writer(crate::mediated_writes::Actor::agent(
                 &writer_execution,
                 &self.agent_id,
