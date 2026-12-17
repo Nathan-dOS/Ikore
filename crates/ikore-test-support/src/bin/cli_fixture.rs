@@ -267,6 +267,12 @@ fn main() {
             emit_official_text(backend, &args, &text);
             return;
         }
+        if stdin.contains("pipeline-step-fixture:toolbox-mcp") {
+            assert_eq!(backend, "claude");
+            let text = exercise_toolbox_mcp_fixture(&args);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
         if stdin.contains("Create one new native Canvas explanation") {
             // A real CLI process in the host's empty scratch directory, with the
             // host's Canvas schema. No file or repository tool is needed.
@@ -644,6 +650,61 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// Feature 28 3A: a repository pipeline agent reaches the host toolbox over the bridge. Lists the
+/// tools, reads a granted file, tries one outside its scope, and reports both replies.
+fn exercise_toolbox_mcp_fixture(args: &[String]) -> String {
+    use std::io::{BufRead, BufReader};
+
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |message: &str| {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited before replying"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    call(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+    );
+    let listed = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    let names: Vec<String> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect();
+    let granted = call(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"docs/guide.md"}}}"#,
+    );
+    let refused = call(
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"secret/keys.txt"}}}"#,
+    );
+    drop(input);
+    let _ = child.wait();
+    format!(
+        "tools={}\ngranted={}\nrefused={}",
+        names.join(","),
+        granted["result"],
+        refused["result"]
+    )
 }
 
 fn exercise_sky_mcp_fixture(args: &[String]) -> String {

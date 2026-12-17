@@ -4659,6 +4659,7 @@ async fn execute_automation_step_rejects_non_automation_origins_and_custom_backe
                 schema: None,
                 deadline: Instant::now() + Duration::from_secs(30),
                 background: true,
+                allow_cli_subagents: false,
             },
             &cancel,
         )
@@ -4689,6 +4690,7 @@ async fn execute_automation_step_rejects_non_automation_origins_and_custom_backe
                 schema: None,
                 deadline: Instant::now() + Duration::from_secs(30),
                 background: true,
+                allow_cli_subagents: false,
             },
             &cancel,
         )

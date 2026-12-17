@@ -261,6 +261,56 @@ impl PersistenceService {
         result
     }
 }
+/// A developer save of a project file that is not the editor's `.md`/`.txt` path: a pipeline
+/// definition (`F28 3A`). The replacement is atomic and only lands on the bytes the developer
+/// read; it is journaled into an execution's diff when that execution owns the path, exactly
+/// like an editor save.
+impl PersistenceService {
+    pub(crate) fn write_developer_file(
+        &self,
+        project: &str,
+        relative: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(), Error> {
+        if self.host().closing() {
+            return Err(invalid("The app is closing."));
+        }
+        if let Some(text) = after {
+            super::validate_text(text)?;
+        }
+        let relative = crate::orchestration::RelativeSourcePath::new(relative)
+            .map_err(|_| invalid("Invalid path."))?
+            .as_str()
+            .to_owned();
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let root = root(&tx, project)?;
+        let held: Option<String> = rusqlite::OptionalExtension::optional(tx.query_row(
+            "SELECT execution FROM write_owners WHERE project=?1 AND path_key=?2",
+            params![project, ownership::key(&relative)],
+            |r| r.get(0),
+        ))?;
+        let journal = match &held {
+            Some(execution) => Some(prepare(
+                &tx,
+                project,
+                &Actor::developer(execution),
+                &relative,
+                before,
+                after,
+            )?),
+            None => None,
+        };
+        let result = apply(&root, &relative, before, after);
+        if let Some(seq) = journal {
+            complete(&tx, seq, result.is_ok())?;
+        }
+        tx.commit()?;
+        result
+    }
+}
+
 /// A save from the application editor is part of a live execution's diff
 /// only while that execution owns the path. Ordinary editor saves keep their
 /// existing revision and path policy and are never copied into agent history.

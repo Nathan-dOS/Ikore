@@ -842,6 +842,7 @@ impl PersistenceService {
                             schema: Some(stage_verdict_json_schema()),
                             deadline,
                             background: false,
+                            allow_cli_subagents: false,
                         },
                         token,
                     )

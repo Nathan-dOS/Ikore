@@ -159,8 +159,10 @@ pub(super) fn record_pipeline_trigger(
     let Some(event) = event_of(current.stage, next_status, next_stage) else {
         return Ok(());
     };
+    // F28 3A: an activated repository pipeline listens like a legacy box.
     if !listeners(tx, &current.project_id)?
         .iter()
+        .chain(super::pipeline_engine::file_listeners(tx, &current.project_id)?.iter())
         .any(|(_, trigger)| event.starts(trigger))
     {
         return Ok(());
@@ -390,6 +392,7 @@ impl PersistenceService {
             )
         };
         let mut started = false;
+        let mut processes = Vec::new();
         for (id, project_id, pulsation_id, event, stage, state_version) in pending {
             let Some(event) = TriggerEvent::parse(&event, stage.as_deref()) else {
                 discard(&id, DISCARD_PAYLOAD_UNAVAILABLE)?;
@@ -438,12 +441,36 @@ impl PersistenceService {
                 )?;
                 started |= run.is_ok();
             }
+            // F28 3A: activated repository pipelines, judged from the files just re-read.
+            for (pipeline_id, trigger) in
+                super::pipeline_engine::file_listeners(&tx, &pending.project_id)?
+            {
+                if !pending.event.starts(&trigger) {
+                    continue;
+                }
+                let start = super::pipeline_engine::start_from_registry_in_tx(
+                    &tx,
+                    &pending.project_id,
+                    &pipeline_id,
+                    crate::pipeline_files::execution::ExecutionTrigger::DefaultEvent {
+                        key: pending.id.clone(),
+                        payload: payload.clone(),
+                    },
+                    &now,
+                )?;
+                started |= matches!(
+                    start.outcome,
+                    crate::pipeline_files::execution::StartPipelineOutcome::Started { .. }
+                );
+                processes.extend(start.processes);
+            }
             tx.execute(
                 "UPDATE pipeline_trigger_outbox SET state='dispatched',dispatched_at=?2 WHERE id=?1",
                 params![pending.id, now],
             )?;
         }
         tx.commit()?;
+        self.cancel_node_processes(&processes);
         if started {
             self.runtime_control.wakeup.notify_waiters();
         }
