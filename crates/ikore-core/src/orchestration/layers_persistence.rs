@@ -249,13 +249,39 @@ impl PersistenceService {
             // with a budget failure class; the unit keeps its own error code.
             let (exhausted, unit_waiting): (bool, bool) = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM stage_failure_requests f JOIN checkpoints c ON c.id=f.checkpoint_id WHERE f.stage_execution_id=?1 AND c.status='waiting' AND f.failure_class IN ('budget_exhausted','retry_budget_exhausted'))
-                        OR EXISTS(SELECT 1 FROM stage_work_units WHERE execution_id=?1 AND failure_code='budget_exhausted'),
+                        OR EXISTS(SELECT 1 FROM stage_work_units WHERE execution_id=?1 AND failure_code IN ('budget_exhausted','loop_exhausted'))
+                        OR EXISTS(SELECT 1 FROM stage_failure_requests f JOIN checkpoints c ON c.id=f.checkpoint_id WHERE f.stage_execution_id=?1 AND c.status='waiting' AND f.error_code='loop_exhausted'),
                         EXISTS(SELECT 1 FROM stage_work_units WHERE execution_id=?1 AND state IN ('pending','failed'))",
                 [&execution.id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let limits = ledger.limits.clone();
+            let loop_pools = limits
+                .as_ref()
+                .and_then(|limits| limits.loop_reserve.as_ref())
+                .map(|reserve| {
+                    vec![
+                        PoolFact {
+                            name: "output tokens".into(),
+                            left: reserve
+                                .output_token_limit
+                                .saturating_sub(ledger.held_loop_output_tokens)
+                                .into(),
+                            limit: reserve.output_token_limit.into(),
+                        },
+                        PoolFact {
+                            name: "prompt characters".into(),
+                            left: reserve
+                                .prompt_character_limit
+                                .saturating_sub(ledger.held_loop_prompt_chars)
+                                .into(),
+                            limit: reserve.prompt_character_limit.into(),
+                        },
+                    ]
+                })
+                .unwrap_or_default();
             inputs.budget = Some(BudgetFact {
+                loop_pools,
                 stage: execution.stage.as_db_value().to_owned(),
                 active: matches!(
                     execution.status,

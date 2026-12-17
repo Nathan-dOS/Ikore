@@ -30,6 +30,9 @@ All evidence below comes from the default test suite: no network, keyring, provi
 | Quota waits for its reset; a crash retries once; context full, expired login or spent time limit pause (`N41`, `N43`) | `the_cli_failure_reactions_drawn_on_the_agent` | single-retry and quota hold off |
 | A limit of 3 makes the third round automatic; a reviewer that always rejects cannot loop forever | `a_limit_of_three_makes_the_third_round_automatic_and_a_reviewer_never_loops_forever` | — |
 | The failure excerpt stays bounded on a 50,000-line test log (`N215`) | `pipeline_files::digest` tests | — |
+| `Implementação`: two automatic rounds from the stage's own loop reserve, never the extra pool, then a pause that offers Retry (`N217`, `N218`, `F28-Q57`) | `f28_implementation_loop`; `composition::budget::tests` | one round per unit: the end-to-end test fails |
+| Plans frozen before the loop reserve keep their bytes, hash and single correction | `a_plan_frozen_before_the_loop_reserve_keeps_its_bytes_and_its_single_correction` | — |
+| The trust layers show the loop reserve and count its exhaustion | `a_stage_that_spent_its_repair_budget_is_a_guardrails_issue` (updated: the rounds now draw the loop reserve) | — |
 
 ## Limits
 

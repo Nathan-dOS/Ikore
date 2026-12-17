@@ -188,6 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             initial_prompt_character_limit: 800_000,
             extra_prompt_character_limit: 100_000,
             max_in_flight_units: 4,
+            loop_reserve: None,
         },
     };
     db.execute(

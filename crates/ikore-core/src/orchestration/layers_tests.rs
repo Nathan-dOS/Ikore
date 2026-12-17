@@ -97,6 +97,7 @@ fn budget(active: bool, left: u64, limit: u64) -> BudgetFact {
             left,
             limit,
         }],
+        loop_pools: Vec::new(),
     }
 }
 

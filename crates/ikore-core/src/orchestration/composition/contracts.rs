@@ -939,6 +939,21 @@ pub struct StageBudgetV1 {
     pub initial_prompt_character_limit: u32,
     pub extra_prompt_character_limit: u32,
     pub max_in_flight_units: u32,
+    /// The return loop's own reserve (`N217`, `F28-Q57`). Absent in plans frozen before it, which
+    /// keep their single correction from the extra pool and their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_reserve: Option<LoopReserveV1>,
+}
+
+/// Automatic correction rounds a stage plan reserves (`N213`, `N217`, `F28-Q57`): each unit may
+/// take `roundsPerUnit` of them, and every round of the stage draws from one output and prompt
+/// allowance. Bounded and never renewed by Retry (SC-013).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoopReserveV1 {
+    pub rounds_per_unit: u32,
+    pub output_token_limit: u32,
+    pub prompt_character_limit: u32,
 }
 
 impl Validate for StageBudgetV1 {
@@ -981,7 +996,32 @@ impl Validate for StageBudgetV1 {
             MAX_INT32,
         )?;
         check_min_int("maxInFlightUnits", self.max_in_flight_units, 1)?;
-        check_max_int("maxInFlightUnits", self.max_in_flight_units, 2)
+        check_max_int("maxInFlightUnits", self.max_in_flight_units, 2)?;
+        if let Some(reserve) = &self.loop_reserve {
+            check_min_int("loopReserve.roundsPerUnit", reserve.rounds_per_unit, 1)?;
+            check_max_int("loopReserve.roundsPerUnit", reserve.rounds_per_unit, 3)?;
+            check_min_int(
+                "loopReserve.outputTokenLimit",
+                reserve.output_token_limit,
+                1,
+            )?;
+            check_max_int(
+                "loopReserve.outputTokenLimit",
+                reserve.output_token_limit,
+                MAX_INT32,
+            )?;
+            check_min_int(
+                "loopReserve.promptCharacterLimit",
+                reserve.prompt_character_limit,
+                1,
+            )?;
+            check_max_int(
+                "loopReserve.promptCharacterLimit",
+                reserve.prompt_character_limit,
+                MAX_INT32,
+            )?;
+        }
+        Ok(())
     }
 }
 

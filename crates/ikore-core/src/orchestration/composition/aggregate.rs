@@ -470,6 +470,7 @@ mod tests {
                 initial_prompt_character_limit: 64_000,
                 extra_prompt_character_limit: 64_000,
                 max_in_flight_units: 1,
+                loop_reserve: None,
             },
         };
         (plan, table)
