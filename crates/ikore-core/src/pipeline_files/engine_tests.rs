@@ -591,3 +591,42 @@ fn an_external_widening_launches_nothing_until_confirmed_then_runs_once_per_even
         "an invalid revision never runs from the cache"
     );
 }
+
+#[test]
+fn may_exceed_quota_written_in_the_file_reaches_quota_admission() {
+    use crate::host::admission::AdmissionPriority;
+    use crate::host::quota_runtime::InMemoryQuotaUsageProvider;
+    use crate::terminals::CliBackend;
+    let background = |yaml: &str| {
+        let f = fixture(yaml);
+        let provider = Arc::new(InMemoryQuotaUsageProvider::new());
+        provider.set_known(
+            CliBackend::Codex,
+            crate::host::accounts::PRIMARY_ACCOUNT_ID,
+            92.0,
+            None,
+            None,
+        );
+        f.service.set_quota_usage_provider(Some(provider));
+        let execution = f.started();
+        let admitted = f
+            .service
+            .evaluate_execution_admission(
+                &f.project,
+                &execution,
+                AdmissionPriority::Background,
+                Some(CliBackend::Codex),
+            )
+            .unwrap()
+            .is_admitted();
+        (f, admitted)
+    };
+    let (_strict, admitted) = background(DIAMOND);
+    assert!(
+        !admitted,
+        "background work waits above the 90% cap by default"
+    );
+    let (_free, admitted) =
+        background(&DIAMOND.replacen("name: Diamond", "name: Diamond\nmayExceedQuota: true", 1));
+    assert!(admitted, "mayExceedQuota in the file lets it start (N106)");
+}

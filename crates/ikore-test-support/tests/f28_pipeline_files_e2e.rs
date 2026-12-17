@@ -304,3 +304,61 @@ fn a_saved_yaml_runs_through_the_production_lane_and_hands_each_answer_on() {
     );
     harness.shut_down();
 }
+
+const TOOLBOX: &str = "\
+schemaVersion: 1
+name: Docs reader
+agents:
+  - id: reader
+    instructions: Read the guide through the host tools. pipeline-step-fixture:toolbox-mcp
+    agent: {transport: cli, backend: claude, model: haiku}
+    permissions:
+      readFiles: {folders: [docs]}
+input: {delivery: [reader], trigger: {kind: manual}}
+";
+
+/// The grant of a repository agent reaches the toolbox on the bridge (`grant_tools`): a granted
+/// read succeeds, a read outside the scope is refused and recorded, with no Sky grant at all.
+#[cfg(windows)]
+#[test]
+fn a_repository_agent_reaches_its_granted_tools_and_is_refused_outside_them() {
+    let _fixtures = Fixtures::install();
+    let mut harness = Harness::start();
+    std::fs::create_dir_all(harness.root().join("observatory")).unwrap();
+    std::fs::write(
+        harness.root().join("observatory/sky.toml"),
+        "format_version = 1\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(harness.root().join("secret")).unwrap();
+    std::fs::write(harness.root().join("secret/keys.txt"), "do not read").unwrap();
+    let sha = harness.save("docs-reader", TOOLBOX, None);
+    harness
+        .service
+        .activate_pipeline(&harness.project, "docs-reader", &sha)
+        .unwrap();
+    let execution = harness.start_manual("docs-reader", "Read it.");
+    let view = harness.wait_finished(&execution);
+    assert_eq!(view.status, ExecutionStatus::Completed, "{view:#?}");
+    let output = view.node("reader").unwrap().output_text.clone().unwrap();
+    assert!(output.contains("tools=read_file"), "{output}");
+    assert!(
+        output.contains("# Guide"),
+        "the granted read returns the file: {output}"
+    );
+    assert!(!output.contains("do not read"), "{output}");
+    assert!(
+        output.contains(ikore_core::host::permissions::REFUSED_OUTSIDE_PERMISSION_REPLY),
+        "{output}"
+    );
+    let refusals: i64 = rusqlite::Connection::open(harness.service.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM permission_refusal_events WHERE agent_id='reader'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(refusals >= 1, "the refusal is recorded");
+    harness.shut_down();
+}

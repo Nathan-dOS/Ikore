@@ -1230,6 +1230,7 @@ impl PersistenceService {
                     schema: verdict.then(stage_verdict_json_schema),
                     deadline,
                     background,
+                    allow_cli_subagents: false,
                 };
                 let completion = if let Some(grant) = agent_step.sky.as_deref() {
                     let (version, mcp, resume) = terminals.automation_sky_transport(backend).await;

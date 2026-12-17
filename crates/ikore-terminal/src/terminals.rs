@@ -4913,6 +4913,9 @@ pub struct AutomationStepRequest {
     /// `EcoQoS` + background CPU cap (`N153`, `G7`). Developer-triggered and `alwaysForeground`
     /// runs keep `false`.
     pub background: bool,
+    /// Native CLI subagents are allowed and recorded instead of stopping the run (`N115`, `I35`);
+    /// only an agent block that opts in sets it (`F28 3A`).
+    pub allow_cli_subagents: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -6833,6 +6836,15 @@ impl TerminalService {
         let run = self
             .repository
             .set_adapter_metadata(&run.id, availability.version.as_deref())?;
+        if request.allow_cli_subagents
+            && let Ok(conn) = self.repository.connection()
+        {
+            let _ = conn.execute(
+                "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,'1',?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                params![format!("cli.allow_subagents.{}", run.id), Utc::now().to_rfc3339()],
+            );
+        }
         self.record_prepared_cli_input(
             &run.project_id,
             run.pulsation_id.as_deref(),

@@ -320,8 +320,32 @@ impl PersistenceService {
                 .ok()
                 .flatten()
             })
+            .or_else(|| {
+                // F28 3A: a repository pipeline execution answers with its own pipeline.
+                db.query_row(
+                    "SELECT pipeline_id FROM pipeline_executions WHERE id=?1",
+                    [execution_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
             .unwrap_or_else(|| DEFAULT_PIPELINE_ID.to_owned());
-        let may_exceed = db
+        // `mayExceedQuota` written in the repository definition the execution pinned (`N106`).
+        let file_may_exceed = db
+            .query_row(
+                "SELECT COALESCE(json_extract(definition_json, '$.mayExceedQuota'), 0)
+                   FROM pipeline_executions WHERE id=?1",
+                [execution_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            != 0;
+        let may_exceed = file_may_exceed || db
             .query_row(
                 "SELECT may_exceed_quota FROM pipeline_quota_overrides WHERE project_id=?1 AND pipeline_id=?2",
                 params![project_id, pipeline_id],

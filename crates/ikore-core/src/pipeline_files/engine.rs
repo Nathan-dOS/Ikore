@@ -687,6 +687,17 @@ impl PersistenceService {
         if token.is_cancelled() {
             return NodeAnswer::Cancelled;
         }
+        // An external MCP grant is never dropped in silence: until the pool reaches the CLI of
+        // a repository agent, the agent does not run without the tool it was given.
+        if !context.permissions.external_mcp.is_empty() {
+            return NodeAnswer::Failed {
+                error: format!(
+                    "External MCP servers ({}) are not yet available to repository pipeline agents; remove them from the agent or run it from the app's own pipelines.",
+                    context.permissions.external_mcp.join(", ")
+                ),
+                terminal_run_id: None,
+            };
+        }
         self.call_pipeline_agent(claim, &context, token).await
     }
 
@@ -882,6 +893,7 @@ impl PersistenceService {
                         &policy,
                         is_viewing,
                     ),
+                    allow_cli_subagents: policy.allow_cli_subagents,
                 };
                 let needs_session = claim.agent.permissions.sky.is_some()
                     || has_toolbox_scope(&context.permissions);
