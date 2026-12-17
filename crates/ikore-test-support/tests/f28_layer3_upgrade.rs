@@ -231,3 +231,51 @@ fn v96_to_v97_adds_executions_and_keeps_definitions_and_their_activation() {
         assert!(after.iter().any(|(name, _)| name == table), "{table}");
     }
 }
+
+#[test]
+fn v97_to_v98_adds_generic_agents_and_keeps_executions() {
+    let (data, _workspace, path) = legacy_database(97);
+    {
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO pipeline_executions(id,project_id,pipeline_id,storage,relative_path,
+                 content_sha256,definition_json,trigger_kind,origin,status,created_at,updated_at)
+             VALUES('old-run','upgrade-project','docs','repository','.ikore/pipelines/docs.yaml',
+                 'sha','{}','manual','developer','completed','before','before')",
+            [],
+        )
+        .unwrap();
+    }
+    let before = table_sql(&path);
+    let service = PersistenceService::initialize(data.path()).unwrap();
+    assert!(service.generic_agents().unwrap().is_empty());
+    drop(service);
+    let after = table_sql(&path);
+    for (table, sql) in &before {
+        let kept = after
+            .iter()
+            .find(|(name, _)| name == table)
+            .map(|(_, sql)| sql.as_str());
+        assert_eq!(
+            kept,
+            Some(sql.as_str()),
+            "V98 is additive and keeps {table}"
+        );
+    }
+    let kept: i64 = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM pipeline_executions WHERE id='old-run'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+    for table in [
+        "generic_agents",
+        "generic_agent_links",
+        "pipeline_agent_model_choices",
+    ] {
+        assert!(after.iter().any(|(name, _)| name == table), "{table}");
+    }
+}

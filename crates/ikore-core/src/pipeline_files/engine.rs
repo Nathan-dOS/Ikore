@@ -115,16 +115,19 @@ fn has_toolbox_scope(permissions: &AgentPermissionsV1) -> bool {
         || !permissions.run_commands.is_empty()
 }
 
-struct NodeRow {
-    id: String,
-    agent_id: String,
-    run_index: u32,
-    status: NodeStatus,
-    agent_json: String,
-    agent_version: String,
+pub(crate) struct NodeRow {
+    pub(crate) id: String,
+    pub(crate) agent_id: String,
+    pub(crate) run_index: u32,
+    pub(crate) status: NodeStatus,
+    pub(crate) agent_json: String,
+    pub(crate) agent_version: String,
 }
 
-fn latest_nodes(db: &Connection, execution_id: &str) -> Result<HashMap<String, NodeRow>, Error> {
+pub(crate) fn latest_nodes(
+    db: &Connection,
+    execution_id: &str,
+) -> Result<HashMap<String, NodeRow>, Error> {
     let mut statement = db.prepare(
         "SELECT id, agent_id, run_index, status, agent_json, agent_version
            FROM pipeline_node_runs WHERE execution_id=?1 ORDER BY run_index",
@@ -148,11 +151,11 @@ fn latest_nodes(db: &Connection, execution_id: &str) -> Result<HashMap<String, N
     Ok(latest)
 }
 
-fn now_text(service: &PersistenceService) -> String {
+pub(crate) fn now_text(service: &PersistenceService) -> String {
     service.clock.now().to_rfc3339()
 }
 
-fn json<T: serde::Serialize>(value: &T) -> Result<String, Error> {
+pub(crate) fn json<T: serde::Serialize>(value: &T) -> Result<String, Error> {
     serde_json::to_string(value).map_err(|error| Error::Runtime(error.to_string()))
 }
 
@@ -489,9 +492,23 @@ impl PersistenceService {
                 if !ready {
                     continue;
                 }
-                let Ok(agent) = serde_json::from_str::<AgentBlockV1>(&node.agent_json) else {
+                let Ok(mut agent) = serde_json::from_str::<AgentBlockV1>(&node.agent_json) else {
                     continue;
                 };
+                // N77: a model the project does not allow waits for the developer's choice.
+                match super::pipeline_generics::model_gate_in(
+                    &tx,
+                    &execution.project_id,
+                    &execution.pipeline_id,
+                    &agent,
+                )? {
+                    super::pipeline_generics::ModelGate::Allowed => {}
+                    super::pipeline_generics::ModelGate::Chosen { backend, model } => {
+                        agent.agent.backend = Some(backend);
+                        agent.agent.model = Some(model);
+                    }
+                    super::pipeline_generics::ModelGate::NeedsChoice { .. } => continue,
+                }
                 let policy = resolve_agent_runtime_policy(Some(&file), agent_id);
                 let is_viewing = viewing.as_deref() == Some(execution.id.as_str());
                 let priority = crate::host::admission::AdmissionPriority::classify(
@@ -675,7 +692,7 @@ impl PersistenceService {
 
     /// The prompts of one node: its instructions, the trigger, the input when delivered or
     /// visible to it (`N3`), and the artifacts sent to it (`N15`), each with its provenance.
-    fn node_context(&self, claim: &NodeClaim) -> Result<NodeContext, Error> {
+    pub(crate) fn node_context(&self, claim: &NodeClaim) -> Result<NodeContext, Error> {
         let db = self.connection()?;
         let workspace: String = db.query_row(
             "SELECT workspace_path FROM projects WHERE id=?1",
@@ -1369,7 +1386,10 @@ fn insert_execution(
     Ok(execution_id)
 }
 
-fn execution_status(db: &Connection, execution_id: &str) -> Result<ExecutionStatus, Error> {
+pub(crate) fn execution_status(
+    db: &Connection,
+    execution_id: &str,
+) -> Result<ExecutionStatus, Error> {
     let status: Option<String> = db
         .query_row(
             "SELECT status FROM pipeline_executions WHERE id=?1",

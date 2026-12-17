@@ -11,6 +11,11 @@ pub mod access;
 mod de;
 pub mod execution;
 pub mod graph;
+/// Live edits, re-runs and generic agents live beside the engine in `persistence_service`.
+pub use crate::persistence_service::{
+    AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,
+    ModelGate, NodeEditSaved, NodeEditStart,
+};
 mod libyaml;
 pub mod registry;
 mod tree;

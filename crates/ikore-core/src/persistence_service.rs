@@ -156,8 +156,17 @@ mod custom_pipeline_tests;
 mod custom_pipeline_trigger_tests;
 #[path = "custom_pipelines/triggers.rs"]
 mod custom_pipeline_triggers;
+#[path = "pipeline_files/edits.rs"]
+mod pipeline_edits;
 #[path = "pipeline_files/engine.rs"]
 mod pipeline_engine;
+#[path = "pipeline_files/generics.rs"]
+mod pipeline_generics;
+pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
+pub use pipeline_generics::{
+    AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,
+    ModelGate,
+};
 // Feature 25 (M4): stage verifiers behind project Labs.
 #[path = "stage_verifiers/engine.rs"]
 mod stage_verifier_engine;
