@@ -450,25 +450,126 @@ fn a_crash_interrupts_running_agents_and_resume_runs_them_again() {
 }
 
 #[test]
-fn a_failed_agent_fails_the_execution_and_an_invalid_artifact_is_a_failure() {
+fn an_invalid_output_without_a_loop_pauses_and_a_hard_failure_fails() {
     let schema = DIAMOND.replacen(
         "  - {name: plan, format: markdown}",
         "  - {name: plan, format: json, jsonSchema: {type: object, required: [steps]}}",
         1,
     );
+    // N41: an invalid output stops at a safe point and calls the developer.
     let f = fixture(&schema);
     let execution = f.started();
     let plan = f.claim().unwrap();
     f.answer(&plan, r#"{"plan": {"wrong": true}, "text": "Plan."}"#);
     let view = f.view(&execution);
+    assert_eq!(view.status, ExecutionStatus::Paused);
+    assert_eq!(view.node("plan").unwrap().status, NodeStatus::Failed);
+    let state = f
+        .service
+        .pipeline_loops(&execution)
+        .unwrap()
+        .into_iter()
+        .find(|state| state.agent_id == "plan")
+        .unwrap();
+    assert_eq!(state.state, "exhausted");
+    assert!(
+        state
+            .exhausted_reason
+            .unwrap()
+            .contains("does not match its schema")
+    );
+
+    // A failure the host does not react to fails the execution and cancels the rest.
+    let g = fixture(&schema);
+    let failed = g.started();
+    let plan = g.claim().unwrap();
+    g.service
+        .finish_pipeline_node(
+            &plan,
+            g.service
+                .react_to_cli_failure(TerminalError::Security("unsafe launch".into())),
+            false,
+        )
+        .unwrap();
+    g.service.disk_finished(&plan.slot_token).unwrap();
+    let view = g.view(&failed);
     assert_eq!(view.status, ExecutionStatus::Failed);
-    assert!(view.error.unwrap().contains("does not match its schema"));
     assert!(
         view.nodes
             .iter()
             .filter(|node| node.agent_id != "plan")
             .all(|node| node.status == NodeStatus::Cancelled)
     );
+}
+
+#[test]
+fn the_cli_failure_reactions_drawn_on_the_agent() {
+    // Quota: the next run waits for the reset and is not claimed before it (N41).
+    let f = fixture(DIAMOND);
+    let execution = f.started();
+    let plan = f.claim().unwrap();
+    let reset = (f.service.clock.now() + chrono::Duration::hours(2)).to_rfc3339();
+    let answer = f
+        .service
+        .react_to_cli_failure(TerminalError::QuotaExhausted {
+            backend: "codex".into(),
+            window: Some("5h".into()),
+            reset_at: Some(reset.clone()),
+        });
+    f.service
+        .finish_pipeline_node(&plan, answer, false)
+        .unwrap();
+    f.service.disk_finished(&plan.slot_token).unwrap();
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Running);
+    assert!(f.claim().is_none(), "held until the quota resets");
+    let not_before: String = f
+        .service
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT not_before FROM pipeline_node_waits WHERE reason='quota'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(&not_before).unwrap(),
+        chrono::DateTime::parse_from_rfc3339(&reset).unwrap()
+    );
+
+    // A crash tries once more; a second crash calls the developer.
+    let g = fixture(DIAMOND);
+    let execution = g.started();
+    let first = g.claim().unwrap();
+    let crash = || {
+        g.service
+            .react_to_cli_failure(TerminalError::Process("exit 3".into()))
+    };
+    g.service
+        .finish_pipeline_node(&first, crash(), false)
+        .unwrap();
+    g.service.disk_finished(&first.slot_token).unwrap();
+    let again = g.claim().unwrap();
+    assert_eq!((again.agent.id.as_str(), again.run_index), ("plan", 2));
+    g.service
+        .finish_pipeline_node(&again, crash(), false)
+        .unwrap();
+    g.service.disk_finished(&again.slot_token).unwrap();
+    let view = g.view(&execution);
+    assert_eq!(view.status, ExecutionStatus::Paused);
+    assert!(g.claim().is_none());
+
+    // A full context, an expired login and a spent time limit call the developer.
+    for error in [
+        TerminalError::ContextFull("codex".into()),
+        TerminalError::AuthRequired("codex".into()),
+        TerminalError::Timeout,
+    ] {
+        assert!(matches!(
+            g.service.react_to_cli_failure(error),
+            NodeAnswer::NeedsDeveloper { .. }
+        ));
+    }
 }
 
 #[test]

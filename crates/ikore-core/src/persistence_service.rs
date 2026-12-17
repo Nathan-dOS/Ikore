@@ -164,12 +164,15 @@ mod pipeline_engine;
 mod pipeline_generics;
 #[path = "pipeline_files/legacy.rs"]
 mod pipeline_legacy;
+#[path = "pipeline_files/loops.rs"]
+pub(crate) mod pipeline_loops;
 pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
 pub use pipeline_generics::{
     AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,
     ModelGate,
 };
 pub use pipeline_legacy::{LegacyExportOutcome, LegacyExportPreview};
+pub use pipeline_loops::{LoopActionOutcome, LoopStateView};
 // Feature 25 (M4): stage verifiers behind project Labs.
 #[path = "stage_verifiers/engine.rs"]
 mod stage_verifier_engine;

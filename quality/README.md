@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayers 3A and 3B | [Repository pipeline files, graph engine and return loop](f28-3a-3b-pipeline-files-and-loop-2026-12-17.md) |
 | Feature 28 Sublayer 2D | [Timed terminal recording size & retention measurement](f28-2d-recording-size-2026-12-16.md) |
 | Feature 28 Sublayer 2A | [Real CLI idle memory (0 tokens)](f28-2a-cli-idle-memory-2026-12-15.md) |
 | Feature 28 Sublayer 1B | [Host write queue](f28-1b-m4-host-2026-12-14.md) ([JSON](f28-1b-m4-host-2026-12-14.json)), [CLI isolation](f28-1b-cli-isolation-2026-12-14.md) |

@@ -1,0 +1,37 @@
+# Feature 28 Sublayers 3A and 3B — Repository Pipeline Files, Graph Engine and Return Loop (2026-12-17)
+
+Date: 2026-12-17
+Branches: `feat/f28-camada-3-a` (PRs #62 and #63, merged into `feat/f28-camada-3`) and `feat/f28-camada-3-b`
+Scope: `I20` (strict YAML), the repository pipeline registry, graph engine, live edits, generic agents and legacy conversion (3A); the host-controlled return loop `N213`–`N220`, protected check files `N216`, session mode `N219`/`F28-Q45` and the CLI failure reactions `N41` for repository agents (3B).
+
+All evidence below comes from the default test suite: no network, keyring, provider or real model. CLIs and repository check commands are played by `cli_fixture` on PATH.
+
+## Gates
+
+| Revision | Command | Result |
+|---|---|---|
+| `4a7c3dd` (3A with the review fixes) | `scripts/check-crate-boundaries.ps1`; `$env:NEXTEST_TEST_THREADS='4'; scripts/test-tier.ps1 -Tier full` | boundaries ok; 3,585 passed, 0 failed, 33 skipped; 1 flaky outside the change (`terminals::tests::a_stale_snapshot_with_the_backend_available_launches_at_once_and_rescans_once`, passes under `--profile strict`) |
+| `4a7c3dd` | CI of PR #63 (run `50087009489`) | 10/10 jobs green, including Linux headless Docker and the three Windows shards |
+| 3B (see the commit that adds this file) | same commands | recorded in the commit message and the sublayer report |
+
+## What the tests distinguish
+
+| Requirement | Test | Counter-proof (rule disabled, test fails) |
+|---|---|---|
+| A duplicate key is refused at the second key's line, at any depth (`I20`) | `pipeline_files::tests` strict reader suite | detection off: serde reports only the whole mapping |
+| Agents never write a pipeline definition, by any path spelling | `definition_folder_is_recognised_by_any_spelling` (uses the volume's 8.3 names) | text-only guard: fails on `IKORE~1\PIPELI~1` |
+| Artifacts reach only declared recipients with mixed links (`N15`) | `untyped_recipients_never_receive_an_artifact` | untyped detection off |
+| `queue`/`cancel_previous` count interrupted executions | `queue_and_cancel_previous_count_an_interrupted_execution` | `interrupted` dropped from the active set |
+| An event never starts a revision changed after the listeners were read | `an_external_widening_launches_nothing_until_confirmed_then_runs_once_per_event` | no re-read inside the dispatch transaction |
+| Invalid artifact goes back to the agent, two automatic rounds, then a pause with three actions (`N214`, `N217`, `N218`) | `an_invalid_artifact_goes_back_twice_then_pauses_for_the_developer`; E2E `an_invalid_artifact_returns_to_its_agent_in_a_new_session_and_then_passes` | automatic rounds off |
+| A reviewer linked back to its author returns its opinion (`N214`) | `a_rejecting_reviewer_sends_its_opinion_back_and_reviews_the_new_attempt`; E2E `a_rejecting_reviewer_returns_its_opinion_to_the_author_until_it_passes` | — |
+| A failed host check returns; trying to weaken a protected test fails the round and keeps it intact (`N216`, `I53`) | E2E `a_failed_check_returns_and_weakening_a_protected_test_fails_the_round` (real bridge, real `checker` process) | attempt detection off: the round passes |
+| Same session only where the CLI really resumes (`N219`, `I54`, `F28-Q45`) | `a_round_resumes_only_a_cli_that_really_resumes_and_otherwise_starts_new` | — |
+| Quota waits for its reset; a crash retries once; context full, expired login or spent time limit pause (`N41`, `N43`) | `the_cli_failure_reactions_drawn_on_the_agent` | single-retry and quota hold off |
+| A limit of 3 makes the third round automatic; a reviewer that always rejects cannot loop forever | `a_limit_of_three_makes_the_third_round_automatic_and_a_reviewer_never_loops_forever` | — |
+| The failure excerpt stays bounded on a 50,000-line test log (`N215`) | `pipeline_files::digest` tests | — |
+
+## Limits
+
+- The excerpt bounds (`MAX_DIGEST_LINES = 80`, `MAX_DIGEST_BYTES = 16 KiB`, 400 bytes per line, 20 failed tests) are protection limits. Whether they hold enough information for a real model to fix the failure needs model runs, which are part of the single measurement request of Layer 3.
+- External MCP servers are not yet delivered to a repository agent's CLI; such an agent is refused with an explicit reason.

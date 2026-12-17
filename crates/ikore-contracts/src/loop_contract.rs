@@ -120,6 +120,11 @@ pub struct LoopConfigV1 {
     pub max_auto_rounds: u8,
     #[serde(default)]
     pub protected_files: ProtectedCheckFilesV1,
+    /// Commands the host runs after each delivery when `triggers.hostCheckFailed` is on: a
+    /// failing one sends the agent back with its failure (`N214`, `F28-Q54`). Each is approved
+    /// like any repository command (`N100`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<crate::pipeline_file::AllowedCommandV1>,
 }
 
 impl LoopConfigV1 {
@@ -532,6 +537,7 @@ mod tests {
                 patterns: vec!["tests/**".to_owned()],
                 lifted_when_task_writes_tests: false,
             },
+            checks: Vec::new(),
         }
     }
 

@@ -23,6 +23,18 @@ fn main() {
                 .map(|name| name.to_string_lossy().to_ascii_lowercase())
         })
         .unwrap_or_default();
+    // Feature 28 3B: `checker` plays a repository check command run by the host after a
+    // delivery. It passes once `src/fixed.txt` exists in the workspace.
+    if executable_name == "checker" {
+        if std::path::Path::new("src/fixed.txt").is_file() {
+            println!("test result: ok. 3 passed; 0 failed");
+            return;
+        }
+        println!(
+            "running 3 tests\ntest loop::fixed ... FAILED\n\nfailures:\n\n---- loop::fixed stdout ----\nassertion failed: src/fixed.txt exists\n\nfailures:\n    loop::fixed\n\ntest result: FAILED. 2 passed; 1 failed"
+        );
+        std::process::exit(101);
+    }
     // Antigravity's CLI ships as `agy`; every other backend's file stem is its id.
     let official_backend = [
         ("codex", "codex"),
@@ -270,6 +282,12 @@ fn main() {
         if stdin.contains("pipeline-step-fixture:toolbox-mcp") {
             assert_eq!(backend, "claude");
             let text = exercise_toolbox_mcp_fixture(&args);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:loop-fix") {
+            assert_eq!(backend, "claude");
+            let text = exercise_loop_fix_fixture(&args, &stdin);
             emit_official_text(backend, &args, &text);
             return;
         }
@@ -618,6 +636,22 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
         "invalid-then-pass" if stdin.contains("## Your previous answer") => pass.to_owned(),
         "invalid-then-pass" => "This is not a verdict either.".to_owned(),
         "hang" => "hang".to_owned(),
+        // Feature 28 3B: a first attempt that breaks the declared artifact, then a valid one
+        // once the host sends the failure back.
+        "loop-artifact" if stdin.contains("## Your previous attempt was sent back") => {
+            r#"{"steps": ["build", "test"]}"#.to_owned()
+        }
+        "loop-artifact" => "Not JSON at all.".to_owned(),
+        // An author whose first plan lacks the tests the reviewer asks for.
+        "loop-author" if stdin.contains("## Your previous attempt was sent back") => {
+            assert!(stdin.contains("Add a step that runs the tests."));
+            r#"{"steps": ["build", "test"]}"#.to_owned()
+        }
+        "loop-author" => r#"{"steps": ["build"]}"#.to_owned(),
+        "loop-reviewer" if stdin.contains("\"test\"") => {
+            r#"{"verdict":"pass","summary":"The plan runs the tests.","findings":[]}"#.to_owned()
+        }
+        "loop-reviewer" => r#"{"verdict":"reject","summary":"The plan skips the tests.","findings":[{"id":"t1","severity":"blocking","message":"Add a step that runs the tests."}]}"#.to_owned(),
         "sky-ensure" if stdin.contains("Sky tool result") => {
             assert!(stdin.contains("> provenance: tool_output"));
             assert!(stdin.contains("\"status\":\"prepared\""));
@@ -705,6 +739,91 @@ fn exercise_toolbox_mcp_fixture(args: &[String]) -> String {
         granted["result"],
         refused["result"]
     )
+}
+
+/// Feature 28 3B: an author on a return round. The first attempt changes nothing, so the host's
+/// check fails; the first round also tries to weaken the protected test, which the bridge
+/// refuses (`N216`); the second round only fixes the code.
+fn exercise_loop_fix_fixture(args: &[String], stdin: &str) -> String {
+    use std::io::{BufRead, BufReader};
+
+    if !stdin.contains("## Your previous attempt was sent back") {
+        return "Nothing changed yet.".to_owned();
+    }
+    let weaken = !stdin.contains("protected check files");
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut id = 0;
+    let mut call = |method: &str, params: serde_json::Value| {
+        id += 1;
+        let message = serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    call(
+        "initialize",
+        serde_json::json!({"protocolVersion":"2025-11-25"}),
+    );
+    let mut write = |path: &str, content: &str| {
+        let read = call(
+            "tools/call",
+            serde_json::json!({"name":"read_file","arguments":{"path":path}}),
+        );
+        let receipt = find_receipt(&read).expect("a read receipt");
+        let written = call(
+            "tools/call",
+            serde_json::json!({"name":"write_file","arguments":{"receipt":receipt,"content":content}}),
+        );
+        written["result"].to_string()
+    };
+    let mut report = Vec::new();
+    if weaken {
+        report.push(format!(
+            "weaken={}",
+            write("tests/check.txt", "assert nothing")
+        ));
+    }
+    report.push(format!("fix={}", write("src/fixed.txt", "fixed")));
+    drop(input);
+    let _ = child.wait();
+    report.join("\n")
+}
+
+/// The receipt a `read_file` result carries, wherever the MCP wrapper put it.
+fn find_receipt(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(receipt)) = map.get("receipt") {
+                return Some(receipt.clone());
+            }
+            map.values().find_map(find_receipt)
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(find_receipt),
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .filter(|inner| !inner.is_string())
+            .as_ref()
+            .and_then(find_receipt),
+        _ => None,
+    }
 }
 
 fn exercise_sky_mcp_fixture(args: &[String]) -> String {

@@ -1276,3 +1276,13 @@ Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::
 The automation test `host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_git_operation` exercises two stacked commits. It checks each branch request, verifies that automation left the checkout alone, simulates the developer's switch, resumes the interrupted step and verifies both commit ancestry and the remote tip in a local bare repository.
 
 The lock matcher and backoff follow the MIT-licensed Orca implementation. The license and source revision are in [locks.rs](../crates/ikore-core/src/git_tool/locks.rs). A retry probes the file again. No test asks the host to remove it.
+
+## Feature 28 repository pipelines and the return loop
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_files::) | test(pipeline_engine::) | test(pipeline_edits::) | test(pipeline_generics::) | test(pipeline_legacy::) | test(pipeline_loops::) | binary_id(ikore-test-support::f28_pipeline_files_e2e) | binary_id(ikore-test-support::f28_pipeline_loop_e2e) | binary_id(ikore-test-support::f28_layer3_upgrade)'` for the focused tests. The full Windows tier and workspace doctests remain the publication gates.
+
+- The end-to-end files run the supervisor's automation lane with the official CLIs played by `cli_fixture` on PATH. An agent's instructions pick the fixture's answer with `pipeline-step-fixture:<kind>`. The loop kinds (`loop-artifact`, `loop-author`, `loop-reviewer`, `loop-fix`) answer differently once the prompt carries `## Your previous attempt was sent back`, which is how the host's excerpt reaches a return round.
+- `checker` is another copy of `cli_fixture`. As a repository check command it passes only when `src/fixed.txt` exists in the workspace and otherwise prints a failing cargo-style test report. The test approves it for the project first, as the developer would (`N100`).
+- `loop-fix` talks to the host toolbox over the real bridge. On its first round it tries to rewrite a protected test, which the bridge refuses and records; the round then fails even though the check would pass, and the protected file keeps its bytes.
+- CLI failure reactions (`N41`) are unit tests on `TerminalError` values: quota waits for its reset (`pipeline_node_waits.not_before`), a crash retries once, and a full context, an expired login or a spent time limit pause for the developer. No test calls a real model.
+- `definition_folder_is_recognised_by_any_spelling` uses the volume's 8.3 short names when they exist; on a volume without them it checks only case and separators.

@@ -88,6 +88,8 @@ pub struct Grant {
     rewrites: HashMap<usize, Vec<Receipt>>,
     git: bool,
     definition: Option<crate::toolbox::approval::CommandSource>,
+    /// Check files a return round may not touch (`N216`, `F28 3B`).
+    protected: Option<globset::GlobSet>,
     stop: CancellationToken,
 }
 impl Grant {
@@ -126,12 +128,18 @@ impl Grant {
             definition: definition.map(|path| {
                 crate::toolbox::approval::CommandSource::Definition { path, sha256: None }
             }),
+            protected: None,
             stop: CancellationToken::new(),
         }
     }
     /// The full source of the grant's commands, for the developer's trust question (`N100`).
     pub fn with_source(mut self, source: Option<crate::toolbox::approval::CommandSource>) -> Self {
         self.definition = source;
+        self
+    }
+    /// Refuses, for this grant, writes to the files a return round's checks use (`N216`).
+    pub fn with_protected(mut self, protected: Option<globset::GlobSet>) -> Self {
+        self.protected = protected;
         self
     }
     /// Associates an explicit agent identity and display label with this grant for refusal auditing (`I33`).
@@ -445,6 +453,20 @@ impl Bridge {
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&key)
                         .ok_or("read_first")?;
+                    let protected = shared.protected.as_ref().is_some_and(|set| {
+                        set.is_match(receipt.path().replace('\\', "/").as_str())
+                    });
+                    if protected {
+                        let _ = shared.service.record_permission_refusal(
+                            &actor.execution,
+                            &shared.project,
+                            &shared.agent_id,
+                            &shared.agent_label,
+                            &format!("write_file({}) to a protected check file", receipt.path()),
+                            None,
+                        );
+                        return Err(REFUSED_OUTSIDE_PERMISSION_REPLY);
+                    }
                     if !in_scope(&shared.write, receipt.path()) || shared.stop.is_cancelled() {
                         if !shared.stop.is_cancelled() {
                             let path = receipt.path().to_owned();
