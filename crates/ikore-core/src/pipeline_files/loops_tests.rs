@@ -538,7 +538,8 @@ fn a_contested_finding_goes_to_the_developer_without_spending_a_round() {
     );
     assert!(reason.contains("already runs the tests in CI"), "{reason}");
     assert!(f.claim().is_none());
-    // The developer sides with the author: the edited result goes on to a new review.
+    // The developer sides with the author: the approved result goes on, and the reviewer does
+    // not review it again.
     assert_eq!(
         f.service
             .resolve_loop_exhausted(
@@ -551,8 +552,62 @@ fn a_contested_finding_goes_to_the_developer_without_spending_a_round() {
             .unwrap(),
         LoopActionOutcome::Applied
     );
-    let last = f.claim().unwrap();
-    assert_eq!(last.agent.id.as_str(), "reviewer");
+    assert!(f.claim().is_none());
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Completed);
+    let artifacts: i64 = f
+        .service
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM pipeline_artifacts a JOIN pipeline_node_runs r ON r.id=a.node_run_id
+              WHERE a.execution_id=?1 AND a.producer_agent='author'
+                AND r.run_index=(SELECT MAX(run_index) FROM pipeline_node_runs
+                                  WHERE execution_id=?1 AND agent_id='author')",
+            [&execution],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(artifacts, 1, "one set of artifacts for the approved run");
+}
+
+#[test]
+fn a_contested_pause_then_one_more_round_carries_the_reviewer_opinion() {
+    let f = fixture(REVIEWED);
+    let execution = f.started();
+    let author = f.claim().unwrap();
+    f.answer(&author, r#"{"steps": ["build"]}"#);
+    let reviewer = f.claim().unwrap();
+    f.answer(&reviewer, REJECT);
+    let again = f.claim().unwrap();
+    f.answer(
+        &again,
+        "{\"steps\": [\"build\"]}\nCONTEST f1: CI runs them.",
+    );
+    let review = f.claim().unwrap();
+    f.answer(&review, REJECT);
+    f.service
+        .resolve_loop_exhausted(
+            &execution,
+            "author",
+            LoopExhaustedAction::MoreRound,
+            "m1",
+            None,
+        )
+        .unwrap();
+    let round = f.claim().unwrap();
+    assert_eq!(round.agent.id.as_str(), "author");
+    let context = f.service.node_context(&round).unwrap();
+    assert!(
+        context.user.contains("Add a step that runs the tests."),
+        "{}",
+        context.user
+    );
+    f.answer(&round, r#"{"steps": ["build", "test"]}"#);
+    // The reviewer reviews the new attempt; the old contest no longer counts.
+    let review = f.claim().unwrap();
+    assert_eq!(review.agent.id.as_str(), "reviewer");
+    f.answer(&review, PASS);
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Completed);
 }
 
 #[test]

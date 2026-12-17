@@ -47,12 +47,15 @@ pub(crate) fn is_definition_path(relative: &str) -> bool {
 /// so the text alone is not enough. The existing part of the path is resolved by the file
 /// system; the part still missing is compared as written.
 pub(crate) fn resolves_to_definition(root: &std::path::Path, relative: &str) -> bool {
-    if is_definition_path(relative) {
-        return true;
-    }
-    let Ok(root) = root.canonicalize() else {
-        return false;
-    };
+    is_definition_path(relative)
+        || canonical_relative(root, relative).is_some_and(|resolved| is_definition_path(&resolved))
+}
+
+/// `relative` as the file system spells it under `root`, with `/` separators: the existing part
+/// of the path is resolved (8.3 short names and case become the long names), the part still
+/// missing is kept as written. `None` when the path leaves `root` or `root` is unreadable.
+pub(crate) fn canonical_relative(root: &std::path::Path, relative: &str) -> Option<String> {
+    let root = root.canonicalize().ok()?;
     let segments: Vec<&str> = relative
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty() && *segment != ".")
@@ -72,7 +75,8 @@ pub(crate) fn resolves_to_definition(root: &std::path::Path, relative: &str) -> 
         full.push(segment);
     }
     full.strip_prefix(&root)
-        .is_ok_and(|rest| is_definition_path(&rest.to_string_lossy()))
+        .ok()
+        .map(|rest| rest.to_string_lossy().replace('\\', "/"))
 }
 
 /// One reason a pipeline file was refused, with the line the editor shows (`N98`).

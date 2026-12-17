@@ -433,15 +433,15 @@ mod tests {
 
     #[test]
     fn a_plan_frozen_before_the_loop_reserve_keeps_its_bytes_and_its_single_correction() {
-        let (mut budget, _) = derive_budget(8_000, 10_000, &[estimate("a", 2_000)], 1).unwrap();
-        budget.loop_reserve = None;
-        let text = serde_json::to_string(&budget).unwrap();
-        assert!(
-            !text.contains("loopReserve"),
-            "the old canonical bytes, so the old plan hash"
+        // The budget of a plan frozen before the reserve, byte for byte as it was stored.
+        let stored = r#"{"initialInvocationLimit":1,"extraInvocationLimit":2,"perUnitExtraInvocationLimit":1,"initialOutputTokenLimit":8000,"extraOutputTokenLimit":8000,"initialPromptCharacterLimit":64000,"extraPromptCharacterLimit":64000,"maxInFlightUnits":1}"#;
+        let budget: StageBudgetV1 = serde_json::from_str(stored).unwrap();
+        assert_eq!(budget.loop_reserve, None);
+        assert_eq!(
+            serde_json::to_string(&budget).unwrap(),
+            stored,
+            "the same canonical bytes, so the same plan hash"
         );
-        let parsed: StageBudgetV1 = serde_json::from_str(&text).unwrap();
-        assert_eq!(parsed, budget);
         let ledger = AccountLedger {
             limits: Some(budget),
             ..AccountLedger::default()

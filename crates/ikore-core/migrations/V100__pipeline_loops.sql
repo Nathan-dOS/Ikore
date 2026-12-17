@@ -34,6 +34,30 @@ CREATE TABLE IF NOT EXISTS pipeline_loop_rounds (
 CREATE INDEX IF NOT EXISTS idx_pipeline_loop_rounds_agent
     ON pipeline_loop_rounds(execution_id, agent_id, created_at);
 
+-- What a return round guards (N216), written before the round starts so a crash cannot lose
+-- it: the protected files' hashes, the last refusal and the last write-history entry before the
+-- round. The protected files' bytes are copied beside the app's data.
+CREATE TABLE IF NOT EXISTS pipeline_round_guards (
+    node_run_id TEXT PRIMARY KEY REFERENCES pipeline_node_runs(id) ON DELETE CASCADE,
+    execution_id TEXT NOT NULL REFERENCES pipeline_executions(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL,
+    hashes_json TEXT NOT NULL CHECK (json_valid(hashes_json)),
+    refusal_mark INTEGER NOT NULL,
+    history_mark INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Files the developer saved in the app while a round was guarded: a protected file whose bytes
+-- are exactly what the developer saved is theirs, not the round's (N216). Recorded only while
+-- some round of the project is guarded.
+CREATE TABLE IF NOT EXISTS pipeline_developer_saves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    after_hash TEXT,
+    saved_at TEXT NOT NULL
+);
+
 -- The reaction to a CLI failure drawn on the agent (N41): a run that waits for the quota reset,
 -- or the one extra attempt after the CLI crashed or hung. The run is not claimed before
 -- `not_before`.

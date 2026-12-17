@@ -110,32 +110,34 @@ pub(crate) fn protected_snapshot(
     Some(hashes)
 }
 
-/// The bytes of the protected files before a round, bounded so a large test tree never fills
-/// memory: files above 1 MiB, or past 8 MiB in all, are only hashed (their change still fails
-/// the round, but they are not put back).
-pub(crate) fn protected_originals(
-    root: &Path,
-    hashes: &BTreeMap<String, String>,
-) -> BTreeMap<String, Vec<u8>> {
+/// Reasons a developer pause carries when it came from the agent's time limit (`N43`): "One more
+/// round" then grants a fresh time allowance for that round only.
+pub(crate) const TIME_LIMIT_PREFIX: &str = "Time limit: ";
+
+/// Copies the protected files' bytes into `dir` before a round, bounded so a large test tree
+/// never fills the disk: files above 1 MiB, or past 8 MiB in all, are only hashed (their change
+/// still fails the round, but they are not put back).
+pub(crate) fn store_originals(root: &Path, hashes: &BTreeMap<String, String>, dir: &Path) {
     const MAX_FILE: u64 = 1024 * 1024;
-    const MAX_TOTAL: usize = 8 * 1024 * 1024;
+    const MAX_TOTAL: u64 = 8 * 1024 * 1024;
     let mut total = 0;
-    let mut originals = BTreeMap::new();
     for path in hashes.keys() {
         let full = root.join(path);
-        if std::fs::metadata(&full).map_or(true, |meta| meta.len() > MAX_FILE) {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&full) else {
+        let Ok(meta) = std::fs::metadata(&full) else {
             continue;
         };
-        if total + bytes.len() > MAX_TOTAL {
-            break;
+        if meta.len() > MAX_FILE || total + meta.len() > MAX_TOTAL {
+            continue;
         }
-        total += bytes.len();
-        originals.insert(path.clone(), bytes);
+        let target = dir.join(path);
+        if target
+            .parent()
+            .is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
+            && std::fs::copy(&full, &target).is_ok()
+        {
+            total += meta.len();
+        }
     }
-    originals
 }
 
 /// Puts the protected files a round changed back as they were, after keeping the round's
@@ -144,7 +146,7 @@ pub(crate) fn restore_protected(
     root: &Path,
     changed: &[String],
     before: &BTreeMap<String, String>,
-    originals: &BTreeMap<String, Vec<u8>>,
+    originals: &Path,
     keep: &Path,
 ) -> Vec<String> {
     let mut restored = Vec::new();
@@ -160,18 +162,167 @@ pub(crate) fn restore_protected(
         {
             continue;
         }
-        let done = match originals.get(path) {
-            Some(bytes) => std::fs::write(&full, bytes).is_ok(),
+        let original = originals.join(path);
+        let done = if original.is_file() {
+            std::fs::copy(&original, &full).is_ok()
+        } else if before.contains_key(path) || !full.exists() {
             // Too large to hold: its change fails the round but it is not put back.
-            None if before.contains_key(path) || !full.exists() => false,
+            false
+        } else {
             // Created by the round: its copy is kept, the repository goes back to without it.
-            None => std::fs::remove_file(&full).is_ok(),
+            std::fs::remove_file(&full).is_ok()
         };
         if done {
             restored.push(path.clone());
         }
     }
     restored
+}
+
+/// What a round guards, as written before it started (`N216`).
+pub(crate) struct StoredGuard {
+    pub(crate) hashes: BTreeMap<String, String>,
+    pub(crate) refusal_mark: i64,
+    pub(crate) history_mark: i64,
+}
+
+pub(crate) fn save_round_guard(
+    db: &Connection,
+    node_run_id: &str,
+    execution_id: &str,
+    agent_id: &str,
+    guard: &StoredGuard,
+    now: &str,
+) -> Result<(), Error> {
+    db.execute(
+        "INSERT OR REPLACE INTO pipeline_round_guards(node_run_id, execution_id, agent_id,
+             hashes_json, refusal_mark, history_mark, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            node_run_id,
+            execution_id,
+            agent_id,
+            json(&guard.hashes)?,
+            guard.refusal_mark,
+            guard.history_mark,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn load_round_guard(
+    db: &Connection,
+    node_run_id: &str,
+) -> Result<Option<StoredGuard>, Error> {
+    let row: Option<(String, i64, i64)> = db
+        .query_row(
+            "SELECT hashes_json, refusal_mark, history_mark FROM pipeline_round_guards
+              WHERE node_run_id=?1",
+            [node_run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(hashes, refusal_mark, history_mark)| {
+        Ok(StoredGuard {
+            hashes: serde_json::from_str(&hashes)
+                .map_err(|error| Error::Runtime(format!("Round guard unreadable: {error}")))?,
+            refusal_mark,
+            history_mark,
+        })
+    })
+    .transpose()
+}
+
+pub(crate) fn delete_round_guard(db: &Connection, node_run_id: &str) -> Result<(), Error> {
+    db.execute(
+        "DELETE FROM pipeline_round_guards WHERE node_run_id=?1",
+        [node_run_id],
+    )?;
+    Ok(())
+}
+
+/// True when the file's current bytes are what the developer saved through the app during the
+/// round: that change is theirs, so it is neither undone nor charged to the agent (`N216`).
+pub(crate) fn developer_saved(
+    db: &Connection,
+    project_id: &str,
+    since_seq: i64,
+    path: &str,
+    current_hash: Option<&str>,
+) -> Result<bool, Error> {
+    let Some(current) = current_hash else {
+        return Ok(false);
+    };
+    Ok(db
+        .query_row(
+            "SELECT 1 FROM pipeline_developer_saves
+              WHERE project_id=?1 AND id > ?2 AND path=?3 AND after_hash=?4",
+            params![project_id, since_seq, path, current],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Notes a file the developer saved in the app, while some round of the project is guarded.
+pub(crate) fn note_developer_save(
+    db: &Connection,
+    project_id: &str,
+    path: &str,
+    after: Option<&[u8]>,
+    now: &str,
+) -> Result<(), Error> {
+    db.execute(
+        "INSERT INTO pipeline_developer_saves(project_id, path, after_hash, saved_at)
+         SELECT ?1, ?2, ?3, ?4
+          WHERE EXISTS(SELECT 1 FROM pipeline_round_guards g
+                         JOIN pipeline_executions e ON e.id=g.execution_id
+                        WHERE e.project_id=?1)",
+        params![
+            project_id,
+            path.replace('\\', "/"),
+            after.map(|bytes| ContentSha256::of(bytes).as_str().to_owned()),
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Carries a round's record to the run that repeats it (a retry after a crash or hang, a resume
+/// after the app closed, or a run the developer asked for): the repeat keeps the excerpt, the
+/// guard of the protected files and the session rule of the round it repeats.
+pub(crate) fn inherit_round(
+    db: &Connection,
+    from_run: &str,
+    to_run: &str,
+    now: &str,
+) -> Result<(), Error> {
+    db.execute(
+        "INSERT OR IGNORE INTO pipeline_loop_rounds(node_run_id, execution_id, agent_id, trigger,
+             kind, session_mode, digest_json, created_at)
+         SELECT ?2, execution_id, agent_id, trigger, kind, 'new_session', digest_json, ?3
+           FROM pipeline_loop_rounds WHERE node_run_id=?1",
+        params![from_run, to_run, now],
+    )?;
+    Ok(())
+}
+
+/// How many times in a row the agent's runs waited for `reason` since its last delivery.
+pub(crate) fn waits_in_a_row(
+    db: &Connection,
+    execution_id: &str,
+    agent_id: &str,
+    reason: WaitReason,
+) -> Result<u32, Error> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM pipeline_node_waits w JOIN pipeline_node_runs r ON r.id=w.node_run_id
+          WHERE w.execution_id=?1 AND w.agent_id=?2 AND w.reason=?3
+            AND r.run_index > COALESCE((SELECT MAX(run_index) FROM pipeline_node_runs
+                WHERE execution_id=?1 AND agent_id=?2 AND status='completed'), 0)",
+        params![execution_id, agent_id, reason.as_db()],
+        |row| row.get(0),
+    )?)
 }
 
 /// Protected files a round changed, created or deleted.
@@ -423,9 +574,21 @@ pub(crate) fn pause_for_developer_in(
 ) -> Result<(), Error> {
     ensure_state(db, execution_id, agent_id, now)?;
     db.execute(
-        "UPDATE pipeline_node_loops SET state='exhausted', exhausted_reason=?3, updated_at=?4
+        "UPDATE pipeline_node_loops
+            SET state='exhausted', exhausted_reason=?3, updated_at=?4, last_digest_json=NULL,
+                last_trigger=?5
           WHERE execution_id=?1 AND agent_id=?2",
-        params![execution_id, agent_id, reason, now],
+        params![
+            execution_id,
+            agent_id,
+            reason,
+            now,
+            if reason.starts_with(TIME_LIMIT_PREFIX) {
+                "time_limit"
+            } else {
+                "developer"
+            }
+        ],
     )?;
     db.execute(
         "UPDATE pipeline_executions SET status='paused', updated_at=?2 WHERE id=?1 AND status='running'",
@@ -509,18 +672,6 @@ pub(crate) fn held_until_later(
         .unwrap_or(false))
 }
 
-/// Whether the agent's current run is already the extra attempt after a crash.
-pub(crate) fn is_retry(db: &Connection, node_run_id: &str) -> Result<bool, Error> {
-    Ok(db
-        .query_row(
-            "SELECT 1 FROM pipeline_node_waits WHERE node_run_id=?1 AND reason='retry'",
-            [node_run_id],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
-
 /// Inserts the next run of an agent that failed for a reason the host reacts to by itself
 /// (`N41`). It is the same block and version; it is not a return round and carries no excerpt.
 pub(crate) fn requeue_in(
@@ -565,6 +716,7 @@ pub(crate) fn requeue_in(
             now
         ],
     )?;
+    inherit_round(db, &node.id, &id, now)?;
     Ok(())
 }
 
@@ -654,6 +806,43 @@ pub(crate) fn contested_disagreement(
     )))
 }
 
+/// Inserts the next run of an agent as the same work again (no new excerpt), keeping the round
+/// its latest run repeated, if any.
+fn repeat_run(db: &Connection, execution_id: &str, agent_id: &str, now: &str) -> Result<(), Error> {
+    let nodes = latest_nodes(db, execution_id)?;
+    let node = nodes
+        .get(agent_id)
+        .ok_or_else(|| Error::Runtime(format!("`{agent_id}` has no run to repeat.")))?;
+    let id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index, agent_version,
+             agent_json, status, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
+        params![
+            id,
+            execution_id,
+            agent_id,
+            node.run_index + 1,
+            node.agent_version,
+            node.agent_json,
+            now
+        ],
+    )?;
+    inherit_round(db, &node.id, &id, now)
+}
+
+/// The execution goes on unless another agent still waits for the developer.
+fn resume_unless_waiting(db: &Connection, execution_id: &str, now: &str) -> Result<(), Error> {
+    db.execute(
+        "UPDATE pipeline_executions SET status='running', updated_at=?2
+          WHERE id=?1 AND status='paused'
+            AND NOT EXISTS(SELECT 1 FROM pipeline_node_loops
+                            WHERE execution_id=?1 AND state='exhausted')",
+        params![execution_id, now],
+    )?;
+    Ok(())
+}
+
 /// Marks the loop of a block that delivered and passed every check.
 pub(crate) fn mark_passed(
     db: &Connection,
@@ -670,6 +859,19 @@ pub(crate) fn mark_passed(
 }
 
 impl PersistenceService {
+    /// The project's workspace folder, for resolving how the file system spells a path.
+    pub(crate) fn project_workspace_root(&self, project_id: &str) -> Option<std::path::PathBuf> {
+        self.connection()
+            .ok()?
+            .query_row(
+                "SELECT workspace_path FROM projects WHERE id=?1",
+                [project_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(std::path::PathBuf::from)
+    }
+
     /// The loop of every agent of an execution, for the canvas badge and the Logs runs.
     pub fn pipeline_loops(&self, execution_id: &str) -> Result<Vec<LoopStateView>, Error> {
         let db = self.connection()?;
@@ -748,6 +950,14 @@ impl PersistenceService {
                 reason: "This agent is not waiting for a decision.".into(),
             });
         }
+        if !matches!(
+            execution_status(&tx, execution_id)?,
+            ExecutionStatus::Paused | ExecutionStatus::Running
+        ) {
+            return Ok(LoopActionOutcome::Refused {
+                reason: "This execution has ended.".into(),
+            });
+        }
         let now = now_text(self);
         let action_db = match action {
             LoopExhaustedAction::MoreRound => "more_round",
@@ -757,32 +967,45 @@ impl PersistenceService {
         let mut processes = Vec::new();
         match action {
             LoopExhaustedAction::MoreRound => {
-                let (trigger, digest): (String, Option<String>) = tx.query_row(
-                    "SELECT COALESCE(last_trigger,'host_check_failed'), last_digest_json
+                let (trigger, digest): (Option<String>, Option<String>) = tx.query_row(
+                    "SELECT last_trigger, last_digest_json
                        FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
                     params![execution_id, agent_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
-                let trigger = match trigger.as_str() {
-                    "invalid_artifact" => LoopTrigger::InvalidArtifact,
-                    "reviewer_rejected" => LoopTrigger::ReviewerRejected,
-                    _ => LoopTrigger::HostCheckFailed,
-                };
-                let digest: LoopFailureDigestV1 = digest
-                    .and_then(|text| serde_json::from_str(&text).ok())
-                    .unwrap_or_else(|| digest::from_check_output("the checks", "Failed."));
-                insert_round(&tx, execution_id, agent_id, trigger, &digest, true, &now)?;
+                let digest: Option<LoopFailureDigestV1> =
+                    digest.and_then(|text| serde_json::from_str(&text).ok());
+                match digest {
+                    Some(digest) => {
+                        let trigger = match trigger.as_deref() {
+                            Some("invalid_artifact") => LoopTrigger::InvalidArtifact,
+                            Some("reviewer_rejected") => LoopTrigger::ReviewerRejected,
+                            _ => LoopTrigger::HostCheckFailed,
+                        };
+                        insert_round(&tx, execution_id, agent_id, trigger, &digest, true, &now)?;
+                    }
+                    // A developer pause (CLI failure, time limit): the same run again, keeping
+                    // the round it repeats, if any.
+                    None => {
+                        repeat_run(&tx, execution_id, agent_id, &now)?;
+                        if trigger.as_deref() == Some("time_limit") {
+                            // The developer grants this run a fresh time allowance (`N43`).
+                            tx.execute(
+                                "UPDATE pipeline_node_loops SET elapsed_ms=0
+                                  WHERE execution_id=?1 AND agent_id=?2",
+                                params![execution_id, agent_id],
+                            )?;
+                        }
+                    }
+                }
                 tx.execute(
                     "UPDATE pipeline_node_loops
                         SET state='round_scheduled', manual_rounds_used=manual_rounds_used+1,
-                            exhausted_reason=NULL, updated_at=?3
+                            exhausted_reason=NULL, contested_json=NULL, updated_at=?3
                       WHERE execution_id=?1 AND agent_id=?2",
                     params![execution_id, agent_id, now],
                 )?;
-                tx.execute(
-                    "UPDATE pipeline_executions SET status='running', updated_at=?2 WHERE id=?1 AND status='paused'",
-                    params![execution_id, now],
-                )?;
+                resume_unless_waiting(&tx, execution_id, &now)?;
             }
             LoopExhaustedAction::EditAndApprove => {
                 let output = approved_output
@@ -796,7 +1019,12 @@ impl PersistenceService {
                 let node = nodes
                     .get(agent_id)
                     .ok_or_else(|| Error::Runtime("The agent has no run.".into()))?;
-                // The developer's result is what the agents after it receive, plainly attributed.
+                // The developer's result is what the agents after it receive, plainly attributed,
+                // replacing whatever the run had handed on.
+                tx.execute(
+                    "DELETE FROM pipeline_artifacts WHERE node_run_id=?1",
+                    [&node.id],
+                )?;
                 tx.execute(
                     "UPDATE pipeline_node_runs SET status='completed', output_text=?2,
                             error='Approved by the developer after an edit.', finished_at=?3
@@ -831,15 +1059,34 @@ impl PersistenceService {
                         ],
                     )?;
                 }
+                // The developer settled a reviewer's rejection: that reviewer does not review the
+                // approved result again (`N218`, `N299`). Any other pause leaves reviews alone.
+                let settled_review: bool = tx.query_row(
+                    "SELECT COALESCE(last_trigger, '')='reviewer_rejected' FROM pipeline_node_loops
+                      WHERE execution_id=?1 AND agent_id=?2",
+                    params![execution_id, agent_id],
+                    |row| row.get(0),
+                )?;
+                for reviewer in file.links.iter().filter(|link| {
+                    settled_review
+                        && link.kind == LinkKind::ReviewerReturnsToAuthor
+                        && link.to.as_str() == agent_id
+                }) {
+                    tx.execute(
+                        "UPDATE pipeline_node_runs
+                            SET status='completed', finished_at=?3,
+                                output_text='Not reviewed: the developer approved the result.'
+                          WHERE execution_id=?1 AND agent_id=?2 AND status='waiting'",
+                        params![execution_id, reviewer.from.as_str(), now],
+                    )?;
+                }
                 tx.execute(
-                    "UPDATE pipeline_node_loops SET state='passed', exhausted_reason=NULL, updated_at=?3
+                    "UPDATE pipeline_node_loops
+                        SET state='passed', exhausted_reason=NULL, contested_json=NULL, updated_at=?3
                       WHERE execution_id=?1 AND agent_id=?2",
                     params![execution_id, agent_id, now],
                 )?;
-                tx.execute(
-                    "UPDATE pipeline_executions SET status='running', updated_at=?2 WHERE id=?1 AND status='paused'",
-                    params![execution_id, now],
-                )?;
+                resume_unless_waiting(&tx, execution_id, &now)?;
             }
             LoopExhaustedAction::Stop => {
                 processes = super::pipeline_engine::stop_execution_in(
@@ -861,7 +1108,7 @@ impl PersistenceService {
              VALUES(?1, ?2, ?3, ?4, 'applied', ?5)",
             params![command_id, execution_id, agent_id, action_db, now],
         )?;
-        let _ = execution_status(&tx, execution_id)?;
+        super::pipeline_engine::settle_execution(&tx, execution_id, &now)?;
         tx.commit()?;
         self.cancel_node_processes(&processes);
         self.runtime_control.wakeup.notify_waiters();

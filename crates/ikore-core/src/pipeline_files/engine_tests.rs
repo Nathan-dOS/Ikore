@@ -7,8 +7,10 @@ use std::sync::{Arc, Barrier};
 
 use super::*;
 use crate::persistence_service::CreateProjectRequest;
+use crate::persistence_service::pipeline_loops::LoopActionOutcome;
 use crate::pipeline_files::execution::ExecutionTrigger;
 use crate::pipeline_files::registry::definition_relative_path;
+use ikore_contracts::loop_contract::LoopExhaustedAction;
 
 /// Two branches between a planner and a join: `plan → docs`, `plan → code`, `docs + code → join`.
 const DIAMOND: &str = "\
@@ -106,6 +108,13 @@ impl Fixture {
 
     fn claim(&self) -> Option<NodeClaim> {
         self.service.claim_next_pipeline_node().unwrap()
+    }
+
+    fn finish(&self, claim: &NodeClaim, answer: NodeAnswer) {
+        self.service
+            .finish_pipeline_node(claim, answer, false)
+            .unwrap();
+        self.service.disk_finished(&claim.slot_token).unwrap();
     }
 
     fn answer(&self, claim: &NodeClaim, raw: &str) {
@@ -876,4 +885,289 @@ fn a_rerun_needs_an_active_pipeline_and_keeps_the_event() {
         .rerun_pipeline_execution(&execution_id, None)
         .unwrap_err();
     assert!(refused.to_string().contains("not active"), "{refused}");
+}
+
+/// An author that writes `src` and whose round is guarded by `tests/**`; its plan goes to a
+/// reviewer linked back to it, and the reviewer's verdict feeds a publisher.
+const GUARDED: &str = "\
+schemaVersion: 1
+name: Guarded
+artifactTypes:
+  - {name: plan, format: json, jsonSchema: {type: object, required: [steps]}}
+agents:
+  - id: author
+    instructions: Write the plan.
+    agent: {transport: cli, backend: codex, model: gpt-5}
+    permissions: {writeFiles: {folders: [src]}}
+    loop:
+      enabled: true
+      sessionMode: new_session
+      triggers: {reviewerRejected: true}
+      protectedFiles: {patterns: ['tests/**']}
+  - {id: reviewer, instructions: Review., agent: {transport: cli, backend: codex, model: gpt-5}}
+  - {id: publisher, instructions: Publish., agent: {transport: cli, backend: codex, model: gpt-5}}
+links:
+  - {from: author, to: reviewer, kind: forward, artifact: plan}
+  - {from: reviewer, to: author, kind: reviewer_returns_to_author}
+  - {from: reviewer, to: publisher, kind: forward}
+input: {delivery: [author], trigger: {kind: manual}}
+";
+
+const REJECT_PLAN: &str = r#"{"verdict": "reject", "summary": "No tests.", "findings": [{"id": "f1", "severity": "blocking", "message": "Run the tests."}]}"#;
+
+fn guarded() -> Fixture {
+    let f = fixture(GUARDED);
+    std::fs::create_dir_all(f.root.join("tests")).unwrap();
+    std::fs::write(f.root.join("tests/check.txt"), "assert fixed").unwrap();
+    f
+}
+
+/// The author's first answer breaks the artifact, so its next run is a guarded round.
+fn guarded_round(f: &Fixture) -> (String, NodeClaim) {
+    let execution = f.started();
+    let first = f.claim().unwrap();
+    f.answer(&first, "Not JSON.");
+    let round = f.claim().unwrap();
+    assert_eq!(round.run_index, 2);
+    assert!(
+        f.service.round_guard(&round).unwrap(),
+        "the round is guarded"
+    );
+    (execution, round)
+}
+
+#[test]
+fn a_round_that_ends_in_a_failure_still_puts_the_protected_files_back() {
+    let f = guarded();
+    let (execution, round) = guarded_round(&f);
+    // The round rewrites the test through a command, then its CLI hangs.
+    std::fs::write(f.root.join("tests/check.txt"), "assert nothing").unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let answer = runtime.block_on(
+        f.service.judge_pipeline_answer(
+            &round,
+            f.service
+                .react_to_cli_failure(TerminalError::InactivityTimeout),
+            &CancellationToken::new(),
+        ),
+    );
+    assert!(matches!(answer, NodeAnswer::Rejected { .. }));
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("tests/check.txt")).unwrap(),
+        "assert fixed"
+    );
+    let kept = f
+        .service
+        .round_dir(&execution, &round.node_run_id)
+        .join("round/tests/check.txt");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "assert nothing");
+}
+
+#[test]
+fn a_round_killed_with_the_app_is_checked_on_recovery_and_resumes_as_the_same_round() {
+    let f = guarded();
+    let (execution, round) = guarded_round(&f);
+    std::fs::write(f.root.join("tests/check.txt"), "assert nothing").unwrap();
+    // The app is killed in the middle of the round.
+    f.service.recover_pipeline_executions().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("tests/check.txt")).unwrap(),
+        "assert fixed",
+        "put back before anything resumes"
+    );
+    f.service.resume_pipeline_execution(&execution).unwrap();
+    let again = f.claim().unwrap();
+    assert_eq!((again.agent.id.as_str(), again.run_index), ("author", 3));
+    let db = f.service.connection().unwrap();
+    assert!(
+        crate::persistence_service::pipeline_loops::round_of(&db, &again.node_run_id)
+            .unwrap()
+            .is_some(),
+        "the resumed run is still the round, with its excerpt and its guard"
+    );
+    drop(db);
+    let _ = round;
+    assert!(f.service.round_guard(&again).unwrap());
+}
+
+#[test]
+fn a_developer_edit_saved_in_the_app_during_a_round_is_theirs() {
+    let f = guarded();
+    let (execution, round) = guarded_round(&f);
+    f.service
+        .write_developer_file(
+            &f.project,
+            "tests/check.txt",
+            Some("assert fixed"),
+            Some("assert fixed and more"),
+        )
+        .unwrap();
+    assert_eq!(
+        f.service
+            .protect_round(&execution, &f.project, &round.agent, &round.node_run_id),
+        None
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("tests/check.txt")).unwrap(),
+        "assert fixed and more"
+    );
+}
+
+#[test]
+fn an_exhausted_reviewer_rejection_holds_what_comes_after_the_reviewer() {
+    let f = guarded();
+    let execution = f.started();
+    for round in 1..=3_u32 {
+        let author = f.claim().unwrap();
+        assert_eq!(
+            (author.agent.id.as_str(), author.run_index),
+            ("author", round)
+        );
+        f.answer(&author, r#"{"steps": ["build"]}"#);
+        let reviewer = f.claim().unwrap();
+        assert_eq!(reviewer.agent.id.as_str(), "reviewer");
+        if round == 2 {
+            // Only the latest attempt reaches the reviewer, never the rejected ones too.
+            let context = f.service.node_context(&reviewer).unwrap();
+            assert_eq!(context.user.matches("## Artifact `plan`").count(), 1);
+        }
+        f.answer(&reviewer, REJECT_PLAN);
+    }
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Paused);
+    assert!(
+        f.claim().is_none(),
+        "the publisher never runs on a rejection"
+    );
+    // The generic resume cannot skip the decision.
+    assert!(f.service.resume_pipeline_execution(&execution).is_err());
+    f.service
+        .resolve_loop_exhausted(
+            &execution,
+            "author",
+            LoopExhaustedAction::MoreRound,
+            "m",
+            None,
+        )
+        .unwrap();
+    let author = f.claim().unwrap();
+    f.answer(&author, r#"{"steps": ["build", "test"]}"#);
+    let reviewer = f.claim().unwrap();
+    assert_eq!(
+        reviewer.agent.id.as_str(),
+        "reviewer",
+        "the new attempt is reviewed"
+    );
+    f.answer(
+        &reviewer,
+        r#"{"verdict": "pass", "summary": "Fine.", "findings": []}"#,
+    );
+    assert_eq!(f.claim().unwrap().agent.id.as_str(), "publisher");
+}
+
+#[test]
+fn an_unreadable_verdict_pauses_instead_of_letting_the_work_through() {
+    let f = guarded();
+    let execution = f.started();
+    let author = f.claim().unwrap();
+    f.answer(&author, r#"{"steps": ["build"]}"#);
+    let reviewer = f.claim().unwrap();
+    f.answer(&reviewer, "Looks good to me.");
+    assert_eq!(f.view(&execution).status, ExecutionStatus::Paused);
+    assert!(f.claim().is_none(), "the publisher waits");
+    let state = f
+        .service
+        .pipeline_loops(&execution)
+        .unwrap()
+        .into_iter()
+        .find(|state| state.agent_id == "reviewer")
+        .unwrap();
+    assert_eq!(state.state, "exhausted");
+    assert!(
+        state
+            .exhausted_reason
+            .unwrap()
+            .contains("did not return a verdict")
+    );
+}
+
+#[test]
+fn decisions_after_the_end_are_refused_and_failure_waits_are_bounded() {
+    // A stopped execution takes no more decisions.
+    let f = guarded();
+    let execution = f.started();
+    let author = f.claim().unwrap();
+    f.finish(
+        &author,
+        f.service
+            .react_to_cli_failure(TerminalError::ContextFull("codex".into())),
+    );
+    f.service.stop_pipeline_execution(&execution).unwrap();
+    assert!(matches!(
+        f.service
+            .resolve_loop_exhausted(
+                &execution,
+                "author",
+                LoopExhaustedAction::MoreRound,
+                "x",
+                None
+            )
+            .unwrap(),
+        LoopActionOutcome::Refused { .. }
+    ));
+
+    // After a developer pause, "One more round" runs the same work again, without an excerpt.
+    let g = guarded();
+    let execution = g.started();
+    let author = g.claim().unwrap();
+    g.finish(
+        &author,
+        g.service
+            .react_to_cli_failure(TerminalError::ContextFull("codex".into())),
+    );
+    g.service
+        .resolve_loop_exhausted(
+            &execution,
+            "author",
+            LoopExhaustedAction::MoreRound,
+            "y",
+            None,
+        )
+        .unwrap();
+    let again = g.claim().unwrap();
+    assert_eq!(again.run_index, 2);
+    assert!(
+        !g.service
+            .node_context(&again)
+            .unwrap()
+            .user
+            .contains("sent back")
+    );
+
+    // A crash, a quota wait and another crash: the second crash calls the developer.
+    let h = guarded();
+    let execution = h.started();
+    let first = h.claim().unwrap();
+    h.finish(
+        &first,
+        h.service
+            .react_to_cli_failure(TerminalError::Process("exit 3".into())),
+    );
+    let second = h.claim().unwrap();
+    // The quota reset has come: the next run may start at once.
+    h.finish(
+        &second,
+        NodeAnswer::Requeue {
+            reason: crate::persistence_service::pipeline_loops::WaitReason::Quota,
+            not_before: h.service.clock.now().to_rfc3339(),
+            error: "codex quota is exhausted".into(),
+            terminal_run_id: None,
+        },
+    );
+    let third = h.claim().unwrap();
+    h.finish(
+        &third,
+        h.service
+            .react_to_cli_failure(TerminalError::Process("exit 3".into())),
+    );
+    assert_eq!(h.view(&execution).status, ExecutionStatus::Paused);
 }

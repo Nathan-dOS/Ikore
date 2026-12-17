@@ -37,6 +37,24 @@ All evidence below comes from the default test suite: no network, keyring, provi
 | Plans frozen before the loop reserve keep their bytes, hash and single correction | `a_plan_frozen_before_the_loop_reserve_keeps_its_bytes_and_its_single_correction` | — |
 | The trust layers show the loop reserve and count its exhaustion | `a_stage_that_spent_its_repair_budget_is_a_guardrails_issue` (updated: the rounds now draw the loop reserve) | — |
 
+## Review of the 3B diff
+
+A clean-context review of `d9a1912..9a081b0` reported twelve findings. They are fixed in the follow-up commit on the same branch, with these tests (four counter-proofs run, rule disabled → test fails):
+
+| Finding | Test |
+|---|---|
+| Protected files were only checked when the round answered normally | `a_round_that_ends_in_a_failure_still_puts_the_protected_files_back` (counter-proof) |
+| A round killed with the app lost its guard and its round record | `a_round_killed_with_the_app_is_checked_on_recovery_and_resumes_as_the_same_round` (counter-proof); the guard is now written before the round and the originals are copied beside the app data |
+| An exhausted reviewer rejection let the reviewer's successors run | `an_exhausted_reviewer_rejection_holds_what_comes_after_the_reviewer` (counter-proof) |
+| An unreadable reviewer verdict let the work through | `an_unreadable_verdict_pauses_instead_of_letting_the_work_through` (counter-proof) |
+| Executions could stay running or take decisions after they ended | same tests plus `decisions_after_the_end_are_refused_and_failure_waits_are_bounded` |
+| Edit and approve on a contested finding re-reviewed and duplicated artifacts | `a_contested_finding_goes_to_the_developer_without_spending_a_round`, `a_contested_pause_then_one_more_round_carries_the_reviewer_opinion` |
+| Earlier rejected outputs reached the next agents | `an_exhausted_reviewer_rejection_holds_what_comes_after_the_reviewer` (one artifact in the reviewer's context) |
+| A developer's own save of a protected file was undone and charged to the agent | `a_developer_edit_saved_in_the_app_during_a_round_is_theirs` |
+| Crash and quota waits could alternate without a bound | `decisions_after_the_end_are_refused_and_failure_waits_are_bounded` |
+| A Retry of a stage frozen before the reserve froze a plan that claimed one; loop rounds counted as extra in convergence; the old-plan test was tautological | `a_plan_frozen_before_the_loop_reserve_keeps_its_bytes_and_its_single_correction` now parses a stored budget byte for byte |
+| The bridge matched protected patterns on the literal path only | protected writes also match the path as the file system spells it (8.3 names, case) |
+
 ## Limits
 
 - The excerpt bounds (`MAX_DIGEST_LINES = 80`, `MAX_DIGEST_BYTES = 16 KiB`, 400 bytes per line, 20 failed tests) are protection limits. Whether they hold enough information for a real model to fix the failure needs model runs, which are part of the single measurement request of Layer 3.

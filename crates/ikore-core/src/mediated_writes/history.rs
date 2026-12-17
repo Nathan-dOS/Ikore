@@ -306,6 +306,15 @@ impl PersistenceService {
         if let Some(seq) = journal {
             complete(&tx, seq, result.is_ok())?;
         }
+        if result.is_ok() {
+            crate::persistence_service::pipeline_loops::note_developer_save(
+                &tx,
+                project,
+                &relative,
+                after.map(str::as_bytes),
+                &PersistenceService::now_iso(),
+            )?;
+        }
         tx.commit()?;
         result
     }
@@ -359,9 +368,46 @@ impl PersistenceService {
                 .map_err(io)?,
             );
         }
+        let content = request.content.clone();
         let result = write_workspace_file_atomic(folder, request)?;
         if let Some(seq) = journal {
             complete(&tx, seq, true).map_err(io)?;
+        }
+        // A save during a guarded round is the developer's, not the round's (`N216`).
+        let guarded: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_round_guards)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Error::from)
+            .map_err(io)?;
+        if guarded {
+            let projects = tx
+                .prepare("SELECT id, workspace_path FROM projects")
+                .map_err(Error::from)
+                .map_err(io)?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(Error::from)
+                .map_err(io)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Error::from)
+                .map_err(io)?;
+            for (project, root) in projects {
+                if Path::new(&root)
+                    .canonicalize()
+                    .is_ok_and(|r| r == canonical)
+                {
+                    crate::persistence_service::pipeline_loops::note_developer_save(
+                        &tx,
+                        &project,
+                        &path,
+                        Some(content.as_bytes()),
+                        &PersistenceService::now_iso(),
+                    )
+                    .map_err(io)?;
+                }
+            }
         }
         tx.commit().map_err(Error::from).map_err(io)?;
         Ok(result)

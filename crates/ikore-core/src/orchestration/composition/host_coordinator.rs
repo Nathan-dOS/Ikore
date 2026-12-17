@@ -2921,6 +2921,7 @@ impl PersistenceService {
             &budget,
             policy_sha.as_str(),
         )?;
+
         let batch_sha = tx
             .query_row(
                 "SELECT manifest_sha256 FROM pulsation_batches WHERE pulsation_id=?1",
@@ -2971,6 +2972,17 @@ impl PersistenceService {
                 return Ok(None);
             }
         };
+        // A Retry shares the account it reopens: the frozen plan states the account's loop
+        // reserve, none for an account opened before it existed (`F28-Q57`).
+        let mut plan = plan;
+        let account_reserve = Self::load_ledger(&tx, &account_id)?
+            .limits
+            .and_then(|limits| limits.loop_reserve);
+        if plan.budget.loop_reserve != account_reserve {
+            plan.budget.loop_reserve = account_reserve;
+            plan.plan_sha256 = comp::canonical_sha256(&plan, &["planSha256"])
+                .map_err(|e| composition_invalid(&e))?;
+        }
         Self::admit_execution(
             &tx,
             pulse,

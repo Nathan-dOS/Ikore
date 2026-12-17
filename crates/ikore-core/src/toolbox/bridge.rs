@@ -453,8 +453,18 @@ impl Bridge {
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&key)
                         .ok_or("read_first")?;
+                    // The literal path and the path as the file system spells it (8.3 short
+                    // names, case) are both checked against the protected set (`N216`).
                     let protected = shared.protected.as_ref().is_some_and(|set| {
-                        set.is_match(receipt.path().replace('\\', "/").as_str())
+                        let literal = receipt.path().replace('\\', "/");
+                        set.is_match(literal.as_str())
+                            || shared
+                                .service
+                                .project_workspace_root(&shared.project)
+                                .and_then(|root| {
+                                    crate::pipeline_files::canonical_relative(&root, &literal)
+                                })
+                                .is_some_and(|resolved| set.is_match(resolved.as_str()))
                     });
                     if protected {
                         let _ = shared.service.record_permission_refusal(
