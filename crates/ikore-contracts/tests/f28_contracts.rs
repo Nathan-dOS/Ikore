@@ -81,6 +81,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                         patterns: vec!["crates/ikore-contracts/tests/**".to_owned()],
                         lifted_when_task_writes_tests: false,
                     },
+                    checks: Vec::new(),
                 }),
                 fallback: Default::default(),
                 produces_summary: false,

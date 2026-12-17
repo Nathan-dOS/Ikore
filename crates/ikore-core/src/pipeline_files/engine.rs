@@ -49,6 +49,9 @@ fn node_cancellation_key(node_run_id: &str) -> String {
 
 const INTERRUPTED: &str = "The app closed while this agent ran.";
 
+/// Quota waits in a row before the developer is asked (`N41`): the reset normally comes once.
+const MAX_QUOTA_WAITS: u32 = 5;
+
 /// One node the lane admitted, with what it runs.
 #[derive(Debug, Clone)]
 pub(crate) struct NodeClaim {
@@ -82,6 +85,25 @@ pub(crate) enum NodeAnswer {
         terminal_run_id: Option<String>,
     },
     Cancelled,
+    /// The host's judgement sent the delivery back (`N214`): checks failed or a protected check
+    /// file changed during the round.
+    Rejected {
+        trigger: ikore_contracts::loop_contract::LoopTrigger,
+        digest: ikore_contracts::loop_contract::LoopFailureDigestV1,
+        terminal_run_id: Option<String>,
+    },
+    /// The CLI failed in a way the host reacts to by itself (`N41`): the quota ran out (wait for
+    /// the reset) or the CLI crashed or hung (one more attempt).
+    Requeue {
+        reason: crate::persistence_service::pipeline_loops::WaitReason,
+        not_before: String,
+        error: String,
+        terminal_run_id: Option<String>,
+    },
+    /// The round cannot run safely and waits for the developer (`F28-Q42`).
+    NeedsDeveloper {
+        reason: String,
+    },
 }
 
 /// The effective permissions of one agent in one project: the block's own, reduced to the
@@ -163,7 +185,7 @@ pub(crate) fn json<T: serde::Serialize>(value: &T) -> Result<String, Error> {
 
 /// Ends every waiting node of an execution and returns the running ones, whose processes the
 /// caller cancels once the transaction committed.
-fn stop_execution_in(
+pub(crate) fn stop_execution_in(
     db: &Connection,
     execution_id: &str,
     status: ExecutionStatus,
@@ -185,6 +207,11 @@ fn stop_execution_in(
                 finished_at=CASE WHEN ?5 THEN ?4 ELSE finished_at END
           WHERE id=?1",
         params![execution_id, status.as_db(), error, now, running.is_empty()],
+    )?;
+    db.execute(
+        "UPDATE pipeline_node_loops SET state='stopped', updated_at=?2
+          WHERE execution_id=?1 AND state IN ('exhausted','round_scheduled')",
+        params![execution_id, now],
     )?;
     Ok(running)
 }
@@ -341,6 +368,19 @@ impl PersistenceService {
         ) {
             return Ok(status);
         }
+        let waiting: Option<String> = tx
+            .query_row(
+                "SELECT agent_id FROM pipeline_node_loops
+                  WHERE execution_id=?1 AND state='exhausted' LIMIT 1",
+                [execution_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(agent) = waiting {
+            return Err(Error::Validation(format!(
+                "`{agent}` is waiting for your decision: one more round, edit and approve, or stop."
+            )));
+        }
         let now = now_text(self);
         // With `retrigger: queue` only one execution of a pipeline runs; another one already
         // running makes this one wait its turn instead (`N47`).
@@ -362,12 +402,13 @@ impl PersistenceService {
         };
         for node in latest_nodes(&tx, execution_id)?.into_values() {
             if node.status == NodeStatus::Interrupted {
+                let id = Uuid::new_v4().to_string();
                 tx.execute(
                     "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index,
                          agent_version, agent_json, status, created_at)
                      VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
                     params![
-                        Uuid::new_v4().to_string(),
+                        id,
                         execution_id,
                         node.agent_id,
                         node.run_index + 1,
@@ -375,6 +416,10 @@ impl PersistenceService {
                         node.agent_json,
                         now
                     ],
+                )?;
+                // An interrupted round goes on as the same round (`N216`).
+                crate::persistence_service::pipeline_loops::inherit_round(
+                    &tx, &node.id, &id, &now,
                 )?;
             }
         }
@@ -426,6 +471,42 @@ impl PersistenceService {
             .prepare("SELECT DISTINCT execution_id FROM pipeline_node_runs WHERE status='running'")?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        let killed: Vec<(String, String, String, String, Option<String>)> = tx
+            .prepare(
+                "SELECT r.id, r.execution_id, e.project_id, r.agent_json, r.started_at
+                   FROM pipeline_node_runs r JOIN pipeline_executions e ON e.id=r.execution_id
+                  WHERE r.status='running'",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (_, execution_id, _, agent_json, started_at) in &killed {
+            // The time a killed run spent still counts (`N217`).
+            if let (Ok(agent), Some(started)) = (
+                serde_json::from_str::<AgentBlockV1>(agent_json),
+                started_at
+                    .as_deref()
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok()),
+            ) {
+                let spent = (self.clock.now() - started.with_timezone(&chrono::Utc))
+                    .num_milliseconds()
+                    .max(0);
+                crate::persistence_service::pipeline_loops::add_elapsed(
+                    &tx,
+                    execution_id,
+                    agent.id.as_str(),
+                    u64::try_from(spent).unwrap_or(0),
+                    &now,
+                )?;
+            }
+        }
         tx.execute(
             "UPDATE pipeline_node_runs SET status='interrupted', error=?2, finished_at=?1,
                     slot_token=NULL
@@ -445,6 +526,14 @@ impl PersistenceService {
             )?;
         }
         tx.commit()?;
+        drop(db);
+        // A round killed with the app: its protected files are checked and put back now, before
+        // anything resumes it (`N216`).
+        for (node_run_id, execution_id, project_id, agent_json, _) in &killed {
+            if let Ok(agent) = serde_json::from_str::<AgentBlockV1>(agent_json) {
+                let _ = self.protect_round(execution_id, project_id, &agent, node_run_id);
+            }
+        }
         Ok(())
     }
 
@@ -523,7 +612,11 @@ impl PersistenceService {
                         .get(graph.id(before).as_str())
                         .is_some_and(|row| row.status.delivered())
                 });
-                if !ready {
+                if !ready
+                    || crate::persistence_service::pipeline_loops::held_until_later(
+                        &tx, &node.id, &now,
+                    )?
+                {
                     continue;
                 }
                 let Ok(mut agent) = serde_json::from_str::<AgentBlockV1>(&node.agent_json) else {
@@ -652,7 +745,20 @@ impl PersistenceService {
         ) {
             token.cancel();
         }
-        let answer = {
+        let started = std::time::Instant::now();
+        // A return round guards the check files (`N216`): their hashes before the round.
+        let guard = {
+            let service = self.clone();
+            let owned = claim.clone();
+            tokio::task::spawn_blocking(move || service.round_guard(&owned))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+        };
+        let answer = if let Err(reason) = &guard {
+            NodeAnswer::NeedsDeveloper {
+                reason: reason.clone(),
+            }
+        } else {
             let work = self.answer_pipeline_node(&claim, &token);
             tokio::pin!(work);
             tokio::select! {
@@ -663,10 +769,25 @@ impl PersistenceService {
                 }
             }
         };
+        // The host's own checks after the delivery are not the agent's time (`N217`).
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let answer = match guard {
+            Ok(_) => self.judge_pipeline_answer(&claim, answer, &token).await,
+            Err(_) => answer,
+        };
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
+            if let Ok(db) = service.connection() {
+                let _ = crate::persistence_service::pipeline_loops::add_elapsed(
+                    &db,
+                    &claim.execution_id,
+                    claim.agent.id.as_str(),
+                    elapsed,
+                    &now_text(&service),
+                );
+            }
             let recorded = service.finish_pipeline_node(&claim, answer, stopping);
             service.disk_finished(&claim.slot_token)?;
             recorded
@@ -678,6 +799,371 @@ impl PersistenceService {
             Err(error) => eprintln!("pipeline node not recorded: {error}"),
         }
         self.runtime_control.wakeup.notify_waiters();
+    }
+
+    /// Before a return round: the hashes of the protected check files, or why the round may not
+    /// run (the set cannot be delimited, `F28-Q42`). The initial attempt has nothing to guard.
+    fn round_guard(&self, claim: &NodeClaim) -> Result<bool, String> {
+        use crate::persistence_service::pipeline_loops as loops;
+        let db = self.connection().map_err(|error| error.to_string())?;
+        let is_round = loops::round_of(&db, &claim.node_run_id)
+            .map_err(|error| error.to_string())?
+            .is_some();
+        let Some(config) = loops::active_loop(&claim.agent).filter(|_| is_round) else {
+            return Ok(false);
+        };
+        if claim.agent.permissions.write_files.folders.is_empty()
+            && claim.agent.permissions.run_commands.is_empty()
+        {
+            return Ok(false);
+        }
+        if loops::load_round_guard(&db, &claim.node_run_id)
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let root: String = db
+            .query_row(
+                "SELECT workspace_path FROM projects WHERE id=?1",
+                [&claim.project_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        // Refusals recorded from here on belong to this round.
+        let refusal_mark: i64 = db
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM permission_refusal_events",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let history_mark: i64 = db
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM pipeline_developer_saves",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let hashes = loops::protected_snapshot(std::path::Path::new(&root), config).ok_or_else(
+            || {
+                format!(
+                    "`{}` writes and has host checks, but the files those checks use could not be delimited: declare `loop.protectedFiles.patterns` before another round (N216).",
+                    claim.agent.id
+                )
+            },
+        )?;
+        // The originals live beside the app's data, so a crash in the round cannot lose them.
+        loops::store_originals(
+            std::path::Path::new(&root),
+            &hashes,
+            &self
+                .round_dir(&claim.execution_id, &claim.node_run_id)
+                .join("originals"),
+        );
+        loops::save_round_guard(
+            &db,
+            &claim.node_run_id,
+            &claim.execution_id,
+            claim.agent.id.as_str(),
+            &loops::StoredGuard {
+                hashes,
+                refusal_mark,
+                history_mark,
+            },
+            &now_text(self),
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    /// Where a round keeps the protected files' originals and its own versions of them.
+    fn round_dir(&self, execution_id: &str, node_run_id: &str) -> PathBuf {
+        self.database_path()
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("pipeline-loops")
+            .join(execution_id)
+            .join(node_run_id)
+    }
+
+    /// After a guarded round, however it ended (`N216`, `I53`): every protected file the round
+    /// changed goes back to its original and the round's version is kept aside; a change that
+    /// is exactly what the developer saved in the app during the round is theirs and stays.
+    /// Returns why the round fails, if it tried or managed to change one.
+    pub(crate) fn protect_round(
+        &self,
+        execution_id: &str,
+        project_id: &str,
+        agent: &AgentBlockV1,
+        node_run_id: &str,
+    ) -> Option<String> {
+        use crate::persistence_service::pipeline_loops as loops;
+        let config = loops::active_loop(agent)?;
+        let db = self.connection().ok()?;
+        let guard = loops::load_round_guard(&db, node_run_id).ok()??;
+        let root: String = db
+            .query_row(
+                "SELECT workspace_path FROM projects WHERE id=?1",
+                [project_id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let root = PathBuf::from(root);
+        let attempts: Vec<String> = db
+            .prepare(
+                "SELECT action FROM permission_refusal_events
+                  WHERE id > ?1 AND execution_id=?2 AND agent_id=?3
+                    AND action LIKE '% to a protected check file'
+                  ORDER BY id",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map(
+                        params![guard.refusal_mark, execution_id, agent.id.as_str()],
+                        |row| row.get(0),
+                    )?
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .unwrap_or_default();
+        let after = loops::protected_snapshot(&root, config).unwrap_or_default();
+        let changed: Vec<String> = loops::protected_changes(&guard.hashes, &after)
+            .into_iter()
+            .filter(|path| {
+                !loops::developer_saved(
+                    &db,
+                    project_id,
+                    guard.history_mark,
+                    path,
+                    after.get(path).map(String::as_str),
+                )
+                .unwrap_or(false)
+            })
+            .collect();
+        let round_dir = self.round_dir(execution_id, node_run_id);
+        let restored = loops::restore_protected(
+            &root,
+            &changed,
+            &guard.hashes,
+            &round_dir.join("originals"),
+            &round_dir.join("round"),
+        );
+        let _ = loops::delete_round_guard(&db, node_run_id);
+        drop(db);
+        if !changed.is_empty() {
+            let _ = self.record_permission_refusal(
+                execution_id,
+                project_id,
+                agent.id.as_str(),
+                agent.display_name.as_deref().unwrap_or(agent.id.as_str()),
+                &format!(
+                    "changed protected check files: {}; restored: {}",
+                    changed.join(", "),
+                    if restored.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        restored.join(", ")
+                    }
+                ),
+                None,
+            );
+        }
+        let mut reasons = Vec::new();
+        if !attempts.is_empty() {
+            reasons.push(format!(
+                "the round tried to change protected check files: {}",
+                attempts.join("; ")
+            ));
+        }
+        if !changed.is_empty() {
+            reasons.push(format!(
+                "these protected check files changed during the round and were put back: {}",
+                changed.join(", ")
+            ));
+        }
+        (!reasons.is_empty()).then(|| {
+            format!(
+                "error: {}. Changing the check files counts as a failed round.",
+                reasons.join("; ")
+            )
+        })
+    }
+
+    /// The host's judgement of one delivery (`N214`): protected check files untouched during a
+    /// round, then the block's checks, run as approved repository commands (`N100`).
+    async fn judge_pipeline_answer(
+        &self,
+        claim: &NodeClaim,
+        answer: NodeAnswer,
+        token: &CancellationToken,
+    ) -> NodeAnswer {
+        use crate::persistence_service::pipeline_loops as loops;
+        use ikore_contracts::loop_contract::LoopTrigger;
+        let Some(config) = loops::active_loop(&claim.agent).cloned() else {
+            return answer;
+        };
+        // The protected files first, however the round ended (`N216`).
+        let protection = {
+            let service = self.clone();
+            let (execution, project, agent, run) = (
+                claim.execution_id.clone(),
+                claim.project_id.clone(),
+                claim.agent.clone(),
+                claim.node_run_id.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                service.protect_round(&execution, &project, &agent, &run)
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let (raw, terminal_run_id) = match (answer, protection) {
+            (NodeAnswer::Cancelled, _) => return NodeAnswer::Cancelled,
+            (answer, Some(message)) => {
+                let terminal_run_id = match &answer {
+                    NodeAnswer::Answered {
+                        terminal_run_id, ..
+                    }
+                    | NodeAnswer::Failed {
+                        terminal_run_id, ..
+                    }
+                    | NodeAnswer::Rejected {
+                        terminal_run_id, ..
+                    }
+                    | NodeAnswer::Requeue {
+                        terminal_run_id, ..
+                    } => terminal_run_id.clone(),
+                    _ => None,
+                };
+                return NodeAnswer::Rejected {
+                    trigger: LoopTrigger::HostCheckFailed,
+                    digest: crate::pipeline_files::digest::from_check_output(
+                        "protected check files",
+                        &message,
+                    ),
+                    terminal_run_id,
+                };
+            }
+            (
+                NodeAnswer::Answered {
+                    raw,
+                    terminal_run_id,
+                },
+                None,
+            ) => (raw, terminal_run_id),
+            (other, None) => return other,
+        };
+        if !config.triggers.host_check_failed
+            || config.checks.is_empty()
+            || parse_node_output(&claim.file, &claim.agent, &raw).is_err()
+        {
+            return NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            };
+        }
+        // The checks are approved like any repository command, against the running revision.
+        let source = if claim.repository {
+            crate::toolbox::approval::CommandSource::Definition {
+                path: PathBuf::from(&claim.relative_path),
+                sha256: Some(claim.content_sha256.clone()),
+            }
+        } else {
+            crate::toolbox::approval::CommandSource::Local
+        };
+        for check in &config.checks {
+            let item = crate::toolbox::approval::Declaration {
+                kind: crate::toolbox::approval::Kind::Test,
+                command: check.clone(),
+            };
+            let text = std::iter::once(check.executable.clone())
+                .chain(check.args.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let run = async {
+                let resolved = self
+                    .authorize_command_from(&claim.project_id, &item, Some(&source), token)
+                    .await?;
+                self.execute_command(&claim.project_id, &item, resolved, token)
+                    .await
+            };
+            match run.await {
+                Ok(output) if output.success => {}
+                Ok(output) => {
+                    return NodeAnswer::Rejected {
+                        trigger: LoopTrigger::HostCheckFailed,
+                        digest: crate::pipeline_files::digest::from_check_output(
+                            &text,
+                            &format!("{}\n{}", output.stdout, output.stderr),
+                        ),
+                        terminal_run_id,
+                    };
+                }
+                Err(error) => {
+                    return NodeAnswer::NeedsDeveloper {
+                        reason: format!("The check `{text}` could not run: {error}"),
+                    };
+                }
+            }
+        }
+        NodeAnswer::Answered {
+            raw,
+            terminal_run_id,
+        }
+    }
+
+    /// The reaction drawn on every repository agent for a CLI failure (`N41`, `N43`, `N64`):
+    /// the quota waits for its reset, a crash or a hang tries once more, and a full context, an
+    /// expired login or a spent time limit stop at a safe point and call the developer.
+    fn react_to_cli_failure(&self, error: TerminalError) -> NodeAnswer {
+        use crate::persistence_service::pipeline_loops::WaitReason;
+        let now = self.clock.now();
+        match error {
+            TerminalError::Cancelled => NodeAnswer::Cancelled,
+            TerminalError::QuotaExhausted { ref reset_at, .. } => {
+                // An unknown reset is probed again in five minutes.
+                let until = reset_at
+                    .as_deref()
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                    .map(|at| at.with_timezone(&chrono::Utc))
+                    .filter(|at| *at > now)
+                    .unwrap_or(now + chrono::Duration::minutes(5));
+                NodeAnswer::Requeue {
+                    reason: WaitReason::Quota,
+                    not_before: until.to_rfc3339(),
+                    error: error.to_string(),
+                    terminal_run_id: None,
+                }
+            }
+            TerminalError::Process(_)
+            | TerminalError::Io(_)
+            | TerminalError::InactivityTimeout
+            | TerminalError::ProviderUnavailable(_)
+            | TerminalError::CliRetrying(_) => NodeAnswer::Requeue {
+                reason: WaitReason::Retry,
+                not_before: now.to_rfc3339(),
+                error: error.to_string(),
+                terminal_run_id: None,
+            },
+            TerminalError::Timeout => NodeAnswer::NeedsDeveloper {
+                reason: format!(
+                    "{}{error}",
+                    crate::persistence_service::pipeline_loops::TIME_LIMIT_PREFIX
+                ),
+            },
+            TerminalError::ContextFull(_)
+            | TerminalError::AuthRequired(_)
+            | TerminalError::PermissionDenied(_)
+            | TerminalError::OutputTruncated { .. }
+            | TerminalError::OutputBudgetExceeded { .. } => NodeAnswer::NeedsDeveloper {
+                reason: error.to_string(),
+            },
+            other => NodeAnswer::Failed {
+                error: other.to_string(),
+                terminal_run_id: None,
+            },
+        }
     }
 
     fn node_status(&self, node_run_id: &str) -> Result<Option<NodeStatus>, Error> {
@@ -825,8 +1311,14 @@ impl PersistenceService {
             }
         }
         let mut statement = db.prepare(
-            "SELECT producer_agent, artifact_type, content FROM pipeline_artifacts
-              WHERE execution_id=?1 AND recipient_agent=?2 ORDER BY created_at, id",
+            "SELECT a.producer_agent, a.artifact_type, a.content FROM pipeline_artifacts a
+              WHERE a.execution_id=?1 AND a.recipient_agent=?2
+                AND a.node_run_id=(SELECT r.id FROM pipeline_node_runs r
+                                    WHERE r.execution_id=a.execution_id
+                                      AND r.agent_id=a.producer_agent
+                                      AND r.status IN ('completed','reused')
+                                    ORDER BY r.run_index DESC LIMIT 1)
+              ORDER BY a.created_at, a.id",
         )?;
         let artifacts = statement
             .query_map(params![claim.execution_id, id], |row| {
@@ -849,7 +1341,54 @@ impl PersistenceService {
             user.push('\n');
             user.push_str(&render_for_model(&item, &title, &content).text);
         }
+        let round = crate::persistence_service::pipeline_loops::round_of(&db, &claim.node_run_id)?;
+        if let Some(digest) = &round {
+            let item = ExchangeItemV1::new(
+                ExchangeKind::PreviousAttempt,
+                Producer::Host(ikore_contracts::exchange::HostComponent::PipelineState),
+            );
+            user.push('\n');
+            user.push_str(
+                &render_for_model(
+                    &item,
+                    "## Your previous attempt was sent back",
+                    &crate::pipeline_files::digest::render(digest),
+                )
+                .text,
+            );
+            user.push_str("Fix only what failed. The repository holds your earlier changes.\n");
+            if digest.trigger == ikore_contracts::loop_contract::LoopTrigger::ReviewerRejected {
+                user.push_str(
+                    "If you disagree with a finding, keep your answer as it should be and add, after it, one line per finding: `CONTEST <finding id>: <your evidence>`. A contested finding goes to the developer with both sides; it does not cost another round.\n",
+                );
+            }
+        }
+        let protected = match (
+            &round,
+            crate::persistence_service::pipeline_loops::active_loop(&claim.agent),
+        ) {
+            (Some(_), Some(config)) if !config.protected_files.lifted_when_task_writes_tests => {
+                let mut builder = globset::GlobSetBuilder::new();
+                for pattern in &config.protected_files.patterns {
+                    if let Ok(glob) = globset::GlobBuilder::new(pattern)
+                        .case_insensitive(true)
+                        .build()
+                    {
+                        builder.add(glob);
+                    }
+                }
+                builder.build().ok()
+            }
+            _ => None,
+        };
+        let elapsed_ms = crate::persistence_service::pipeline_loops::elapsed_ms(
+            &db,
+            &claim.execution_id,
+            claim.agent.id.as_str(),
+        )?;
         Ok(NodeContext {
+            protected,
+            elapsed_ms,
             system,
             user,
             workspace: PathBuf::from(workspace),
@@ -876,15 +1415,26 @@ impl PersistenceService {
         token: &CancellationToken,
     ) -> NodeAnswer {
         let agent = &claim.agent.agent;
-        let deadline = Instant::now()
-            + claim
-                .agent
-                .limits
-                .max_duration_secs
-                .map(|secs| Duration::from_secs(u64::from(secs)))
-                .unwrap_or_else(|| {
-                    ikore_contracts::timeout::AgentTimeoutPolicy::automation().max_timeout()
-                });
+        let budget = claim
+            .agent
+            .limits
+            .max_duration_secs
+            .map(|secs| Duration::from_secs(u64::from(secs)))
+            .unwrap_or_else(|| {
+                ikore_contracts::timeout::AgentTimeoutPolicy::automation().max_timeout()
+            });
+        // A return round only gets what the agent has left (`N217`).
+        let remaining = budget.saturating_sub(Duration::from_millis(context.elapsed_ms));
+        if remaining.is_zero() {
+            return NodeAnswer::NeedsDeveloper {
+                reason: format!(
+                    "{}`{}` used its whole time limit across its rounds.",
+                    crate::persistence_service::pipeline_loops::TIME_LIMIT_PREFIX,
+                    claim.agent.id
+                ),
+            };
+        }
+        let deadline = Instant::now() + remaining;
         let policy = resolve_agent_runtime_policy(Some(&claim.file), claim.agent.id.as_str());
         match agent.transport {
             StepTransport::Cli => {
@@ -904,6 +1454,16 @@ impl PersistenceService {
                         error: "The agent names no known CLI.".into(),
                         terminal_run_id: None,
                     };
+                };
+                // A return round resumes the agent's own session only when its CLI really
+                // resumes a pipeline session (`N213`, `F28-Q45`); otherwise it starts a new
+                // session with the excerpt and the repository as it is (`N219`).
+                let round_resume = match self.connection() {
+                    Ok(db) => crate::persistence_service::pipeline_loops::round_resume_session(
+                        &db, claim, backend,
+                    )
+                    .unwrap_or(None),
+                    Err(_) => None,
                 };
                 let is_viewing =
                     self.viewing_execution().as_deref() == Some(claim.execution_id.as_str());
@@ -939,8 +1499,11 @@ impl PersistenceService {
                     || has_toolbox_scope(&context.permissions);
                 let completion = if needs_session {
                     let grant = claim.agent.permissions.sky.clone().unwrap_or_default();
-                    let sky_key =
-                        ikore_sky::tools::ExecutionId(node_cancellation_key(&claim.node_run_id));
+                    // Every round of an agent shares one Sky budget (`N217`, `N226`).
+                    let sky_key = ikore_sky::tools::ExecutionId(format!(
+                        "pipeline-agent:{}:{}",
+                        claim.execution_id, claim.agent.id
+                    ));
                     let session = self
                         .prepare_sky_agent_session(
                             &claim.project_id,
@@ -958,6 +1521,7 @@ impl PersistenceService {
                                 )
                                 .with_writer(&claim.execution_id, &claim.agent_version)
                                 .with_definition(context.definition.clone())
+                                .with_protected(context.protected.clone())
                         });
                     match session {
                         Ok(session) => {
@@ -970,9 +1534,12 @@ impl PersistenceService {
                                 native_resume: resume,
                             };
                             session
-                                .run_cli(capabilities, &claim.node_run_id, |turn| {
+                                .run_cli(capabilities, &claim.node_run_id, |mut turn| {
                                     let request = request.clone();
                                     let terminals = &terminals;
+                                    if turn.resume_session_id.is_none() {
+                                        turn.resume_session_id = round_resume.clone();
+                                    }
                                     async move {
                                         terminals
                                             .execute_automation_sky_turn(request, token, turn)
@@ -997,22 +1564,36 @@ impl PersistenceService {
                         }
                         Err(error) => {
                             eprintln!("Sky is unavailable for this agent: {error}");
-                            terminals.execute_automation_step(request, token).await
+                            terminals
+                                .execute_automation_sky_turn(
+                                    request,
+                                    token,
+                                    ikore_terminal::sky_mcp::SkyCliTurn {
+                                        resume_session_id: round_resume.clone(),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await
                         }
                     }
                 } else {
-                    terminals.execute_automation_step(request, token).await
+                    terminals
+                        .execute_automation_sky_turn(
+                            request,
+                            token,
+                            ikore_terminal::sky_mcp::SkyCliTurn {
+                                resume_session_id: round_resume.clone(),
+                                ..Default::default()
+                            },
+                        )
+                        .await
                 };
                 match completion {
                     Ok(completion) => NodeAnswer::Answered {
                         raw: completion.raw_output,
                         terminal_run_id: Some(completion.terminal_run_id),
                     },
-                    Err(TerminalError::Cancelled) => NodeAnswer::Cancelled,
-                    Err(error) => NodeAnswer::Failed {
-                        error: error.to_string(),
-                        terminal_run_id: None,
-                    },
+                    Err(error) => self.react_to_cli_failure(error),
                 }
             }
             StepTransport::Api => NodeAnswer::Failed {
@@ -1032,14 +1613,189 @@ impl PersistenceService {
         answer: NodeAnswer,
         stopping: bool,
     ) -> Result<(), Error> {
-        // The answer is parsed before the transaction opens.
+        use crate::persistence_service::pipeline_loops as loops;
+        use ikore_contracts::loop_contract::LoopTrigger;
+        // The host's judgement, decided before the transaction opens (`N214`).
+        let config = loops::active_loop(&claim.agent).cloned();
+        let mut round: Option<(
+            AgentBlockV1,
+            LoopTrigger,
+            ikore_contracts::loop_contract::LoopFailureDigestV1,
+        )> = None;
+        let mut developer: Option<String> = None;
+        let mut requeue: Option<(loops::WaitReason, String)> = None;
+        let mut contests: Option<std::collections::BTreeMap<String, String>> = None;
+        let mut disagreement: Option<String> = None;
+        let answer = match answer {
+            NodeAnswer::Rejected {
+                trigger,
+                digest,
+                terminal_run_id,
+            } => {
+                let summary = crate::pipeline_files::digest::render(&digest);
+                round = Some((claim.agent.clone(), trigger, digest));
+                NodeAnswer::Failed {
+                    error: summary,
+                    terminal_run_id,
+                }
+            }
+            NodeAnswer::NeedsDeveloper { reason } => {
+                developer = Some(reason.clone());
+                NodeAnswer::Failed {
+                    error: reason,
+                    terminal_run_id: None,
+                }
+            }
+            NodeAnswer::Requeue {
+                reason,
+                not_before,
+                error,
+                terminal_run_id,
+            } => {
+                // A second crash since the last delivery is no longer a transient fault, and a
+                // quota that keeps running out calls the developer too.
+                let in_a_row = self
+                    .connection()
+                    .ok()
+                    .and_then(|db| {
+                        loops::waits_in_a_row(
+                            &db,
+                            &claim.execution_id,
+                            claim.agent.id.as_str(),
+                            reason,
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(0);
+                if reason == loops::WaitReason::Retry && in_a_row >= 1 {
+                    developer = Some(format!(
+                        "The CLI failed again after one more attempt: {error}"
+                    ));
+                } else if reason == loops::WaitReason::Quota && in_a_row >= MAX_QUOTA_WAITS {
+                    developer = Some(format!(
+                        "The quota ran out {MAX_QUOTA_WAITS} times in a row: {error}"
+                    ));
+                } else {
+                    requeue = Some((reason, not_before));
+                }
+                NodeAnswer::Failed {
+                    error,
+                    terminal_run_id,
+                }
+            }
+            other => other,
+        };
+        // An author answering a reviewer's rejection may contest findings (`N299`); the contests
+        // are not part of its answer.
+        let answer = match answer {
+            NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            } if self
+                .connection()
+                .ok()
+                .and_then(|db| loops::round_of(&db, &claim.node_run_id).ok().flatten())
+                .is_some_and(|digest| digest.trigger == LoopTrigger::ReviewerRejected) =>
+            {
+                let (kept, contested) = loops::split_contests(&raw);
+                contests = Some(contested);
+                NodeAnswer::Answered {
+                    raw: kept,
+                    terminal_run_id,
+                }
+            }
+            other => other,
+        };
         let parsed: Result<(NodeOutputs, Option<String>), (String, Option<String>)> = match answer {
             NodeAnswer::Answered {
                 raw,
                 terminal_run_id,
             } => match parse_node_output(&claim.file, &claim.agent, &raw) {
-                Ok(outputs) => Ok((outputs, terminal_run_id)),
-                Err(error) => Err((error, terminal_run_id)),
+                Ok(outputs) => {
+                    // A reviewer linked back to its author judges the author (`N214`).
+                    if let Some(author) =
+                        loops::reviewed_author(&claim.file, claim.agent.id.as_str())
+                        && let Some(author_block) = claim
+                            .file
+                            .agents
+                            .iter()
+                            .find(|block| block.id.as_str() == author)
+                        && loops::active_loop(author_block)
+                            .is_some_and(|config| config.triggers.reviewer_rejected)
+                    {
+                        match ikore_contracts::custom_pipeline::parse_verdict(&raw) {
+                            Ok(verdict)
+                                if verdict.verdict
+                                    == ikore_contracts::custom_pipeline::Verdict::Reject =>
+                            {
+                                let blocking: Vec<(String, String)> = verdict
+                                    .findings
+                                    .iter()
+                                    .filter(|finding| {
+                                        finding.severity
+                                            == ikore_contracts::custom_pipeline::FindingSeverity::Blocking
+                                    })
+                                    .map(|finding| (finding.id.clone(), finding.message.clone()))
+                                    .collect();
+                                disagreement = self.connection().ok().and_then(|db| {
+                                    loops::contested_disagreement(
+                                        &db,
+                                        &claim.execution_id,
+                                        author,
+                                        &blocking,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                });
+                                let opinion = std::iter::once(verdict.summary.clone())
+                                    .chain(verdict.findings.iter().map(|finding| {
+                                        format!("- {}: {}", finding.id, finding.message)
+                                    }))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                round = Some((
+                                    author_block.clone(),
+                                    LoopTrigger::ReviewerRejected,
+                                    crate::pipeline_files::digest::from_reviewer(&opinion),
+                                ));
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                developer = Some(format!(
+                                    "The reviewer `{}` did not return a verdict: {error}",
+                                    claim.agent.id
+                                ));
+                            }
+                        }
+                    }
+                    Ok((outputs, terminal_run_id))
+                }
+                Err(error) => {
+                    if config
+                        .as_ref()
+                        .is_some_and(|config| config.triggers.invalid_artifact)
+                    {
+                        round = Some((
+                            claim.agent.clone(),
+                            LoopTrigger::InvalidArtifact,
+                            crate::pipeline_files::digest::from_invalid_artifact(
+                                &crate::pipeline_files::execution::output_contract(
+                                    &claim.file,
+                                    &claim.agent,
+                                ),
+                                &error,
+                            ),
+                        ));
+                    } else {
+                        // Without the loop, an invalid output stops at a safe point and calls
+                        // the developer (`N41`, `N64`) instead of failing the execution.
+                        developer = Some(format!(
+                            "`{}` returned an invalid output: {error}",
+                            claim.agent.id
+                        ));
+                    }
+                    Err((error, terminal_run_id))
+                }
             },
             NodeAnswer::Failed {
                 error,
@@ -1049,6 +1805,17 @@ impl PersistenceService {
                 if stopping { INTERRUPTED } else { "Cancelled." }.to_owned(),
                 None,
             )),
+            // Turned into failures above.
+            NodeAnswer::Rejected { .. }
+            | NodeAnswer::NeedsDeveloper { .. }
+            | NodeAnswer::Requeue { .. } => Err(("The delivery was sent back.".to_owned(), None)),
+        };
+        // A reviewer whose verdict cannot be read never lets the work through (`N214`).
+        let parsed = match parsed {
+            Ok((_, terminal_run_id)) if developer.is_some() => {
+                Err((developer.clone().unwrap_or_default(), terminal_run_id))
+            }
+            other => other,
         };
         let label = claim
             .agent
@@ -1077,7 +1844,94 @@ impl PersistenceService {
         let execution = execution_status(&tx, &claim.execution_id)?;
         let mut running_to_cancel = Vec::new();
         match parsed {
+            Ok((outputs, terminal_run_id))
+                if execution.is_active()
+                    && round
+                        .as_ref()
+                        .is_some_and(|(block, _, _)| block.id != claim.agent.id) =>
+            {
+                // The reviewer delivered its verdict; its author goes back for a round and the
+                // reviewer reviews again afterwards. Nothing is handed on yet.
+                tx.execute(
+                    "UPDATE pipeline_node_runs
+                        SET status='completed', output_text=?2, terminal_run_id=?3, finished_at=?4,
+                            slot_token=NULL
+                      WHERE id=?1 AND status='running'",
+                    params![claim.node_run_id, outputs.text, terminal_run_id, now],
+                )?;
+                if let Some((author, trigger, digest)) = &round {
+                    let decision = match &disagreement {
+                        // Contested findings never spend a round (`N299`).
+                        Some(reason) => {
+                            loops::pause_for_developer_in(
+                                &tx,
+                                &claim.execution_id,
+                                author.id.as_str(),
+                                reason,
+                                &now,
+                            )?;
+                            // "One more round" then carries the reviewer's opinion.
+                            tx.execute(
+                                "UPDATE pipeline_node_loops
+                                    SET last_trigger='reviewer_rejected', last_digest_json=?3
+                                  WHERE execution_id=?1 AND agent_id=?2",
+                                params![claim.execution_id, author.id.as_str(), json(digest)?],
+                            )?;
+                            loops::RoundDecision::Scheduled
+                        }
+                        None => loops::schedule_round_in(
+                            &tx,
+                            &claim.execution_id,
+                            author,
+                            *trigger,
+                            digest,
+                            &now,
+                        )?,
+                    };
+                    // Contests answer this verdict only.
+                    loops::record_contests(
+                        &tx,
+                        &claim.execution_id,
+                        author.id.as_str(),
+                        &std::collections::BTreeMap::new(),
+                        &now,
+                    )?;
+                    // Whatever comes next (a round, the developer's decision), the reviewer
+                    // reviews again before anything after it runs.
+                    match decision {
+                        loops::RoundDecision::Scheduled | loops::RoundDecision::Exhausted => {
+                            let nodes = latest_nodes(&tx, &claim.execution_id)?;
+                            if let Some(reviewer) = nodes.get(claim.agent.id.as_str()) {
+                                tx.execute(
+                                    "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index,
+                                         agent_version, agent_json, status, created_at)
+                                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
+                                    params![
+                                        Uuid::new_v4().to_string(),
+                                        claim.execution_id,
+                                        reviewer.agent_id,
+                                        reviewer.run_index + 1,
+                                        reviewer.agent_version,
+                                        reviewer.agent_json,
+                                        now
+                                    ],
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
             Ok((outputs, terminal_run_id)) if execution.is_active() => {
+                loops::mark_passed(&tx, &claim.execution_id, claim.agent.id.as_str(), &now)?;
+                if let Some(contested) = &contests {
+                    loops::record_contests(
+                        &tx,
+                        &claim.execution_id,
+                        claim.agent.id.as_str(),
+                        contested,
+                        &now,
+                    )?;
+                }
                 tx.execute(
                     "UPDATE pipeline_node_runs
                         SET status='completed', output_text=?2, terminal_run_id=?3, finished_at=?4,
@@ -1138,7 +1992,41 @@ impl PersistenceService {
                         now
                     ],
                 )?;
-                if status == NodeStatus::Failed {
+                if status == NodeStatus::Failed
+                    && let Some((block, trigger, digest)) = &round
+                {
+                    // Sent back to the agent instead of failing the execution (`N213`).
+                    loops::schedule_round_in(
+                        &tx,
+                        &claim.execution_id,
+                        block,
+                        *trigger,
+                        digest,
+                        &now,
+                    )?;
+                } else if status == NodeStatus::Failed
+                    && let Some((reason, not_before)) = &requeue
+                {
+                    loops::requeue_in(
+                        &tx,
+                        &claim.execution_id,
+                        claim.agent.id.as_str(),
+                        *reason,
+                        not_before,
+                        &error,
+                        &now,
+                    )?;
+                } else if status == NodeStatus::Failed
+                    && let Some(reason) = &developer
+                {
+                    loops::pause_for_developer_in(
+                        &tx,
+                        &claim.execution_id,
+                        claim.agent.id.as_str(),
+                        reason,
+                        &now,
+                    )?;
+                } else if status == NodeStatus::Failed {
                     running_to_cancel = stop_execution_in(
                         &tx,
                         &claim.execution_id,
@@ -1206,6 +2094,10 @@ pub(crate) struct NodeContext {
     pub(crate) label: String,
     /// Source of the definition, for command provenance (`N100`).
     pub(crate) definition: Option<crate::toolbox::approval::CommandSource>,
+    /// Check files this return round may not write (`N216`).
+    pub(crate) protected: Option<globset::GlobSet>,
+    /// Time the agent already spent in this execution (`N217`).
+    pub(crate) elapsed_ms: u64,
 }
 
 /// What one start decided inside its transaction; the caller cancels `processes` after commit.
@@ -1539,7 +2431,11 @@ fn promote_queued(db: &Connection, now: &str) -> Result<(), Error> {
 }
 
 /// Moves an execution to its final or paused state once its nodes allow it.
-fn settle_execution(db: &Connection, execution_id: &str, now: &str) -> Result<(), Error> {
+pub(crate) fn settle_execution(
+    db: &Connection,
+    execution_id: &str,
+    now: &str,
+) -> Result<(), Error> {
     let status = execution_status(db, execution_id)?;
     let nodes = latest_nodes(db, execution_id)?;
     let running = nodes
@@ -1555,7 +2451,10 @@ fn settle_execution(db: &Connection, execution_id: &str, now: &str) -> Result<()
                 )?;
             } else if !running {
                 let pausing: bool = db.query_row(
-                    "SELECT pause_requested FROM pipeline_executions WHERE id=?1",
+                    "SELECT pause_requested
+                         OR EXISTS(SELECT 1 FROM pipeline_node_loops
+                                    WHERE execution_id=?1 AND state='exhausted')
+                       FROM pipeline_executions WHERE id=?1",
                     [execution_id],
                     |row| row.get(0),
                 )?;

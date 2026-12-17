@@ -313,3 +313,33 @@ fn v98_to_v99_adds_conversion_intents_and_keeps_the_legacy_box() {
             .any(|(name, _)| name == "legacy_pipeline_exports")
     );
 }
+
+#[test]
+fn v99_to_v101_adds_the_loop_tables_and_keeps_every_existing_table() {
+    let (data, _workspace, path) = legacy_database(99);
+    let before = table_sql(&path);
+    let service = PersistenceService::initialize(data.path()).unwrap();
+    drop(service);
+    let after = table_sql(&path);
+    for (table, sql) in &before {
+        let kept = after
+            .iter()
+            .find(|(name, _)| name == table)
+            .map(|(_, sql)| sql.as_str());
+        assert_eq!(
+            kept,
+            Some(sql.as_str()),
+            "V100 and V101 are additive and keep {table}"
+        );
+    }
+    for table in [
+        "pipeline_node_loops",
+        "pipeline_loop_rounds",
+        "pipeline_loop_actions",
+        "pipeline_node_waits",
+        "stage_budget_loop_reserves",
+        "stage_loop_reservations",
+    ] {
+        assert!(after.iter().any(|(name, _)| name == table), "{table}");
+    }
+}

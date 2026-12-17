@@ -359,6 +359,16 @@ pub(crate) fn output_contract(file: &PipelineFileV1, agent: &AgentBlockV1) -> St
             }
         )
     };
+    if let Some(author) = file
+        .links
+        .iter()
+        .find(|link| link.kind == LinkKind::ReviewerReturnsToAuthor && link.from.as_str() == id)
+    {
+        text = format!(
+            "OUTPUT: You review the work of `{}`. Return only a JSON verdict: {{\"verdict\": \"pass\" or \"reject\", \"summary\": \"...\", \"findings\": [{{\"id\": \"f1\", \"severity\": \"blocking\" or \"note\", \"message\": \"...\"}}]}}. Reject only for a blocking finding.",
+            author.to
+        );
+    }
     if agent.produces_summary {
         text.push_str(&format!(
             "\nEnd with one last line `{SUMMARY_PREFIX}{{\"action\":\"…\",\"where\":\"…\",\"nextStep\":\"…\"}}`."

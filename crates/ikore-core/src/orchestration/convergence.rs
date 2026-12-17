@@ -80,7 +80,8 @@ impl PersistenceService {
         )?;
         let extra_invocations: u32 = db.query_row(
             "SELECT COUNT(*) FROM stage_invocation_reservations r JOIN stage_executions e ON e.id=r.execution_id
-             WHERE e.pulsation_id=?1 AND e.parent_input_revision=?2 AND r.pool='extra' AND r.state<>'released'",
+             WHERE e.pulsation_id=?1 AND e.parent_input_revision=?2 AND r.pool='extra' AND r.state<>'released'
+               AND NOT EXISTS(SELECT 1 FROM stage_loop_reservations l WHERE l.reservation_id=r.id)",
             params![pulsation_id, input_revision],
             |row| row.get(0),
         )?;

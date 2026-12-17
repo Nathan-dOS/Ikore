@@ -111,6 +111,8 @@ enum PoolPreference {
     /// An initial permit while the account still holds one, else extra.
     InitialThenExtra,
     Extra,
+    /// An automatic return round, paid by the stage's loop reserve (`N217`, `F28-Q57`).
+    LoopRound,
 }
 
 /// One dispatch's failure, classified for recovery.
@@ -1709,7 +1711,24 @@ impl PersistenceService {
             // a production defect surfaced by a test.
             let stage = comp::Stage::from_pulsation(execution.stage);
             let owner = self.attribute_failures(execution, &failing, stage)?;
+            // With a loop reserve, the owning unit gets up to its automatic return rounds
+            // (`N213`, `N217`, `F28-Q57`); otherwise its single correction from the extra pool.
+            let (loop_rounds, loop_used) = match &owner {
+                Some(unit) => {
+                    let db = self.connection()?;
+                    let rounds = Self::load_ledger(&db, &execution.budget_account_id)?
+                        .loop_rounds_per_unit();
+                    let used = Self::unit_loop_rounds_used(
+                        &db,
+                        &execution.budget_account_id,
+                        &unit.logical_unit_key,
+                    )?;
+                    (rounds, used)
+                }
+                None => (0, 0),
+            };
             let can_repair = match &owner {
+                Some(_) if loop_rounds > 0 => loop_used < loop_rounds,
                 Some(unit) if !repaired.contains(&unit.id) => {
                     let db = self.connection()?;
                     let used = Self::unit_extra_used(
@@ -1744,6 +1763,11 @@ impl PersistenceService {
                         preparation,
                         &unit,
                         diagnostics,
+                        if loop_rounds > 0 {
+                            PoolPreference::LoopRound
+                        } else {
+                            PoolPreference::Extra
+                        },
                         project,
                         runtime_config,
                         cancellation,
@@ -1780,11 +1804,23 @@ impl PersistenceService {
                     cancellation,
                 )
                 .await?;
+            // The owner spent its automatic return rounds: the stage pauses for the developer
+            // with "One more round" (Retry) and "Stop" (`N218`, `F28-Q58`).
+            let loop_exhausted = loop_rounds > 0 && owner.is_some() && loop_used >= loop_rounds;
             let failure = UnitFailure {
                 class: FailureClass::ValidationFailed,
-                code: "validation_failed".into(),
+                code: if loop_exhausted {
+                    "loop_exhausted".into()
+                } else {
+                    "validation_failed".into()
+                },
                 diagnostic: format!(
-                    "Check `{}` {} ({classification}). {}",
+                    "{}Check `{}` {} ({classification}). {}",
+                    if loop_exhausted {
+                        format!("Still failing after {loop_rounds} automatic return rounds. ")
+                    } else {
+                        String::new()
+                    },
                     snapshot.profile.check_ref,
                     receipt_status_label(receipt.status),
                     receipt
@@ -1869,6 +1905,7 @@ impl PersistenceService {
         preparation: &StagePreparation,
         unit: &UnitRow,
         diagnostics: Vec<String>,
+        pool: PoolPreference,
         project: &Project,
         runtime_config: &AgentRuntimeConfig,
         cancellation: &CancellationToken,
@@ -1901,7 +1938,7 @@ impl PersistenceService {
                 preparation,
                 &reopened,
                 kind,
-                PoolPreference::Extra,
+                pool,
                 Some(&correction),
                 project,
                 runtime_config,
@@ -2884,6 +2921,7 @@ impl PersistenceService {
             &budget,
             policy_sha.as_str(),
         )?;
+
         let batch_sha = tx
             .query_row(
                 "SELECT manifest_sha256 FROM pulsation_batches WHERE pulsation_id=?1",
@@ -2934,6 +2972,17 @@ impl PersistenceService {
                 return Ok(None);
             }
         };
+        // A Retry shares the account it reopens: the frozen plan states the account's loop
+        // reserve, none for an account opened before it existed (`F28-Q57`).
+        let mut plan = plan;
+        let account_reserve = Self::load_ledger(&tx, &account_id)?
+            .limits
+            .and_then(|limits| limits.loop_reserve);
+        if plan.budget.loop_reserve != account_reserve {
+            plan.budget.loop_reserve = account_reserve;
+            plan.plan_sha256 = comp::canonical_sha256(&plan, &["planSha256"])
+                .map_err(|e| composition_invalid(&e))?;
+        }
         Self::admit_execution(
             &tx,
             pulse,
@@ -3197,12 +3246,19 @@ impl PersistenceService {
                 reason.describe()
             ));
         }
-        let offered = offered_decisions_v4(
+        let mut offered = offered_decisions_v4(
             failure.class,
             execution.stage,
             remaining.extra_invocations,
             failure.rejected_answer,
         );
+        // After the automatic return rounds, "One more round" is the Retry, paid by the extra
+        // pool while it lasts (`N217`, `N218`).
+        if failure.code == "loop_exhausted"
+            && let Some(offered) = offered.as_mut()
+        {
+            offered.allow_retry = remaining.extra_invocations > 0;
+        }
         let parked = match &offered {
             Some(offered) => Self::record_stage_failure_checkpoint_v4(
                 &tx,
@@ -3407,6 +3463,7 @@ impl PersistenceService {
             None
         };
         let mut kind = unit.executor_kind;
+        let mut loop_round = false;
         loop {
             if cancellation.is_cancelled() {
                 self.cancel_execution(&execution.id)?;
@@ -3419,7 +3476,9 @@ impl PersistenceService {
             // so its units may already have to use the extra pool); any
             // correction draws from the extra pool. The reservation
             // transaction settles the pool against the live ledger.
-            let pool = if unit.generation == 1 && correction.is_none() {
+            let pool = if loop_round {
+                PoolPreference::LoopRound
+            } else if unit.generation == 1 && correction.is_none() {
                 PoolPreference::InitialThenExtra
             } else {
                 PoolPreference::Extra
@@ -3452,6 +3511,47 @@ impl PersistenceService {
                 Err(error) => return Err(error),
             };
             carried = None;
+            // A rejected answer goes back to the same unit as a return round while the stage's
+            // loop reserve allows (`N214`, `N217`, `F28-Q57`). Plans frozen before the reserve
+            // keep their single correction from the extra pool.
+            if attempt.repairable && attempt.correction.is_some() {
+                let db = self.connection()?;
+                let ledger = Self::load_ledger(&db, &execution.budget_account_id)?;
+                let rounds = ledger.loop_rounds_per_unit();
+                if rounds > 0 {
+                    let used = Self::unit_loop_rounds_used(
+                        &db,
+                        &execution.budget_account_id,
+                        &unit.logical_unit_key,
+                    )?;
+                    drop(db);
+                    if used < rounds {
+                        let mut db = self.connection()?;
+                        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        let fresh = Self::load_units(&tx, &execution.id)?
+                            .into_iter()
+                            .find(|u| u.id == unit.id)
+                            .ok_or_else(|| {
+                                PersistenceServiceError::Runtime("Missing unit.".into())
+                            })?;
+                        let next = Self::next_unit_generation(&tx, &fresh)?;
+                        tx.commit()?;
+                        unit = next;
+                        kind = repair_kind(unit.executor_kind).unwrap_or(unit.executor_kind);
+                        correction = attempt.correction.clone();
+                        loop_round = true;
+                        continue;
+                    }
+                    let mut exhausted = attempt;
+                    exhausted.code = "loop_exhausted".into();
+                    exhausted.diagnostic = format!(
+                        "{} The unit still fails after {rounds} automatic return rounds.",
+                        exhausted.diagnostic
+                    );
+                    return Ok(UnitOutcome::Failed(Box::new((unit, exhausted))));
+                }
+            }
+            loop_round = false;
             // One bounded correction/retry per unit, only for repairable
             // faults and only while the shared allowance permits it.
             let can_repair = attempt.repairable && unit.generation == 1;
@@ -3613,28 +3713,41 @@ impl PersistenceService {
                 params![unit.id, unit.generation],
                 |r| r.get(0),
             )?;
-            let pool = match pool {
-                PoolPreference::Extra => Pool::Extra,
-                PoolPreference::InitialThenExtra => {
-                    let remaining =
-                        Self::load_ledger(&tx, &execution.budget_account_id)?.remaining();
-                    if remaining.initial_invocations > 0 {
-                        Pool::Initial
-                    } else {
+            let reserved = match pool {
+                PoolPreference::LoopRound => Self::reserve_loop_round(
+                    &tx,
+                    &execution.budget_account_id,
+                    &execution.id,
+                    unit,
+                    ordinal,
+                    unit.spec.max_output_tokens,
+                    prompt_chars,
+                ),
+                PoolPreference::Extra | PoolPreference::InitialThenExtra => {
+                    let pool = if pool == PoolPreference::Extra {
                         Pool::Extra
-                    }
+                    } else {
+                        let remaining =
+                            Self::load_ledger(&tx, &execution.budget_account_id)?.remaining();
+                        if remaining.initial_invocations > 0 {
+                            Pool::Initial
+                        } else {
+                            Pool::Extra
+                        }
+                    };
+                    Self::reserve_invocation(
+                        &tx,
+                        &execution.budget_account_id,
+                        &execution.id,
+                        unit,
+                        pool,
+                        ordinal,
+                        unit.spec.max_output_tokens,
+                        prompt_chars,
+                    )
                 }
             };
-            let reservation = match Self::reserve_invocation(
-                &tx,
-                &execution.budget_account_id,
-                &execution.id,
-                unit,
-                pool,
-                ordinal,
-                unit.spec.max_output_tokens,
-                prompt_chars,
-            ) {
+            let reservation = match reserved {
                 Ok(reservation) => reservation,
                 Err(PersistenceServiceError::Validation(message)) => {
                     return Ok(AttemptResult::Failed(UnitFailure {

@@ -1412,6 +1412,7 @@ mod tests {
                             patterns: vec!["tests/**".to_owned()],
                             lifted_when_task_writes_tests: false,
                         },
+                        checks: Vec::new(),
                     }),
                     fallback: AgentFallbackConfigV1::default(),
                     produces_summary: false,
@@ -1931,6 +1932,7 @@ mod tests {
                 session_mode: LoopSessionMode::SameSession,
                 max_auto_rounds: 4,
                 protected_files: ProtectedCheckFilesV1::default(),
+                checks: Vec::new(),
             });
         },
         "loop_contract.max_auto_rounds_out_of_range",
@@ -1950,6 +1952,7 @@ mod tests {
                 session_mode: LoopSessionMode::NewSession,
                 max_auto_rounds: 2,
                 protected_files: ProtectedCheckFilesV1::default(),
+                checks: Vec::new(),
             });
         },
         "loop_contract.triggers_empty",
@@ -2376,6 +2379,7 @@ mod tests {
                 session_mode: LoopSessionMode::NewSession,
                 max_auto_rounds: 2,
                 protected_files: ProtectedCheckFilesV1::default(),
+                checks: Vec::new(),
             });
         },
         "pipeline_file.reviewer_rejected_missing_link",

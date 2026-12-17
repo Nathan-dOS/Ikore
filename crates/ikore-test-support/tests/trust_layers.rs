@@ -180,8 +180,8 @@ fn a_model_other_than_the_one_requested_puts_identity_in_attention() {
 #[test]
 fn a_stage_that_spent_its_repair_budget_is_a_guardrails_issue() {
     // Both Code specialties answer with an empty payload: the implementer's
-    // answer gets one repair from the extra pool, the repair is rejected too,
-    // and the unit has nothing left.
+    // answer goes back to the unit as a return round, twice, paid by the
+    // stage's loop reserve (N217, F28-Q57), and the unit has no round left.
     let harness = Harness::start(|facts, _, _| {
         if matches!(
             facts.executor.as_str(),
@@ -212,10 +212,14 @@ fn a_stage_that_spent_its_repair_budget_is_a_guardrails_issue() {
     assert!(
         guardrails
             .reasons
-            .contains(&"Less than 25% of the Code extra output tokens is left.".to_owned()),
-        "the repair reserved the extra allowance: {guardrails:?}"
+            .contains(&"Less than 25% of the Code return-round output tokens is left.".to_owned()),
+        "the two rounds reserved the loop allowance: {guardrails:?}"
     );
-    assert!(guardrails.headline.contains("0% extra budget left"));
+    // The rounds never touch the extra pool that pays retries and fallback.
+    assert!(
+        guardrails.headline.contains("100% extra budget left"),
+        "{guardrails:?}"
+    );
 }
 
 #[test]

@@ -70,6 +70,8 @@ pub(crate) struct AgentSkySession {
     writer: Option<(String, String)>,
     /// Source of the definition that granted the commands (`N100`, `F28 3A`).
     definition: Option<crate::toolbox::approval::CommandSource>,
+    /// Check files a return round may not write (`N216`, `F28 3B`).
+    protected: Option<globset::GlobSet>,
 }
 
 struct ToolboxGrantGuard {
@@ -314,6 +316,7 @@ impl PersistenceService {
             toolbox_permissions,
             writer: None,
             definition: None,
+            protected: None,
         })
     }
 }
@@ -491,6 +494,12 @@ impl AgentSkySession {
         definition: Option<crate::toolbox::approval::CommandSource>,
     ) -> Self {
         self.definition = definition;
+        self
+    }
+
+    /// Refuses writes to the check files of a return round (`N216`).
+    pub(crate) fn with_protected(mut self, protected: Option<globset::GlobSet>) -> Self {
+        self.protected = protected;
         self
     }
 
@@ -695,6 +704,7 @@ impl AgentSkySession {
                 &effective_permissions,
                 None,
             )
+            .with_protected(self.protected.clone())
             .with_source(self.definition.clone())
             .with_writer(crate::mediated_writes::Actor::agent(
                 &writer_execution,
@@ -1239,6 +1249,7 @@ mod tests {
             toolbox_permissions: session.toolbox_permissions.clone(),
             writer: None,
             definition: None,
+            protected: None,
         };
         let gateway = CaptureGateway::new();
         let req = sample_api_request(&project, Some(pulse_id));
