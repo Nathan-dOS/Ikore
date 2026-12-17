@@ -480,3 +480,50 @@ fn another_branch_is_listed_read_only_and_never_runs() {
     f.write_externally("docs", DOCS);
     assert_eq!(f.view("docs").branch.as_deref(), Some("main"));
 }
+
+#[test]
+fn a_command_approval_shows_the_commit_of_the_definition_never_an_unrelated_head() {
+    let f = fixture();
+    git(&f.root, &["init", "-q", "-b", "main"]);
+    git(&f.root, &["config", "user.email", "test@example.invalid"]);
+    git(&f.root, &["config", "user.name", "Test"]);
+    f.write_externally("docs", DOCS);
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "pipeline"]);
+    let definition_commit = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&f.root)
+        .output()
+        .unwrap();
+    let definition_commit = String::from_utf8(definition_commit.stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    // A later commit that does not touch the definition.
+    fs::write(f.root.join("README.md"), "later").unwrap();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-q", "-m", "unrelated"]);
+    let path = Path::new(".ikore/pipelines/docs.yaml");
+    assert_eq!(
+        crate::toolbox::approval::origin_commit(&f.root, Some(path)).as_deref(),
+        Some(definition_commit.as_str())
+    );
+    // A local, uncommitted edit of the definition has no commit to show.
+    f.write_externally(
+        "docs",
+        &DOCS.replacen("Write the docs.", "Write more docs.", 1),
+    );
+    assert_eq!(
+        crate::toolbox::approval::origin_commit(&f.root, Some(path)),
+        None
+    );
+    // Nor does a definition that was never committed.
+    f.write_externally("fresh", DOCS);
+    assert_eq!(
+        crate::toolbox::approval::origin_commit(
+            &f.root,
+            Some(Path::new(".ikore/pipelines/fresh.yaml"))
+        ),
+        None
+    );
+}

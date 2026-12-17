@@ -201,8 +201,10 @@ impl PersistenceService {
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
             service.recover_automation_lane()?;
-            // F28 3A: repository pipelines left running by a closed app.
-            service.recover_pipeline_executions()
+            // F28 3A: repository pipelines left running by a closed app, and conversions
+            // from the database it left half done (F28-Q41).
+            service.recover_pipeline_executions()?;
+            service.reconcile_legacy_exports()
         })
         .await
         {

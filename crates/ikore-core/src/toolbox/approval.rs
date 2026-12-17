@@ -290,11 +290,21 @@ impl PersistenceService {
         outcome.map_err(cli_error)
     }
 }
-fn origin_commit(root: &Path, definition: Option<&Path>) -> Option<String> {
+/// The commit the developer is asked to trust for a new command: the last one that changed the
+/// definition granting it. A definition with uncommitted changes (or never committed) has no
+/// such commit: the question then shows a local definition, never an unrelated `HEAD` (`N100`).
+pub(crate) fn origin_commit(root: &Path, definition: Option<&Path>) -> Option<String> {
     let git = CoreGitRunner::from_system_path().ok()?;
     let mut args = vec!["--no-pager", "log", "-1", "--format=%H", "--"];
     if let Some(file) = definition {
-        args.push(file.to_str()?);
+        let path = file.to_str()?;
+        let status = git
+            .run(root, &["status", "--porcelain", "--", path], None, true)
+            .ok()?;
+        if !status.success || !status.stdout.iter().all(u8::is_ascii_whitespace) {
+            return None;
+        }
+        args.push(path);
     }
     let out = git.run(root, &args, None, true).ok()?;
     let hash = String::from_utf8(out.stdout).ok()?.trim().to_owned();

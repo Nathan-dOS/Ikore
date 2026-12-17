@@ -279,3 +279,37 @@ fn v97_to_v98_adds_generic_agents_and_keeps_executions() {
         assert!(after.iter().any(|(name, _)| name == table), "{table}");
     }
 }
+
+#[test]
+fn v98_to_v99_adds_conversion_intents_and_keeps_the_legacy_box() {
+    let (data, _workspace, path) = legacy_database(98);
+    let before = table_sql(&path);
+    let service = PersistenceService::initialize(data.path()).unwrap();
+    let preview = service
+        .preview_legacy_export("upgrade-project", "legacy-review")
+        .unwrap();
+    assert_eq!(preview.pipeline_id, "legacy-review");
+    assert!(
+        preview.unrepresentable.is_empty(),
+        "{:?}",
+        preview.unrepresentable
+    );
+    drop(service);
+    let after = table_sql(&path);
+    for (table, sql) in &before {
+        let kept = after
+            .iter()
+            .find(|(name, _)| name == table)
+            .map(|(_, sql)| sql.as_str());
+        assert_eq!(
+            kept,
+            Some(sql.as_str()),
+            "V99 is additive and keeps {table}"
+        );
+    }
+    assert!(
+        after
+            .iter()
+            .any(|(name, _)| name == "legacy_pipeline_exports")
+    );
+}
