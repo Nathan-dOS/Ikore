@@ -218,6 +218,104 @@ impl Repo {
         self.service.disk_finished(&claim.slot_token).unwrap();
     }
 
+    fn claim(&self) -> NodeClaim {
+        self.service.claim_next_pipeline_node().unwrap().unwrap()
+    }
+
+    fn finish(&self, claim: &NodeClaim, answer: NodeAnswer) {
+        assert!(matches!(answer, NodeAnswer::Answered { .. }));
+        self.service
+            .finish_pipeline_node(claim, answer, false)
+            .unwrap();
+        self.service.disk_finished(&claim.slot_token).unwrap();
+    }
+
+    /// Layer 3: the summarizer writes the Purpose of each module of its batch.
+    fn answer_summary(&self) -> Vec<String> {
+        use crate::persistence_service::project_portrait::SummaryItem;
+        let claim = self.claim();
+        assert_eq!(
+            claim.pipeline_id,
+            super::super::pipeline_defaults::SKY_SUMMARY
+        );
+        let items: Vec<SummaryItem> = serde_json::from_str(
+            &self
+                .service
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT items_json FROM project_charge_steps WHERE execution_id=?1",
+                    [&claim.execution_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let context = self.service.sky_summary_context(&claim).unwrap().unwrap();
+        assert!(context.contains("Charted vat_amount"), "{context}");
+        let key = agent_sky_key(&claim.execution_id, claim.agent.id.as_str());
+        let grant = claim.agent.permissions.sky.clone().unwrap();
+        let step = self
+            .app
+            .prepare_pipeline_context(&self.project, &self.root, &key, &grant, None)
+            .unwrap();
+        self.app.open_pipeline_step(&step, None).unwrap();
+        for (index, item) in items.iter().enumerate() {
+            let call = |id: &str, tool: &str, arguments: Value| {
+                ikore_sky::tools::dispatch_api_tool_call(
+                    self.app.transport().tools(),
+                    &step.transport.context,
+                    &step.transport.policy,
+                    id,
+                    tool,
+                    &arguments,
+                )
+                .unwrap()
+            };
+            let inspected = call(
+                &format!("i{index}"),
+                "propose_constellation",
+                json!({"op": "inspect", "path": item.path, "heading": "Purpose"}),
+            );
+            call(
+                &format!("s{index}"),
+                "propose_constellation",
+                json!({
+                    "op": "set_prose",
+                    "key": item.id,
+                    "constellation": item.id,
+                    "heading": "Purpose",
+                    "sectionBase": inspected["sectionBase"],
+                    "text": "This module computes the value added tax of an amount.",
+                }),
+            );
+        }
+        let answer = self
+            .service
+            .sky_summary_settle(&claim, "Summarized.".into(), None);
+        self.finish(&claim, answer);
+        items.into_iter().map(|item| item.path).collect()
+    }
+
+    /// Layer 4: the Teodolito writes the portrait and proposes nothing.
+    fn answer_portrait(&self) {
+        let claim = self.claim();
+        assert_eq!(
+            claim.pipeline_id,
+            super::super::pipeline_defaults::ARCHITECTURE_PORTRAIT
+        );
+        let raw = json!({"map": {
+            "system": "A small shop that computes shipping rates and taxes.",
+            "parts": "The project is one part.",
+            "modules": "Shipping computes rates; tax computes the value added tax.",
+            "startHere": "Start with src/shipping/rate.py."
+        }, "decisions": []});
+        let answer = self
+            .service
+            .portrait_settle(&claim, format!("```json\n{raw}\n```"), None);
+        self.finish(&claim, answer);
+    }
+
     fn started(&self, outcome: ChargeStartOutcome) -> String {
         match outcome {
             ChargeStartOutcome::Started { charge_id, .. } => charge_id,
@@ -447,8 +545,8 @@ fn the_layers_commit_only_observatory_and_a_reopened_app_goes_on_without_repeati
         .block_on(reopened.advance_project_charge(&id))
         .unwrap();
     let charge = repo.charge();
-    // Layers 3 and 4 arrive with cut 2: the charge ends after layer 2 until then.
-    assert_eq!(charge.state, ChargeState::Done, "{charge:?}");
+    // Layer 2 is committed and layer 3 began.
+    assert_eq!(charge.state, ChargeState::Layer3, "{charge:?}");
     assert_eq!(
         charged(&reopened),
         4,
@@ -473,6 +571,44 @@ fn the_layers_commit_only_observatory_and_a_reopened_app_goes_on_without_repeati
         .matches("for the charge.")
         .count();
     assert_eq!(stars, 3, "each shipping symbol charted once");
+    // Layer 3: the tax module, new and with Stars, gets its Purpose; the shipping module
+    // already had one and is left alone.
+    let summarized = repo.answer_summary();
+    assert_eq!(summarized.len(), 1, "{summarized:?}");
+    assert!(repo.advance());
+    assert_eq!(repo.charge().state, ChargeState::Layer4);
+    assert_eq!(repo.commits(), before + 3);
+    let purpose = crate::persistence_service::project_portrait::section_text(
+        &repo.root,
+        &summarized[0],
+        "Purpose",
+    );
+    assert!(purpose.contains("value added tax"), "{purpose}");
+    // Layer 4: the portrait in the hub; a project in Python has no graph, and says so.
+    assert!(repo.advance());
+    repo.answer_portrait();
+    assert!(repo.advance());
+    let charge = repo.charge();
+    assert_eq!(charge.state, ChargeState::Done, "{charge:?}");
+    assert_eq!(repo.commits(), before + 4, "one commit per layer");
+    let hub = std::fs::read_to_string(
+        repo.root
+            .join("observatory")
+            .join(crate::persistence_service::project_portrait::HUB_PATH),
+    )
+    .unwrap();
+    assert!(
+        hub.contains(ikore_contracts::architecture::NOT_MEASURED),
+        "{hub}"
+    );
+    for layer in [3, 4] {
+        let sha = charge.commits[layer - 1].commit_sha.clone().unwrap();
+        let files = git(&repo.root, &["show", "--name-only", "--format=", &sha]);
+        assert!(
+            files.lines().all(|file| file.starts_with("observatory/")),
+            "{files}"
+        );
+    }
     assert!(git(&repo.root, &["status", "--porcelain", "--", "src"]).is_empty());
 }
 

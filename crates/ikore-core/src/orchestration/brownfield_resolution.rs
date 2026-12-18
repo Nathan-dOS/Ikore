@@ -104,6 +104,26 @@ struct ManifestModel {
     ts_base_urls: Vec<String>,
     rust_packages: HashMap<String, String>,
     ts_packages: HashMap<String, String>,
+    packages: Vec<ManifestPackage>,
+}
+
+/// A package a manifest of the workspace declares, with the dependencies it lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManifestPackage {
+    pub(crate) name: String,
+    /// The package's directory, empty for the repository root.
+    pub(crate) dir: String,
+    pub(crate) manifest: String,
+    pub(crate) dependencies: Vec<String>,
+}
+
+/// The packages the workspace's manifests declare, read as the resolver reads them, up to
+/// `max` manifests. Nothing is executed.
+pub(crate) fn manifest_packages(
+    root: &Path,
+    max: usize,
+) -> Result<Vec<ManifestPackage>, PersistenceServiceError> {
+    Ok(read_manifests_up_to(root, max)?.packages)
 }
 
 #[derive(Debug, Clone)]
@@ -1046,6 +1066,10 @@ impl PersistenceService {
 }
 
 fn read_manifests(root: &Path) -> Result<ManifestModel, PersistenceServiceError> {
+    read_manifests_up_to(root, MAX_MANIFESTS)
+}
+
+fn read_manifests_up_to(root: &Path, max: usize) -> Result<ManifestModel, PersistenceServiceError> {
     let root = root.canonicalize()?;
     let mut model = ManifestModel::default();
     let mut pending = [
@@ -1058,7 +1082,7 @@ fn read_manifests(root: &Path) -> Result<ManifestModel, PersistenceServiceError>
     .map(str::to_string)
     .collect::<BTreeSet<_>>();
     let mut processed = BTreeSet::new();
-    while model.hashes.len() < MAX_MANIFESTS {
+    while model.hashes.len() < max {
         let Some(name) = pending.iter().next().cloned() else {
             break;
         };
@@ -1126,10 +1150,14 @@ fn parse_cargo_manifest(text: &str, base: &str, model: &mut ManifestModel) -> Ve
     let Ok(value) = toml::from_str::<toml::Value>(text) else {
         return Vec::new();
     };
+    let mut own = Vec::new();
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(table) = value.get(section).and_then(toml::Value::as_table) {
             for dependency in table.keys() {
                 model.rust_dependencies.insert(dependency.replace('-', "_"));
+                if section == "dependencies" {
+                    own.push(dependency.clone());
+                }
             }
         }
     }
@@ -1141,6 +1169,12 @@ fn parse_cargo_manifest(text: &str, base: &str, model: &mut ManifestModel) -> Ve
         model
             .rust_packages
             .insert(name.replace('-', "_"), join_relative(base, "src"));
+        model.packages.push(ManifestPackage {
+            name: name.to_owned(),
+            dir: base.to_owned(),
+            manifest: join_relative(base, "Cargo.toml"),
+            dependencies: own,
+        });
     }
     value
         .get("workspace")
@@ -1161,6 +1195,16 @@ fn parse_package_manifest(text: &str, base: &str, model: &mut ManifestModel) -> 
         model
             .ts_packages
             .insert(name.into(), join_relative(base, "src/index"));
+        model.packages.push(ManifestPackage {
+            name: name.to_owned(),
+            dir: base.to_owned(),
+            manifest: join_relative(base, "package.json"),
+            dependencies: value
+                .get("dependencies")
+                .and_then(Value::as_object)
+                .map(|table| table.keys().cloned().collect())
+                .unwrap_or_default(),
+        });
     }
     value
         .get("workspaces")

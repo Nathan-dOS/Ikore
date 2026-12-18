@@ -36,7 +36,7 @@ fn project() -> (
 
 #[test]
 fn every_default_is_a_valid_pipeline_a_developer_could_save_as_a_file() {
-    for id in DEFAULT_PIPELINES {
+    for id in DEFAULT_PIPELINES.into_iter().chain(CHARGE_PIPELINES) {
         let file = default_definition(id, Some(&choice("claude"))).unwrap();
         assert!(file.validate().is_empty(), "{id}: {:?}", file.validate());
         assert_eq!(

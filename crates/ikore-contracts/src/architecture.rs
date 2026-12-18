@@ -115,6 +115,316 @@ impl ChargeEstimateV1 {
     }
 }
 
+/// Version of [`ArchitectureFactsV1`], [`ArchitectureMapV1`], [`ObservedDecisionV1`] and
+/// [`ArchitectureRuleV1`].
+pub const ARCHITECTURE_SCHEMA_VERSION: u32 = 1;
+/// Proposals one charge puts in the developer's queue, editable (`N275`).
+pub const DEFAULT_PROPOSAL_LIMIT: u32 = 15;
+/// Cases a rule needs, with no exception (`N270`). Provisional until BB1 measures it.
+pub const RULE_MIN_CASES: u32 = 5;
+/// Cases a near rule needs (`N270`). Provisional until BB1 measures it.
+pub const NEAR_RULE_MIN_CASES: u32 = 20;
+/// Share of cases a near rule needs, in percent (`N270`). Provisional until BB1 measures it.
+pub const NEAR_RULE_MIN_PERCENT: u32 = 90;
+/// Sky queries the Teodolito starts with (`N226`), editable. Provisional until BB1.
+pub const TEODOLITO_SKY_QUERIES: i64 = 3;
+/// The sentence a part without a dependency graph says in the portrait (`N269`).
+pub const NOT_MEASURED: &str = "Dependencies not measured in this part.";
+/// The mark of a portrait written with a light model only (`N265`).
+pub const LIGHT_MODEL_MARK: &str =
+    "Written with a light model: the project allows no stronger one.";
+
+/// Where a fact or a decision sits in the portrait's zoom (`N268`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchitectureLevel {
+    System,
+    Parts,
+    Modules,
+}
+
+/// The unit a dependency fact counts between: the workspace's packages or Sky's Regions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphScope {
+    Parts,
+    Regions,
+}
+
+impl GraphScope {
+    /// The level of the portrait a fact of this scope belongs to.
+    pub fn level(self) -> ArchitectureLevel {
+        match self {
+            Self::Parts => ArchitectureLevel::Parts,
+            Self::Regions => ArchitectureLevel::Modules,
+        }
+    }
+}
+
+/// A package of the workspace (a crate, an app) or the project itself when it has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartFactV1 {
+    pub name: String,
+    /// The package's directory, `.` for the repository root.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<String>,
+    pub files: u32,
+    /// Files in a language the graph reads (Rust, TypeScript and TSX, `ADR-009`).
+    pub measured_files: u32,
+}
+
+/// A Region of Sky inside a part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegionFactV1 {
+    pub region: String,
+    pub part: String,
+    pub files: u32,
+    pub measured_files: u32,
+}
+
+/// Imports from the files of one unit to another, counted by source file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EdgeFactV1 {
+    pub from: String,
+    pub to: String,
+    /// Files of `from` that import something of `to`.
+    pub files: u32,
+}
+
+/// A place to start reading (`N268`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EntryPointV1 {
+    pub part: String,
+    pub path: String,
+    /// `binary`, `library` or `manifest`.
+    pub kind: String,
+}
+
+/// A dependency a part's manifest declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TechnologyV1 {
+    pub part: String,
+    pub name: String,
+}
+
+/// A document of the repository the Teodolito reads (`N272`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentFactV1 {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// A part of the project whose dependencies the app could not measure, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnmeasuredV1 {
+    pub part: String,
+    pub reason: String,
+}
+
+/// What the app computes at zero tokens before the Teodolito writes (`N269`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchitectureFactsV1 {
+    pub schema_version: u32,
+    pub head_oid: String,
+    pub parts: Vec<PartFactV1>,
+    pub regions: Vec<RegionFactV1>,
+    pub part_edges: Vec<EdgeFactV1>,
+    pub region_edges: Vec<EdgeFactV1>,
+    /// Groups of parts that import one another in a circle.
+    pub part_cycles: Vec<Vec<String>>,
+    pub region_cycles: Vec<Vec<String>>,
+    pub entry_points: Vec<EntryPointV1>,
+    pub technologies: Vec<TechnologyV1>,
+    pub documents: Vec<DocumentFactV1>,
+    pub unmeasured: Vec<UnmeasuredV1>,
+    /// Imports of measured files the resolution could not place (unresolved or ambiguous): a
+    /// file with one may hide a dependency.
+    pub unresolved_imports: u32,
+    /// True while the import graph is still being resolved: the counts may grow.
+    pub partial: bool,
+}
+
+/// A fact of the graph a decision stands on; the app counts it again (`N269`). Each fact
+/// counts cases and exceptions the same way for the Teodolito and for the app.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "fact", deny_unknown_fields)]
+pub enum FactCitationV1 {
+    /// No file of `from` imports anything of `to`. Cases: the measured files of `from`;
+    /// exceptions: those that do.
+    NoDependency {
+        scope: GraphScope,
+        from: String,
+        to: String,
+    },
+    /// The files of `from` import only from `from` itself and the units in `allowed`. Cases:
+    /// the measured files of `from`; exceptions: those that import from elsewhere.
+    AllowedDependencies {
+        scope: GraphScope,
+        from: String,
+        allowed: Vec<String>,
+    },
+    /// The units import one another in no circle. Cases: the units with measured files;
+    /// exceptions: the units in a circle.
+    NoCycle { scope: GraphScope },
+    /// Files whose name matches `pattern` (one `*` wildcard) live under one of `within`.
+    /// Cases: the matching files; exceptions: those outside.
+    Location {
+        pattern: String,
+        within: Vec<String>,
+    },
+    /// Only the `parts` declare `dependency` in their manifest. Cases: the parts with a
+    /// manifest; exceptions: the other parts that declare it.
+    DependencyOnlyIn {
+        dependency: String,
+        parts: Vec<String>,
+    },
+}
+
+impl FactCitationV1 {
+    /// The level of the portrait the fact belongs to.
+    pub fn level(&self) -> ArchitectureLevel {
+        match self {
+            Self::NoDependency { scope, .. }
+            | Self::AllowedDependencies { scope, .. }
+            | Self::NoCycle { scope } => scope.level(),
+            Self::Location { .. } => ArchitectureLevel::Modules,
+            Self::DependencyOnlyIn { .. } => ArchitectureLevel::System,
+        }
+    }
+}
+
+/// Rule, near rule, or a pattern that stays a fact (`N270`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleBand {
+    Rule,
+    NearRule,
+    Fact,
+}
+
+impl RuleBand {
+    /// The band of a pattern with `cases` and `exceptions`, by the provisional cuts.
+    pub fn classify(cases: u32, exceptions: u32) -> Self {
+        if cases == 0 || exceptions > cases {
+            return Self::Fact;
+        }
+        if exceptions == 0 && cases >= RULE_MIN_CASES {
+            return Self::Rule;
+        }
+        let kept = u64::from(cases - exceptions);
+        if exceptions > 0
+            && cases >= NEAR_RULE_MIN_CASES
+            && kept * 100 >= u64::from(cases) * u64::from(NEAR_RULE_MIN_PERCENT)
+        {
+            return Self::NearRule;
+        }
+        Self::Fact
+    }
+}
+
+/// Who checks an accepted rule (`N271`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleChecker {
+    /// The app, at zero tokens: dependency direction, cycles, location, manifest.
+    App,
+    /// An agent: the Forge's M6 and the Integrator at the close.
+    Agent,
+}
+
+/// Where a decision comes from (`N272`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionOrigin {
+    Observed,
+    Declared,
+    /// Written in a document and seen in the code: one card with both.
+    Both,
+}
+
+/// The passage of a repository document a declared decision quotes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentQuoteV1 {
+    pub path: String,
+    pub excerpt: String,
+}
+
+/// One decision the Teodolito proposes (`N266`, `N270`–`N272`). The cases, the exceptions and
+/// the band it states are checked again by the app, which keeps its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObservedDecisionV1 {
+    /// A short kebab-case key, unique in the answer.
+    pub key: String,
+    pub title: String,
+    pub statement: String,
+    pub checker: RuleChecker,
+    pub origin: DecisionOrigin,
+    pub citation: FactCitationV1,
+    pub cases: u32,
+    #[serde(default)]
+    pub exceptions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentQuoteV1>,
+}
+
+/// The portrait in three levels for the `Map` of the `hub` (`N268`). English prose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchitectureMapV1 {
+    /// What the project is and what it talks to outside.
+    pub system: String,
+    /// The parts, the role of each and the arrows between them.
+    pub parts: String,
+    /// The modules of each part, with the arrows and the summaries of layer 3.
+    pub modules: String,
+    /// Where to start reading.
+    pub start_here: String,
+}
+
+/// The Teodolito's whole answer: the portrait and its proposals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchitecturePortraitV1 {
+    pub map: ArchitectureMapV1,
+    #[serde(default)]
+    pub decisions: Vec<ObservedDecisionV1>,
+}
+
+/// An exception the developer accepted with a rule; a debt is meant to be fixed (`N270`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuleExceptionV1 {
+    pub path: String,
+    pub debt: bool,
+}
+
+/// An accepted rule, as the app's engine checks it (`N273`, `N271`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchitectureRuleV1 {
+    pub schema_version: u32,
+    pub id: String,
+    pub statement: String,
+    pub checker: RuleChecker,
+    pub expression: FactCitationV1,
+    #[serde(default)]
+    pub exceptions: Vec<RuleExceptionV1>,
+    /// The `decision` Constellation the rule lives in.
+    pub constellation: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +466,30 @@ mod tests {
             },
         );
         assert_eq!(unknown.tokens, None);
+    }
+
+    #[test]
+    fn the_bands_follow_the_provisional_cuts() {
+        assert_eq!(RuleBand::classify(5, 0), RuleBand::Rule);
+        assert_eq!(RuleBand::classify(4, 0), RuleBand::Fact, "too few cases");
+        assert_eq!(RuleBand::classify(20, 2), RuleBand::NearRule);
+        assert_eq!(RuleBand::classify(20, 3), RuleBand::Fact, "below 90%");
+        assert_eq!(RuleBand::classify(19, 1), RuleBand::Fact, "too few cases");
+        assert_eq!(RuleBand::classify(0, 0), RuleBand::Fact);
+    }
+
+    #[test]
+    fn a_citation_is_strict_tagged_json() {
+        let citation: FactCitationV1 = serde_json::from_str(
+            r#"{"fact":"no_dependency","scope":"parts","from":"api","to":"db"}"#,
+        )
+        .unwrap();
+        assert_eq!(citation.level(), ArchitectureLevel::Parts);
+        assert!(
+            serde_json::from_str::<FactCitationV1>(
+                r#"{"fact":"no_dependency","scope":"parts","from":"api","to":"db","extra":1}"#
+            )
+            .is_err()
+        );
     }
 }

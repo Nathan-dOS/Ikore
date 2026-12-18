@@ -1319,9 +1319,12 @@ Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_defaults::) | te
 
 ## Feature 28 project charge
 
-Run `cargo nt --profile strict --no-fail-fast -E 'test(project_charge::) | binary(f28_default_pipelines_e2e)'` for the focused tests.
+Run `cargo nt --profile strict --no-fail-fast -E 'test(project_charge::) | test(project_portrait::) | test(architecture_graph::) | binary(f28_default_pipelines_e2e)'` for the focused tests.
 
 - The charge tests build a Git repository with two Regions (one without a Constellation), index it with a Sky app that has no embedding provider, and play the Sky Charter's tool calls themselves; each batch is one claim of the `builtin:sky-chart` execution. `advance_project_charge` is the lane's step; a test calls it as the lane would.
+- Layer 3 is a claim of `builtin:sky-summary`: the test inspects each module's `Purpose` and sets it through Sky's tools. Layer 4 is a claim of `builtin:architecture-portrait`: the test answers as the Teodolito with the portrait's JSON and calls the host's verdict, which writes the `hub`.
 - The commit of each layer is real Git on the temporary repository: the tests read `git rev-list --count`, the files of each commit (only `observatory/`) and its author.
 - A reopened app is a second `PersistenceService` on the same data folder; the charge goes on from its next batch.
-- `the_charge_samples_waits_for_the_developer_then_commits_the_skeleton_and_the_stars` (Windows) runs the same flow through the lane with `cli_fixture` as the Sky Charter.
+- `the_charge_samples_waits_for_the_developer_then_commits_the_four_layers` (Windows) runs the same flow through the lane with `cli_fixture` as the Sky Charter, the summarizer and the Teodolito.
+- The portrait tests (`project_portrait::tests`) build a Cargo workspace with three crates and a Python folder, run the brownfield map and the import resolution the way the scheduler does, and start a charge already in layer 4. They cover the facts (a part without a graph is "not measured"), a wrong count sent back through the loop, the map in the `hub`, the bands, the limit, the order, the refusal that waits for new evidence, and that only an accepted proposal reaches the rules, Sky and the Forge's M6.
+- `architecture_graph::tests` count facts on a graph built by hand, without a database.

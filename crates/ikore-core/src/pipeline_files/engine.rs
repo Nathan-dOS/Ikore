@@ -1111,8 +1111,13 @@ impl PersistenceService {
     /// The host's verdict on an answer of a default's agent (`F28 3E`): the repair and the chart
     /// judge each Star or symbol and publish what they may; other pipelines pass unchanged.
     async fn settle_default_answer(&self, claim: &NodeClaim, answer: NodeAnswer) -> NodeAnswer {
-        use crate::persistence_service::pipeline_defaults::{SKY_CHART, STAR_REPAIR};
-        if !matches!(claim.pipeline_id.as_str(), STAR_REPAIR | SKY_CHART) {
+        use crate::persistence_service::pipeline_defaults::{
+            ARCHITECTURE_PORTRAIT, SKY_CHART, SKY_SUMMARY, STAR_REPAIR,
+        };
+        if !matches!(
+            claim.pipeline_id.as_str(),
+            STAR_REPAIR | SKY_CHART | SKY_SUMMARY | ARCHITECTURE_PORTRAIT
+        ) {
             return answer;
         }
         let NodeAnswer::Answered {
@@ -1125,12 +1130,11 @@ impl PersistenceService {
         let service = self.clone();
         let owned = claim.clone();
         let fallback = terminal_run_id.clone();
-        tokio::task::spawn_blocking(move || {
-            if owned.pipeline_id == STAR_REPAIR {
-                service.star_repair_settle(&owned, raw, terminal_run_id)
-            } else {
-                service.sky_chart_settle(&owned, raw, terminal_run_id)
-            }
+        tokio::task::spawn_blocking(move || match owned.pipeline_id.as_str() {
+            STAR_REPAIR => service.star_repair_settle(&owned, raw, terminal_run_id),
+            SKY_SUMMARY => service.sky_summary_settle(&owned, raw, terminal_run_id),
+            ARCHITECTURE_PORTRAIT => service.portrait_settle(&owned, raw, terminal_run_id),
+            _ => service.sky_chart_settle(&owned, raw, terminal_run_id),
         })
         .await
         .unwrap_or_else(|error| NodeAnswer::Failed {
@@ -1562,6 +1566,13 @@ impl PersistenceService {
             crate::persistence_service::pipeline_defaults::SKY_CHART => {
                 Some(("## Symbols to chart", self.sky_chart_context(claim)?))
             }
+            crate::persistence_service::pipeline_defaults::SKY_SUMMARY => {
+                Some(("## Modules to summarize", self.sky_summary_context(claim)?))
+            }
+            crate::persistence_service::pipeline_defaults::ARCHITECTURE_PORTRAIT => Some((
+                "## The project's facts, summaries and documents",
+                self.portrait_context(claim)?,
+            )),
             _ => None,
         };
         if let Some((title, Some(text))) = prepared {
@@ -2539,7 +2550,7 @@ pub(crate) fn start_in_tx(
     // The activation may have changed since the definition was read. The app's defaults have
     // no activation: they run unless the developer turned them off in the project (`F28 3E`).
     let still_approved: bool =
-        if super::pipeline_defaults::is_default_pipeline(&request.pipeline_id) {
+        if super::pipeline_defaults::is_builtin_pipeline(&request.pipeline_id) {
             super::pipeline_defaults::enabled_in(db, &request.project_id, &request.pipeline_id)?
         } else {
             db.query_row(
