@@ -47,6 +47,11 @@ pub fn emit_sky_events_and_docs_stale_in_tx(
     envelope: &SkyEventEnvelope,
 ) -> Result<(), PersistenceServiceError> {
     insert_sky_event_envelopes_in_tx(tx, std::slice::from_ref(envelope))?;
+    // The default `star-repair` queues the stale Stars in this same transaction (`F28 3E`);
+    // a failure of the queue is logged and never undoes Sky's own events.
+    crate::persistence_service::pipeline_defaults::best_effort_in(tx, "star_repair_queue", |db| {
+        crate::persistence_service::star_repair::enqueue_stale_in_tx(db, envelope)
+    });
     let Some(payload) = build_docs_stale_payload(envelope) else {
         return Ok(());
     };

@@ -237,6 +237,7 @@ pub(crate) fn stop_execution_in(
                 now,
             )?,
         );
+        crate::persistence_service::star_repair::execution_ended_in(db, execution_id, status, now)?;
     }
     Ok(running)
 }
@@ -891,6 +892,8 @@ impl PersistenceService {
             Ok(_) => self.judge_pipeline_answer(&claim, answer, &token).await,
             Err(_) => answer,
         };
+        // The app's defaults: the host judges each Star or symbol and publishes (`F28 3E`).
+        let answer = self.settle_default_answer(&claim, answer).await;
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();
         let service = self.clone();
@@ -1102,6 +1105,37 @@ impl PersistenceService {
                 "error: {}. Changing the check files counts as a failed round.",
                 reasons.join("; ")
             )
+        })
+    }
+
+    /// The host's verdict on an answer of a default's agent (`F28 3E`): the repair and the chart
+    /// judge each Star or symbol and publish what they may; other pipelines pass unchanged.
+    async fn settle_default_answer(&self, claim: &NodeClaim, answer: NodeAnswer) -> NodeAnswer {
+        use crate::persistence_service::pipeline_defaults::{SKY_CHART, STAR_REPAIR};
+        if !matches!(claim.pipeline_id.as_str(), STAR_REPAIR | SKY_CHART) {
+            return answer;
+        }
+        let NodeAnswer::Answered {
+            raw,
+            terminal_run_id,
+        } = answer
+        else {
+            return answer;
+        };
+        let service = self.clone();
+        let owned = claim.clone();
+        let fallback = terminal_run_id.clone();
+        tokio::task::spawn_blocking(move || {
+            if owned.pipeline_id == STAR_REPAIR {
+                service.star_repair_settle(&owned, raw, terminal_run_id)
+            } else {
+                service.sky_chart_settle(&owned, raw, terminal_run_id)
+            }
+        })
+        .await
+        .unwrap_or_else(|error| NodeAnswer::Failed {
+            error: format!("The host could not judge the answer: {error}"),
+            terminal_run_id: fallback,
         })
     }
 
@@ -1516,6 +1550,24 @@ impl PersistenceService {
             let item = ExchangeItemV1::new(
                 exchange,
                 Producer::Host(ikore_contracts::exchange::HostComponent::PipelineState),
+            );
+            user.push('\n');
+            user.push_str(&render_for_model(&item, title, &text).text);
+        }
+        // The app's defaults get the batch the host prepared: Stars, symbols and their code.
+        let prepared = match claim.pipeline_id.as_str() {
+            crate::persistence_service::pipeline_defaults::STAR_REPAIR => {
+                Some(("## Stars to repair", self.star_repair_context(claim)?))
+            }
+            crate::persistence_service::pipeline_defaults::SKY_CHART => {
+                Some(("## Symbols to chart", self.sky_chart_context(claim)?))
+            }
+            _ => None,
+        };
+        if let Some((title, Some(text))) = prepared {
+            let item = ExchangeItemV1::new(
+                ExchangeKind::RetrievedContext,
+                Producer::Host(ikore_contracts::exchange::HostComponent::DocsState),
             );
             user.push('\n');
             user.push_str(&render_for_model(&item, title, &text).text);
@@ -2461,7 +2513,7 @@ pub(crate) struct Started {
 
 /// Starts an execution inside the caller's transaction: one per event key, only for the
 /// approved revision, and following `retrigger` against what is active now (`N44`).
-fn start_in_tx(
+pub(crate) fn start_in_tx(
     db: &Connection,
     request: &StartPipelineRequest,
     runnable: &RunnableDefinition,
@@ -2484,17 +2536,23 @@ fn start_in_tx(
             });
         }
     }
-    // The activation may have changed since the definition was read.
-    let still_approved: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pipeline_activations
+    // The activation may have changed since the definition was read. The app's defaults have
+    // no activation: they run unless the developer turned them off in the project (`F28 3E`).
+    let still_approved: bool =
+        if super::pipeline_defaults::is_default_pipeline(&request.pipeline_id) {
+            super::pipeline_defaults::enabled_in(db, &request.project_id, &request.pipeline_id)?
+        } else {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_activations
             WHERE project_id=?1 AND pipeline_id=?2 AND state='active' AND approved_sha256=?3)",
-        params![
-            request.project_id,
-            request.pipeline_id,
-            runnable.content_sha256
-        ],
-        |row| row.get(0),
-    )?;
+                params![
+                    request.project_id,
+                    request.pipeline_id,
+                    runnable.content_sha256
+                ],
+                |row| row.get(0),
+            )?
+        };
     if !still_approved {
         return Ok(Started {
             outcome: StartPipelineOutcome::Refused {
@@ -2846,6 +2904,12 @@ pub(crate) fn settle_execution(
                     now,
                 )?;
                 crate::persistence_service::pipeline_calls::execution_ended_in(
+                    db,
+                    execution_id,
+                    ExecutionStatus::Completed,
+                    now,
+                )?;
+                crate::persistence_service::star_repair::execution_ended_in(
                     db,
                     execution_id,
                     ExecutionStatus::Completed,

@@ -159,11 +159,15 @@ pub(super) fn record_pipeline_trigger(
     let Some(event) = event_of(current.stage, next_status, next_stage) else {
         return Ok(());
     };
-    // F28 3A: an activated repository pipeline listens like a legacy box.
-    if !listeners(tx, &current.project_id)?
-        .iter()
-        .chain(super::pipeline_engine::file_listeners(tx, &current.project_id)?.iter())
-        .any(|(_, trigger)| event.starts(trigger))
+    // F28 3A: an activated repository pipeline listens like a legacy box. F28 3E: the default
+    // `sky-chart` listens to a finished pulsation of a consenting project.
+    let charts = event.event == DefaultEvent::PulsationDone
+        && super::sky_chart::listens_in(tx, &current.project_id)?;
+    if !charts
+        && !listeners(tx, &current.project_id)?
+            .iter()
+            .chain(super::pipeline_engine::file_listeners(tx, &current.project_id)?.iter())
+            .any(|(_, trigger)| event.starts(trigger))
     {
         return Ok(());
     }
@@ -393,6 +397,7 @@ impl PersistenceService {
         };
         let mut started = false;
         let mut processes = Vec::new();
+        let mut charts = Vec::new();
         for (id, project_id, pulsation_id, event, stage, state_version) in pending {
             let Some(event) = TriggerEvent::parse(&event, stage.as_deref()) else {
                 discard(&id, DISCARD_PAYLOAD_UNAVAILABLE)?;
@@ -464,6 +469,17 @@ impl PersistenceService {
                 );
                 processes.extend(start.processes);
             }
+            // F28 3E: the chart decides after the commit, at zero tokens, whether to run.
+            if pending.event.event == DefaultEvent::PulsationDone
+                && super::sky_chart::listens_in(&tx, &pending.project_id)?
+            {
+                charts.push(super::sky_chart::PendingChart::from_payload(
+                    &pending.project_id,
+                    &pending.pulsation_id,
+                    &pending.id,
+                    &payload,
+                ));
+            }
             tx.execute(
                 "UPDATE pipeline_trigger_outbox SET state='dispatched',dispatched_at=?2 WHERE id=?1",
                 params![pending.id, now],
@@ -471,6 +487,7 @@ impl PersistenceService {
         }
         tx.commit()?;
         self.cancel_node_processes(&processes);
+        self.run_pending_charts(charts);
         if started {
             self.runtime_control.wakeup.notify_waiters();
         }
