@@ -214,6 +214,18 @@ impl PersistenceService {
             Err(error) => eprintln!("automation lane recovery: {error}"),
         }
         let mut steps = JoinSet::new();
+        // F28 3D: occurrences a closed app left taken but not started.
+        let service = self.clone();
+        if let Ok(Ok(left_over)) =
+            tokio::task::spawn_blocking(move || service.left_over_schedule_occurrences()).await
+        {
+            for due in left_over {
+                let service = self.clone();
+                steps.spawn(async move { service.run_schedule_occurrence(due).await });
+            }
+        }
+        // The scheduler looks when the app opens and then every minute (`N125`).
+        let mut next_schedule_tick = std::time::Instant::now();
         loop {
             // Register BEFORE inspection so a wakeup between the two is not lost.
             let notified = self.runtime_control.wakeup.notified();
@@ -285,6 +297,20 @@ impl PersistenceService {
                         eprintln!("automation lane: {error}");
                         break;
                     }
+                }
+            }
+            if std::time::Instant::now() >= next_schedule_tick {
+                next_schedule_tick = std::time::Instant::now() + Duration::from_secs(60);
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.tick_pipeline_schedules()).await {
+                    Ok(Ok(due)) => {
+                        for due in due {
+                            let service = self.clone();
+                            steps.spawn(async move { service.run_schedule_occurrence(due).await });
+                        }
+                    }
+                    Ok(Err(error)) => eprintln!("pipeline schedules: {error}"),
+                    Err(error) => eprintln!("pipeline schedules: {error}"),
                 }
             }
             // F28 3C: long-wait reminders of checkpoints, and their Visualizers, which nothing

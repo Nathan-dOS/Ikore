@@ -2358,7 +2358,9 @@ pub(crate) fn file_listeners(
                 PortTrigger::DomainEvent { event, stage } => {
                     PipelineTrigger::DomainEvent { event, stage }
                 }
-                PortTrigger::Manual | PortTrigger::AppAction { .. } => return None,
+                PortTrigger::Manual
+                | PortTrigger::AppAction { .. }
+                | PortTrigger::Schedule { .. } => return None,
             };
             Some((pipeline_id, trigger))
         })

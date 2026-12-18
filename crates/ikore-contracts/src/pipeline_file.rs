@@ -361,6 +361,128 @@ pub enum PortTrigger {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stage: Option<String>,
     },
+    /// At a civil time of day, in the schedule's time zone (`N125`, `F28-Q48`).
+    Schedule {
+        schedule: ScheduleV1,
+    },
+}
+
+/// A day of the week a schedule runs on (`N125`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleDay {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// Default lateness within which a missed occurrence still runs once (`N125`).
+pub const DEFAULT_SCHEDULE_TOLERANCE_MINUTES: u32 = 60;
+/// Longest tolerance a schedule may declare: a day.
+pub const MAX_SCHEDULE_TOLERANCE_MINUTES: u32 = 1440;
+
+fn default_schedule_tolerance() -> u32 {
+    DEFAULT_SCHEDULE_TOLERANCE_MINUTES
+}
+
+fn default_precheck_timeout() -> u32 {
+    60
+}
+
+/// When a pipeline runs on its own (`N125`, `F28-Q48`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleV1 {
+    /// Civil time of day, `HH:MM`, in the schedule's time zone.
+    pub at: String,
+    /// The days it runs on; empty means every day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<ScheduleDay>,
+    /// IANA time zone. Absent, the host stores the zone of the computer with the schedule
+    /// when it first sees it, so moving the machine to another zone does not move the schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// How late an occurrence may still run once, after the app was closed or the computer
+    /// slept; past it the occurrence is recorded as missed (`N125`).
+    #[serde(default = "default_schedule_tolerance")]
+    pub tolerance_minutes: u32,
+    /// A command that must succeed before the first agent; otherwise the occurrence is skipped
+    /// without spending quota (`N125`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<SchedulePrecheckV1>,
+}
+
+/// The command a schedule runs before its first agent (`N125`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchedulePrecheckV1 {
+    pub command: AllowedCommandV1,
+    #[serde(default = "default_precheck_timeout")]
+    pub timeout_seconds: u32,
+}
+
+impl ScheduleV1 {
+    /// The time of day as hours and minutes, when `at` is a valid `HH:MM`.
+    pub fn time_of_day(&self) -> Option<(u32, u32)> {
+        let (hours, minutes) = self.at.split_once(':')?;
+        if hours.len() != 2 || minutes.len() != 2 {
+            return None;
+        }
+        let hours: u32 = hours.parse().ok()?;
+        let minutes: u32 = minutes.parse().ok()?;
+        (hours < 24 && minutes < 60).then_some((hours, minutes))
+    }
+
+    fn violations(&self) -> Vec<ContractViolation> {
+        let mut violations = Vec::new();
+        if self.time_of_day().is_none() {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_time_invalid",
+                "input.trigger.schedule.at",
+                "`at` must be a time of day as `HH:MM`, from 00:00 to 23:59.",
+            ));
+        }
+        if !(1..=MAX_SCHEDULE_TOLERANCE_MINUTES).contains(&self.tolerance_minutes) {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_tolerance_invalid",
+                "input.trigger.schedule.toleranceMinutes",
+                format!(
+                    "`toleranceMinutes` must be between 1 and {MAX_SCHEDULE_TOLERANCE_MINUTES}."
+                ),
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if self.days.iter().any(|day| !seen.insert(*day)) {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_day_duplicate",
+                "input.trigger.schedule.days",
+                "A day appears twice in `days`.",
+            ));
+        }
+        if let Some(zone) = &self.time_zone
+            && (zone.trim().is_empty() || zone.trim() != zone || zone.len() > 64)
+        {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_time_zone_invalid",
+                "input.trigger.schedule.timeZone",
+                "`timeZone` must be an IANA zone name, such as `America/Sao_Paulo`.",
+            ));
+        }
+        if let Some(precheck) = &self.precheck
+            && !(1..=600).contains(&precheck.timeout_seconds)
+        {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_precheck_timeout_invalid",
+                "input.trigger.schedule.precheck.timeoutSeconds",
+                "The precheck's `timeoutSeconds` must be between 1 and 600.",
+            ));
+        }
+        violations
+    }
 }
 
 /// Wire helper so `Manual` rejects unknown fields under internally tagged serde (`N98`).
@@ -386,6 +508,9 @@ enum PortTriggerWire {
         #[serde(default)]
         stage: Option<String>,
     },
+    Schedule {
+        schedule: ScheduleV1,
+    },
 }
 
 impl From<PortTriggerWire> for PortTrigger {
@@ -395,6 +520,7 @@ impl From<PortTriggerWire> for PortTrigger {
             PortTriggerWire::AppAction { action } => Self::AppAction { action },
             PortTriggerWire::DefaultEvent { event, stage } => Self::DefaultEvent { event, stage },
             PortTriggerWire::DomainEvent { event, stage } => Self::DomainEvent { event, stage },
+            PortTriggerWire::Schedule { schedule } => Self::Schedule { schedule },
         }
     }
 }
@@ -1095,8 +1221,13 @@ impl PipelineFileV1 {
             }
         }
 
+        if let PortTrigger::Schedule { schedule } = &self.input.trigger {
+            violations.extend(schedule.violations());
+        }
         let trigger_errors = match &self.input.trigger {
-            PortTrigger::Manual | PortTrigger::AppAction { .. } => Vec::new(),
+            PortTrigger::Manual | PortTrigger::AppAction { .. } | PortTrigger::Schedule { .. } => {
+                Vec::new()
+            }
             PortTrigger::DefaultEvent { event, stage } => {
                 validate_trigger(&PipelineTrigger::DefaultEvent {
                     event: *event,

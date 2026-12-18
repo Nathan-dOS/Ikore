@@ -31,6 +31,9 @@ anyhow.workspace = true
 # graph through rustls; none adds a package.
 base64 = "0.23"
 chrono.workspace = true
+# IANA time zones for scheduled pipelines (`N125`, `F28-Q48`); MIT OR Apache-2.0.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+iana-time-zone = "0.1"
 fs2 = "0.4"
 futures.workspace = true
 globset = "0.4"

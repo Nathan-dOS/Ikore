@@ -168,6 +168,8 @@ mod pipeline_generics;
 mod pipeline_legacy;
 #[path = "pipeline_files/loops.rs"]
 pub(crate) mod pipeline_loops;
+#[path = "pipeline_files/schedules.rs"]
+pub(crate) mod pipeline_schedules;
 #[path = "pipeline_files/visualizer.rs"]
 pub(crate) mod pipeline_visualizer;
 pub use pipeline_checkpoints::{
@@ -181,6 +183,7 @@ pub use pipeline_generics::{
 };
 pub use pipeline_legacy::{LegacyExportOutcome, LegacyExportPreview};
 pub use pipeline_loops::{LoopActionOutcome, LoopStateView};
+pub use pipeline_schedules::ScheduleEvent;
 // Feature 25 (M4): stage verifiers behind project Labs.
 #[path = "stage_verifiers/engine.rs"]
 mod stage_verifier_engine;
