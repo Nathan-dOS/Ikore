@@ -286,6 +286,24 @@ fn main() {
         );
     }
     if let Some(backend) = official_backend {
+        // Feature 28 3E: the default Star Repairer and Sky Charter, over Path C. Each call is
+        // counted, so a test proves how many times a default reached its agent.
+        if stdin.contains("You are the Star Repairer of Ikore")
+            || stdin.contains("You are the Sky Charter of Ikore")
+        {
+            if let Ok(path) = env::current_exe() {
+                let calls = path.with_file_name("default-pipelines.calls");
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(calls)
+                    .unwrap();
+                let _ = writeln!(log, "{backend}");
+            }
+            let text = default_pipeline_answer(&stdin);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
         if stdin.contains("pipeline-step-fixture:sky-mcp") {
             assert_eq!(backend, "claude");
             let text = exercise_sky_mcp_fixture(&args);
@@ -1070,6 +1088,121 @@ fn exercise_sky_mcp_fixture(args: &[String]) -> String {
     drop(input);
     assert!(child.wait().unwrap().success());
     "The fixture prepared a Constellation.".to_owned()
+}
+
+/// The code lines of a fenced excerpt the host rendered (`    12 | code`).
+fn excerpt_lines(block: &str) -> Vec<String> {
+    block
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" | ")
+                .map(|(_, code)| code.trim().to_owned())
+        })
+        .collect()
+}
+
+/// The first `return` line of `symbol`'s body in the excerpt: a literal of that symbol.
+fn return_of(block: &str, symbol: &str) -> String {
+    let name = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
+    let lines = excerpt_lines(block);
+    let start = lines
+        .iter()
+        .position(|line| {
+            line.contains(&format!("def {name}")) || line.contains(&format!("fn {name}"))
+        })
+        .unwrap_or(0);
+    lines[start..]
+        .iter()
+        .find(|line| line.starts_with("return "))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Feature 28 3E: the Star Repairer updates each Star from the code shown, and the Sky Charter
+/// describes each symbol, both through one Path C tool call; then they report each item.
+fn default_pipeline_answer(stdin: &str) -> String {
+    let repair = stdin.contains("You are the Star Repairer of Ikore");
+    if stdin.contains("Sky tool result") {
+        return if repair {
+            stdin
+                .split("### Star `")
+                .skip(1)
+                .filter_map(|block| block.split('`').next())
+                .map(|id| format!("{id}: updated"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            "The fixture charted the symbols.".to_owned()
+        };
+    }
+    let field = |block: &str, name: &str| -> String {
+        block
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("- {name}: ")))
+            .unwrap_or_default()
+            .trim_matches('`')
+            .to_owned()
+    };
+    let mut items = Vec::new();
+    if repair {
+        for block in stdin.split("### Star `").skip(1) {
+            let id = block.split('`').next().unwrap_or_default().to_owned();
+            let parts: Vec<&str> = block
+                .lines()
+                .find(|line| line.trim().starts_with("- Coordinate: "))
+                .unwrap_or_default()
+                .split('`')
+                .collect();
+            let (path, symbol) = (parts.get(1).copied(), parts.get(3).copied());
+            let suggested = field(block, "Suggested new fp");
+            let fp = if suggested.is_empty() {
+                return_of(block, symbol.unwrap_or_default())
+            } else {
+                suggested
+            };
+            items.push(serde_json::json!({
+                "op": "upsert",
+                "key": id,
+                "constellation": field(block, "Constellation"),
+                "heading": field(block, "Heading"),
+                "kind": field(block, "Kind"),
+                "text": "Repaired by the fixture from the code as it is now.",
+                "coordinates": {"kind": "concrete", "path": path, "symbol": symbol, "fp": fp},
+                "also": [],
+                "lines": [],
+                "id": id,
+                "base": field(block, "Base"),
+            }));
+        }
+        return serde_json::json!({"propose_stars": {"items": items}}).to_string();
+    }
+    for block in stdin.split("### `").skip(1) {
+        let key = block.split('`').next().unwrap_or_default().to_owned();
+        let Some((path, locator)) = key.split_once('#') else {
+            continue;
+        };
+        let constellation = block
+            .lines()
+            .find(|line| line.trim().starts_with("- Constellations of this Region: "))
+            .and_then(|line| line.split('`').nth(1))
+            .unwrap_or_default()
+            .to_owned();
+        let fp = return_of(block, locator);
+        items.push(serde_json::json!({
+            "op": "upsert",
+            "key": key,
+            "constellation": constellation,
+            "heading": "Stars",
+            "kind": "behavior",
+            "text": "Charted by the fixture from the code shown.",
+            "coordinates": {"kind": "concrete", "path": path, "symbol": locator, "fp": fp},
+            "also": [],
+            "lines": [],
+            "id": null,
+            "base": null,
+        }));
+    }
+    serde_json::json!({"propose_stars": {"items": items}}).to_string()
 }
 
 /// An official CLI's success stream, with `text` as the final answer.

@@ -234,6 +234,7 @@ impl PersistenceService {
         }
         // The scheduler looks when the app opens and then every minute (`N125`).
         let mut next_schedule_tick = std::time::Instant::now();
+        let mut next_defaults_pass = std::time::Instant::now();
         loop {
             // Register BEFORE inspection so a wakeup between the two is not lost.
             let notified = self.runtime_control.wakeup.notified();
@@ -378,6 +379,18 @@ impl PersistenceService {
                         eprintln!("pipeline action nodes: {error}");
                         break;
                     }
+                }
+            }
+            // F28 3E: every few seconds, the defaults that stopped half-way move on, and the
+            // Star repair rounds that may start now start (Sky queues the Stars in its own
+            // transaction, without a wakeup).
+            if std::time::Instant::now() >= next_defaults_pass {
+                next_defaults_pass = std::time::Instant::now() + Duration::from_secs(5);
+                let service = self.clone();
+                if let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(move || service.kick_star_repairs()).await
+                {
+                    eprintln!("star repair: {error}");
                 }
             }
             // F28 3A: ready agents of repository pipelines, through unified admission.

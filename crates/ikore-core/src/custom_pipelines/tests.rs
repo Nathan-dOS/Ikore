@@ -789,13 +789,15 @@ fn a_global_pipeline_serves_each_project_that_adds_it_and_is_adopted_when_it_ope
         .collect();
     assert_eq!(offered_user_globals.len(), 1);
     assert_eq!(offered_user_globals[0].id, global.id);
+    // F28 3E (`I61`): the defaults replaced three templates; only the handoff stays (3F).
     assert_eq!(
         offered
             .available_globals
             .iter()
             .filter(|g| g.is_builtin)
-            .count(),
-        4
+            .map(|g| g.id.as_str())
+            .collect::<Vec<_>>(),
+        ["builtin-feature-handoff"]
     );
     let added = saved(
         f.service
@@ -1567,7 +1569,11 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
         .iter()
         .filter(|g| g.is_builtin)
         .collect();
-    assert_eq!(builtins.len(), 4);
+    // F28 3E (`I61`): the default pipelines replaced three templates; the handoff stays (3F).
+    assert_eq!(
+        builtins.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+        ["builtin-feature-handoff"]
+    );
     assert!(
         builtins
             .iter()
@@ -1577,11 +1583,20 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
         snapshot
             .available_globals
             .iter()
-            .take(4)
+            .take(1)
             .all(|g| g.is_builtin)
     );
+    assert_eq!(
+        f.service
+            .default_pipelines(&f.project)
+            .unwrap()
+            .iter()
+            .map(|view| view.pipeline_id.as_str())
+            .collect::<Vec<_>>(),
+        ["builtin:star-repair", "builtin:sky-chart", "builtin:notes"]
+    );
 
-    // Reopening leaves the four templates unique and preserves zero user global count.
+    // Reopening leaves the template unique and preserves zero user global count.
     drop(snapshot);
     let _reopened = PersistenceService::initialize(f._data.path()).unwrap();
     let db = f.db();
@@ -1592,7 +1607,7 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(template_count, 4);
+    assert_eq!(template_count, 1);
 
     // User can still create all MAX_GLOBAL_PIPELINES user global pipelines.
     for idx in 0..MAX_GLOBAL_PIPELINES {
@@ -1617,9 +1632,10 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
 #[test]
 fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive_and_children() {
     let f = fixture();
+    // F28 3E (`I61`): the handoff is the template left; Notes became a default pipeline.
     let activated = saved(
         f.service
-            .activate_custom_pipeline(&f.project, "builtin-companion-notes")
+            .activate_custom_pipeline(&f.project, "builtin-feature-handoff")
             .unwrap(),
     );
     assert!(activated.is_builtin());
@@ -1660,7 +1676,7 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
                 project_id: f.project.clone(),
                 pipeline_id: activated.id.clone(),
                 trigger: Some(PipelineTrigger::DomainEvent {
-                    event: crate::custom_pipelines::DomainEvent::FeatureApproved,
+                    event: crate::custom_pipelines::DomainEvent::NoteCaptured,
                     stage: None,
                 }),
             })
@@ -1669,7 +1685,7 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
     assert_eq!(
         overridden.trigger_override,
         Some(PipelineTrigger::DomainEvent {
-            event: crate::custom_pipelines::DomainEvent::FeatureApproved,
+            event: crate::custom_pipelines::DomainEvent::NoteCaptured,
             stage: None,
         })
     );
@@ -1692,7 +1708,7 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
     }
     let child = saved(f.create_in(
         &f.project,
-        "My Companion Notes",
+        "My Feature Handoff",
         "project",
         Some(&activated.id),
         child_def.steps,
@@ -1707,10 +1723,18 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
 #[tokio::test]
 async fn canonical_pipeline_step_builds_hardened_context_and_refuses_custom_cli_backend() {
     let f = fixture();
-    let activated = saved(
-        f.service
-            .activate_custom_pipeline(&f.project, "builtin-companion-notes")
-            .unwrap(),
+    // F28 3E (`I61`): no template runs the Notes Scribe any more; a pipeline of the project
+    // with the same canonical step does, through the same path.
+    let activated = f.create(
+        "Notes Scribe copy",
+        vec![PipelineStep::Canonical(
+            crate::custom_pipelines::CanonicalStep {
+                id: "structure-note".into(),
+                label: "Notes Scribe".into(),
+                role: crate::custom_pipelines::CanonicalPipelineRole::NotesScribe,
+                instructions_append: String::new(),
+            },
+        )],
     );
     let run_id = f
         .service
@@ -1764,14 +1788,40 @@ fn domain_trigger_outbox_fires_on_all_four_events_and_dispatches_idempotently() 
     use ikore_sky::observatory::{ConstellationId, StarId};
 
     let f = fixture();
-    // Activate the three remaining domain-event built-in pipelines plus a
-    // project pipeline listening to Sky's `docs_stale` event.
-    for id in [
-        "builtin-companion-notes",
-        "builtin-checkpoint-visualizer",
-        "builtin-feature-handoff",
+    // Activate the remaining domain-event built-in pipeline plus project pipelines listening to
+    // the note, the Integrator checkpoint (F28 3E, `I61`: Notes and the Visualizer are no longer
+    // templates) and Sky's `docs_stale` event.
+    saved(
+        f.service
+            .activate_custom_pipeline(&f.project, "builtin-feature-handoff")
+            .unwrap(),
+    );
+    for (name, event, stage) in [
+        ("Note listener", DomainEvent::NoteCaptured, None),
+        (
+            "Integrator checkpoint listener",
+            DomainEvent::CheckpointReady,
+            Some("Integrator".to_owned()),
+        ),
     ] {
-        saved(f.service.activate_custom_pipeline(&f.project, id).unwrap());
+        saved(
+            f.service
+                .save_custom_pipeline(SaveCustomPipelineRequest {
+                    project_id: f.project.clone(),
+                    pipeline_id: None,
+                    expected_version: None,
+                    name: name.into(),
+                    description: String::new(),
+                    definition: CustomPipelineDefinitionV1 {
+                        schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
+                        trigger: PipelineTrigger::DomainEvent { event, stage },
+                        steps: vec![agent("listen")],
+                    },
+                    scope: Some("project".into()),
+                    parent_pipeline_id: None,
+                })
+                .unwrap(),
+        );
     }
     saved(
         f.service
@@ -1993,7 +2043,8 @@ fn deleting_a_project_purges_domain_trigger_outbox_and_keeps_builtins() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(remaining_builtins, 4);
+    // F28 3E (`I61`): the handoff is the only template a new installation seeds.
+    assert_eq!(remaining_builtins, 1);
 }
 
 #[test]

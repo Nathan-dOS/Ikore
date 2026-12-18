@@ -159,6 +159,15 @@ pub(crate) fn existing_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
         .cloned()
 }
 
+/// Tests register an app without an embedding provider, so nothing reaches a model server.
+#[cfg(test)]
+pub(crate) fn install_sky_app_for_tests(db_path: &Path, app: Arc<SkyApp>) {
+    sky_apps()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(db_path.to_path_buf(), app);
+}
+
 pub(crate) fn close_sky_app(db_path: &Path) -> Option<Arc<SkyApp>> {
     sky_apps()
         .lock()

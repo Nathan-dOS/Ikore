@@ -1,0 +1,420 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test-only integration helpers fail immediately when fixture setup is invalid"
+)]
+//! Feature 28 3E end to end: the default `star-repair` and `sky-chart` run in the supervisor's
+//! automation lane with a real Sky index, the official CLIs played by the `cli_fixture` binary
+//! on PATH (Path C tool calls). A code change makes Sky mark a Star stale and the repair
+//! publishes it; a consented chart describes the symbols without a Star; without consent the
+//! chart never reaches the CLI. No network, keyring or real provider.
+
+mod composition_support;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use composition_support::SilentEvents;
+use ikore_core::persistence_service::{ChartStart, CreateProjectRequest, PersistenceService};
+use ikore_core::terminals::TerminalService;
+use ikore_sky::observatory::{
+    StarAuthor, StarMetadataRecord, load_observatory_snapshot, render_star_metadata_file,
+};
+use ikore_test_support::{FixedEmbeddingGateway, MemoryCredentialStore};
+use rusqlite::Connection;
+use tokio_util::sync::CancellationToken;
+
+const STAR_REPAIR: &str = "builtin:star-repair";
+const SKY_CHART: &str = "builtin:sky-chart";
+const ORDER: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0A";
+const SHIPPING: &str = "con_01JDXK3M9Q7Z4V8B2N6C5T1R0F";
+const TOTAL_STAR: &str = "star_01JDXK3M9Q7Z4V8B2N6C5T1R3A";
+
+static PATH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+struct PathRestore(Option<std::ffi::OsString>);
+
+impl Drop for PathRestore {
+    fn drop(&mut self) {
+        // SAFETY: PATH_LOCK serializes every PATH mutation of this binary.
+        unsafe {
+            match &self.0 {
+                Some(path) => std::env::set_var("PATH", path),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+}
+
+struct Fixtures {
+    directory: tempfile::TempDir,
+    _restore: PathRestore,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Fixtures {
+    fn install() -> Self {
+        let lock = PATH_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let directory = tempfile::tempdir().unwrap();
+        // Every CLI name, so the host never finds a real CLI of the machine.
+        for name in ["codex", "claude", "gemini", "opencode", "agy"] {
+            std::fs::copy(
+                env!("CARGO_BIN_EXE_cli_fixture"),
+                directory
+                    .path()
+                    .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+        }
+        let original = std::env::var_os("PATH");
+        let mut paths = vec![directory.path().to_path_buf()];
+        if let Some(original) = &original {
+            paths.extend(std::env::split_paths(original));
+        }
+        // SAFETY: PATH_LOCK is held, and PathRestore puts the value back.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+        Self {
+            directory,
+            _restore: PathRestore(original),
+            _lock: lock,
+        }
+    }
+
+    /// How many times a default pipeline's agent was called.
+    fn default_calls(&self) -> usize {
+        std::fs::read_to_string(self.directory.path().join("default-pipelines.calls"))
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+}
+
+struct Harness {
+    data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
+    service: PersistenceService,
+    project: String,
+    runtime: Option<tokio::runtime::Runtime>,
+    worker: Option<tokio::task::JoinHandle<()>>,
+    stop: CancellationToken,
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+impl Harness {
+    fn start(write: impl FnOnce(&Path)) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        write(workspace.path());
+        git(workspace.path(), &["init", "-q", "-b", "main"]);
+        git(workspace.path(), &["config", "user.name", "Test"]);
+        git(
+            workspace.path(),
+            &["config", "user.email", "test@example.com"],
+        );
+        git(workspace.path(), &["add", "."]);
+        git(workspace.path(), &["commit", "-q", "-m", "initial"]);
+        let deps = ikore_core::AppCoreDependencies::default();
+        let service = PersistenceService::initialize_with_dependencies(
+            data.path(),
+            Arc::new(SilentEvents),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(FixedEmbeddingGateway::default()),
+            deps.clock,
+            deps.jitter,
+            deps.http_client,
+        )
+        .unwrap();
+        let project = service
+            .create_project(CreateProjectRequest {
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                name: Some("Defaults".into()),
+            })
+            .unwrap()
+            .project
+            .id;
+        // The repair and the chart run on the CLI and model the project gave the Integrator.
+        Connection::open(service.database_path())
+            .unwrap()
+            .execute(
+                "INSERT INTO cli_agent_configs(project_id, agent_role, execution_mode, backend, model,
+                     created_at, updated_at)
+                 VALUES(?1, 'integrator', 'cli_process', 'codex', 'gpt-5', 'now', 'now')",
+                [&project],
+            )
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let terminals = TerminalService::new(
+            service.database_path(),
+            runtime.handle().clone(),
+            Arc::new(SilentEvents),
+        )
+        .unwrap();
+        service.attach_terminal_service(Arc::new(terminals));
+        let stop = CancellationToken::new();
+        let worker = {
+            let service = service.clone();
+            let stop = stop.clone();
+            runtime.spawn(async move { service.run_job_worker_until(stop).await })
+        };
+        Self {
+            data,
+            workspace,
+            service,
+            project,
+            runtime: Some(runtime),
+            worker: Some(worker),
+            stop,
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.workspace.path()
+    }
+
+    /// The index as it was before the change, from a Sky that the engine does not use.
+    fn baseline(&self) {
+        let app =
+            ikore_core::sky_host::app::SkyApp::new_with(self.service.database_path(), None, false);
+        app.attach_persistence(self.service.clone());
+        app.ensure_project(&self.project, self.root()).unwrap();
+        app.writer().flush();
+    }
+
+    /// The app's own Sky reads the checkout and publishes a generation: the change against the
+    /// previous generation reaches the writer as Sky's events.
+    fn reindex(&self) {
+        let app = ikore_core::sky_host::app::sky_app(self.service.database_path());
+        app.attach_persistence(self.service.clone());
+        app.ensure_project(&self.project, self.root()).unwrap();
+        app.writer().flush();
+    }
+
+    fn executions(&self, pipeline: &str) -> Vec<(String, String)> {
+        Connection::open(self.service.database_path())
+            .unwrap()
+            .prepare(
+                "SELECT id, status FROM pipeline_executions WHERE pipeline_id=?1 ORDER BY created_at",
+            )
+            .unwrap()
+            .query_map([pipeline], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn wait_finished(&self, pipeline: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some((_, status)) = self
+                .executions(pipeline)
+                .into_iter()
+                .find(|(_, status)| matches!(status.as_str(), "completed" | "failed" | "paused"))
+            {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let db = Connection::open(self.service.database_path()).unwrap();
+                let dump = |sql: &str| -> Vec<String> {
+                    db.prepare(sql)
+                        .unwrap()
+                        .query_map([], |row| row.get::<_, String>(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap()
+                };
+                panic!(
+                    "{pipeline} never finished\nitems {:?}\nexecutions {:?}\nruns {:?}\nevents {:?}\nsky {:?}",
+                    dump("SELECT star_id||' '||state||' '||attempts FROM star_repair_items"),
+                    dump(
+                        "SELECT pipeline_id||' '||status||' '||COALESCE(error,'') FROM pipeline_executions"
+                    ),
+                    dump(
+                        "SELECT agent_id||' '||status||' '||COALESCE(error,'')||' '||COALESCE(substr(output_text,1,300),'') FROM pipeline_node_runs"
+                    ),
+                    dump(
+                        "SELECT pipeline_id||' '||outcome||' '||reason FROM pipeline_default_events"
+                    ),
+                    dump("SELECT event||' '||generation_seq FROM sky_events"),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn shut_down(&mut self) {
+        self.stop.cancel();
+        self.service.cancel_all_active_jobs();
+        if let Some(runtime) = self.runtime.take() {
+            if let Some(worker) = self.worker.take() {
+                runtime.block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_secs(30), worker).await;
+                });
+            }
+            runtime.shutdown_timeout(Duration::from_secs(10));
+        }
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
+}
+
+fn write_metadata(root: &Path) {
+    let snapshot = load_observatory_snapshot(root).unwrap();
+    for constellation in &snapshot.constellations {
+        for star in &constellation.stars {
+            std::fs::write(
+                root.join(format!("observatory/.sky/stars/{}.md", star.id.0)),
+                render_star_metadata_file(&StarMetadataRecord::Live {
+                    star_id: star.id.clone(),
+                    constellation_id: constellation.id.clone(),
+                    base: star.base.clone(),
+                    author: StarAuthor::Agent,
+                    origin_pulse: None,
+                    last_pulse: None,
+                }),
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn billing(root: &Path) {
+    std::fs::create_dir_all(root.join("src/billing")).unwrap();
+    std::fs::create_dir_all(root.join("observatory/billing")).unwrap();
+    std::fs::create_dir_all(root.join("observatory/.sky/stars")).unwrap();
+    std::fs::write(root.join("observatory/sky.toml"), "format_version = 1\n").unwrap();
+    std::fs::write(
+        root.join("src/billing/order.py"),
+        "class Order:\n    def __init__(self, subtotal, shipping):\n        self.subtotal = subtotal\n        self.shipping = shipping\n\n    def total(self):\n        subtotal = self.subtotal\n        shipping = self.shipping\n        return subtotal + shipping\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("observatory/billing/order.md"),
+        format!(
+            "---\ntype: component\nid: {ORDER}\ntitle: Order billing\nregion: src/billing\n---\n## Purpose\n\nOrder billing calculates the amount due.\n\n## Stars\n\n> [!star] {TOTAL_STAR} · behavior\n> Shipping is added to the subtotal of an order.\n> coordinates: `src/billing/order.py` · symbol: `billing.order.Order.total` · fp: `return subtotal + shipping`\n\n## Human notes\n\nNone yet.\n"
+        ),
+    )
+    .unwrap();
+    write_metadata(root);
+}
+
+fn shipping(root: &Path) {
+    std::fs::create_dir_all(root.join("src/shipping")).unwrap();
+    std::fs::create_dir_all(root.join("observatory/shipping")).unwrap();
+    std::fs::create_dir_all(root.join("observatory/.sky/stars")).unwrap();
+    std::fs::write(root.join("observatory/sky.toml"), "format_version = 1\n").unwrap();
+    std::fs::write(
+        root.join("src/shipping/rate.py"),
+        "def shipping_rate(weight):\n    return weight * 3\n\n\ndef free_shipping_threshold():\n    return 5000 + 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("observatory/shipping/rates.md"),
+        format!(
+            "---\ntype: component\nid: {SHIPPING}\ntitle: Shipping rates\nregion: src/shipping\n---\n## Purpose\n\nShipping rates of the shop.\n\n## Stars\n\n\n## Human notes\n\nNone yet.\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_code_change_makes_sky_mark_a_star_stale_and_the_repair_publishes_it_once() {
+    let fixtures = Fixtures::install();
+    let mut harness = Harness::start(billing);
+    harness.baseline();
+    assert!(
+        harness.executions(STAR_REPAIR).is_empty(),
+        "nothing is stale yet"
+    );
+
+    // The code changes: the Star's literal is gone, Sky marks it stale, the repair starts.
+    std::fs::write(
+        harness.root().join("src/billing/order.py"),
+        "class Order:\n    def __init__(self, subtotal, shipping):\n        self.subtotal = subtotal\n        self.shipping = shipping\n\n    def total(self):\n        subtotal = self.subtotal\n        shipping = self.shipping\n        return shipping + subtotal\n",
+    )
+    .unwrap();
+    git(
+        harness.root(),
+        &["commit", "-q", "-am", "reorder the total"],
+    );
+    harness.reindex();
+    assert_eq!(harness.wait_finished(STAR_REPAIR), "completed");
+    let items = harness.service.star_repair_items(&harness.project).unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].state, "published", "{items:?}");
+    let note =
+        std::fs::read_to_string(harness.root().join("observatory/billing/order.md")).unwrap();
+    assert!(note.contains("Repaired by the fixture from the code as it is now."));
+    assert!(note.contains("return shipping + subtotal"));
+    // One round, one agent run: the tool call and the final answer.
+    assert_eq!(fixtures.default_calls(), 2);
+
+    // A second pass over the lane starts nothing: one launch per stale event.
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(harness.executions(STAR_REPAIR).len(), 1);
+    harness.shut_down();
+
+    // History survives a restart, and a restart starts nothing new.
+    let reopened = PersistenceService::initialize(harness.data.path()).unwrap();
+    let history = reopened
+        .pipeline_executions(&harness.project, STAR_REPAIR)
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(fixtures.default_calls(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_consented_chart_describes_its_symbols_and_without_consent_never_calls_the_cli() {
+    let fixtures = Fixtures::install();
+    let harness = Harness::start(shipping);
+    harness.reindex();
+    let ChartStart::Skipped { reason } =
+        harness.service.request_sky_chart(&harness.project).unwrap()
+    else {
+        panic!("no consent, no chart");
+    };
+    assert!(reason.contains("consent"));
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(fixtures.default_calls(), 0, "zero calls without consent");
+
+    harness
+        .service
+        .set_brownfield_onboarding_consent(&harness.project, true)
+        .unwrap();
+    let ChartStart::Started { symbols, .. } =
+        harness.service.request_sky_chart(&harness.project).unwrap()
+    else {
+        panic!("the consented chart starts");
+    };
+    assert_eq!(symbols, 2);
+    assert_eq!(harness.wait_finished(SKY_CHART), "completed");
+    let rates =
+        std::fs::read_to_string(harness.root().join("observatory/shipping/rates.md")).unwrap();
+    assert_eq!(
+        rates
+            .matches("Charted by the fixture from the code shown.")
+            .count(),
+        2,
+        "{rates}"
+    );
+    assert_eq!(fixtures.default_calls(), 2);
+}

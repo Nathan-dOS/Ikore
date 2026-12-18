@@ -82,9 +82,14 @@ pub enum DomainEvent {
     DocsStale,
     /// A pulsation opened a checkpoint for review.
     CheckpointReady,
+    /// The default `Notes` pipeline structured a captured note (`N227`). Sent once, when the
+    /// note first becomes structured, and only to a repository pipeline that listens to it: the
+    /// Feature 27 outbox (`V79`) holds the four events of [`DomainEvent::ALL`] and no other.
+    NoteReady,
 }
 
 impl DomainEvent {
+    /// The events a Feature 27 pipeline box can listen to.
     pub const ALL: [Self; 4] = [
         Self::FeatureApproved,
         Self::NoteCaptured,
@@ -98,6 +103,7 @@ impl DomainEvent {
             Self::NoteCaptured => "note_captured",
             Self::DocsStale => "docs_stale",
             Self::CheckpointReady => "checkpoint_ready",
+            Self::NoteReady => "note_ready",
         }
     }
 
@@ -107,17 +113,59 @@ impl DomainEvent {
             Self::NoteCaptured => "Note captured",
             Self::DocsStale => "Docs stale",
             Self::CheckpointReady => "Checkpoint ready",
+            Self::NoteReady => "Note ready",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|event| event.as_str() == value)
+        Self::ALL
+            .into_iter()
+            .chain([Self::NoteReady])
+            .find(|event| event.as_str() == value)
     }
+}
+
+/// A trigger only repository pipelines take (`F28 3E`): `NoteReady` never reaches the Feature
+/// 27 outbox, so a box listening to it would never start.
+pub fn legacy_trigger_problem(trigger: &PipelineTrigger) -> Option<PipelineValidationError> {
+    matches!(
+        trigger,
+        PipelineTrigger::DomainEvent {
+            event: DomainEvent::NoteReady,
+            ..
+        }
+    )
+    .then(|| {
+        PipelineValidationError::new(
+            "trigger_file_only",
+            None,
+            "\"Note ready\" starts repository pipelines only.",
+        )
+    })
 }
 
 /// Exact warning returned when a pipeline references the retired Documentation Reconciler role (E12, 4-Q118).
 pub const RETIRED_RECONCILER_WARNING: &str =
     "This pipeline uses the retired Documentation Reconciler role.";
+
+/// Feature 28 3E (`N230`, `I61`): what replaced each Feature 27 template the default pipelines
+/// made redundant. An installation that activated one keeps it visible with this reason; it no
+/// longer runs nor listens.
+pub const REPLACED_NOTES_TEMPLATE_WARNING: &str =
+    "The default Notes pipeline replaced this template: it structures each captured note once.";
+pub const REPLACED_VISUALIZER_TEMPLATE_WARNING: &str =
+    "The Visualizer of each checkpoint replaced this template.";
+pub const RETIRED_LEARNING_TEMPLATE_WARNING: &str = "This template was retired while the Learning agent is on hold; its advisory action after Done stays.";
+
+/// The reason a retired built-in template no longer runs, by its key.
+pub fn retired_template_warning(template_key: &str) -> &'static str {
+    match template_key {
+        "builtin:companion-notes" => REPLACED_NOTES_TEMPLATE_WARNING,
+        "builtin:checkpoint-visualizer" => REPLACED_VISUALIZER_TEMPLATE_WARNING,
+        "builtin:post-pulsation-learning" => RETIRED_LEARNING_TEMPLATE_WARNING,
+        _ => RETIRED_RECONCILER_WARNING,
+    }
+}
 
 /// Out-of-pulsation canonical roles permitted in a canonical pipeline step.
 /// `DocumentationReconciler` is retired (E12, 1b-Q5, 4-Q118) and kept only so
@@ -463,6 +511,7 @@ pub fn validate_definition(
         ));
     }
     errors.extend(validate_trigger(&definition.trigger));
+    errors.extend(legacy_trigger_problem(&definition.trigger));
     if definition.steps.is_empty() {
         errors.push(PipelineValidationError::new(
             "steps_missing",

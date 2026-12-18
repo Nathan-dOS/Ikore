@@ -505,7 +505,7 @@ fn ceiling_in(db: &Connection, project_id: &str) -> Result<ProjectAccessCeiling,
         .unwrap_or_default())
 }
 
-fn current_branch(root: &Path) -> Option<String> {
+pub(crate) fn current_branch(root: &Path) -> Option<String> {
     let git = crate::sky_host::git_runner::CoreGitRunner::from_system_path().ok()?;
     ikore_sky::git_branch::read_current_branch_name(&git, root)
         .ok()

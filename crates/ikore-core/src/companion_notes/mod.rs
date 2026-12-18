@@ -8,6 +8,9 @@
 //! writes stays English.
 mod contract;
 mod failure;
+#[cfg(test)]
+#[path = "notes_pipeline_tests.rs"]
+mod notes_pipeline_tests;
 mod runtime;
 mod service;
 #[cfg(test)]

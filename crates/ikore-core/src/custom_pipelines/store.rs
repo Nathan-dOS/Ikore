@@ -13,10 +13,9 @@ use crate::custom_pipelines::{
     CustomPipelinesSnapshot, DecidePipelineGateRequest, MAX_ACTIVE_PIPELINES,
     MAX_DESCRIPTION_CHARS, MAX_GATE_NOTE_BYTES, MAX_PROJECT_PIPELINES, PipelineRunStatus,
     PipelineRunView, PipelineStep, PipelineStepRunView, PipelineTrigger, PipelineValidationError,
-    RECENT_RUNS_PER_PIPELINE, RETIRED_RECONCILER_WARNING, SaveCustomPipelineOutcome,
-    SaveCustomPipelineRequest, StepRunStatus, StepTransport, child_changes,
-    definition_retired_role_warning, parse_child, parse_definition, resolve_child,
-    validate_definition, validate_name,
+    RECENT_RUNS_PER_PIPELINE, SaveCustomPipelineOutcome, SaveCustomPipelineRequest, StepRunStatus,
+    StepTransport, child_changes, definition_retired_role_warning, parse_child, parse_definition,
+    resolve_child, validate_definition, validate_name,
 };
 use crate::custom_pipelines::{
     GlobalPipelineSummary, MAX_GLOBAL_PIPELINES, SetPipelineTriggerRequest, validate_trigger,
@@ -149,10 +148,12 @@ pub(super) fn retired_warning_for(
     if let Some(warning) = definition_retired_role_warning(definition) {
         return Some(warning);
     }
-    if template_key
-        .is_some_and(|key| !super::custom_pipeline_templates::is_known_builtin_template(key))
+    if let Some(key) = template_key
+        && !super::custom_pipeline_templates::is_known_builtin_template(key)
     {
-        return Some(RETIRED_RECONCILER_WARNING);
+        return Some(ikore_contracts::custom_pipeline::retired_template_warning(
+            key,
+        ));
     }
     None
 }
@@ -1423,7 +1424,10 @@ impl PersistenceService {
                     "Only a global pipeline has a trigger of this project. Edit the pipeline instead.",
                 );
             }
-            let errors = validate_trigger(trigger);
+            let mut errors = validate_trigger(trigger);
+            errors.extend(ikore_contracts::custom_pipeline::legacy_trigger_problem(
+                trigger,
+            ));
             if !errors.is_empty() {
                 return Ok(SaveCustomPipelineOutcome::Invalid { errors });
             }
