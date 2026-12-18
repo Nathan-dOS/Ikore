@@ -159,3 +159,70 @@ fn the_implementation_takes_one_input_at_intake_and_exports_once_at_the_integrat
         DomainEvent::CheckpointReady
     );
 }
+
+#[test]
+fn a_role_is_refused_a_search_it_was_not_given_and_the_ports_take_one_exporter() {
+    let context = HostSearchContext {
+        project_id: "project".into(),
+        branch_ref: "main".into(),
+        head_oid: "head".into(),
+        execution_id: "pipeline-agent:e:intake".into(),
+        active_feature_constellation: None,
+        required_context_paths: Vec::new(),
+        active_stage_role: None,
+        stage_allowed_kinds: None,
+    };
+    let intake = crate::sky_host::agent_policy::effective_sky_policy(
+        Some(&granted(DefaultAgentRole::Intake)),
+        &context,
+    );
+    let refused = ikore_sky::tools::authorize_sky_capability(
+        &intake,
+        &SkyCapability::Search(ikore_sky::search::SearchQueryType::Symbol),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        ikore_sky::tools::ToolErrorEnvelope::of(ikore_sky::tools::ToolErrorCode::TypeNotGranted)
+    );
+    ikore_sky::tools::authorize_sky_capability(
+        &intake,
+        &SkyCapability::Search(ikore_sky::search::SearchQueryType::Docs),
+    )
+    .unwrap();
+    // A second exporter at the close is refused by the contract (`N3`).
+    let (input, mut output) = implementation_ports().unwrap();
+    output.exporters.push(AgentId::try_new("code").unwrap());
+    let file = ikore_contracts::pipeline_file::PipelineFileV1 {
+        schema_version: 1,
+        name: "Implementation".into(),
+        description: None,
+        retrigger: Default::default(),
+        always_foreground: false,
+        may_exceed_quota: false,
+        silent: false,
+        max_tokens_per_execution: None,
+        artifact_types: Vec::new(),
+        agents: ["intake", "code", "integrator"]
+            .into_iter()
+            .map(|id| {
+                serde_yaml::from_str(&format!(
+                    "{{id: {id}, instructions: Work., agent: {{transport: cli, backend: codex, model: m}}}}"
+                ))
+                .unwrap()
+            })
+            .collect(),
+        links: Vec::new(),
+        actions: Vec::new(),
+        max_hops: None,
+        input,
+        output: Some(output),
+    };
+    let codes: Vec<String> = file.validate().into_iter().map(|v| v.code).collect();
+    assert!(
+        codes
+            .iter()
+            .any(|code| code.starts_with("pipeline_file.output_exporter")),
+        "{codes:?}"
+    );
+}

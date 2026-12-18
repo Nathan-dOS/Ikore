@@ -105,3 +105,33 @@ fn every_round_of_an_agent_spends_from_one_sky_balance() {
         crate::persistence_service::pipeline_engine::agent_sky_key("execution-2", "coder")
     );
 }
+
+#[test]
+fn a_second_round_cannot_spend_what_the_first_round_used() {
+    use ikore_sky::tools::ToolErrorCode;
+    use ikore_sky::tools::state::{StepRegistration, StepStateStore};
+    let store = StepStateStore::default();
+    let key = crate::persistence_service::pipeline_engine::agent_sky_key("execution-1", "coder");
+    // Round 1 opens the step with the Intake's 3 queries and spends them.
+    store
+        .open_step(StepRegistration::own_project(key.clone(), "project", 3, 0))
+        .unwrap();
+    store.reserve_queries(&key, 3, 3).unwrap();
+    // Round 2 of the same agent opens the same step: the balance is what is left (`N226`).
+    let round_two =
+        crate::persistence_service::pipeline_engine::agent_sky_key("execution-1", "coder");
+    store
+        .open_step(StepRegistration::own_project(
+            round_two.clone(),
+            "project",
+            3,
+            0,
+        ))
+        .unwrap();
+    assert_eq!(store.remaining_queries(&round_two).unwrap(), 0);
+    let refused = store.reserve_queries(&round_two, 1, 3).unwrap_err();
+    assert_eq!(
+        refused,
+        ikore_sky::tools::ToolErrorEnvelope::of(ToolErrorCode::BudgetExhausted)
+    );
+}
