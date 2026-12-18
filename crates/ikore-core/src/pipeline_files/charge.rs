@@ -36,6 +36,7 @@ use super::pipeline_defaults::{
     pulsing_in,
 };
 use super::pipeline_engine::now_text;
+use super::project_portrait::StepStart;
 use super::sky_chart::{ChartOrigin, ChartStart, consented_in, symbol_counts};
 use super::{PersistenceService, PersistenceServiceError as Error};
 
@@ -438,6 +439,21 @@ fn execution_run_ms(db: &Connection, execution_id: &str) -> Result<Option<i64>, 
 /// What only the developer can clear: the charge pauses with it.
 const BRANCH_PAUSE_PREFIX: &str = "Check out `";
 /// The commit trailer that ties a layer's commit to its charge, so a restart finds it.
+/// Whether the tokens the charge spent reached its own ceiling, checked only before a step that
+/// spends tokens.
+fn ceiling_reached(db: &Connection, charge: &ChargeRow) -> Result<bool, Error> {
+    let Some(ceiling) = charge.token_ceiling else {
+        return Ok(false);
+    };
+    let spent: i64 = db.query_row(
+        "SELECT (SELECT COALESCE(SUM(tokens), 0) FROM project_charge_batches WHERE charge_id=?1)
+              + (SELECT COALESCE(SUM(tokens), 0) FROM project_charge_steps WHERE charge_id=?1)",
+        [&charge.id],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(spent).unwrap_or_default() >= ceiling)
+}
+
 fn layer_trailer(charge_id: &str, layer: u8) -> String {
     format!("Ikore-Charge: {charge_id} layer {layer}")
 }
@@ -559,6 +575,17 @@ impl PersistenceService {
                 now
             ],
         )?;
+        if inserted == 1 {
+            // The Teodolito's model is fixed with the charge (`N265`).
+            let (portrait, light) =
+                super::project_portrait::strongest_model_in(&tx, project_id, &choice)?;
+            tx.execute(
+                "INSERT INTO project_charge_portrait_models(charge_id, backend, model, light,
+                     created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![id, portrait.backend, portrait.model, light, now],
+            )?;
+        }
         tx.commit()?;
         if inserted == 0 {
             return refuse("A charge of this project is already under way.");
@@ -658,6 +685,20 @@ impl PersistenceService {
                   WHERE charge_id=?1 AND state='running'",
                 params![charge_id, now],
             )?;
+            let mut running = running;
+            running.extend(
+                tx.prepare(
+                    "SELECT execution_id FROM project_charge_steps
+                      WHERE charge_id=?1 AND state='running'",
+                )?
+                .query_map([charge_id], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?,
+            );
+            tx.execute(
+                "UPDATE project_charge_steps SET state='failed', finished_at=?2
+                  WHERE charge_id=?1 AND state='running'",
+                params![charge_id, now],
+            )?;
             tx.commit()?;
             running
         };
@@ -676,14 +717,26 @@ impl PersistenceService {
     /// Takes a paused charge up again at its next batch. Failures before the pause no longer
     /// count toward the two in a row.
     pub fn resume_project_charge(&self, charge_id: &str) -> Result<(), Error> {
-        let db = self.connection()?;
-        db.execute(
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let resumed = tx.execute(
             "UPDATE project_charges SET paused=0, pause_reason=NULL, updated_at=?2,
                  resume_seq=(SELECT COALESCE(MAX(seq), 0) FROM project_charge_batches
                               WHERE charge_id=?1)
               WHERE id=?1 AND state NOT IN ('done', 'stopped')",
             params![charge_id, now_text(self)],
         )?;
+        // The failed steps of layers 3 and 4 count again from here too.
+        if resumed == 1 {
+            tx.execute(
+                "INSERT INTO project_charge_resume_points(charge_id, step_seq)
+                 VALUES(?1, (SELECT COALESCE(MAX(seq), 0) FROM project_charge_steps
+                              WHERE charge_id=?1))
+                 ON CONFLICT(charge_id) DO UPDATE SET step_seq=excluded.step_seq",
+                [charge_id],
+            )?;
+        }
+        tx.commit()?;
         self.runtime_control.wakeup.notify_waiters();
         Ok(())
     }
@@ -743,8 +796,14 @@ impl PersistenceService {
         )?;
         let batches = db
             .prepare(
-                "SELECT seq, phase, execution_id, symbols, state, tokens, duration_ms
-                   FROM project_charge_batches WHERE charge_id=?1 ORDER BY seq",
+                "SELECT seq, phase, execution_id, symbols, state, tokens, duration_ms FROM (
+                     SELECT seq, phase, execution_id, symbols, state, tokens, duration_ms
+                       FROM project_charge_batches WHERE charge_id=?1
+                     UNION ALL
+                     SELECT seq, phase, execution_id, json_array_length(items_json), state,
+                            tokens, duration_ms
+                       FROM project_charge_steps WHERE charge_id=?1)
+                  ORDER BY CASE phase WHEN 'layer_3' THEN 1 WHEN 'layer_4' THEN 2 ELSE 0 END, seq",
             )?
             .query_map([&id], |row| {
                 Ok(ChargeBatchView {
@@ -861,7 +920,7 @@ impl PersistenceService {
             return Ok(false);
         }
         // The batch that ended is recorded first; the next one may start in the same step.
-        let settled = self.settle_charge_batches(&charge)?;
+        let settled = self.settle_charge_batches(&charge)? | self.settle_charge_steps(&charge)?;
         let Some(charge) = charge_row(&*self.connection()?, charge_id)? else {
             return Ok(settled);
         };
@@ -869,7 +928,8 @@ impl PersistenceService {
             return Ok(settled);
         }
         let running: bool = self.connection()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_charge_batches WHERE charge_id=?1 AND state='running')",
+            "SELECT EXISTS(SELECT 1 FROM project_charge_batches WHERE charge_id=?1 AND state='running')
+                 OR EXISTS(SELECT 1 FROM project_charge_steps WHERE charge_id=?1 AND state='running')",
             [charge_id],
             |row| row.get(0),
         )?;
@@ -883,12 +943,10 @@ impl PersistenceService {
             ChargeState::AwaitingConfirmation => false,
             ChargeState::Layer1 => self.skeleton_step(&charge, &root).await?,
             ChargeState::Layer2 => self.stars_step(&charge, &root).await?,
-            // Layers 3 and 4 and the review arrive with cut 2.
-            ChargeState::Layer3
-            | ChargeState::Layer4
-            | ChargeState::Review
-            | ChargeState::Done
-            | ChargeState::Stopped => false,
+            ChargeState::Layer3 => self.summaries_step(&charge, &root).await?,
+            ChargeState::Layer4 => self.portrait_step(&charge, &root).await?,
+            // The review never holds the charge (`N266`): it ends after layer 4.
+            ChargeState::Review | ChargeState::Done | ChargeState::Stopped => false,
         };
         Ok(settled || stepped)
     }
@@ -1040,21 +1098,14 @@ impl PersistenceService {
                 )?;
                 return Ok(BatchStart::Waiting);
             }
-            if let Some(ceiling) = charge.token_ceiling {
-                let spent: i64 = db.query_row(
-                    "SELECT COALESCE(SUM(tokens), 0) FROM project_charge_batches WHERE charge_id=?1",
-                    [&charge.id],
-                    |row| row.get(0),
+            if ceiling_reached(&db, charge)? {
+                pause(
+                    &db,
+                    &charge.id,
+                    "The charge reached its own token ceiling.",
+                    &now,
                 )?;
-                if u64::try_from(spent).unwrap_or_default() >= ceiling {
-                    pause(
-                        &db,
-                        &charge.id,
-                        "The charge reached its own token ceiling.",
-                        &now,
-                    )?;
-                    return Ok(BatchStart::Waiting);
-                }
+                return Ok(BatchStart::Waiting);
             }
         }
         match self.start_sky_chart(
@@ -1167,6 +1218,7 @@ impl PersistenceService {
     }
 
     /// Waits while a chart or a repair of the project runs: their files are not the charge's.
+    /// The charge's own summaries and portrait are its steps, never "others".
     fn others_writing(&self, charge: &ChargeRow) -> Result<bool, Error> {
         Ok(self.connection()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM pipeline_executions
@@ -1208,7 +1260,6 @@ impl PersistenceService {
     }
 
     /// Layer 2: batches of the Sky Charter until every public symbol has a Star, then the commit.
-    /// Layers 3 and 4 arrive with cut 2: until then the charge ends after layer 2.
     async fn stars_step(&self, charge: &ChargeRow, root: &Path) -> Result<bool, Error> {
         match self.start_charge_batch(charge)? {
             BatchStart::Started => Ok(true),
@@ -1223,11 +1274,215 @@ impl PersistenceService {
                     2,
                     "the Stars",
                     ChargeState::Layer2,
-                    ChargeState::Done,
+                    ChargeState::Layer3,
                 )
                 .await
             }
         }
+    }
+
+    /// Records the steps of layers 3 and 4 whose execution ended. Two failed steps in a row pause
+    /// the charge. `true` when one ended.
+    fn settle_charge_steps(&self, charge: &ChargeRow) -> Result<bool, Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        let ended: Vec<(u32, String, String)> = tx
+            .prepare(
+                "SELECT s.seq, s.execution_id, e.status FROM project_charge_steps s
+                   JOIN pipeline_executions e ON e.id=s.execution_id
+                  WHERE s.charge_id=?1 AND s.state='running'
+                    AND e.status IN ('completed', 'failed', 'cancelled')",
+            )?
+            .query_map([&charge.id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let any = !ended.is_empty();
+        for (seq, execution, status) in ended {
+            let tokens = execution_tokens(&tx, &execution)?;
+            let duration = execution_run_ms(&tx, &execution)?;
+            tx.execute(
+                "UPDATE project_charge_steps SET state=?3, tokens=?4, duration_ms=?5, finished_at=?6
+                  WHERE charge_id=?1 AND seq=?2",
+                params![
+                    charge.id,
+                    seq,
+                    if status == "completed" {
+                        "completed"
+                    } else {
+                        "failed"
+                    },
+                    tokens.and_then(|value| i64::try_from(value).ok()),
+                    duration.map(|value| value.max(0)),
+                    now
+                ],
+            )?;
+        }
+        if any {
+            let last: Vec<String> = tx
+                .prepare(
+                    "SELECT state FROM project_charge_steps
+                      WHERE charge_id=?1
+                        AND seq > COALESCE((SELECT step_seq FROM project_charge_resume_points
+                                             WHERE charge_id=?1), 0)
+                      ORDER BY seq DESC LIMIT ?2",
+                )?
+                .query_map(params![charge.id, FAILED_BATCHES_IN_A_ROW], |row| {
+                    row.get(0)
+                })?
+                .collect::<Result<_, _>>()?;
+            if last.len() == FAILED_BATCHES_IN_A_ROW as usize
+                && last.iter().all(|state| state == "failed")
+            {
+                pause(
+                    &tx,
+                    &charge.id,
+                    "A step of the charge failed twice in a row; resume the charge to try again.",
+                    &now,
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(any)
+    }
+
+    fn step_started(&self, charge: &ChargeRow, start: StepStart) -> Result<bool, Error> {
+        let now = now_text(self);
+        match start {
+            StepStart::Started(_) => Ok(true),
+            StepStart::Pause(reason) => {
+                pause(&*self.connection()?, &charge.id, &reason, &now)?;
+                Ok(false)
+            }
+            StepStart::Wait(reason) => {
+                set_note(&*self.connection()?, &charge.id, &reason, &now)?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Layer 3: the `Purpose` of each module from its Stars, a batch at a time, then the commit.
+    async fn summaries_step(&self, charge: &ChargeRow, root: &Path) -> Result<bool, Error> {
+        if self.others_writing(charge)? {
+            return Ok(false);
+        }
+        let Some(items) = self.summary_items(&charge.id, root)? else {
+            pause(
+                &*self.connection()?,
+                &charge.id,
+                "The Observatory could not be read; layer 3 waits for it to be fixed.",
+                &now_text(self),
+            )?;
+            return Ok(false);
+        };
+        if items.is_empty() {
+            return self
+                .finish_layer(
+                    charge,
+                    root,
+                    3,
+                    "the module summaries",
+                    ChargeState::Layer3,
+                    ChargeState::Layer4,
+                )
+                .await;
+        }
+        if ceiling_reached(&*self.connection()?, charge)? {
+            pause(
+                &*self.connection()?,
+                &charge.id,
+                "The charge reached its own token ceiling.",
+                &now_text(self),
+            )?;
+            return Ok(false);
+        }
+        let take = self.summary_batch_size()?.min(items.len());
+        let start = self.start_summary_step(
+            &charge.id,
+            &charge.project_id,
+            &charge.branch_ref,
+            &charge.choice,
+            charge.may_exceed_quota,
+            &items[..take],
+        )?;
+        self.step_started(charge, start)
+    }
+
+    /// Layer 4: the facts at zero tokens, the Teodolito's portrait in the `hub`, then the commit.
+    /// The proposals wait for the developer; they are never in this commit (`N264`).
+    async fn portrait_step(&self, charge: &ChargeRow, root: &Path) -> Result<bool, Error> {
+        let written: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM architecture_portraits
+                WHERE charge_id=?1 AND map_json IS NOT NULL)",
+            [&charge.id],
+            |row| row.get(0),
+        )?;
+        if written {
+            if self.others_writing(charge)? {
+                return Ok(false);
+            }
+            return self
+                .finish_layer(
+                    charge,
+                    root,
+                    4,
+                    "the portrait",
+                    ChargeState::Layer4,
+                    ChargeState::Done,
+                )
+                .await;
+        }
+        // The import graph being read now would make the facts partial: wait for it.
+        let reading: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE project_id=?1
+                AND kind IN ('brownfield_map', 'brownfield_resolve') AND status='running')",
+            [&charge.project_id],
+            |row| row.get(0),
+        )?;
+        if reading {
+            set_note(
+                &*self.connection()?,
+                &charge.id,
+                "The import graph is being read; the portrait waits for it.",
+                &now_text(self),
+            )?;
+            return Ok(false);
+        }
+        if ceiling_reached(&*self.connection()?, charge)? {
+            pause(
+                &*self.connection()?,
+                &charge.id,
+                "The charge reached its own token ceiling.",
+                &now_text(self),
+            )?;
+            return Ok(false);
+        }
+        let pinned: Option<(String, String, bool)> = self
+            .connection()?
+            .query_row(
+                "SELECT backend, model, light FROM project_charge_portrait_models WHERE charge_id=?1",
+                [&charge.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (choice, light) = match pinned {
+            Some((backend, model, light)) => (DefaultAgentChoice { backend, model }, light),
+            None => super::project_portrait::strongest_model_in(
+                &*self.connection()?,
+                &charge.project_id,
+                &charge.choice,
+            )?,
+        };
+        let start = self.start_portrait_step(
+            &charge.id,
+            &charge.project_id,
+            &charge.branch_ref,
+            &choice,
+            light,
+            charge.may_exceed_quota,
+        )?;
+        self.step_started(charge, start)
     }
 
     /// Ensures a Constellation per Region of the public symbols that has none, through Sky's own
@@ -1463,7 +1718,7 @@ impl PersistenceService {
             set_note(
                 &tx,
                 &charge.id,
-                "Layers 1 and 2 are committed; the portrait arrives with the next cut.",
+                "The four layers are committed; the proposals wait for your review.",
                 &now,
             )?;
         }

@@ -34,13 +34,22 @@ pub const STAR_REPAIR: &str = "builtin:star-repair";
 pub const SKY_CHART: &str = "builtin:sky-chart";
 /// The structuring of a captured note (`N227`).
 pub const NOTES: &str = "builtin:notes";
+/// Layer 3 of the charge of the whole project: the Purpose of each module (`N261`).
+pub const SKY_SUMMARY: &str = "builtin:sky-summary";
+/// Layer 4 of the charge: the architecture portrait and its proposals (`N269`).
+pub const ARCHITECTURE_PORTRAIT: &str = "builtin:architecture-portrait";
 /// Every default pipeline of the app, in the order the Pipelines screen lists them.
 pub const DEFAULT_PIPELINES: [&str; 3] = [STAR_REPAIR, SKY_CHART, NOTES];
+/// The app's own pipelines that only the charge of the whole project starts (F28-Q91): they
+/// are not on the Pipelines screen, and run only inside a charge the developer chose.
+pub const CHARGE_PIPELINES: [&str; 2] = [SKY_SUMMARY, ARCHITECTURE_PORTRAIT];
 
 /// The single agent of each default.
 pub const STAR_REPAIRER: &str = "star-repairer";
 pub const SKY_CHARTER: &str = "sky-charter";
 pub const NOTES_SCRIBE: &str = "notes-scribe";
+pub const MODULE_SUMMARIZER: &str = "module-summarizer";
+pub const TEODOLITO: &str = "teodolito";
 
 /// Automatic rounds of the repair and the chart: a Star or a symbol the host still rejects
 /// after them is set aside with its reason (`N221`).
@@ -55,6 +64,30 @@ pub const DEFAULT_THINKING_LEVEL: &str = "low";
 const STAR_REPAIRER_INSTRUCTIONS: &str = "You are the Star Repairer of Ikore. Sky marked the Stars listed in the input stale: the code their Coordinates point at changed. For each Star, read why it is stale and the current code shown, then do one of three things. Update it so it describes the code as it is now: call propose_stars with an upsert that keeps the Star's id, base, constellation and kind, with a Coordinate whose fp is a short literal taken from the code shown. Propose deleting it when what it described no longer exists: call propose_stars with a delete. Or leave it untouched when the change is a conflict of meaning that only a person can settle. Use the Star's id as the proposal key. Never describe code the input does not show. End with one line per Star: `<star id>: updated`, `<star id>: delete` or `<star id>: conflict: <reason>`.";
 
 const SKY_CHARTER_INSTRUCTIONS: &str = "You are the Sky Charter of Ikore. The input lists public symbols of this repository that have no Star yet, with their code. Describe each one as one Star: what it does or guarantees, in one or two plain sentences, with the kind that fits (behavior, contract, invariant, data_model, config, flow, glossary or gotcha). First make sure its Constellation exists with propose_constellation ensure, then call propose_stars with an upsert whose Coordinate is the symbol's path and name, and whose fp is a short literal taken from the symbol's code. Use `<path>#<symbol>` as the proposal key. Describe only the listed symbols and only from the code shown. End with one line per symbol: `<path>#<symbol>: charted` or `<path>#<symbol>: skipped: <reason>`.";
+
+const MODULE_SUMMARIZER_INSTRUCTIONS: &str = "You are the Sky Charter of Ikore, summarizing modules. The input lists component Constellations of this repository, each with its Stars. For each Constellation, write its Purpose section: what the module does and how its parts fit together, in two to four plain English sentences, only from the Stars shown; never read the code. Call propose_constellation with op set_prose, the Constellation's id, heading Purpose, the Purpose sectionBase the input gives and your text; call op inspect only if Sky answers that the section changed. Use the Constellation's id as the proposal key. End with one line per Constellation: `<id>: summarized` or `<id>: skipped: <reason>`.";
+
+const TEODOLITO_INSTRUCTIONS: &str = r#"You are the Teodolito of Ikore. The input gives facts about this repository that the app computed (its parts, its Regions, imports between them counted by source file, cycles, entry points, the dependencies each manifest declares and the documents found), the summary of each module, and the repository's documentation. You never see the code. Write the architecture portrait and propose the decisions the facts support, in English.
+
+Answer with one JSON object in a ```json block, and nothing else after it:
+{"map": {"system": "...", "parts": "...", "modules": "...", "startHere": "..."}, "decisions": [ ... ]}
+
+- map.system: what the project is and what it talks to outside (databases, APIs, queues), from the manifests and the documents.
+- map.parts: each part and its role, and the arrows between parts.
+- map.modules: the modules of each part, with their arrows and summaries.
+- map.startHere: where to start reading, from the entry points.
+
+Each decision: {"key": "kebab-case", "title": "...", "statement": "...", "checker": "app" | "agent", "origin": "observed" | "declared" | "both", "citation": {...}, "cases": N, "exceptions": ["..."], "document": {"path": "...", "excerpt": "..."}}.
+- citation is one fact, counted as the input counts it:
+  {"fact": "no_dependency", "scope": "parts" | "regions", "from": "...", "to": "..."} (cases: measured files of from; exceptions: those that import to),
+  {"fact": "allowed_dependencies", "scope": "...", "from": "...", "allowed": ["..."]} (cases: measured files of from; exceptions: those that import anything else),
+  {"fact": "no_cycle", "scope": "..."} (cases: units with measured files; exceptions: units in a cycle),
+  {"fact": "location", "pattern": "*_tests.rs", "within": ["dir"]} (cases: files whose name matches; exceptions: those outside),
+  {"fact": "dependency_only_in", "dependency": "...", "parts": ["..."]} (cases: parts with a manifest; exceptions: other parts that declare it).
+- checker is "app" when the fact alone checks the rule; "agent" when checking it needs reading code.
+- origin is "declared" or "both" only when a document states the decision; then document quotes the document word for word.
+- Propose a pattern that holds with no exception, or one with few exceptions you list by path or unit. The app counts every fact again: a wrong count comes back to you.
+- Never cite a part or Region the facts do not list. A part the facts mark not measured has no dependency facts: say so in the map, never guess."#;
 
 const NOTES_SCRIBE_INSTRUCTIONS: &str = "You are the Notes Scribe of Ikore. Structure the developer's note in their own language, from their words only. You have no tools, no repository and no Sky.";
 
@@ -170,6 +203,11 @@ pub fn is_default_pipeline(pipeline_id: &str) -> bool {
     DEFAULT_PIPELINES.contains(&pipeline_id)
 }
 
+/// True for any pipeline the app itself defines: a default or a pipeline of the charge.
+pub fn is_builtin_pipeline(pipeline_id: &str) -> bool {
+    is_default_pipeline(pipeline_id) || CHARGE_PIPELINES.contains(&pipeline_id)
+}
+
 /// The definition of a default, with the CLI and model its agent runs on. The repair and the
 /// chart run on those the project gave the Integrator (`choice`); the Notes Scribe answers
 /// through its own role route, so `choice` is ignored for it.
@@ -210,6 +248,32 @@ pub fn default_definition(
                 stage: None,
             },
         )),
+        SKY_SUMMARY => Some(single_agent(
+            "Module summaries",
+            "Writes the Purpose of each module from its Stars, during the charge of the whole project.",
+            block(
+                MODULE_SUMMARIZER,
+                "Sky Charter",
+                MODULE_SUMMARIZER_INSTRUCTIONS,
+                cli_agent(choice),
+                Some(crate::pipeline_files::sky_matrix::module_summary_grant()),
+                host_loop(DEFAULT_LOOP_ROUNDS, true, false),
+            ),
+            PortTrigger::Manual,
+        )),
+        ARCHITECTURE_PORTRAIT => Some(single_agent(
+            "Architecture portrait",
+            "Writes the portrait of the architecture and proposes the rules the facts support.",
+            block(
+                TEODOLITO,
+                "Teodolito",
+                TEODOLITO_INSTRUCTIONS,
+                cli_agent(choice),
+                Some(crate::pipeline_files::sky_matrix::teodolito_grant()),
+                host_loop(DEFAULT_LOOP_ROUNDS, true, true),
+            ),
+            PortTrigger::Manual,
+        )),
         NOTES => {
             let mut notes = single_agent(
                 "Notes",
@@ -248,7 +312,7 @@ pub(crate) fn enabled_in(
     project_id: &str,
     pipeline_id: &str,
 ) -> Result<bool, Error> {
-    if !is_default_pipeline(pipeline_id) {
+    if !is_builtin_pipeline(pipeline_id) {
         return Ok(false);
     }
     let off: bool = db.query_row(
@@ -413,11 +477,12 @@ impl PersistenceService {
             let db = self.connection()?;
             db.prepare(
                 "SELECT id, status FROM pipeline_executions
-                  WHERE pipeline_id IN (?1, ?2) AND status IN ('interrupted', 'paused')",
+                  WHERE pipeline_id IN (?1, ?2, ?3, ?4) AND status IN ('interrupted', 'paused')",
             )?
-            .query_map(params![STAR_REPAIR, SKY_CHART], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
+            .query_map(
+                params![STAR_REPAIR, SKY_CHART, SKY_SUMMARY, ARCHITECTURE_PORTRAIT],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
             .collect::<Result<_, _>>()?
         };
         let mut moved = false;

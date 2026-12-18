@@ -290,6 +290,7 @@ fn main() {
         // counted, so a test proves how many times a default reached its agent.
         if stdin.contains("You are the Star Repairer of Ikore")
             || stdin.contains("You are the Sky Charter of Ikore")
+            || stdin.contains("You are the Teodolito of Ikore")
         {
             if let Ok(path) = env::current_exe() {
                 let calls = path.with_file_name("default-pipelines.calls");
@@ -300,7 +301,13 @@ fn main() {
                     .unwrap();
                 let _ = writeln!(log, "{backend}");
             }
-            let text = default_pipeline_answer(&stdin);
+            let text = if stdin.contains("You are the Teodolito of Ikore") {
+                teodolito_answer()
+            } else if stdin.contains("summarizing modules") {
+                module_summary_answer(&stdin)
+            } else {
+                default_pipeline_answer(&stdin)
+            };
             emit_official_text(backend, &args, &text);
             return;
         }
@@ -1120,6 +1127,55 @@ fn return_of(block: &str, symbol: &str) -> String {
 
 /// Feature 28 3E: the Star Repairer updates each Star from the code shown, and the Sky Charter
 /// describes each symbol, both through one Path C tool call; then they report each item.
+/// Feature 28 3G: the Teodolito writes a portrait from the facts and proposes nothing.
+fn teodolito_answer() -> String {
+    let portrait = serde_json::json!({"map": {
+        "system": "The fixture project computes shipping rates and taxes.",
+        "parts": "The project is a single part.",
+        "modules": "Shipping computes rates and tax computes the value added tax.",
+        "startHere": "Start with the shipping module."
+    }, "decisions": []});
+    format!("```json\n{portrait}\n```")
+}
+
+/// Feature 28 3G: the summarizer writes the Purpose of the first module of its batch, whose
+/// section is still empty, and leaves the others for the host to send back.
+fn module_summary_answer(stdin: &str) -> String {
+    let ids: Vec<&str> = stdin
+        .split("### `")
+        .skip(1)
+        .filter_map(|block| block.split('`').next())
+        .collect();
+    if stdin.contains("Sky tool result") {
+        return ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                if index == 0 {
+                    format!("{id}: summarized")
+                } else {
+                    format!("{id}: skipped: one module per fixture call")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let Some(id) = ids.first() else {
+        return "Nothing to summarize.".to_owned();
+    };
+    let constellation = ikore_sky::observatory::ConstellationId((*id).to_owned());
+    let base = ikore_sky::observatory::compute_section_base(&constellation, "Purpose", "");
+    serde_json::json!({"propose_constellation": {
+        "op": "set_prose",
+        "key": id,
+        "constellation": id,
+        "heading": "Purpose",
+        "sectionBase": base,
+        "text": "This module computes the value added tax of an amount."
+    }})
+    .to_string()
+}
+
 fn default_pipeline_answer(stdin: &str) -> String {
     let repair = stdin.contains("You are the Star Repairer of Ikore");
     if stdin.contains("Sky tool result") {

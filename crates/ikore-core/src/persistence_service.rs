@@ -161,6 +161,8 @@ pub(crate) mod pipeline_actions;
 #[path = "pipeline_files/calls.rs"]
 pub(crate) mod pipeline_calls;
 pub use pipeline_calls::{CallDecision, JoinDecision, PipelineCallView};
+#[path = "pipeline_files/architecture_graph.rs"]
+pub(crate) mod architecture_graph;
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
 #[path = "pipeline_files/defaults.rs"]
@@ -181,6 +183,8 @@ pub(crate) mod pipeline_schedules;
 pub(crate) mod pipeline_visualizer;
 #[path = "pipeline_files/charge.rs"]
 pub(crate) mod project_charge;
+#[path = "pipeline_files/portrait.rs"]
+pub(crate) mod project_portrait;
 #[path = "pipeline_files/sky_chart.rs"]
 pub(crate) mod sky_chart;
 #[path = "pipeline_files/star_repair.rs"]

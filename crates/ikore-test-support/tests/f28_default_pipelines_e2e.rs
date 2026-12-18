@@ -441,7 +441,7 @@ fn git_text(root: &Path, args: &[&str]) -> String {
 
 #[cfg(windows)]
 #[test]
-fn the_charge_samples_waits_for_the_developer_then_commits_the_skeleton_and_the_stars() {
+fn the_charge_samples_waits_for_the_developer_then_commits_the_four_layers() {
     use ikore_core::persistence_service::{ChargeStartOutcome, ChargeState};
     let fixtures = Fixtures::install();
     let harness = Harness::start(shipping_and_tax);
@@ -500,9 +500,10 @@ fn the_charge_samples_waits_for_the_developer_then_commits_the_skeleton_and_the_
         "two batches, a tool call and an answer each"
     );
     harness.service.confirm_project_charge(&charge.id).unwrap();
-    // Layer 1 (the tax Region's Constellation) and layer 2 (the last Star), one commit each.
+    // Layer 1 (the tax Region's Constellation), layer 2 (the last Star), layer 3 (the tax
+    // module's Purpose) and layer 4 (the portrait in the hub), one commit each.
     let charge = wait_for(ChargeState::Done);
-    assert_eq!(commits(), before + 2);
+    assert_eq!(commits(), before + 4, "{charge:?}");
     for commit in &charge.commits {
         let sha = commit.commit_sha.clone().unwrap();
         let files = git_text(harness.root(), &["show", "--name-only", "--format=", &sha]);
@@ -512,5 +513,16 @@ fn the_charge_samples_waits_for_the_developer_then_commits_the_skeleton_and_the_
         );
     }
     assert!(git_text(harness.root(), &["status", "--porcelain", "--", "src"]).is_empty());
-    assert_eq!(fixtures.default_calls(), 6, "three symbols, three batches");
+    assert_eq!(
+        fixtures.default_calls(),
+        9,
+        "three batches of two calls, a summary of two calls and one portrait"
+    );
+    let hub = std::fs::read_to_string(harness.root().join("observatory/hub/project-overview.md"))
+        .unwrap();
+    assert!(hub.contains("System. The fixture project"), "{hub}");
+    assert!(
+        hub.contains(ikore_contracts::architecture::NOT_MEASURED),
+        "a project in Python has no import graph: {hub}"
+    );
 }

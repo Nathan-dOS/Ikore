@@ -198,6 +198,56 @@ pub fn initial_sky_access(role: DefaultAgentRole) -> InitialSkyAccess {
     InitialSkyAccess::Grant(Box::new(access))
 }
 
+/// Layer 3 of a charge, the module summaries (`N261`): the Sky Charter in another role. It reads
+/// Stars and writes only the `Purpose` of component Constellations, never a Star.
+pub fn module_summary_grant() -> AgentSkyGrantV1 {
+    AgentSkyGrantV1 {
+        search_types: vec![AgentSkySearchType::Project, AgentSkySearchType::Path],
+        read_star: true,
+        structure_types: vec![AgentSkyStructureType::Component],
+        structure_ops: vec![AgentSkyStructureOp::Inspect, AgentSkyStructureOp::SetProse],
+        query_limit: Some(SKY_CHART_QUERIES),
+        proposal_limit: Some(i64::from(DEFAULT_SKY_PROPOSAL_LIMIT)),
+        ..AgentSkyGrantV1::default()
+    }
+}
+
+/// The Teodolito (`N269`): it receives the facts ready and only reads Sky; the portrait and the
+/// proposals go back in its answer, and the app writes what the developer accepts.
+pub fn teodolito_grant() -> AgentSkyGrantV1 {
+    AgentSkyGrantV1 {
+        search_types: vec![
+            AgentSkySearchType::Project,
+            AgentSkySearchType::Docs,
+            AgentSkySearchType::Path,
+        ],
+        read_star: true,
+        query_limit: Some(ikore_contracts::architecture::TEODOLITO_SKY_QUERIES),
+        proposal_limit: Some(0),
+        ..AgentSkyGrantV1::default()
+    }
+}
+
+/// What the app itself writes for the portrait: the `hub` and the accepted `decision`
+/// Constellations with their Stars (`N268`, `N273`). No agent holds this grant.
+pub(crate) fn portrait_host_grant() -> AgentSkyGrantV1 {
+    AgentSkyGrantV1 {
+        search_types: Vec::new(),
+        read_star: true,
+        propose_star_kinds: vec![AgentSkyStarKind::Decision],
+        structure_types: vec![AgentSkyStructureType::Hub, AgentSkyStructureType::Decision],
+        structure_ops: vec![
+            AgentSkyStructureOp::Ensure,
+            AgentSkyStructureOp::Inspect,
+            AgentSkyStructureOp::SetProse,
+        ],
+        // One inspect per section rewritten: the hub's two, a decision's three.
+        query_limit: Some(8),
+        proposal_limit: Some(64),
+        ..AgentSkyGrantV1::default()
+    }
+}
+
 /// The ports of the `Implementação` pipeline (`N3`, `N71`): one input, delivered to `Intake`
 /// and seen by every agent; one exporter at the close, the `Integrator`.
 pub fn implementation_ports() -> Option<(PipelineInputPort, PipelineOutputPort)> {
