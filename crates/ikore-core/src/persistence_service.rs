@@ -163,6 +163,8 @@ pub(crate) mod pipeline_calls;
 pub use pipeline_calls::{CallDecision, JoinDecision, PipelineCallView};
 #[path = "pipeline_files/architecture_graph.rs"]
 pub(crate) mod architecture_graph;
+#[path = "pipeline_files/rules.rs"]
+pub(crate) mod architecture_rules;
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
 #[path = "pipeline_files/defaults.rs"]

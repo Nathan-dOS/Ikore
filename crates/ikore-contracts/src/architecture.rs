@@ -408,6 +408,54 @@ pub struct ArchitecturePortraitV1 {
 pub struct RuleExceptionV1 {
     pub path: String,
     pub debt: bool,
+    /// A temporary exception ends on this date (`YYYY-MM-DD`) or time (`N286`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// The condition under which the exception is reviewed (`N286`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+}
+
+/// An arrow a task declares it adds (`N283`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeclaredDependencyV1 {
+    pub scope: GraphScope,
+    pub from: String,
+    pub to: String,
+}
+
+/// A module a task declares it touches: a part or a Region (`N283`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FitUnitV1 {
+    pub scope: GraphScope,
+    pub name: String,
+}
+
+/// An exception an approved break grants to one rule (`N290`): a file, or a unit for a rule
+/// counted by units (a cycle, a manifest dependency).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BreakExceptionV1 {
+    pub rule: String,
+    pub path: String,
+}
+
+/// The fit a task declares and carries to its close (`N283`, `N290`): the modules it touches,
+/// the arrows it adds, the accepted rules it touches and, after an approved break, the exceptions
+/// the break grants, rule by rule. Recorded per pulsation when the task is dispatched.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FitDeclarationV1 {
+    #[serde(default)]
+    pub modules: Vec<FitUnitV1>,
+    #[serde(default)]
+    pub dependencies: Vec<DeclaredDependencyV1>,
+    #[serde(default)]
+    pub touched_rules: Vec<String>,
+    #[serde(default)]
+    pub break_exceptions: Vec<BreakExceptionV1>,
 }
 
 /// An accepted rule, as the app's engine checks it (`N273`, `N271`).
