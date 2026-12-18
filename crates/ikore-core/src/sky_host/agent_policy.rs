@@ -1,8 +1,8 @@
 //! Converts pipeline grants to the effective Sky policy for a step (`4-Q60`, `4-Q69`).
 
 use ikore_contracts::custom_pipeline::{
-    AgentSkyGrantV1, AgentSkySearchType, AgentSkyStarKind, AgentSkyStructureType,
-    DEFAULT_SKY_PROPOSAL_LIMIT, DEFAULT_SKY_QUERY_LIMIT,
+    AgentSkyGrantV1, AgentSkySearchType, AgentSkyStarKind, AgentSkyStructureOp,
+    AgentSkyStructureType, DEFAULT_SKY_PROPOSAL_LIMIT, DEFAULT_SKY_QUERY_LIMIT,
 };
 use ikore_sky::observatory::{ConstellationType, StarKind};
 use ikore_sky::search::{HostSearchContext, SearchQueryType};
@@ -53,12 +53,25 @@ pub fn effective_sky_policy(
             .map(star_kind)
             .map(SkyCapability::ProposeStarsDelete),
     );
+    let allows = |op: AgentSkyStructureOp| {
+        grant.structure_ops.is_empty() || grant.structure_ops.contains(&op)
+    };
     for kind in grant.structure_types.iter().copied().map(structure_type) {
-        policy.capabilities.extend([
-            SkyCapability::ProposeConstellationEnsure(kind),
-            SkyCapability::ProposeConstellationInspect(kind),
-            SkyCapability::ProposeConstellationSetProse(kind),
-        ]);
+        if allows(AgentSkyStructureOp::Ensure) {
+            policy
+                .capabilities
+                .push(SkyCapability::ProposeConstellationEnsure(kind));
+        }
+        if allows(AgentSkyStructureOp::Inspect) {
+            policy
+                .capabilities
+                .push(SkyCapability::ProposeConstellationInspect(kind));
+        }
+        if allows(AgentSkyStructureOp::SetProse) {
+            policy
+                .capabilities
+                .push(SkyCapability::ProposeConstellationSetProse(kind));
+        }
     }
     if let Some(limit) = grant.query_limit {
         policy.query_limit = limit.clamp(1, 20) as u32;

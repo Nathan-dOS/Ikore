@@ -307,6 +307,34 @@ fn main() {
             );
             return;
         }
+        // Feature 28 3D: an agent that calls the `helper` pipeline and waits. Its answered run
+        // must resume the session the call ended (`N111`).
+        if stdin.contains("pipeline-step-fixture:call-helper") {
+            let text = if stdin.contains("## Answer from the pipeline `helper` you called") {
+                assert_eq!(
+                    value_after(&args, "--session"),
+                    Some("fixture-native-session"),
+                    "the answered run resumes the caller's session"
+                );
+                assert!(stdin.contains("\"answer\""), "the answer arrived: {stdin}");
+                "Got the helper's answer.".to_owned()
+            } else {
+                "Asking the helper.\nCALL {\"pipeline\": \"helper\", \"message\": {\"question\": \"what is it?\"}}".to_owned()
+            };
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        // Feature 28 3D: an exporter that sends its pipeline's message out (`N62`).
+        if stdin.contains("pipeline-step-fixture:export-answer") {
+            let origin = if stdin.contains("Message from the pipeline `") {
+                "linked"
+            } else {
+                "direct"
+            };
+            let text = format!("{{\"message\": {{\"answer\": \"forty-two ({origin})\"}}}}");
+            emit_official_text(backend, &args, &text);
+            return;
+        }
         if stdin.contains("pipeline-step-fixture:commit-author") {
             let text = exercise_commit_author_fixture(&args, &stdin);
             emit_official_text(backend, &args, &text);
@@ -956,6 +984,10 @@ fn exercise_gh_fixture(args: &[String]) {
             // The last line stays: the checks stop changing.
             if !rest.is_empty() {
                 std::fs::write(&script, rest.join("\n")).unwrap();
+            }
+            if line == "NO_CHECKS" {
+                eprintln!("no checks reported on the 'feature' branch");
+                std::process::exit(1);
             }
             if line == "RATE_LIMIT" {
                 eprintln!("GraphQL: API rate limit exceeded for user ID 1.");

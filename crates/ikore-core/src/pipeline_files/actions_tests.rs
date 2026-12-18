@@ -13,6 +13,28 @@ fn check(name: &str, bucket: &str) -> CheckState {
 }
 
 #[test]
+fn a_pull_request_without_checks_reads_as_an_empty_set() {
+    let output = |stdout: &str, stderr: &str| CommandOutput {
+        status_code: Some(1),
+        success: false,
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+    };
+    assert_eq!(
+        parse_checks(&output("", "no checks reported on the 'feature' branch")),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        parse_checks(&output("[{\"name\":\"build\",\"bucket\":\"pass\"}]", "")),
+        Some(vec![check("build", "pass")])
+    );
+    assert_eq!(
+        parse_checks(&output("", "GraphQL: API rate limit exceeded")),
+        None
+    );
+}
+
+#[test]
 fn polling_slows_down_while_nothing_changes_and_backs_off_while_reading_fails() {
     // Nothing changes: 60 s, then 120 s, and never more.
     assert_eq!(next_poll_secs(60, PollOutcome::Unchanged), 120);
@@ -145,4 +167,58 @@ fn the_hook_correction_tells_the_agent_never_to_skip_the_hook_nor_commit() {
         "{text}"
     );
     assert!(text.contains("TODO left in src/feature.txt"), "{text}");
+}
+
+#[test]
+fn an_action_needs_a_predecessor_and_a_commit_never_runs_beside_a_writer() {
+    let orphan = parse(&format!(
+        "schemaVersion: 1\nname: Ship\nagents:\n  - {AGENT}\nactions:\n  - {{id: commit, action: commit}}\ninput: {{delivery: [coder], trigger: {{kind: manual}}}}\n"
+    ));
+    assert!(codes(&orphan).contains(&"pipeline_file.action_without_predecessor".to_owned()));
+    let beside = parse(
+        "schemaVersion: 1\nname: Ship\nagents:\n  - {id: coder, instructions: Code., agent: {transport: cli, backend: codex, model: gpt-5}}\n  - {id: docs, instructions: Docs., agent: {transport: cli, backend: codex, model: gpt-5}, permissions: {writeFiles: {folders: [docs]}}}\nactions:\n  - {id: commit, action: commit}\nlinks:\n  - {from: coder, to: commit, kind: forward}\ninput: {delivery: [coder, docs], trigger: {kind: manual}}\n",
+    );
+    assert!(
+        codes(&beside).contains(&"pipeline_file.commit_beside_writer".to_owned()),
+        "{:?}",
+        codes(&beside)
+    );
+    let ordered = parse(
+        "schemaVersion: 1\nname: Ship\nagents:\n  - {id: coder, instructions: Code., agent: {transport: cli, backend: codex, model: gpt-5}}\n  - {id: docs, instructions: Docs., agent: {transport: cli, backend: codex, model: gpt-5}, permissions: {writeFiles: {folders: [docs]}}}\nactions:\n  - {id: commit, action: commit}\nlinks:\n  - {from: coder, to: docs, kind: forward}\n  - {from: docs, to: commit, kind: forward}\ninput: {delivery: [coder], trigger: {kind: manual}}\n",
+    );
+    assert!(codes(&ordered).is_empty(), "{:?}", codes(&ordered));
+}
+
+#[test]
+fn adding_an_action_a_call_or_a_constellation_operation_needs_the_developer() {
+    use crate::pipeline_files::access::{ApprovedAccessV1, access_changes, widens};
+    let access = |yaml: &str| ApprovedAccessV1::of(&parse(yaml));
+    let base = format!(
+        "schemaVersion: 1\nname: Ship\nagents:\n  - {AGENT}\ninput: {{delivery: [coder], trigger: {{kind: manual}}}}\n"
+    );
+    let with_pr = format!(
+        "schemaVersion: 1\nname: Ship\nagents:\n  - {AGENT}\nactions:\n  - {{id: pr, action: pull_request}}\nlinks:\n  - {{from: coder, to: pr, kind: forward}}\ninput: {{delivery: [coder], trigger: {{kind: manual}}}}\n"
+    );
+    assert!(widens(&access_changes(&access(&base), &access(&with_pr))));
+    assert!(
+        !widens(&access_changes(&access(&with_pr), &access(&base))),
+        "removing narrows"
+    );
+    let caller = "schemaVersion: 1\nname: Ship\nagents:\n  - {id: coder, instructions: Code., agent: {transport: cli, backend: opencode, model: m}, calls: [{pipeline: helper}]}\ninput: {delivery: [coder], trigger: {kind: manual}}\n";
+    let plain = "schemaVersion: 1\nname: Ship\nagents:\n  - {id: coder, instructions: Code., agent: {transport: cli, backend: opencode, model: m}}\ninput: {delivery: [coder], trigger: {kind: manual}}\n";
+    assert!(widens(&access_changes(&access(plain), &access(caller))));
+    let sky = |ops: &str| {
+        format!(
+            "schemaVersion: 1\nname: Ship\nagents:\n  - {{id: coder, instructions: Code., agent: {{transport: cli, backend: codex, model: m}}, permissions: {{sky: {{structureTypes: [component]{ops}}}}}}}\ninput: {{delivery: [coder], trigger: {{kind: manual}}}}\n"
+        )
+    };
+    let ensure_only = sky(", structureOps: [ensure]");
+    assert!(
+        widens(&access_changes(&access(&ensure_only), &access(&sky("")))),
+        "empty means all three"
+    );
+    assert!(!widens(&access_changes(
+        &access(&sky("")),
+        &access(&ensure_only)
+    )));
 }

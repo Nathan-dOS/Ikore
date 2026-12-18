@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS pipeline_schedules (
     time_zone TEXT NOT NULL,
     schedule_json TEXT NOT NULL CHECK (json_valid(schedule_json)),
     next_due_utc TEXT NOT NULL,
+    -- 0 while the pipeline is not active or not scheduled: the zone stays for its return.
+    live INTEGER NOT NULL DEFAULT 1 CHECK (live IN (0, 1)),
     updated_at TEXT NOT NULL,
     PRIMARY KEY (project_id, pipeline_id)
 );

@@ -284,6 +284,71 @@ pub fn validate_graph(file: &PipelineFileV1) -> Vec<ContractViolation> {
         .map(|at| (graph.id(at).as_str(), at))
         .collect();
 
+    // Calling and waiting needs a CLI that resumes its session (`N111`, `F28-Q45`).
+    for (at, agent) in file.agents.iter().enumerate() {
+        if agent.calls.is_empty() {
+            continue;
+        }
+        let resumes = agent.agent.transport == ikore_contracts::custom_pipeline::StepTransport::Cli
+            && agent
+                .agent
+                .backend
+                .as_deref()
+                .and_then(ikore_terminal::CliBackend::parse)
+                .is_some_and(|backend| {
+                    ikore_terminal::resume_capability(backend).can_resume_pipeline_session
+                });
+        if !resumes {
+            violations.push(ContractViolation::new(
+                "pipeline_file.call_needs_resume",
+                format!("agents[{at}].calls"),
+                format!(
+                    "`{}` calls another pipeline and waits for it, but its CLI cannot resume its session there; choose a CLI that resumes sessions.",
+                    agent.id
+                ),
+            ));
+        }
+    }
+
+    // An action node acts on what came before it: it needs a predecessor (`N46`). A commit
+    // takes every file the execution holds, so no agent that writes may run beside it.
+    for (at, action) in file.actions.iter().enumerate() {
+        let Some(&me) = index.get(action.id.as_str()) else {
+            continue;
+        };
+        if graph.predecessors(me).is_empty() {
+            violations.push(ContractViolation::new(
+                "pipeline_file.action_without_predecessor",
+                format!("actions[{at}]"),
+                format!(
+                    "`{}` acts on what comes before it; link a node into it.",
+                    action.id
+                ),
+            ));
+        }
+        if action.action != ikore_contracts::pipeline_file::ActionNodeKind::Commit {
+            continue;
+        }
+        for agent in &file.agents {
+            let Some(&writer) = index.get(agent.id.as_str()) else {
+                continue;
+            };
+            if !agent.permissions.write_files.folders.is_empty()
+                && !graph.is_downstream(writer, me)
+                && !graph.is_downstream(me, writer)
+            {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.commit_beside_writer",
+                    format!("actions[{at}]"),
+                    format!(
+                        "`{}` would commit while `{}` may still be writing; link `{}` before or after it.",
+                        action.id, agent.id, agent.id
+                    ),
+                ));
+            }
+        }
+    }
+
     // A wait for checks follows the pull request whose checks it waits for (`N127`).
     for (at, action) in file.actions.iter().enumerate() {
         if action.action != ikore_contracts::pipeline_file::ActionNodeKind::WaitChecks {

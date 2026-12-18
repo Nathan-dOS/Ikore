@@ -28,7 +28,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::pipeline_engine::{json, latest_nodes, now_text, settle_execution, stop_execution_in};
+use super::pipeline_engine::{
+    execution_status, json, latest_nodes, now_text, settle_execution, stop_execution_in,
+};
 use super::{PersistenceService, PersistenceServiceError as Error};
 use crate::git_tool::process::{
     COMMIT_TIMEOUT_SECS, CommandOutput, HostBinary, ResolvedHostBinary, resolve_host_binary,
@@ -120,6 +122,8 @@ pub(crate) struct ActionClaim {
     pub(crate) project_id: String,
     pub(crate) action: ActionNodeV1,
     pub(crate) file: PipelineFileV1,
+    /// The branch the execution runs on, when it recorded one.
+    pub(crate) branch: Option<String>,
     /// What the nodes before it handed to it, in the order they finished.
     pub(crate) inputs: Vec<String>,
 }
@@ -211,20 +215,33 @@ impl PersistenceService {
     /// Takes the next action node that can run now: a waiting node whose predecessors delivered,
     /// or a running "wait for checks" whose next read is due. Never takes a CLI slot.
     pub(crate) fn claim_next_action_node(&self) -> Result<Option<ActionClaim>, Error> {
+        // Most turns of the lane have no action node at all: a read answers that without
+        // taking the write lock the pulsation's workers need.
+        let any: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_executions
+                WHERE status='running' AND pause_requested=0
+                  AND instr(definition_json, '\"actions\"') > 0)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !any {
+            return Ok(None);
+        }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_text(self);
         let now_time = self.clock.now();
-        let executions: Vec<(String, String, String, String)> = tx
+        type ExecutionRow = (String, String, Option<String>, String);
+        let executions: Vec<ExecutionRow> = tx
             .prepare(
-                "SELECT id, project_id, pipeline_id, definition_json FROM pipeline_executions
+                "SELECT id, project_id, branch, definition_json FROM pipeline_executions
                   WHERE status='running' AND pause_requested=0 ORDER BY created_at, id",
             )?
             .query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?
             .collect::<Result<_, _>>()?;
-        for (execution_id, project_id, _pipeline, definition) in executions {
+        for (execution_id, project_id, branch, definition) in executions {
             let Ok(file) = serde_json::from_str::<PipelineFileV1>(&definition) else {
                 continue;
             };
@@ -303,13 +320,22 @@ impl PersistenceService {
                         params![node.id, now],
                     )?;
                 }
-                let mut inputs: Vec<String> = tx
-                    .prepare(
+                // What the latest delivered run of each node before it handed on; an earlier
+                // run's handoff was superseded.
+                let mut inputs: Vec<String> = Vec::new();
+                for &before in graph.predecessors(index) {
+                    let Some(row) = nodes.get(graph.id(before).as_str()) else {
+                        continue;
+                    };
+                    let mut statement = tx.prepare(
                         "SELECT content FROM pipeline_artifacts
-                          WHERE execution_id=?1 AND recipient_agent=?2 ORDER BY created_at, id",
-                    )?
-                    .query_map(params![execution_id, id], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?;
+                          WHERE node_run_id=?1 AND recipient_agent=?2 ORDER BY created_at, id",
+                    )?;
+                    let handed: Vec<String> = statement
+                        .query_map(params![row.id, id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    inputs.extend(handed);
+                }
                 // A wait for checks reads the pull request upstream, even past agents.
                 if action.action == ActionNodeKind::WaitChecks {
                     for other in &file.actions {
@@ -337,6 +363,7 @@ impl PersistenceService {
                     project_id,
                     action,
                     file,
+                    branch,
                     inputs,
                 }));
             }
@@ -356,16 +383,27 @@ impl PersistenceService {
             },
         };
         let service = self.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Err(error) = service.finish_action_node(&claim, outcome) {
-                eprintln!("pipeline action node: {error}");
-            }
+        let stopped = tokio::task::spawn_blocking(move || {
+            service
+                .finish_action_node(&claim, outcome)
+                .unwrap_or_else(|error| {
+                    eprintln!("pipeline action node: {error}");
+                    Vec::new()
+                })
         })
-        .await;
+        .await
+        .unwrap_or_default();
+        self.cancel_node_processes(&stopped);
         self.runtime_control.wakeup.notify_waiters();
     }
 
-    fn finish_action_node(&self, claim: &ActionClaim, outcome: ActionOutcome) -> Result<(), Error> {
+    /// Records how a node ended; returns the runs of agents a failure stopped, whose processes
+    /// the caller cancels.
+    fn finish_action_node(
+        &self,
+        claim: &ActionClaim,
+        outcome: ActionOutcome,
+    ) -> Result<Vec<String>, Error> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_text(self);
@@ -381,9 +419,21 @@ impl PersistenceService {
         if !running {
             // Stopped meanwhile: nothing is handed on.
             tx.commit()?;
-            return Ok(());
+            return Ok(Vec::new());
+        }
+        // The execution stopped while the node worked: it ends cancelled, nothing else follows.
+        if !execution_status(&tx, &claim.execution_id)?.is_active() {
+            tx.execute(
+                "UPDATE pipeline_node_runs SET status='cancelled', finished_at=?2
+                  WHERE id=?1 AND status='running'",
+                params![claim.node_run_id, now],
+            )?;
+            settle_execution(&tx, &claim.execution_id, &now)?;
+            tx.commit()?;
+            return Ok(Vec::new());
         }
         let id = claim.action.id.as_str();
+        let mut stopped = Vec::new();
         match outcome {
             ActionOutcome::Waiting => {}
             ActionOutcome::Done(text) => {
@@ -419,7 +469,7 @@ impl PersistenceService {
                       WHERE id=?1 AND status='running'",
                     params![claim.node_run_id, error, now],
                 )?;
-                stop_execution_in(
+                stopped = stop_execution_in(
                     &tx,
                     &claim.execution_id,
                     ExecutionStatus::Failed,
@@ -428,12 +478,12 @@ impl PersistenceService {
                 )?;
             }
             ActionOutcome::HookFailed(output) => {
-                self.return_hook_failure(&tx, claim, &output, &now)?;
+                stopped = self.return_hook_failure(&tx, claim, &output, &now)?;
             }
         }
         settle_execution(&tx, &claim.execution_id, &now)?;
         tx.commit()?;
-        Ok(())
+        Ok(stopped)
     }
 
     /// A hook refused the commit (`N126`, `OF7`): the node waits again, and the agent before it
@@ -444,7 +494,7 @@ impl PersistenceService {
         claim: &ActionClaim,
         output: &str,
         now: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
         let id = claim.action.id.as_str();
         tx.execute(
             "UPDATE pipeline_node_runs SET status='failed', error=?2, finished_at=?3
@@ -475,15 +525,47 @@ impl PersistenceService {
         )?;
         let author = self.hook_author(tx, claim)?;
         let Some(author) = author else {
-            stop_execution_in(
+            return stop_execution_in(
                 tx,
                 &claim.execution_id,
                 ExecutionStatus::Failed,
                 Some(&format!("`{id}`: {HOOK_CORRECTION}\n{output}")),
                 now,
-            )?;
-            return Ok(());
+            );
         };
+        // What came between the author and the commit saw the refused files: it runs again
+        // after the correction, so the commit waits for all of it (a reviewer reviews the fix).
+        let graph = PipelineGraph::new(&claim.file);
+        if let (Some(from), Some(to)) = (
+            graph.index_of(author.id.as_str()),
+            graph.index_of(claim.action.id.as_str()),
+        ) {
+            let nodes = latest_nodes(tx, &claim.execution_id)?;
+            for &between in graph.order() {
+                if !(graph.is_downstream(from, between) && graph.is_downstream(between, to)) {
+                    continue;
+                }
+                let Some(row) = nodes.get(graph.id(between).as_str()) else {
+                    continue;
+                };
+                if row.status.delivered() {
+                    tx.execute(
+                        "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index,
+                             agent_version, agent_json, status, created_at)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
+                        params![
+                            Uuid::new_v4().to_string(),
+                            claim.execution_id,
+                            row.agent_id,
+                            row.run_index + 1,
+                            row.agent_version,
+                            row.agent_json,
+                            now
+                        ],
+                    )?;
+                }
+            }
+        }
         let digest = super::pipeline_loops::digest_for_hook(output);
         super::pipeline_loops::schedule_round_in(
             tx,
@@ -493,7 +575,7 @@ impl PersistenceService {
             &digest,
             now,
         )?;
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// The agent before the commit node that wrote the most files it holds; the first agent
@@ -571,6 +653,7 @@ impl PersistenceService {
             .text(&["symbolic-ref", "--short", "HEAD"], &[])
             .await
             .map_err(|_| "The project is not on a branch; the commit needs one.".to_owned())?;
+        check_branch(claim, &branch)?;
         if files.is_empty() {
             return Ok(Commit::Done(CommitActionOutputV1::Failed {
                 reason: CommitFailureReason::NothingToCommit,
@@ -606,6 +689,9 @@ impl PersistenceService {
         git.text(&add, &env).await?;
         let staged = git.run(&["diff", "--cached", "--quiet"], &env).await?;
         if staged.success {
+            // Nothing differs from the commit (an earlier attempt may have made it before the
+            // app closed): the files go back to the project all the same.
+            self.release_files(claim, files.clone()).await;
             return Ok(Commit::Done(CommitActionOutputV1::Failed {
                 reason: CommitFailureReason::NothingToCommit,
                 detail: "The files of this execution have no change to commit.".into(),
@@ -672,15 +758,21 @@ impl PersistenceService {
             .run(&["hook", "run", "--ignore-missing", "post-commit"], &[])
             .await;
         // The committed files go back to the project (`N51`, rule 5).
+        self.release_files(claim, files.clone()).await;
+        Ok(Commit::Done(CommitActionOutputV1::Committed {
+            commit_sha: sha,
+            branch,
+            message: message.trim().to_owned(),
+        }))
+    }
+
+    /// Gives files the execution held back to the project.
+    async fn release_files(&self, claim: &ActionClaim, files: Vec<String>) {
         let service = self.clone();
-        let (project, execution, released) = (
-            claim.project_id.clone(),
-            claim.execution_id.clone(),
-            files.clone(),
-        );
+        let (project, execution) = (claim.project_id.clone(), claim.execution_id.clone());
         let _ = tokio::task::spawn_blocking(move || -> Result<(), Error> {
             let db = service.connection()?;
-            for path in released {
+            for path in files {
                 db.execute(
                     "DELETE FROM write_owners WHERE project=?1 AND execution=?2 AND path=?3",
                     params![project, execution, path],
@@ -689,11 +781,7 @@ impl PersistenceService {
             Ok(())
         })
         .await;
-        Ok(Commit::Done(CommitActionOutputV1::Committed {
-            commit_sha: sha,
-            branch,
-            message: message.trim().to_owned(),
-        }))
+        self.runtime_control.wakeup.notify_waiters();
     }
 
     /// Brings the developer's index in line for each committed path it did not stage itself:
@@ -763,6 +851,7 @@ impl PersistenceService {
             .text(&["symbolic-ref", "--short", "HEAD"], &[])
             .await
             .map_err(|_| "The project is not on a branch; a pull request needs one.".to_owned())?;
+        check_branch(claim, &branch)?;
         let base = match &claim.action.base_branch {
             Some(base) => base.clone(),
             None => git
@@ -938,10 +1027,7 @@ impl PersistenceService {
             }
             Err(error) => Err(error),
         };
-        let parsed = match &read {
-            Ok(output) => serde_json::from_str::<Vec<CheckState>>(output.stdout.trim()).ok(),
-            Err(_) => None,
-        };
+        let parsed = read.as_ref().ok().and_then(parse_checks);
         let (checks, warning, outcome) = match (parsed, &read) {
             (Some(checks), _) => {
                 let outcome = if previous.as_ref() == Some(&checks) {
@@ -1044,6 +1130,16 @@ impl Drop for Cleanup {
     }
 }
 
+/// The project must still be on the branch the execution ran on: its agents' files belong there.
+fn check_branch(claim: &ActionClaim, current: &str) -> Result<(), String> {
+    match &claim.branch {
+        Some(branch) if branch != current => Err(format!(
+            "The project moved to the branch `{current}` while the execution ran on `{branch}`."
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn first_line(text: &str) -> Option<String> {
     text.lines()
         .map(str::trim)
@@ -1062,6 +1158,18 @@ fn suggested_message(inputs: &[String], pipeline: &str) -> String {
         Some(text) => format!("{}\n", text.chars().take(4000).collect::<String>()),
         None => format!("Update from the pipeline {pipeline}\n"),
     }
+}
+
+/// The checks `gh pr checks --json name,bucket` printed. `gh` reports a pull request with no
+/// check as an error ("no checks reported on the '…' branch"): that is an empty set.
+pub(crate) fn parse_checks(output: &CommandOutput) -> Option<Vec<CheckState>> {
+    if let Ok(checks) = serde_json::from_str::<Vec<CheckState>>(output.stdout.trim()) {
+        return Some(checks);
+    }
+    output_text(output)
+        .to_lowercase()
+        .contains("no checks reported")
+        .then(Vec::new)
 }
 
 /// The number of the pull request a pull request node handed on.

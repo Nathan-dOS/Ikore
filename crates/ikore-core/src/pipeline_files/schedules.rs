@@ -161,28 +161,28 @@ impl PersistenceService {
                 continue;
             };
             let schedule_json = super::pipeline_engine::json(schedule)?;
-            let stored: Option<(String, String)> = tx
+            let stored: Option<(String, String, bool)> = tx
                 .query_row(
-                    "SELECT time_zone, schedule_json FROM pipeline_schedules
+                    "SELECT time_zone, schedule_json, live FROM pipeline_schedules
                       WHERE project_id=?1 AND pipeline_id=?2",
                     params![project_id, pipeline_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
             // The zone the file names, else the one stored, else the computer's (`F28-Q48`).
             let zone_name = schedule
                 .time_zone
                 .clone()
-                .or_else(|| stored.as_ref().map(|(zone, _)| zone.clone()))
+                .or_else(|| stored.as_ref().map(|(zone, ..)| zone.clone()))
                 .unwrap_or_else(machine_zone);
             let Ok(zone) = zone_name.parse::<Tz>() else {
                 continue;
             };
-            if stored
-                .as_ref()
-                .is_none_or(|(zone, json)| *zone != zone_name || *json != schedule_json)
-            {
-                // A new or changed schedule starts from now: nothing in the past fires.
+            if stored.as_ref().is_none_or(|(zone, json, live)| {
+                *zone != zone_name || *json != schedule_json || !live
+            }) {
+                // A new, changed or returning schedule starts from now: nothing in the past
+                // fires, and the zone it was first seen in stays (`F28-Q48`).
                 let next = next_after(schedule, zone, now - Duration::seconds(1))
                     .map(|instant| instant.to_rfc3339())
                     .unwrap_or_else(|| now_text.clone());
@@ -192,13 +192,15 @@ impl PersistenceService {
                      VALUES(?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(project_id, pipeline_id) DO UPDATE SET
                          time_zone=excluded.time_zone, schedule_json=excluded.schedule_json,
-                         next_due_utc=excluded.next_due_utc, updated_at=excluded.updated_at",
+                         next_due_utc=excluded.next_due_utc, live=1,
+                         updated_at=excluded.updated_at",
                     params![project_id, pipeline_id, zone_name, schedule_json, next, now_text],
                 )?;
             }
             live.push((project_id, pipeline_id));
         }
-        // A pipeline no longer scheduled or no longer active keeps no schedule.
+        // A pipeline no longer scheduled or no longer active rests: nothing fires, and its zone
+        // is kept for when it returns.
         let stored: Vec<(String, String, String, String, String)> = tx
             .prepare(
                 "SELECT project_id, pipeline_id, time_zone, schedule_json, next_due_utc
@@ -218,7 +220,7 @@ impl PersistenceService {
         for (project_id, pipeline_id, zone_name, schedule_json, next_due) in stored {
             if !live.contains(&(project_id.clone(), pipeline_id.clone())) {
                 tx.execute(
-                    "DELETE FROM pipeline_schedules WHERE project_id=?1 AND pipeline_id=?2",
+                    "UPDATE pipeline_schedules SET live=0 WHERE project_id=?1 AND pipeline_id=?2",
                     params![project_id, pipeline_id],
                 )?;
                 continue;
@@ -354,6 +356,39 @@ impl PersistenceService {
     /// `N100`), then the execution as background work. Every started occurrence is the
     /// notification the developer gets (`N125`).
     pub(crate) async fn run_schedule_occurrence(&self, due: DueOccurrence) {
+        // A restart may hand back an occurrence whose execution already started: it is recorded
+        // as started, and its precheck does not run again.
+        let service = self.clone();
+        let check = due.clone();
+        let started = tokio::task::spawn_blocking(move || -> Result<Option<String>, Error> {
+            let db = service.connection()?;
+            Ok(db
+                .query_row(
+                    "SELECT id FROM pipeline_executions
+                      WHERE project_id=?1 AND pipeline_id=?2 AND trigger_key=?3",
+                    params![
+                        check.project_id,
+                        check.pipeline_id,
+                        format!("{SCHEDULE_KEY_PREFIX}{}", check.occurrence_utc)
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await;
+        if let Ok(Ok(Some(execution))) = started {
+            let service = self.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                service.finish_schedule_occurrence(
+                    &due,
+                    "started",
+                    Some(&execution),
+                    Some("The scheduled run started."),
+                )
+            })
+            .await;
+            return;
+        }
         if let Some(precheck) = &due.schedule.precheck {
             let item = crate::toolbox::approval::Declaration {
                 kind: crate::toolbox::approval::Kind::Test,

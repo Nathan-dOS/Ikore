@@ -158,6 +158,9 @@ mod custom_pipeline_trigger_tests;
 mod custom_pipeline_triggers;
 #[path = "pipeline_files/actions.rs"]
 pub(crate) mod pipeline_actions;
+#[path = "pipeline_files/calls.rs"]
+pub(crate) mod pipeline_calls;
+pub use pipeline_calls::{CallDecision, JoinDecision, PipelineCallView};
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
 #[path = "pipeline_files/edits.rs"]

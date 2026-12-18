@@ -544,3 +544,136 @@ fn a_failed_check_fails_the_wait_once_every_check_finished() {
         "{view:#?}"
     );
 }
+
+/// The author, a note-taker that read its draft, then the commit.
+const COMMITTER_WITH_NOTES: &str = "\
+schemaVersion: 1
+name: Committer
+agents:
+  - id: author
+    instructions: Write the feature. pipeline-step-fixture:commit-author
+    agent: {transport: cli, backend: claude, model: haiku}
+    permissions:
+      readFiles: {folders: [src]}
+      writeFiles: {folders: [src]}
+    loop: {enabled: true, sessionMode: new_session, maxAutoRounds: 2}
+  - id: notes
+    instructions: Note what changed. pipeline-step-fixture:text
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+actions:
+  - {id: commit, action: commit}
+links:
+  - {from: author, to: notes, kind: forward}
+  - {from: notes, to: commit, kind: forward}
+input: {delivery: [author], trigger: {kind: manual}}
+";
+
+#[test]
+fn what_came_between_the_author_and_a_refused_commit_runs_again_before_it() {
+    let _fixtures = Fixtures::install();
+    let harness = Harness::new(|root| {
+        repository(root, "feature");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let hook = root.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, PRE_COMMIT).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    });
+    harness.activate("committer", COMMITTER_WITH_NOTES);
+    let execution = harness.start("committer");
+    let view = harness.wait_for(&execution, "the end", |view| !view.status.is_active());
+    assert_eq!(view.status, ExecutionStatus::Completed, "{view:#?}");
+    let runs = |agent: &str| {
+        view.nodes
+            .iter()
+            .filter(|node| node.agent_id == agent)
+            .count()
+    };
+    assert_eq!(
+        (runs("author"), runs("notes"), runs("commit")),
+        (2, 2, 2),
+        "{view:#?}"
+    );
+    assert_eq!(
+        git(harness.root(), &["show", "HEAD:src/feature.txt"]),
+        "feature: done",
+        "the commit waited for the correction and the notes on it"
+    );
+}
+
+#[test]
+fn a_wait_for_checks_pauses_resumes_and_stops_with_its_execution() {
+    let _fixtures = Fixtures::install();
+    let remote = tempfile::tempdir().unwrap();
+    let harness = Harness::new(|root| {
+        shipping_repository(
+            root,
+            remote.path(),
+            "[{\"name\":\"build\",\"bucket\":\"pending\"}]",
+        );
+    });
+    enable_git(&harness);
+    harness.activate("shipper", SHIPPER);
+    let execution = harness.start("shipper");
+    harness.wait_for(&execution, "the first read", |view| {
+        view.nodes.iter().any(|node| {
+            node.agent_id == "checks"
+                && node.progress.as_deref() == Some("waiting for checks (0 of 1)")
+        })
+    });
+    harness
+        .service
+        .pause_pipeline_execution(&execution)
+        .unwrap();
+    harness.wait_for(&execution, "the pause", |view| {
+        view.status == ExecutionStatus::Paused
+    });
+    harness
+        .service
+        .resume_pipeline_execution(&execution)
+        .unwrap();
+    harness.wait_for(&execution, "the resume", |view| {
+        view.status == ExecutionStatus::Running
+    });
+    harness.service.stop_pipeline_execution(&execution).unwrap();
+    let view = harness.wait_for(&execution, "the stop", |view| view.finished_at.is_some());
+    assert_eq!(view.status, ExecutionStatus::Cancelled, "{view:#?}");
+    let checks = view
+        .nodes
+        .iter()
+        .rev()
+        .find(|node| node.agent_id == "checks")
+        .unwrap();
+    assert_eq!(
+        checks.status,
+        ikore_core::pipeline_files::execution::NodeStatus::Cancelled
+    );
+}
+
+#[test]
+fn a_pull_request_without_checks_passes_after_three_reads() {
+    let _fixtures = Fixtures::install();
+    let remote = tempfile::tempdir().unwrap();
+    let harness = Harness::new(|root| shipping_repository(root, remote.path(), "NO_CHECKS"));
+    enable_git(&harness);
+    harness.activate("shipper", SHIPPER);
+    let execution = harness.start("shipper");
+    harness.wait_for(&execution, "the first read", |view| {
+        view.nodes.iter().any(|node| {
+            node.agent_id == "checks"
+                && node.progress.as_deref() == Some("waiting for checks (0 of 0)")
+        })
+    });
+    harness.clock.advance(chrono::Duration::seconds(61));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        harness.view(&execution).status.is_active(),
+        "two reads are not enough"
+    );
+    harness.clock.advance(chrono::Duration::seconds(121));
+    let view = harness.wait_for(&execution, "the end", |view| !view.status.is_active());
+    assert_eq!(view.status, ExecutionStatus::Completed, "{view:#?}");
+}

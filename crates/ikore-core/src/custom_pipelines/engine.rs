@@ -221,7 +221,15 @@ impl PersistenceService {
         {
             for due in left_over {
                 let service = self.clone();
-                steps.spawn(async move { service.run_schedule_occurrence(due).await });
+                let stop = shutdown.clone();
+                // Closing the app never waits on a precheck: the occurrence stays due and is
+                // handed back at the next start.
+                steps.spawn(async move {
+                    tokio::select! {
+                        _ = stop.cancelled() => {}
+                        _ = service.run_schedule_occurrence(due) => {}
+                    }
+                });
             }
         }
         // The scheduler looks when the app opens and then every minute (`N125`).
@@ -306,7 +314,13 @@ impl PersistenceService {
                     Ok(Ok(due)) => {
                         for due in due {
                             let service = self.clone();
-                            steps.spawn(async move { service.run_schedule_occurrence(due).await });
+                            let stop = shutdown.clone();
+                            steps.spawn(async move {
+                                tokio::select! {
+                                    _ = stop.cancelled() => {}
+                                    _ = service.run_schedule_occurrence(due) => {}
+                                }
+                            });
                         }
                     }
                     Ok(Err(error)) => eprintln!("pipeline schedules: {error}"),
@@ -332,6 +346,20 @@ impl PersistenceService {
                 Ok(Ok(None)) => {}
                 Ok(Err(error)) => eprintln!("pipeline checkpoints: {error}"),
                 Err(error) => eprintln!("pipeline checkpoints: {error}"),
+            }
+            // F28 3D: a stop made inside another transaction reaches the processes here.
+            let service = self.clone();
+            if let Ok(Err(error)) =
+                tokio::task::spawn_blocking(move || service.sweep_stopped_node_processes()).await
+            {
+                eprintln!("pipeline processes: {error}");
+            }
+            // F28 3D: joins whose deadline passed call the developer (`N69`).
+            let service = self.clone();
+            if let Ok(Err(error)) =
+                tokio::task::spawn_blocking(move || service.tick_join_deadlines()).await
+            {
+                eprintln!("pipeline joins: {error}");
             }
             // F28 3D: action nodes the host runs itself, without a CLI slot (`N46`, `N127`).
             loop {

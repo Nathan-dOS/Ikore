@@ -401,6 +401,17 @@ pub(crate) fn output_contract(file: &PipelineFileV1, agent: &AgentBlockV1) -> St
             author.to
         );
     }
+    if !agent.calls.is_empty() {
+        let names: Vec<String> = agent
+            .calls
+            .iter()
+            .map(|call| format!("`{}`", call.pipeline))
+            .collect();
+        text.push_str(&format!(
+            "\nYou may call another pipeline and wait for its answer: {}. To call one, end your answer with one line: `CALL {{\"pipeline\": \"<id>\", \"message\": {{...}}}}`. Your turn ends there; the answer reaches you in this same session.",
+            names.join(", ")
+        ));
+    }
     if agent.permissions.ask_developer {
         text.push_str(
             "\nIf you cannot go on without the developer, answer only with one line: `ASK {\"prompt\": \"your question\", \"options\": [{\"label\": \"a suggestion\", \"recommended\": true}]}`. Their answer reaches your next run.",

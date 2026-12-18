@@ -11,10 +11,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ikore_contracts::custom_pipeline::{
-    AgentSkyGrantV1, DEFAULT_SKY_PROPOSAL_LIMIT, DEFAULT_SKY_QUERY_LIMIT,
+    AgentSkyGrantV1, AgentSkyStructureOp, DEFAULT_SKY_PROPOSAL_LIMIT, DEFAULT_SKY_QUERY_LIMIT,
 };
 use ikore_contracts::pipeline_file::{
-    AgentBlockV1, AllowedCommandV1, PathScopeV1, PipelineFileV1, PortTrigger,
+    ActionNodeV1, AgentBlockV1, AgentCallV1, AllowedCommandV1, PathScopeV1, PipelineFileV1,
+    PortTrigger,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,9 @@ pub struct AgentAccessV1 {
     pub external_mcp: Vec<String>,
     pub allow_cli_subagents: bool,
     pub destinations: Vec<DataDestination>,
+    /// Pipelines the agent may start and wait for (`N111`).
+    #[serde(default)]
+    pub calls: Vec<AgentCallV1>,
 }
 
 /// The access a developer approved for one pipeline revision.
@@ -52,6 +56,9 @@ pub struct ApprovedAccessV1 {
     /// Exported message fields; `None` when the pipeline exports nothing.
     pub exported_fields: Option<Vec<String>>,
     pub agents: BTreeMap<String, AgentAccessV1>,
+    /// Steps the host runs for the pipeline: commit, push and pull request, checks (`N46`).
+    #[serde(default)]
+    pub actions: Vec<ActionNodeV1>,
 }
 
 /// One difference between the approved access and a new revision, for the confirmation diff.
@@ -133,6 +140,7 @@ impl ApprovedAccessV1 {
                         external_mcp: permissions.external_mcp.clone(),
                         allow_cli_subagents: block.allow_cli_subagents,
                         destinations: destinations(block),
+                        calls: block.calls.clone(),
                     },
                 )
             })
@@ -149,6 +157,7 @@ impl ApprovedAccessV1 {
                     .collect()
             }),
             agents,
+            actions: file.actions.clone(),
         }
     }
 }
@@ -210,12 +219,26 @@ fn sky_covers(old: Option<&AgentSkyGrantV1>, new: Option<&AgentSkyGrantV1>) -> b
                 && subset(&new.propose_star_kinds, &old.propose_star_kinds)
                 && subset(&new.delete_star_kinds, &old.delete_star_kinds)
                 && subset(&new.structure_types, &old.structure_types)
+                && subset(&structure_ops(new), &structure_ops(old))
                 && limit(new.query_limit, DEFAULT_SKY_QUERY_LIMIT)
                     <= limit(old.query_limit, DEFAULT_SKY_QUERY_LIMIT)
                 && limit(new.proposal_limit, DEFAULT_SKY_PROPOSAL_LIMIT)
                     <= limit(old.proposal_limit, DEFAULT_SKY_PROPOSAL_LIMIT)
                 && new.stage == old.stage
         }
+    }
+}
+
+/// The Constellation operations a grant gives; none named means all three.
+fn structure_ops(grant: &AgentSkyGrantV1) -> Vec<AgentSkyStructureOp> {
+    if grant.structure_ops.is_empty() {
+        vec![
+            AgentSkyStructureOp::Ensure,
+            AgentSkyStructureOp::Inspect,
+            AgentSkyStructureOp::SetProse,
+        ]
+    } else {
+        grant.structure_ops.clone()
     }
 }
 
@@ -270,6 +293,17 @@ pub fn access_changes(old: &ApprovedAccessV1, new: &ApprovedAccessV1) -> Vec<Acc
         describe(&old.exported_fields),
         describe(&new.exported_fields),
         exported_widening,
+    );
+    // A host step the approved revision did not run, or runs differently, reaches further: a
+    // commit, a push and pull request, a wait on GitHub (`N46`).
+    push(
+        None,
+        "actions",
+        describe(&old.actions),
+        describe(&new.actions),
+        new.actions
+            .iter()
+            .any(|action| !old.actions.contains(action)),
     );
     for (agent, after) in &new.agents {
         let Some(before) = old.agents.get(agent) else {
@@ -348,6 +382,13 @@ pub fn access_changes(old: &ApprovedAccessV1, new: &ApprovedAccessV1) -> Vec<Acc
             before.allow_cli_subagents.to_string(),
             after.allow_cli_subagents.to_string(),
             after.allow_cli_subagents && !before.allow_cli_subagents,
+        );
+        push(
+            id,
+            "calls",
+            describe(&before.calls),
+            describe(&after.calls),
+            after.calls.iter().any(|call| !before.calls.contains(call)),
         );
         push(
             id,

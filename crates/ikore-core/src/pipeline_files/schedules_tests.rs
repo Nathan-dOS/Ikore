@@ -344,15 +344,53 @@ fn a_disabled_pipeline_loses_its_schedule_and_an_occurrence_left_due_is_recovere
         .unwrap();
     fixture.at(sao_paulo(3, 9, 0));
     assert!(fixture.tick().is_empty());
-    let left: i64 = fixture
+    let live: bool = fixture
         .service
         .connection()
         .unwrap()
-        .query_row("SELECT COUNT(*) FROM pipeline_schedules", [], |row| {
-            row.get(0)
-        })
+        .query_row("SELECT live FROM pipeline_schedules", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(left, 0);
+    assert!(!live, "a disabled pipeline's schedule rests");
+}
+
+#[test]
+fn a_schedule_that_rests_keeps_its_zone_and_never_fires_for_the_past() {
+    let content = yaml("09:00", "").replace(", timeZone: America/Sao_Paulo", "");
+    let fixture = fixture(&content, sao_paulo(1, 10, 0));
+    fixture.tick();
+    // The zone it was first seen in, standing for a computer that later moved.
+    fixture
+        .service
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE pipeline_schedules SET time_zone='America/Sao_Paulo' WHERE pipeline_id='nightly'",
+            [],
+        )
+        .unwrap();
+    fixture
+        .service
+        .disable_pipeline(&fixture.project, "nightly")
+        .unwrap();
+    fixture.at(sao_paulo(2, 9, 0));
+    assert!(fixture.tick().is_empty(), "a resting schedule never fires");
+    let sha = fixture
+        .service
+        .pipeline_definition(&fixture.project, "nightly")
+        .unwrap()
+        .unwrap()
+        .content_sha256
+        .unwrap();
+    fixture
+        .service
+        .activate_pipeline(&fixture.project, "nightly", &sha)
+        .unwrap();
+    // Back at 09:30: the 09:00 it missed while resting does not fire, and the zone stayed.
+    fixture.at(sao_paulo(2, 9, 30));
+    assert!(fixture.tick().is_empty());
+    assert_eq!(fixture.stored_zone(), "America/Sao_Paulo");
+    fixture.at(sao_paulo(3, 9, 0));
+    assert_eq!(fixture.tick().len(), 1);
 }
 
 #[tokio::test]
