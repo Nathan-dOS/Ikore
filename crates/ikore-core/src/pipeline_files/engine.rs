@@ -31,8 +31,8 @@ use crate::exchange::render::{PROVENANCE_LEGEND, render_for_model};
 use crate::host::policy::{JobOrigin, resolve_agent_runtime_policy};
 use crate::pipeline_files::execution::{
     ArtifactView, ExecutionStatus, ExecutionTrigger, NodeOutputs, NodeRunView, NodeStatus,
-    PipelineExecutionView, StartPipelineOutcome, StartPipelineRequest, agent_version,
-    output_contract, parse_node_output,
+    PipelineExecutionView, StartPipelineOutcome, StartPipelineRequest, output_contract,
+    parse_node_output,
 };
 use crate::pipeline_files::graph::PipelineGraph;
 use crate::pipeline_files::registry::{NotRunnable, ProjectAccessCeiling, RunnableDefinition};
@@ -2360,7 +2360,8 @@ pub(crate) fn file_listeners(
                 }
                 PortTrigger::Manual
                 | PortTrigger::AppAction { .. }
-                | PortTrigger::Schedule { .. } => return None,
+                | PortTrigger::Schedule { .. }
+                | PortTrigger::Pipelines { .. } => return None,
             };
             Some((pipeline_id, trigger))
         })
@@ -2485,7 +2486,7 @@ fn insert_execution(
             now
         ],
     )?;
-    for block in &runnable.file.agents {
+    for block in crate::pipeline_files::execution::node_blocks(&runnable.file) {
         db.execute(
             "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index, agent_version,
                  agent_json, status, created_at)
@@ -2493,9 +2494,9 @@ fn insert_execution(
             params![
                 Uuid::new_v4().to_string(),
                 execution_id,
-                block.id.as_str(),
-                agent_version(block),
-                json(block)?,
+                block.id,
+                block.version,
+                block.json,
                 now
             ],
         )?;
@@ -2682,9 +2683,12 @@ fn execution_view(
     };
     let nodes = db
         .prepare(
-            "SELECT id, agent_id, run_index, agent_version, status, reused_from, output_text,
-                    terminal_run_id, error, started_at, finished_at
-               FROM pipeline_node_runs WHERE execution_id=?1 ORDER BY created_at, run_index, agent_id",
+            "SELECT n.id, n.agent_id, n.run_index, n.agent_version, n.status, n.reused_from,
+                    n.output_text, n.terminal_run_id, n.error, n.started_at, n.finished_at,
+                    a.progress, a.warning
+               FROM pipeline_node_runs n
+               LEFT JOIN pipeline_action_states a ON a.node_run_id=n.id
+              WHERE n.execution_id=?1 ORDER BY n.created_at, n.run_index, n.agent_id",
         )?
         .query_map([execution_id], |row| {
             Ok(NodeRunView {
@@ -2699,6 +2703,8 @@ fn execution_view(
                 error: row.get(8)?,
                 started_at: row.get(9)?,
                 finished_at: row.get(10)?,
+                progress: row.get(11)?,
+                warning: row.get(12)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

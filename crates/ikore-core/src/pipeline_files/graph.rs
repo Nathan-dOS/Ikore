@@ -156,7 +156,13 @@ impl PipelineGraph {
     /// Builds the graph of a file whose references `PipelineFileV1::validate` already checked;
     /// unknown agents in links are ignored here.
     pub fn new(file: &PipelineFileV1) -> Self {
-        let ids: Vec<AgentId> = file.agents.iter().map(|agent| agent.id.clone()).collect();
+        // Agents first, then the host's action nodes (`N46`): an agent keeps its index.
+        let ids: Vec<AgentId> = file
+            .agents
+            .iter()
+            .map(|agent| agent.id.clone())
+            .chain(file.actions.iter().map(|action| action.id.clone()))
+            .collect();
         let index: HashMap<&AgentId, usize> =
             ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
         let mut successors = vec![Vec::new(); ids.len()];
@@ -274,14 +280,37 @@ fn topological_order(successors: &[Vec<usize>], predecessors: &[Vec<usize>]) -> 
 pub fn validate_graph(file: &PipelineFileV1) -> Vec<ContractViolation> {
     let graph = PipelineGraph::new(file);
     let mut violations = Vec::new();
-    let index: HashMap<&str, usize> = file
-        .agents
-        .iter()
-        .enumerate()
-        .map(|(at, agent)| (agent.id.as_str(), at))
+    let index: HashMap<&str, usize> = (0..graph.len())
+        .map(|at| (graph.id(at).as_str(), at))
         .collect();
 
-    if graph.order().is_empty() && !file.agents.is_empty() {
+    // A wait for checks follows the pull request whose checks it waits for (`N127`).
+    for (at, action) in file.actions.iter().enumerate() {
+        if action.action != ikore_contracts::pipeline_file::ActionNodeKind::WaitChecks {
+            continue;
+        }
+        let Some(&me) = index.get(action.id.as_str()) else {
+            continue;
+        };
+        let after_pull_request = file.actions.iter().any(|other| {
+            other.action == ikore_contracts::pipeline_file::ActionNodeKind::PullRequest
+                && index
+                    .get(other.id.as_str())
+                    .is_some_and(|&pr| graph.is_downstream(pr, me))
+        });
+        if !after_pull_request {
+            violations.push(ContractViolation::new(
+                "pipeline_file.wait_checks_without_pull_request",
+                format!("actions[{at}]"),
+                format!(
+                    "`{}` waits for the checks of a pull request; link it after a pull request node.",
+                    action.id
+                ),
+            ));
+        }
+    }
+
+    if graph.order().is_empty() && !graph.is_empty() {
         // Report the first forward link whose target is still waiting in the cycle.
         let mut waiting: Vec<usize> = (0..graph.len())
             .map(|at| graph.predecessors(at).len())

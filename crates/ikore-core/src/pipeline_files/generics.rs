@@ -141,8 +141,11 @@ fn invalid_block(block: &AgentBlockV1) -> Vec<PipelineFileProblem> {
             delivery: vec![block.id.clone()],
             hidden_from: Vec::new(),
             trigger: PortTrigger::Manual,
+            inputs: Vec::new(),
         },
         output: None,
+        actions: Vec::new(),
+        max_hops: None,
     };
     wrapper
         .validate()

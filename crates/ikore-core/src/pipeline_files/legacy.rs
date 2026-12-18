@@ -141,6 +141,7 @@ fn convert(
                         produces_summary: false,
                         allow_cli_subagents: false,
                         checkpoint: None,
+                        calls: Vec::new(),
                     }),
                     Err(_) => unrepresentable.push(format!(
                         "Step id `{}` is not a valid agent id.",
@@ -195,8 +196,11 @@ fn convert(
             delivery,
             hidden_from: Vec::new(),
             trigger: port_trigger(trigger),
+            inputs: Vec::new(),
         },
         output: None,
+        actions: Vec::new(),
+        max_hops: None,
     };
     (file, reaches, unrepresentable)
 }

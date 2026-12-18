@@ -333,6 +333,25 @@ impl PersistenceService {
                 Ok(Err(error)) => eprintln!("pipeline checkpoints: {error}"),
                 Err(error) => eprintln!("pipeline checkpoints: {error}"),
             }
+            // F28 3D: action nodes the host runs itself, without a CLI slot (`N46`, `N127`).
+            loop {
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.claim_next_action_node()).await {
+                    Ok(Ok(Some(claim))) => {
+                        let service = self.clone();
+                        steps.spawn(async move { service.run_action_node(claim).await });
+                    }
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        eprintln!("pipeline action nodes: {error}");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("pipeline action nodes: {error}");
+                        break;
+                    }
+                }
+            }
             // F28 3A: ready agents of repository pipelines, through unified admission.
             loop {
                 let service = self.clone();

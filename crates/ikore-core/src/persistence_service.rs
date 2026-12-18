@@ -156,6 +156,8 @@ mod custom_pipeline_tests;
 mod custom_pipeline_trigger_tests;
 #[path = "custom_pipelines/triggers.rs"]
 mod custom_pipeline_triggers;
+#[path = "pipeline_files/actions.rs"]
+pub(crate) mod pipeline_actions;
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
 #[path = "pipeline_files/edits.rs"]

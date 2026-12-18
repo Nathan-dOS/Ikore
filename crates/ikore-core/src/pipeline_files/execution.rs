@@ -199,6 +199,12 @@ pub struct NodeRunView {
     pub error: Option<String>,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// An action node's progress, such as "waiting for checks (3 of 5)" (`I47`).
+    #[serde(default)]
+    pub progress: Option<String>,
+    /// A short warning of an action node, such as GitHub's rate limit (`I47`).
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,6 +254,32 @@ impl PipelineExecutionView {
 pub fn agent_version(block: &AgentBlockV1) -> String {
     let json = serde_json::to_string(block).unwrap_or_default();
     ContentSha256::of(json.as_bytes()).as_str().to_owned()
+}
+
+/// One node of an execution as its run row stores it: an agent, or an action the host runs
+/// (`N46`). An action's JSON never reads as an agent block, so no CLI claim takes it.
+pub(crate) struct NodeBlock {
+    pub(crate) id: String,
+    pub(crate) version: String,
+    pub(crate) json: String,
+}
+
+/// Every node of `file`, agents first, in the order `PipelineGraph` numbers them.
+pub(crate) fn node_blocks(file: &PipelineFileV1) -> Vec<NodeBlock> {
+    let agents = file.agents.iter().map(|block| NodeBlock {
+        id: block.id.as_str().to_owned(),
+        version: agent_version(block),
+        json: serde_json::to_string(block).unwrap_or_default(),
+    });
+    let actions = file.actions.iter().map(|action| {
+        let json = serde_json::to_string(action).unwrap_or_default();
+        NodeBlock {
+            id: action.id.as_str().to_owned(),
+            version: ContentSha256::of(json.as_bytes()).as_str().to_owned(),
+            json,
+        }
+    });
+    agents.chain(actions).collect()
 }
 
 /// One piece of a node's answer for one recipient.

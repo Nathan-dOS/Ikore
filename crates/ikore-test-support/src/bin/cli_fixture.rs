@@ -35,6 +35,13 @@ fn main() {
         );
         std::process::exit(101);
     }
+    // Feature 28 3D: `gh` plays GitHub's CLI for the pull request and wait-for-checks nodes. The
+    // checks it reports come one line at a time from `.git/fixture-gh-checks` (a JSON array or
+    // `RATE_LIMIT`); each call writes what it was asked to `.git/fixture-gh-calls`.
+    if executable_name == "gh" {
+        exercise_gh_fixture(&args);
+        return;
+    }
     // `weakener` plays a repository command that rewrites a test behind the host's back.
     if executable_name == "weakener" {
         std::fs::write("tests/check.txt", "assert nothing").unwrap();
@@ -298,6 +305,11 @@ fn main() {
                 &args,
                 r#"{"schemaVersion": 1, "provenance": "agent_written", "root": [{"kind": "checkpoint_card", "title": "Fixture presentation", "tone": "info", "children": [{"kind": "callout", "tone": "ok", "text": "Presented by the fixture."}]}]}"#,
             );
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:commit-author") {
+            let text = exercise_commit_author_fixture(&args, &stdin);
+            emit_official_text(backend, &args, &text);
             return;
         }
         if stdin.contains("pipeline-step-fixture:loop-fix") {
@@ -830,6 +842,132 @@ fn exercise_loop_fix_fixture(args: &[String], stdin: &str) -> String {
     drop(input);
     let _ = child.wait();
     report.join("\n")
+}
+
+/// Feature 28 3D: an author before a commit node. Its first draft still says `TODO`, which the
+/// repository's pre-commit hook refuses; on the correction round, whose prompt must carry the
+/// rule never to skip the hook nor commit, it finishes the file. Its answer is the commit
+/// message it suggests.
+fn exercise_commit_author_fixture(args: &[String], stdin: &str) -> String {
+    let correction = stdin.contains("## Your previous attempt was sent back");
+    if correction {
+        assert!(
+            stdin.contains("Do not skip the hook and do not commit."),
+            "the correction round carries the hook rule"
+        );
+    }
+    let content = if correction {
+        "feature: done\n"
+    } else {
+        "feature: TODO\n"
+    };
+    let written = bridge_write(args, &[("src/feature.txt", content)]);
+    assert!(
+        written
+            .iter()
+            .all(|result| !result.contains("isError\":true")),
+        "{written:?}"
+    );
+    "feat: add the feature".to_owned()
+}
+
+/// Writes files through the host's toolbox bridge, as an agent's CLI does.
+fn bridge_write(args: &[String], files: &[(&str, &str)]) -> Vec<String> {
+    use std::io::{BufRead, BufReader};
+
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut id = 0;
+    let mut call = |method: &str, params: serde_json::Value| {
+        id += 1;
+        let message = serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    call(
+        "initialize",
+        serde_json::json!({"protocolVersion":"2025-11-25"}),
+    );
+    let mut results = Vec::new();
+    for (path, content) in files {
+        let read = call(
+            "tools/call",
+            serde_json::json!({"name":"read_file","arguments":{"path":path}}),
+        );
+        let receipt = find_receipt(&read).expect("a read receipt");
+        let written = call(
+            "tools/call",
+            serde_json::json!({"name":"write_file","arguments":{"receipt":receipt,"content":content}}),
+        );
+        results.push(written["result"].to_string());
+    }
+    drop(input);
+    let _ = child.wait();
+    results
+}
+
+/// `gh pr create`, `gh pr view` and `gh pr checks` for the 3D action nodes.
+fn exercise_gh_fixture(args: &[String]) {
+    let git_dir = std::path::Path::new(".git");
+    let mut calls = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(git_dir.join("fixture-gh-calls"))
+        .unwrap();
+    writeln!(calls, "{}", args.join(" ")).unwrap();
+    match args
+        .iter()
+        .map(String::as_str)
+        .take(2)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["pr", "create"] => {
+            let body = value_after(args, "--body-file").expect("a body file");
+            let body = std::fs::read_to_string(body).unwrap();
+            std::fs::write(git_dir.join("fixture-gh-body"), body).unwrap();
+            println!("https://github.com/example/project/pull/7");
+        }
+        ["pr", "view"] => println!("https://github.com/example/project/pull/7"),
+        ["pr", "checks"] => {
+            let script = git_dir.join("fixture-gh-checks");
+            let text = std::fs::read_to_string(&script).unwrap_or_default();
+            let mut lines = text.lines();
+            let line = lines.next().unwrap_or("[]").to_owned();
+            let rest: Vec<&str> = lines.collect();
+            // The last line stays: the checks stop changing.
+            if !rest.is_empty() {
+                std::fs::write(&script, rest.join("\n")).unwrap();
+            }
+            if line == "RATE_LIMIT" {
+                eprintln!("GraphQL: API rate limit exceeded for user ID 1.");
+                std::process::exit(1);
+            }
+            println!("{line}");
+        }
+        other => {
+            eprintln!("unexpected gh call {other:?}");
+            std::process::exit(2);
+        }
+    }
 }
 
 /// The receipt a `read_file` result carries, wherever the MCP wrapper put it.
