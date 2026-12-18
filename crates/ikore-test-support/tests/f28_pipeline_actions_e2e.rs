@@ -269,6 +269,7 @@ impl Drop for Harness {
 }
 
 /// An author whose first draft the pre-commit hook refuses, then the commit node.
+#[cfg(windows)]
 const COMMITTER: &str = "\
 schemaVersion: 1
 name: Committer
@@ -287,8 +288,12 @@ links:
 input: {delivery: [author], trigger: {kind: manual}}
 ";
 
+#[cfg(windows)]
 const PRE_COMMIT: &str = "#!/bin/sh\nif git diff --cached | grep -q TODO; then\n  echo \"TODO left in the staged changes\" >&2\n  exit 1\nfi\n";
 
+/// The author writes through the toolbox bridge, which these tests reach on Windows only, like
+/// the 3A and 3B bridge tests.
+#[cfg(windows)]
 #[test]
 fn a_commit_node_never_skips_a_failing_hook_and_commits_only_the_execution_files() {
     let _fixtures = Fixtures::install();
@@ -546,6 +551,7 @@ fn a_failed_check_fails_the_wait_once_every_check_finished() {
 }
 
 /// The author, a note-taker that read its draft, then the commit.
+#[cfg(windows)]
 const COMMITTER_WITH_NOTES: &str = "\
 schemaVersion: 1
 name: Committer
@@ -568,6 +574,9 @@ links:
 input: {delivery: [author], trigger: {kind: manual}}
 ";
 
+/// The author writes through the toolbox bridge, which these tests reach on Windows only, like
+/// the 3A and 3B bridge tests.
+#[cfg(windows)]
 #[test]
 fn what_came_between_the_author_and_a_refused_commit_runs_again_before_it() {
     let _fixtures = Fixtures::install();

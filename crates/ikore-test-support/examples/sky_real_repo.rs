@@ -513,6 +513,7 @@ fn full_doc_grant() -> AgentSkyGrantV1 {
         propose_star_kinds: AgentSkyStarKind::ALL.to_vec(),
         delete_star_kinds: Vec::new(),
         structure_types: AgentSkyStructureType::ALL.to_vec(),
+        structure_ops: Vec::new(),
         query_limit: Some(20),
         // `proposal_limit` counts distinct keys across both `propose_constellation` and
         // `propose_stars`; 35 accommodates up to 25 Stars (capped in prompt) + Constellations.
