@@ -275,6 +275,7 @@ pub(crate) fn kick_in_tx(
         STAR_REPAIR,
         Some(&choice),
         Some(branch_ref),
+        false,
         ExecutionTrigger::DomainEvent {
             key: format!("star-repair:{}", Uuid::new_v4()),
             payload: serde_json::json!({

@@ -418,3 +418,99 @@ fn a_consented_chart_describes_its_symbols_and_without_consent_never_calls_the_c
     );
     assert_eq!(fixtures.default_calls(), 2);
 }
+
+fn shipping_and_tax(root: &Path) {
+    shipping(root);
+    std::fs::create_dir_all(root.join("src/tax")).unwrap();
+    std::fs::write(
+        root.join("src/tax/vat.py"),
+        "def vat_amount(amount):\n    return amount * 21 // 100\n",
+    )
+    .unwrap();
+}
+
+fn git_text(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[cfg(windows)]
+#[test]
+fn the_charge_samples_waits_for_the_developer_then_commits_the_skeleton_and_the_stars() {
+    use ikore_core::persistence_service::{ChargeStartOutcome, ChargeState};
+    let fixtures = Fixtures::install();
+    let harness = Harness::start(shipping_and_tax);
+    Connection::open(harness.service.database_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO runtime_settings(key, value, updated_at)
+             VALUES('sky_chart.max_symbols', '1', 'now')",
+            [],
+        )
+        .unwrap();
+    harness.baseline();
+    harness
+        .service
+        .set_brownfield_onboarding_consent(&harness.project, true)
+        .unwrap();
+    let commits = || -> u32 {
+        git_text(harness.root(), &["rev-list", "--count", "HEAD"])
+            .parse()
+            .unwrap()
+    };
+    let before = commits();
+    let ChargeStartOutcome::Started { estimate, .. } = harness
+        .service
+        .load_the_rest(&harness.project, true)
+        .unwrap()
+    else {
+        panic!("the charge starts");
+    };
+    assert_eq!(estimate.counts.symbols_without_star, 3);
+    let wait_for = |state: ChargeState| {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            let charge = harness
+                .service
+                .project_charge(&harness.project)
+                .unwrap()
+                .unwrap();
+            if charge.state == state {
+                return charge;
+            }
+            assert!(
+                Instant::now() < deadline && !charge.paused,
+                "the charge stopped at {charge:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    // The sample: two batches of the Sky Charter, then it waits for the developer.
+    let charge = wait_for(ChargeState::AwaitingConfirmation);
+    assert_eq!(charge.estimate.sample.clone().unwrap().batches, 2);
+    assert_eq!(commits(), before, "the sample is never committed");
+    assert_eq!(
+        fixtures.default_calls(),
+        4,
+        "two batches, a tool call and an answer each"
+    );
+    harness.service.confirm_project_charge(&charge.id).unwrap();
+    // Layer 1 (the tax Region's Constellation) and layer 2 (the last Star), one commit each.
+    let charge = wait_for(ChargeState::Done);
+    assert_eq!(commits(), before + 2);
+    for commit in &charge.commits {
+        let sha = commit.commit_sha.clone().unwrap();
+        let files = git_text(harness.root(), &["show", "--name-only", "--format=", &sha]);
+        assert!(
+            files.lines().all(|file| file.starts_with("observatory/")),
+            "{files}"
+        );
+    }
+    assert!(git_text(harness.root(), &["status", "--porcelain", "--", "src"]).is_empty());
+    assert_eq!(fixtures.default_calls(), 6, "three symbols, three batches");
+}

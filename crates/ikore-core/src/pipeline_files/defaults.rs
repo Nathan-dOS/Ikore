@@ -282,9 +282,13 @@ pub(crate) fn agent_cli_in(
     }))
 }
 
-/// The branch the checkout is on, as Sky names it: `HEAD` outside Git or when detached.
+/// The branch the checkout is on, as Sky names it: `HEAD` outside Git or when detached. Read
+/// from the repository's own files first: a `git` process can fail under load, and a wrong
+/// answer here would pause a charge or a repair for nothing.
 pub(crate) fn checkout_branch(root: &std::path::Path) -> String {
-    crate::pipeline_files::registry::current_branch(root).unwrap_or_else(|| "HEAD".to_owned())
+    crate::sky_ui::read_git_head_branch_fast(root)
+        .or_else(|| crate::pipeline_files::registry::current_branch(root))
+        .unwrap_or_else(|| "HEAD".to_owned())
 }
 
 /// A pulsation of the project owns the checkout and its Git queue (`N222`).
@@ -536,6 +540,7 @@ pub(crate) fn start_default_in_tx(
     pipeline_id: &str,
     choice: Option<&DefaultAgentChoice>,
     branch: Option<&str>,
+    may_exceed_quota: bool,
     trigger: ExecutionTrigger,
     input: Option<&str>,
     now: &str,
@@ -544,7 +549,14 @@ pub(crate) fn start_default_in_tx(
         .map(crate::llm::adapter::sanitize_model_text)
         .transpose()
         .map_err(|error| Error::Validation(error.to_string()))?;
-    let runnable = default_runnable(pipeline_id, choice, branch)?;
+    let mut runnable = default_runnable(pipeline_id, choice, branch)?;
+    // A charge the developer allowed past the quota cap (`N106`, `N263`) pins it.
+    if may_exceed_quota {
+        runnable.file.may_exceed_quota = true;
+        let json = serde_json::to_string(&runnable.file)
+            .map_err(|error| Error::Runtime(error.to_string()))?;
+        runnable.content_sha256 = crate::exchange::render::sha256_hex(&json);
+    }
     let request = StartPipelineRequest {
         project_id: project_id.to_owned(),
         pipeline_id: pipeline_id.to_owned(),

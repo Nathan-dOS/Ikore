@@ -179,6 +179,8 @@ pub(crate) mod pipeline_loops;
 pub(crate) mod pipeline_schedules;
 #[path = "pipeline_files/visualizer.rs"]
 pub(crate) mod pipeline_visualizer;
+#[path = "pipeline_files/charge.rs"]
+pub(crate) mod project_charge;
 #[path = "pipeline_files/sky_chart.rs"]
 pub(crate) mod sky_chart;
 #[path = "pipeline_files/star_repair.rs"]
@@ -196,6 +198,10 @@ pub use pipeline_generics::{
 pub use pipeline_legacy::{LegacyExportOutcome, LegacyExportPreview};
 pub use pipeline_loops::{LoopActionOutcome, LoopStateView};
 pub use pipeline_schedules::ScheduleEvent;
+pub use project_charge::{
+    ChargeBatchView, ChargeCommitView, ChargeStartOutcome, ChargeState, OnboardingChoice,
+    ProjectChargeView,
+};
 pub use sky_chart::{ChartOrigin, ChartSelectionView, ChartStart, ChartSymbol};
 pub use star_repair::{
     ApprovalOutcome, ApprovalReason, StarRepairApprovalView, StarRepairItemView,

@@ -660,6 +660,73 @@ impl PersistenceService {
                 detail: "This execution holds no files.".into(),
             }));
         }
+        let message = suggested_message(&claim.inputs, &claim.file.name);
+        match self
+            .commit_paths(
+                &claim.project_id,
+                root,
+                Some(&branch),
+                &files,
+                &message,
+                &format!("ikore-pipeline-{}", claim.node_run_id),
+            )
+            .await?
+        {
+            PathCommit::Nothing => {
+                // Nothing differs from the commit (an earlier attempt may have made it before
+                // the app closed): the files go back to the project all the same.
+                self.release_files(claim, files.clone()).await;
+                Ok(Commit::Done(CommitActionOutputV1::Failed {
+                    reason: CommitFailureReason::NothingToCommit,
+                    detail: "The files of this execution have no change to commit.".into(),
+                }))
+            }
+            PathCommit::Hook(output) => Ok(Commit::Hook(output)),
+            PathCommit::Committed {
+                sha,
+                branch,
+                message,
+            } => {
+                // The committed files go back to the project (`N51`, rule 5).
+                self.release_files(claim, files.clone()).await;
+                Ok(Commit::Done(CommitActionOutputV1::Committed {
+                    commit_sha: sha,
+                    branch,
+                    message,
+                }))
+            }
+        }
+    }
+
+    /// Commits exactly `files` on the branch the checkout is on (it must be `expected` when
+    /// given), in the developer's name, without push: a private index starts from the tip, the
+    /// repository's hooks run and are never skipped (`OF7`), `commit-tree` and `update-ref` move
+    /// the branch, and the developer's own index keeps what they staged. Used by the commit node
+    /// (`N46`) and by the project charge, one commit per layer (`N261`).
+    pub(crate) async fn commit_paths(
+        &self,
+        project_id: &str,
+        root: &Path,
+        expected: Option<&str>,
+        files: &[String],
+        message: &str,
+        tag: &str,
+    ) -> Result<PathCommit, String> {
+        let git = Tool::new(HostBinary::Git, root)?;
+        let branch = git
+            .text(&["symbolic-ref", "--short", "HEAD"], &[])
+            .await
+            .map_err(|_| "The project is not on a branch; the commit needs one.".to_owned())?;
+        if let Some(expected) = expected
+            && expected != branch
+        {
+            return Err(format!(
+                "The project moved to the branch `{branch}`; the commit was for `{expected}`."
+            ));
+        }
+        if files.is_empty() {
+            return Ok(PathCommit::Nothing);
+        }
         let tip = git
             .run(&["rev-parse", "--verify", "-q", "HEAD"], &[])
             .await?
@@ -667,14 +734,7 @@ impl PersistenceService {
             .trim()
             .to_owned();
         let index = git
-            .text(
-                &[
-                    "rev-parse",
-                    "--git-path",
-                    &format!("ikore-pipeline-{}.index", claim.node_run_id),
-                ],
-                &[],
-            )
+            .text(&["rev-parse", "--git-path", &format!("{tag}.index")], &[])
             .await?;
         let index = root.join(index);
         let message_file = index.with_extension("msg");
@@ -689,16 +749,9 @@ impl PersistenceService {
         git.text(&add, &env).await?;
         let staged = git.run(&["diff", "--cached", "--quiet"], &env).await?;
         if staged.success {
-            // Nothing differs from the commit (an earlier attempt may have made it before the
-            // app closed): the files go back to the project all the same.
-            self.release_files(claim, files.clone()).await;
-            return Ok(Commit::Done(CommitActionOutputV1::Failed {
-                reason: CommitFailureReason::NothingToCommit,
-                detail: "The files of this execution have no change to commit.".into(),
-            }));
+            return Ok(PathCommit::Nothing);
         }
-        let message = suggested_message(&claim.inputs, &claim.file.name);
-        std::fs::write(&message_file, &message).map_err(|error| error.to_string())?;
+        std::fs::write(&message_file, message).map_err(|error| error.to_string())?;
         let message_path = message_file.to_string_lossy().into_owned();
         // The repository's hooks run on the commit being made, never skipped (`OF7`).
         for hook in [
@@ -723,14 +776,14 @@ impl PersistenceService {
         ] {
             let output = git.run(&hook, &env).await?;
             if !output.success {
-                return Ok(Commit::Hook(format!(
+                return Ok(PathCommit::Hook(format!(
                     "{}: {}",
                     hook[3],
                     output_text(&output)
                 )));
             }
         }
-        let message = std::fs::read_to_string(&message_file).unwrap_or(message);
+        let message = std::fs::read_to_string(&message_file).unwrap_or_else(|_| message.to_owned());
         let tree = git.text(&["write-tree"], &env).await?;
         let mut commit_args = vec!["commit-tree", tree.as_str()];
         if !tip.is_empty() {
@@ -747,23 +800,40 @@ impl PersistenceService {
         // Marked before the branch moves, so the HEAD watcher sees the app's own commit.
         let sky = crate::sky_host::app::sky_app(self.database_path());
         sky.attach_persistence(self.clone());
-        sky.mark_app_commit_head(&claim.project_id, &branch, &sha);
+        sky.mark_app_commit_head(project_id, &branch, &sha);
         if let Err(error) = git.text(&["update-ref", &reference, &sha, old], &[]).await {
-            sky.unmark_app_commit_head(&claim.project_id, &branch, &sha);
+            sky.unmark_app_commit_head(project_id, &branch, &sha);
             return Err(error);
         }
-        let _ = self.acknowledge_checkout_commit(&claim.project_id, &branch, &sha);
-        self.reconcile_index(&git, &files, &tip, &sha).await;
+        let _ = self.acknowledge_checkout_commit(project_id, &branch, &sha);
+        self.reconcile_index(&git, files, &tip, &sha).await;
         let _ = git
             .run(&["hook", "run", "--ignore-missing", "post-commit"], &[])
             .await;
-        // The committed files go back to the project (`N51`, rule 5).
-        self.release_files(claim, files.clone()).await;
-        Ok(Commit::Done(CommitActionOutputV1::Committed {
-            commit_sha: sha,
+        Ok(PathCommit::Committed {
+            sha,
             branch,
             message: message.trim().to_owned(),
-        }))
+        })
+    }
+
+    /// The newest commit of the checkout's branch whose message holds `needle`, if any.
+    pub(crate) async fn find_commit_with(&self, root: &Path, needle: &str) -> Option<String> {
+        let git = Tool::new(HostBinary::Git, root).ok()?;
+        git.text(
+            &[
+                "log",
+                "-1",
+                "--format=%H",
+                "--fixed-strings",
+                "--grep",
+                needle,
+            ],
+            &[],
+        )
+        .await
+        .ok()
+        .filter(|sha| !sha.is_empty())
     }
 
     /// Gives files the execution held back to the project.
@@ -1117,6 +1187,20 @@ impl PersistenceService {
 
 enum Commit {
     Done(CommitActionOutputV1),
+    Hook(String),
+}
+
+/// What committing a set of paths did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PathCommit {
+    Committed {
+        sha: String,
+        branch: String,
+        message: String,
+    },
+    /// Nothing differed from the branch tip.
+    Nothing,
+    /// A hook refused the commit, with its output.
     Hook(String),
 }
 

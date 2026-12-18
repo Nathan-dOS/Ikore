@@ -1316,3 +1316,12 @@ Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_defaults::) | te
 - `f28_default_pipelines_e2e` runs on Windows only, like the other Sky custom-agent tests. A Sky the engine does not use writes the index before the change; the engine's own Sky then reads the changed checkout, so Sky's `stars.stale` event goes through the writer as it does in the app. `cli_fixture` plays the Star Repairer and the Sky Charter over Path C (one tool call, then the final answer) and counts each call in `default-pipelines.calls` next to itself, so the chart without consent is proven to reach no CLI.
 - `f28_default_pipelines_upgrade` migrates a database to V105 with the four Feature 27 templates seeded as the old app seeded them, three of them active, a finished run and a pending note event, then opens it with the current app.
 - The Notes tests drive the Notes runtime with a scripted gateway: the default `Notes` pipeline is the runtime, so they count the Scribe's calls directly. `NoteReady` reaches repository pipelines only; the Feature 27 outbox (`V79`) has a `CHECK` on its four events, and Layer 3 migrations never change an existing table.
+
+## Feature 28 project charge
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(project_charge::) | binary(f28_default_pipelines_e2e)'` for the focused tests.
+
+- The charge tests build a Git repository with two Regions (one without a Constellation), index it with a Sky app that has no embedding provider, and play the Sky Charter's tool calls themselves; each batch is one claim of the `builtin:sky-chart` execution. `advance_project_charge` is the lane's step; a test calls it as the lane would.
+- The commit of each layer is real Git on the temporary repository: the tests read `git rev-list --count`, the files of each commit (only `observatory/`) and its author.
+- A reopened app is a second `PersistenceService` on the same data folder; the charge goes on from its next batch.
+- `the_charge_samples_waits_for_the_developer_then_commits_the_skeleton_and_the_stars` (Windows) runs the same flow through the lane with `cli_fixture` as the Sky Charter.

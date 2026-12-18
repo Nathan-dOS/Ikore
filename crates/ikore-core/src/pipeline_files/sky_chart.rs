@@ -56,6 +56,14 @@ pub enum ChartOrigin {
     },
     /// The developer asked from the Observatory: every Region.
     Observatory,
+    /// One batch of the charge of the whole project the developer chose (`N260`, 3G): every
+    /// Region, background work even though a person started it (`N263`).
+    Charge {
+        charge_id: String,
+        may_exceed_quota: bool,
+        /// The CLI and model the charge pinned when it started.
+        choice: super::pipeline_defaults::DefaultAgentChoice,
+    },
 }
 
 /// What a request to chart did.
@@ -269,6 +277,36 @@ pub(crate) fn select_symbols(
     })
 }
 
+fn missed_at(misses: Vec<(String, String, String, u32)>, head: &str) -> HashSet<(String, String)> {
+    misses
+        .into_iter()
+        .filter(|(_, _, at, attempts)| at == head && *attempts >= MAX_MISSES_PER_SYMBOL)
+        .map(|(path, locator, _, _)| (path, locator))
+        .collect()
+}
+
+/// The public symbols of the rows and those without a verified Star, with their Regions.
+pub(crate) fn symbol_counts(rows: &GenerationRows) -> Option<(usize, Vec<ChartSymbol>)> {
+    let PublicSymbolTable::Ready(symbols) = &rows.public_symbols else {
+        return None;
+    };
+    let documented = documented(rows);
+    Some((
+        symbols.len(),
+        symbols
+            .iter()
+            .filter(|row| !documented.contains(&(row.path.clone(), row.locator.clone())))
+            .map(|row| ChartSymbol {
+                path: row.path.clone(),
+                locator: row.locator.clone(),
+                region: row.region.clone(),
+                start_line: row.start_line,
+                end_line: row.end_line,
+            })
+            .collect(),
+    ))
+}
+
 fn same_path(symbol: &ChartSymbol, path: &str) -> bool {
     symbol
         .path
@@ -358,17 +396,21 @@ impl PersistenceService {
         origin: ChartOrigin,
     ) -> Result<ChartStart, Error> {
         let now = now_text(self);
+        // A charge keeps its own reason; it does not fill the default's history while it waits.
+        let recorded = !matches!(origin, ChartOrigin::Charge { .. });
         let skip = |reason: &str| -> Result<ChartStart, Error> {
-            let db = self.connection()?;
-            record_default_event_in(
-                &db,
-                project_id,
-                SKY_CHART,
-                DefaultEventOutcome::Skipped,
-                reason,
-                None,
-                &now,
-            )?;
+            if recorded {
+                let db = self.connection()?;
+                record_default_event_in(
+                    &db,
+                    project_id,
+                    SKY_CHART,
+                    DefaultEventOutcome::Skipped,
+                    reason,
+                    None,
+                    &now,
+                )?;
+            }
             Ok(ChartStart::Skipped {
                 reason: reason.to_owned(),
             })
@@ -396,38 +438,15 @@ impl PersistenceService {
         if !consented {
             return skip("No onboarding consent: the chart reads nothing without it.");
         }
-        let root = self.project_workspace_path(project_id)?;
-        let sky_dir = self
-            .database_path()
-            .parent()
-            .map(|dir| dir.join("sky"))
-            .unwrap_or_default();
-        let has_index =
-            sky_index_artifact_paths(&sky_dir, project_id).is_ok_and(|paths| paths[0].is_file());
-        let Some(rows) = has_index
-            .then(|| open_sky_index(&sky_dir, project_id).ok())
-            .flatten()
-            .and_then(|handle| {
-                // Only the checkout's own branch: another branch's generation describes code
-                // that is not on disk.
-                let generation = active_generation_for_branch(&handle, &checkout_branch(&root))
-                    .ok()
-                    .flatten()?;
-                read_generation_rows(&handle, &generation).ok()
-            })
-        else {
+        let Some(rows) = self.checkout_generation_rows(project_id)? else {
             return skip("Sky has no index of this branch yet.");
         };
         let head = rows.generation.head_oid.clone();
         let branch = rows.generation.branch_ref.clone();
-        let missed: HashSet<(String, String)> = misses
-            .into_iter()
-            .filter(|(_, _, at, attempts)| *at == head && *attempts >= MAX_MISSES_PER_SYMBOL)
-            .map(|(path, locator, _, _)| (path, locator))
-            .collect();
+        let missed = missed_at(misses, &head);
         let touched = match &origin {
             ChartOrigin::Pulsation { touched_paths, .. } => Some(touched_paths.as_slice()),
-            ChartOrigin::Observatory => None,
+            ChartOrigin::Observatory | ChartOrigin::Charge { .. } => None,
         };
         let Some(selection) = select_symbols(&rows, touched, &missed, k) else {
             return skip("Sky's index predates the public symbol table; it needs a rebuild.");
@@ -437,7 +456,9 @@ impl PersistenceService {
                 ChartOrigin::Pulsation { .. } => {
                     "Every public symbol of the pulsation's Regions already has a Star."
                 }
-                ChartOrigin::Observatory => "Every public symbol already has a Star.",
+                ChartOrigin::Observatory | ChartOrigin::Charge { .. } => {
+                    "Every public symbol already has a Star."
+                }
             });
         }
         let mut db = self.connection()?;
@@ -464,7 +485,11 @@ impl PersistenceService {
                 "A pulsation is using the checkout; the chart waits for the next request.",
             );
         }
-        let Some(choice) = agent_cli_in(&tx, project_id)? else {
+        let choice = match &origin {
+            ChartOrigin::Charge { choice, .. } => Some(choice.clone()),
+            _ => agent_cli_in(&tx, project_id)?,
+        };
+        let Some(choice) = choice else {
             drop(tx);
             return skip("Set a CLI and a model for the Integrator to let the Sky chart run.");
         };
@@ -497,7 +522,9 @@ impl PersistenceService {
                 },
                 Some(pulsation_id.clone()),
             ),
-            ChartOrigin::Observatory => (ExecutionTrigger::Manual, None),
+            ChartOrigin::Observatory | ChartOrigin::Charge { .. } => {
+                (ExecutionTrigger::Manual, None)
+            }
         };
         let started = start_default_in_tx(
             &tx,
@@ -505,6 +532,13 @@ impl PersistenceService {
             SKY_CHART,
             Some(&choice),
             Some(&branch),
+            matches!(
+                origin,
+                ChartOrigin::Charge {
+                    may_exceed_quota: true,
+                    ..
+                }
+            ),
             trigger,
             Some(&input),
             &now,
@@ -520,6 +554,36 @@ impl PersistenceService {
                 return skip("The Sky chart is turned off in this project.");
             }
         };
+        // A charge's batch exists only while the charge runs, and is recorded with its start:
+        // a stop that lands first leaves no batch, and a crash leaves no batch unseen.
+        if let ChartOrigin::Charge { charge_id, .. } = &origin {
+            let phase: Option<String> = tx
+                .query_row(
+                    "SELECT CASE state WHEN 'sampling' THEN 'sample' ELSE 'layer_2' END
+                       FROM project_charges
+                      WHERE id=?1 AND paused=0 AND state IN ('sampling', 'layer_2')",
+                    [charge_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(phase) = phase else {
+                drop(tx);
+                return skip("The charge is not running.");
+            };
+            tx.execute(
+                "INSERT INTO project_charge_batches(charge_id, seq, phase, execution_id, symbols,
+                     state, created_at)
+                 VALUES(?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM project_charge_batches
+                              WHERE charge_id=?1), ?2, ?3, ?4, 'running', ?5)",
+                params![
+                    charge_id,
+                    phase,
+                    execution_id,
+                    u32::try_from(selection.symbols.len()).unwrap_or(u32::MAX),
+                    now
+                ],
+            )?;
+        }
         tx.execute(
             "INSERT INTO sky_chart_selections(execution_id, project_id, branch_ref, head_oid, origin,
                  pulsation_id, k, eligible, justification, symbols_json, created_at)
@@ -531,7 +595,8 @@ impl PersistenceService {
                 head,
                 match origin {
                     ChartOrigin::Pulsation { .. } => "pulsation",
-                    ChartOrigin::Observatory => "observatory",
+                    // A charge is the developer's own request from the Observatory.
+                    ChartOrigin::Observatory | ChartOrigin::Charge { .. } => "observatory",
                 },
                 pulsation_id,
                 selection.k,
@@ -557,6 +622,49 @@ impl PersistenceService {
             execution_id,
             symbols: u32::try_from(selection.symbols.len()).unwrap_or(u32::MAX),
         })
+    }
+
+    /// The rows of Sky's index for the branch the checkout is on, when Sky has indexed it.
+    /// Another branch's generation describes code that is not on disk.
+    pub(crate) fn checkout_generation_rows(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<GenerationRows>, Error> {
+        let root = self.project_workspace_path(project_id)?;
+        let sky_dir = self
+            .database_path()
+            .parent()
+            .map(|dir| dir.join("sky"))
+            .unwrap_or_default();
+        if !sky_index_artifact_paths(&sky_dir, project_id).is_ok_and(|paths| paths[0].is_file()) {
+            return Ok(None);
+        }
+        Ok(open_sky_index(&sky_dir, project_id)
+            .ok()
+            .and_then(|handle| {
+                let generation = active_generation_for_branch(&handle, &checkout_branch(&root))
+                    .ok()
+                    .flatten()?;
+                read_generation_rows(&handle, &generation).ok()
+            }))
+    }
+
+    /// The symbols the chart already failed at `head` enough times to wait for the code.
+    pub(crate) fn missed_symbols(
+        &self,
+        project_id: &str,
+        head: &str,
+    ) -> Result<HashSet<(String, String)>, Error> {
+        let db = self.connection()?;
+        let misses: Vec<(String, String, String, u32)> = db
+            .prepare(
+                "SELECT path, locator, head_oid, attempts FROM sky_chart_misses WHERE project_id=?1",
+            )?
+            .query_map([project_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(missed_at(misses, head))
     }
 
     /// The chart a project's execution recorded.
@@ -865,8 +973,28 @@ impl PersistenceService {
                         "The onboarding consent was revoked: nothing was published.".into(),
                     ));
                 }
-                app.publish_stage(&claim.project_id, &root, &key)
-                    .map_err(|error| Error::Runtime(error.error.message.clone()))?;
+                let report = app
+                    .publish_stage(&claim.project_id, &root, &key)
+                    .map_err(|error| Error::Runtime(error.error.message.clone()))?
+                    .1;
+                // A batch of a charge: its layer commits exactly what it published.
+                let db = self.connection()?;
+                let charge: Option<String> = db
+                    .query_row(
+                        "SELECT charge_id FROM project_charge_batches WHERE execution_id=?1",
+                        [&claim.execution_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(charge) = charge {
+                    for path in &report.published_paths {
+                        db.execute(
+                            "INSERT OR IGNORE INTO project_charge_paths(charge_id, layer, path)
+                             VALUES(?1, 2, ?2)",
+                            params![charge, path],
+                        )?;
+                    }
+                }
             }
             app.writer().flush();
         }
