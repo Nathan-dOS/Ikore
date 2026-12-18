@@ -59,6 +59,24 @@ pub fn validate_pipeline_id(id: &str) -> Result<(), String> {
 }
 
 /// `.ikore/pipelines/<id>.yaml`.
+/// The problem of a definition that would close a cycle of pipelines (`§11.2`).
+fn cycle_problem(cycle: &[String]) -> PipelineFileProblem {
+    PipelineFileProblem {
+        code: "pipeline_file.pipeline_cycle".into(),
+        path: "input.trigger".into(),
+        line: None,
+        column: None,
+        message: format!(
+            "These pipelines would start one another in a cycle: {}.",
+            cycle
+                .iter()
+                .map(|id| format!("`{id}`"))
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        ),
+    }
+}
+
 pub fn definition_relative_path(id: &str) -> String {
     format!("{PIPELINES_DIR}/{id}.yaml")
 }
@@ -619,7 +637,23 @@ fn rejudge_activation(
     let approved: ApprovedAccessV1 = serde_json::from_str(&activation.approved_access)
         .map_err(|error| Error::Runtime(format!("Approved access is unreadable: {error}")))?;
     let current = ApprovedAccessV1::of(&parsed.file);
-    let changes = access_changes(&approved, &current);
+    let mut changes = access_changes(&approved, &current);
+    // A revision that would close a cycle of pipelines never runs unconfirmed (`§11.2`); the
+    // confirmation itself refuses it until the cycle is gone.
+    if let Some(cycle) = crate::persistence_service::pipeline_calls::pipeline_cycle_in(
+        db,
+        project_id,
+        pipeline_id,
+        &parsed.file,
+    )? {
+        changes.push(crate::pipeline_files::access::AccessChange {
+            agent: None,
+            what: "cycle".into(),
+            before: String::new(),
+            after: cycle_problem(&cycle).message,
+            widening: true,
+        });
+    }
     if widens(&changes) {
         db.execute(
             "UPDATE pipeline_activations
@@ -953,6 +987,20 @@ impl PersistenceService {
             Ok(parsed) => parsed,
             Err(problems) => return Ok(SavePipelineDefinitionOutcome::Invalid { problems }),
         };
+        // Pipelines that call or listen to one another never close a cycle (`§11.2`).
+        let db = self.connection()?;
+        let cycle = crate::persistence_service::pipeline_calls::pipeline_cycle_in(
+            &db,
+            &request.project_id,
+            &request.pipeline_id,
+            &parsed.file,
+        )?;
+        drop(db);
+        if let Some(cycle) = cycle {
+            return Ok(SavePipelineDefinitionOutcome::Invalid {
+                problems: vec![cycle_problem(&cycle)],
+            });
+        }
         let source = self.pipeline_source(&request.project_id)?;
         let relative = definition_relative_path(&request.pipeline_id);
         match source.storage {
@@ -1075,8 +1123,20 @@ impl PersistenceService {
         sync_in(&tx, project_id, &source, &read, &now)?;
         let outcome = match &read.found {
             Found::Parsed(parsed) if parsed.content_sha256 == inspected_sha256 => {
-                approve_in(&tx, project_id, pipeline_id, parsed, &now)?;
-                DefinitionChangeOutcome::Applied
+                match crate::persistence_service::pipeline_calls::pipeline_cycle_in(
+                    &tx,
+                    project_id,
+                    pipeline_id,
+                    &parsed.file,
+                )? {
+                    Some(cycle) => DefinitionChangeOutcome::Refused {
+                        reason: cycle_problem(&cycle).message,
+                    },
+                    None => {
+                        approve_in(&tx, project_id, pipeline_id, parsed, &now)?;
+                        DefinitionChangeOutcome::Applied
+                    }
+                }
             }
             Found::Parsed(parsed) => DefinitionChangeOutcome::Conflict {
                 actual_sha256: Some(parsed.content_sha256.clone()),

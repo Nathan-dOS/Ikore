@@ -110,6 +110,15 @@ pub(crate) fn visualizer_prompt(claim: &VisualizerClaim) -> (String, String) {
 impl PersistenceService {
     /// Takes the next queued Visualizer of a waiting checkpoint, if any.
     pub(crate) fn claim_checkpoint_visualizer(&self) -> Result<Option<VisualizerClaim>, Error> {
+        let queued: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints
+                WHERE state='pending' AND visualizer_state='queued')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !queued {
+            return Ok(None);
+        }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row: Option<(String, String, String, String, Option<String>, String)> = tx

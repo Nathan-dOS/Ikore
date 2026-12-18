@@ -662,6 +662,12 @@ pub(crate) fn round_resume_session(
     Ok(session)
 }
 
+/// The correction a failed commit hook sends back: the hook's output and the rule that the
+/// agent never skips the hook nor commits (`N126`, `OF7`).
+pub(crate) fn digest_for_hook(output: &str) -> LoopFailureDigestV1 {
+    digest::from_hook_failure(super::pipeline_actions::HOOK_CORRECTION, output)
+}
+
 /// Why a failed run of an agent runs again by itself (`N41`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WaitReason {

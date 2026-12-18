@@ -88,6 +88,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 produces_summary: false,
                 allow_cli_subagents: false,
                 checkpoint: None,
+                calls: Vec::new(),
             },
             AgentBlockV1 {
                 id: integrator_id.clone(),
@@ -101,6 +102,7 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 produces_summary: false,
                 allow_cli_subagents: false,
                 checkpoint: None,
+                calls: Vec::new(),
             },
         ],
         links: vec![AgentLinkV1 {
@@ -115,6 +117,9 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
             trigger: PortTrigger::AppAction {
                 action: AppActionKind::Commit,
             },
+            inputs: ["executionFiles", "patch", "branch", "suggestedMessage"]
+                .map(String::from)
+                .to_vec(),
         },
         output: Some(PipelineOutputPort {
             exporters: vec![integrator_id.clone()],
@@ -126,6 +131,8 @@ fn cross_module_f28_workflow_round_trips_through_public_crate_api() {
                 }],
             },
         }),
+        actions: Vec::new(),
+        max_hops: None,
     };
     assert!(pipeline.validate().is_empty());
 
@@ -269,6 +276,7 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
             produces_summary: false,
             allow_cli_subagents: false,
             checkpoint: None,
+            calls: Vec::new(),
         }],
         links: (0..=MAX_LIST_ITEMS)
             .map(|_| AgentLinkV1 {
@@ -282,11 +290,14 @@ fn boundary_n98_oversized_payloads_are_refused_and_multiple_violations_are_colle
             delivery: Vec::new(),
             hidden_from: Vec::new(),
             trigger: PortTrigger::Manual,
+            inputs: Vec::new(),
         },
         output: Some(PipelineOutputPort {
             exporters: Vec::new(),
             message: OutputMessageContractV1::default(),
         }),
+        actions: Vec::new(),
+        max_hops: None,
     };
     let violations = broken.validate();
     let codes: Vec<&str> = violations.iter().map(|v| v.code.as_str()).collect();
@@ -394,6 +405,7 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
             produces_summary: false,
             allow_cli_subagents: false,
             checkpoint: None,
+            calls: Vec::new(),
         })
         .collect();
 
@@ -451,8 +463,11 @@ fn boundary_single_pipeline_exceeding_every_n98_ceiling_collects_all_expected_co
             delivery: agent_ids.clone(),
             hidden_from: agent_ids,
             trigger: PortTrigger::Manual,
+            inputs: Vec::new(),
         },
         output: None,
+        actions: Vec::new(),
+        max_hops: None,
     };
 
     let codes: HashSet<String> = broken.validate().into_iter().map(|v| v.code).collect();

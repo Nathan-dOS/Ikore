@@ -29,7 +29,7 @@ use crate::custom_pipeline::{
     AgentSkyGrantV1, DefaultEvent, DomainEvent, PipelineTrigger, StepAgent, validate_name,
     validate_step_agent, validate_trigger,
 };
-use crate::identity::{AgentId, AgentLabel};
+use crate::identity::{AgentId, AgentLabel, PipelineId};
 use crate::loop_contract::LoopConfigV1;
 use crate::validation::{
     ContractViolation, RelativePathProblem, join_path, relative_path_problems,
@@ -306,6 +306,32 @@ pub struct AgentBlockV1 {
     /// runs. Absent by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<AgentCheckpointV1>,
+    /// Pipelines this agent may call and wait for (`N10`, `N111`). The agent ends its turn on a
+    /// `CALL` line; the host keeps its session and resumes it with the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<AgentCallV1>,
+}
+
+/// What happens to a called pipeline when the caller's execution is cancelled (`N63`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallCancelPolicy {
+    /// The called pipeline goes on by itself (the default).
+    #[default]
+    Continue,
+    /// The called pipeline is cancelled too.
+    CancelTogether,
+    /// The developer is asked.
+    Ask,
+}
+
+/// One pipeline an agent may call and wait for (`N10`, `N63`, `N111`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentCallV1 {
+    pub pipeline: String,
+    #[serde(default)]
+    pub on_cancel: CallCancelPolicy,
 }
 
 /// The human checkpoint of one agent block (`N11`, `N73`, `N228`).
@@ -361,6 +387,159 @@ pub enum PortTrigger {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stage: Option<String>,
     },
+    /// At a civil time of day, in the schedule's time zone (`N125`, `F28-Q48`).
+    Schedule {
+        schedule: ScheduleV1,
+    },
+    /// When another pipeline of the project exports its message (`emit`, `N10`, `N69`).
+    Pipelines {
+        sources: Vec<String>,
+        #[serde(default)]
+        join: InputJoinV1,
+    },
+}
+
+/// How a pipeline fed by several others starts (`N69`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputJoinMode {
+    /// One execution per message that arrives (the default).
+    #[default]
+    Each,
+    /// One execution once every source sent a message, within a deadline.
+    All,
+}
+
+/// Default deadline of a join that waits for every source (`N69`).
+pub const DEFAULT_JOIN_DEADLINE_MINUTES: u32 = 60;
+
+/// How a pipeline fed by several others starts (`N69`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputJoinV1 {
+    #[serde(default)]
+    pub mode: InputJoinMode,
+    /// With `all`: minutes from the first message before the developer is called; default 60.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_minutes: Option<u32>,
+}
+
+/// A day of the week a schedule runs on (`N125`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleDay {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// Default lateness within which a missed occurrence still runs once (`N125`).
+pub const DEFAULT_SCHEDULE_TOLERANCE_MINUTES: u32 = 60;
+/// Longest tolerance a schedule may declare: a day.
+pub const MAX_SCHEDULE_TOLERANCE_MINUTES: u32 = 1440;
+
+fn default_schedule_tolerance() -> u32 {
+    DEFAULT_SCHEDULE_TOLERANCE_MINUTES
+}
+
+fn default_precheck_timeout() -> u32 {
+    60
+}
+
+/// When a pipeline runs on its own (`N125`, `F28-Q48`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleV1 {
+    /// Civil time of day, `HH:MM`, in the schedule's time zone.
+    pub at: String,
+    /// The days it runs on; empty means every day.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<ScheduleDay>,
+    /// IANA time zone. Absent, the host stores the zone of the computer with the schedule
+    /// when it first sees it, so moving the machine to another zone does not move the schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// How late an occurrence may still run once, after the app was closed or the computer
+    /// slept; past it the occurrence is recorded as missed (`N125`).
+    #[serde(default = "default_schedule_tolerance")]
+    pub tolerance_minutes: u32,
+    /// A command that must succeed before the first agent; otherwise the occurrence is skipped
+    /// without spending quota (`N125`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<SchedulePrecheckV1>,
+}
+
+/// The command a schedule runs before its first agent (`N125`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchedulePrecheckV1 {
+    pub command: AllowedCommandV1,
+    #[serde(default = "default_precheck_timeout")]
+    pub timeout_seconds: u32,
+}
+
+impl ScheduleV1 {
+    /// The time of day as hours and minutes, when `at` is a valid `HH:MM`.
+    pub fn time_of_day(&self) -> Option<(u32, u32)> {
+        let (hours, minutes) = self.at.split_once(':')?;
+        if hours.len() != 2 || minutes.len() != 2 {
+            return None;
+        }
+        let hours: u32 = hours.parse().ok()?;
+        let minutes: u32 = minutes.parse().ok()?;
+        (hours < 24 && minutes < 60).then_some((hours, minutes))
+    }
+
+    fn violations(&self) -> Vec<ContractViolation> {
+        let mut violations = Vec::new();
+        if self.time_of_day().is_none() {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_time_invalid",
+                "input.trigger.schedule.at",
+                "`at` must be a time of day as `HH:MM`, from 00:00 to 23:59.",
+            ));
+        }
+        if !(1..=MAX_SCHEDULE_TOLERANCE_MINUTES).contains(&self.tolerance_minutes) {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_tolerance_invalid",
+                "input.trigger.schedule.toleranceMinutes",
+                format!(
+                    "`toleranceMinutes` must be between 1 and {MAX_SCHEDULE_TOLERANCE_MINUTES}."
+                ),
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if self.days.iter().any(|day| !seen.insert(*day)) {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_day_duplicate",
+                "input.trigger.schedule.days",
+                "A day appears twice in `days`.",
+            ));
+        }
+        if let Some(zone) = &self.time_zone
+            && (zone.trim().is_empty() || zone.trim() != zone || zone.len() > 64)
+        {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_time_zone_invalid",
+                "input.trigger.schedule.timeZone",
+                "`timeZone` must be an IANA zone name, such as `America/Sao_Paulo`.",
+            ));
+        }
+        if let Some(precheck) = &self.precheck
+            && !(1..=600).contains(&precheck.timeout_seconds)
+        {
+            violations.push(ContractViolation::new(
+                "pipeline_file.schedule_precheck_timeout_invalid",
+                "input.trigger.schedule.precheck.timeoutSeconds",
+                "The precheck's `timeoutSeconds` must be between 1 and 600.",
+            ));
+        }
+        violations
+    }
 }
 
 /// Wire helper so `Manual` rejects unknown fields under internally tagged serde (`N98`).
@@ -386,6 +565,14 @@ enum PortTriggerWire {
         #[serde(default)]
         stage: Option<String>,
     },
+    Schedule {
+        schedule: ScheduleV1,
+    },
+    Pipelines {
+        sources: Vec<String>,
+        #[serde(default)]
+        join: InputJoinV1,
+    },
 }
 
 impl From<PortTriggerWire> for PortTrigger {
@@ -395,9 +582,46 @@ impl From<PortTriggerWire> for PortTrigger {
             PortTriggerWire::AppAction { action } => Self::AppAction { action },
             PortTriggerWire::DefaultEvent { event, stage } => Self::DefaultEvent { event, stage },
             PortTriggerWire::DomainEvent { event, stage } => Self::DomainEvent { event, stage },
+            PortTriggerWire::Schedule { schedule } => Self::Schedule { schedule },
+            PortTriggerWire::Pipelines { sources, join } => Self::Pipelines { sources, join },
         }
     }
 }
+
+/// What a host action node does (`N46`, `N126`, `N127`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionNodeKind {
+    /// Commits the files of the execution through the app's commit action.
+    Commit,
+    /// Opens a pull request of the execution's branch.
+    PullRequest,
+    /// Waits for the checks of the pull request, without a CLI slot.
+    WaitChecks,
+}
+
+/// Default deadline of a "wait for checks" node, in minutes.
+pub const DEFAULT_WAIT_CHECKS_MINUTES: u32 = 120;
+
+/// A step the host runs itself, drawn between agents (`N46`). It holds no CLI slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionNodeV1 {
+    pub id: AgentId,
+    pub action: ActionNodeKind,
+    /// Pull request: the branch it goes into; absent, the repository's default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Pull request: the issue it is linked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_issue: Option<String>,
+    /// Wait for checks: minutes before the node fails; default 120.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_minutes: Option<u32>,
+}
+
+/// Default longest chain of pipelines that start one another (`max_hops`).
+pub const DEFAULT_MAX_HOPS: u32 = 3;
 
 /// Input port of a pipeline: initial delivery, visibility exclusions, and trigger (`N3`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +632,9 @@ pub struct PipelineInputPort {
     #[serde(default)]
     pub hidden_from: Vec<AgentId>,
     pub trigger: PortTrigger,
+    /// The named inputs a pipeline that stands in for an app action receives (`N59`, `N126`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 /// Value type of one field in an exported pipeline message (`N62`).
@@ -583,6 +810,12 @@ pub struct PipelineFileV1 {
     pub agents: Vec<AgentBlockV1>,
     #[serde(default)]
     pub links: Vec<AgentLinkV1>,
+    /// Steps the host runs itself (`N46`): commit, pull request, wait for checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionNodeV1>,
+    /// Longest chain of pipelines that start one another through this one; default 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hops: Option<u32>,
     pub input: PipelineInputPort,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<PipelineOutputPort>,
@@ -633,7 +866,14 @@ impl PipelineFileV1 {
         let artifact_names = self.validate_artifact_types(&mut violations);
         let agent_index_by_id = self.validate_agents(&mut violations);
         self.validate_consult_agents(&agent_index_by_id, &mut violations);
-        self.validate_links(&agent_index_by_id, &artifact_names, &mut violations);
+        let action_ids = self.validate_actions(&agent_index_by_id, &mut violations);
+        self.validate_calls(&mut violations);
+        self.validate_links(
+            &agent_index_by_id,
+            &action_ids,
+            &artifact_names,
+            &mut violations,
+        );
         self.validate_input_port(&agent_index_by_id, &mut violations);
         self.validate_output_port(&agent_index_by_id, &mut violations);
 
@@ -912,9 +1152,170 @@ impl PipelineFileV1 {
         }
     }
 
+    fn validate_actions(
+        &self,
+        agent_index_by_id: &HashMap<&AgentId, usize>,
+        violations: &mut Vec<ContractViolation>,
+    ) -> HashSet<AgentId> {
+        let mut ids = HashSet::new();
+        if self.actions.len() > MAX_LIST_ITEMS {
+            violations.push(ContractViolation::new(
+                "pipeline_file.actions_too_many",
+                "actions",
+                format!("Action nodes cannot exceed {MAX_LIST_ITEMS} items."),
+            ));
+        }
+        for (index, action) in self.actions.iter().enumerate() {
+            let base = format!("actions[{index}]");
+            if agent_index_by_id.contains_key(&action.id) || !ids.insert(action.id.clone()) {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.action_id_duplicate",
+                    format!("{base}.id"),
+                    format!(
+                        "`{}` names another agent or action of this pipeline.",
+                        action.id
+                    ),
+                ));
+            }
+            let pull_request = action.action == ActionNodeKind::PullRequest;
+            if !pull_request && (action.base_branch.is_some() || action.linked_issue.is_some()) {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.action_option_unused",
+                    base.clone(),
+                    "`baseBranch` and `linkedIssue` belong to a pull request node.",
+                ));
+            }
+            for (field, value) in [
+                ("baseBranch", &action.base_branch),
+                ("linkedIssue", &action.linked_issue),
+            ] {
+                if let Some(value) = value
+                    && (value.trim().is_empty()
+                        || value.len() > 255
+                        || value.chars().any(char::is_control))
+                {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.action_option_invalid",
+                        format!("{base}.{field}"),
+                        format!("`{field}` must be one line of at most 255 bytes."),
+                    ));
+                }
+            }
+            match (action.action, action.timeout_minutes) {
+                (ActionNodeKind::WaitChecks, Some(minutes)) if !(1..=1440).contains(&minutes) => {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.action_timeout_invalid",
+                        format!("{base}.timeoutMinutes"),
+                        "`timeoutMinutes` must be between 1 and 1440.",
+                    ));
+                }
+                (ActionNodeKind::WaitChecks, _) | (_, None) => {}
+                (_, Some(_)) => violations.push(ContractViolation::new(
+                    "pipeline_file.action_option_unused",
+                    format!("{base}.timeoutMinutes"),
+                    "`timeoutMinutes` belongs to a wait-for-checks node.",
+                )),
+            }
+        }
+        if let Some(hops) = self.max_hops
+            && !(1..=8).contains(&hops)
+        {
+            violations.push(ContractViolation::new(
+                "pipeline_file.max_hops_invalid",
+                "maxHops",
+                "`maxHops` must be between 1 and 8.",
+            ));
+        }
+        ids
+    }
+
+    fn validate_calls(&self, violations: &mut Vec<ContractViolation>) {
+        for (index, block) in self.agents.iter().enumerate() {
+            let mut seen = HashSet::new();
+            for (at, call) in block.calls.iter().enumerate() {
+                let path = format!("agents[{index}].calls[{at}].pipeline");
+                if PipelineId::try_new(call.pipeline.clone()).is_err() {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.call_pipeline_invalid",
+                        path,
+                        format!("`{}` is not a pipeline id.", call.pipeline),
+                    ));
+                } else if !seen.insert(call.pipeline.as_str()) {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.call_duplicate",
+                        path,
+                        format!("Agent `{}` calls `{}` twice.", block.id, call.pipeline),
+                    ));
+                }
+            }
+        }
+        if let PortTrigger::Pipelines { sources, join } = &self.input.trigger {
+            let mut seen = HashSet::new();
+            if sources.is_empty() || sources.len() > MAX_LIST_ITEMS {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.pipeline_sources_invalid",
+                    "input.trigger.sources",
+                    format!("A pipeline trigger names between 1 and {MAX_LIST_ITEMS} sources."),
+                ));
+            }
+            for (at, source) in sources.iter().enumerate() {
+                if PipelineId::try_new(source.clone()).is_err() || !seen.insert(source.as_str()) {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.pipeline_source_invalid",
+                        format!("input.trigger.sources[{at}]"),
+                        format!("`{source}` is not a pipeline id, or it appears twice."),
+                    ));
+                }
+            }
+            match (join.mode, join.deadline_minutes) {
+                (InputJoinMode::All, Some(minutes)) if !(1..=10_080).contains(&minutes) => {
+                    violations.push(ContractViolation::new(
+                        "pipeline_file.join_deadline_invalid",
+                        "input.trigger.join.deadlineMinutes",
+                        "`deadlineMinutes` must be between 1 and 10080.",
+                    ));
+                }
+                (InputJoinMode::Each, Some(_)) => violations.push(ContractViolation::new(
+                    "pipeline_file.join_deadline_unused",
+                    "input.trigger.join.deadlineMinutes",
+                    "`deadlineMinutes` belongs to a join that waits for every source.",
+                )),
+                _ => {}
+            }
+        }
+        let mut seen = HashSet::new();
+        for (at, name) in self.input.inputs.iter().enumerate() {
+            if name.trim().is_empty() || name.len() > 64 || !seen.insert(name.as_str()) {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.input_name_invalid",
+                    format!("input.inputs[{at}]"),
+                    format!("`{name}` is empty, too long or repeated."),
+                ));
+            }
+        }
+        // A pipeline standing in for an app action declares exactly its inputs (`N59`, `N126`).
+        if let PortTrigger::AppAction { action } = &self.input.trigger
+            && crate::app_actions::action_contract(*action).is_some()
+        {
+            for violation in
+                crate::app_actions::validate_replacement_inputs(*action, &self.input.inputs)
+            {
+                violations.push(ContractViolation::new(
+                    format!(
+                        "pipeline_file.{}",
+                        violation.code.trim_start_matches("app_actions.")
+                    ),
+                    format!("input.{}", violation.path),
+                    violation.message,
+                ));
+            }
+        }
+    }
+
     fn validate_links(
         &self,
         agent_index_by_id: &HashMap<&AgentId, usize>,
+        action_ids: &HashSet<AgentId>,
         artifact_names: &HashSet<&str>,
         violations: &mut Vec<ContractViolation>,
     ) {
@@ -947,7 +1348,18 @@ impl PipelineFileV1 {
                     ),
                 ));
             }
-            if !agent_index_by_id.contains_key(&link.from) {
+            let from_action = action_ids.contains(&link.from);
+            let to_action = action_ids.contains(&link.to);
+            if (from_action || to_action)
+                && (link.kind != LinkKind::Forward || link.artifact.is_some())
+            {
+                violations.push(ContractViolation::new(
+                    "pipeline_file.action_link_invalid",
+                    base.clone(),
+                    "A link to or from an action node is a plain forward link, without an artifact.",
+                ));
+            }
+            if !agent_index_by_id.contains_key(&link.from) && !from_action {
                 violations.push(ContractViolation::new(
                     "pipeline_file.link_from_unknown",
                     format!("{base}.from"),
@@ -960,7 +1372,7 @@ impl PipelineFileV1 {
             let target_agent = agent_index_by_id
                 .get(&link.to)
                 .map(|&idx| &self.agents[idx]);
-            if target_agent.is_none() {
+            if target_agent.is_none() && !to_action {
                 violations.push(ContractViolation::new(
                     "pipeline_file.link_to_unknown",
                     format!("{base}.to"),
@@ -1095,8 +1507,14 @@ impl PipelineFileV1 {
             }
         }
 
+        if let PortTrigger::Schedule { schedule } = &self.input.trigger {
+            violations.extend(schedule.violations());
+        }
         let trigger_errors = match &self.input.trigger {
-            PortTrigger::Manual | PortTrigger::AppAction { .. } => Vec::new(),
+            PortTrigger::Manual
+            | PortTrigger::AppAction { .. }
+            | PortTrigger::Schedule { .. }
+            | PortTrigger::Pipelines { .. } => Vec::new(),
             PortTrigger::DefaultEvent { event, stage } => {
                 validate_trigger(&PipelineTrigger::DefaultEvent {
                     event: *event,
@@ -1368,14 +1786,18 @@ mod tests {
                 produces_summary: false,
                 allow_cli_subagents: false,
                 checkpoint: None,
+                calls: Vec::new(),
             }],
             links: Vec::new(),
             input: PipelineInputPort {
                 delivery: vec![intake],
                 hidden_from: Vec::new(),
                 trigger: PortTrigger::Manual,
+                inputs: Vec::new(),
             },
             output: None,
+            actions: Vec::new(),
+            max_hops: None,
         }
     }
 
@@ -1393,6 +1815,7 @@ mod tests {
             produces_summary: false,
             allow_cli_subagents: false,
             checkpoint: None,
+            calls: Vec::new(),
         });
         pipeline
     }
@@ -1463,6 +1886,7 @@ mod tests {
                     produces_summary: false,
                     allow_cli_subagents: false,
                     checkpoint: None,
+                    calls: Vec::new(),
                 },
                 AgentBlockV1 {
                     id: reviewer.clone(),
@@ -1476,6 +1900,7 @@ mod tests {
                     produces_summary: false,
                     allow_cli_subagents: false,
                     checkpoint: None,
+                    calls: Vec::new(),
                 },
                 AgentBlockV1 {
                     id: exporter.clone(),
@@ -1489,6 +1914,7 @@ mod tests {
                     produces_summary: false,
                     allow_cli_subagents: false,
                     checkpoint: None,
+                    calls: Vec::new(),
                 },
             ],
             links: vec![
@@ -1517,6 +1943,9 @@ mod tests {
                 trigger: PortTrigger::AppAction {
                     action: AppActionKind::Commit,
                 },
+                inputs: ["executionFiles", "patch", "branch", "suggestedMessage"]
+                    .map(String::from)
+                    .to_vec(),
             },
             output: Some(PipelineOutputPort {
                 exporters: vec![exporter],
@@ -1535,6 +1964,8 @@ mod tests {
                     ],
                 },
             }),
+            actions: Vec::new(),
+            max_hops: None,
         }
     }
 
@@ -1884,6 +2315,7 @@ mod tests {
                     produces_summary: false,
                     allow_cli_subagents: false,
                     checkpoint: None,
+                    calls: Vec::new(),
                 });
             }
         },
@@ -2466,6 +2898,7 @@ mod tests {
                 produces_summary: false,
                 allow_cli_subagents: false,
                 checkpoint: None,
+                calls: Vec::new(),
             });
         }
         // Build 257 distinct non-self Forward links across the 21 agents (21 * 20 = 420 pairs).
@@ -2989,6 +3422,7 @@ mod tests {
                 produces_summary: false,
                 allow_cli_subagents: false,
                 checkpoint: None,
+                calls: Vec::new(),
             })
             .collect();
 
@@ -3020,6 +3454,7 @@ mod tests {
                 trigger: PortTrigger::AppAction {
                     action: AppActionKind::Pulsation,
                 },
+                inputs: Vec::new(),
             },
             output: Some(PipelineOutputPort {
                 exporters: vec![AgentId::try_new("integrator").unwrap()],
@@ -3038,6 +3473,8 @@ mod tests {
                     ],
                 },
             }),
+            actions: Vec::new(),
+            max_hops: None,
         };
         assert!(
             implementacao.validate().is_empty(),

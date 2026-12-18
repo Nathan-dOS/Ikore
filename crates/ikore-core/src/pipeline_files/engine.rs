@@ -31,8 +31,8 @@ use crate::exchange::render::{PROVENANCE_LEGEND, render_for_model};
 use crate::host::policy::{JobOrigin, resolve_agent_runtime_policy};
 use crate::pipeline_files::execution::{
     ArtifactView, ExecutionStatus, ExecutionTrigger, NodeOutputs, NodeRunView, NodeStatus,
-    PipelineExecutionView, StartPipelineOutcome, StartPipelineRequest, agent_version,
-    output_contract, parse_node_output,
+    PipelineExecutionView, StartPipelineOutcome, StartPipelineRequest, output_contract,
+    parse_node_output,
 };
 use crate::pipeline_files::graph::PipelineGraph;
 use crate::pipeline_files::registry::{NotRunnable, ProjectAccessCeiling, RunnableDefinition};
@@ -175,6 +175,12 @@ pub(crate) fn latest_nodes(
     Ok(latest)
 }
 
+/// The Sky budget of an agent's step: one per execution and agent, never per run, so every round
+/// of its return loop spends from the same balance (`N213`, `N217`, `N226`).
+pub(crate) fn agent_sky_key(execution_id: &str, agent_id: &str) -> ikore_sky::tools::ExecutionId {
+    ikore_sky::tools::ExecutionId(format!("pipeline-agent:{execution_id}:{agent_id}"))
+}
+
 pub(crate) fn now_text(service: &PersistenceService) -> String {
     service.clock.now().to_rfc3339()
 }
@@ -197,6 +203,13 @@ pub(crate) fn stop_execution_in(
           WHERE execution_id=?1 AND status='waiting'",
         params![execution_id, now],
     )?;
+    // An action node between two reads of the checks runs nothing: it ends now (`N127`).
+    db.execute(
+        "UPDATE pipeline_node_runs SET status='cancelled', finished_at=?2
+          WHERE execution_id=?1 AND status='running'
+            AND id IN (SELECT node_run_id FROM pipeline_action_states WHERE polling=0)",
+        params![execution_id, now],
+    )?;
     let running: Vec<String> = db
         .prepare("SELECT id FROM pipeline_node_runs WHERE execution_id=?1 AND status='running'")?
         .query_map([execution_id], |row| row.get(0))?
@@ -214,10 +227,54 @@ pub(crate) fn stop_execution_in(
         params![execution_id, now],
     )?;
     crate::persistence_service::pipeline_checkpoints::stop_checkpoints_in(db, execution_id, now)?;
+    let mut running = running;
+    if !status.is_active() {
+        running.extend(
+            crate::persistence_service::pipeline_calls::execution_ended_in(
+                db,
+                execution_id,
+                status,
+                now,
+            )?,
+        );
+    }
     Ok(running)
 }
 
 impl PersistenceService {
+    /// Cancels the process of every run that is no longer running: a stop made inside another
+    /// transaction (a call cancelled together, a `cancel_previous` start by an emit) cannot
+    /// reach the processes itself.
+    pub(crate) fn sweep_stopped_node_processes(&self) -> Result<(), Error> {
+        let keys: Vec<String> = match self.runtime_control.cancellations.lock() {
+            Ok(guard) => guard
+                .keys()
+                .filter_map(|key| key.strip_prefix(NODE_SLOT_PREFIX).map(str::to_owned))
+                .collect(),
+            Err(_) => return Ok(()),
+        };
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let db = self.connection()?;
+        let mut stopped = Vec::new();
+        for id in keys {
+            let status: Option<String> = db
+                .query_row(
+                    "SELECT status FROM pipeline_node_runs WHERE id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if status.as_deref().is_some_and(|status| status != "running") {
+                stopped.push(id);
+            }
+        }
+        drop(db);
+        self.cancel_node_processes(&stopped);
+        Ok(())
+    }
+
     pub(crate) fn cancel_node_processes(&self, node_run_ids: &[String]) {
         let Ok(guard) = self.runtime_control.cancellations.lock() else {
             return;
@@ -333,8 +390,12 @@ impl PersistenceService {
             return Ok(status);
         }
         let now = now_text(self);
+        // A wait for checks between two reads runs nothing: the pause lands at once (`N127`).
         let running: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pipeline_node_runs WHERE execution_id=?1 AND status='running')",
+            "SELECT EXISTS(SELECT 1 FROM pipeline_node_runs n
+                WHERE n.execution_id=?1 AND n.status='running'
+                  AND n.id NOT IN (SELECT node_run_id FROM pipeline_action_states
+                                    WHERE kind='wait_checks' AND polling=0))",
             [execution_id],
             |row| row.get(0),
         )?;
@@ -380,6 +441,20 @@ impl PersistenceService {
         if let Some(agent) = waiting {
             return Err(Error::Validation(format!(
                 "`{agent}` is waiting for your decision: one more round, edit and approve, or stop."
+            )));
+        }
+        // A call that got no answer is settled by calling again or stopping (`N64`).
+        let unanswered: Option<(String, String)> = tx
+            .query_row(
+                "SELECT caller_agent_id, callee_pipeline_id FROM pipeline_calls
+                  WHERE caller_execution_id=?1 AND state='failed' LIMIT 1",
+                [execution_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((agent, pipeline)) = unanswered {
+            return Err(Error::Validation(format!(
+                "The call from `{agent}` to `{pipeline}` got no answer: call it again or stop."
             )));
         }
         let checkpoint: Option<String> = tx
@@ -481,15 +556,29 @@ impl PersistenceService {
             "DELETE FROM runtime_slots WHERE token LIKE ?1",
             [format!("{NODE_SLOT_PREFIX}%")],
         )?;
+        // A wait for checks keeps waiting across a restart (`N127`): only its read in flight is
+        // lost, and the next one is due now.
+        tx.execute(
+            "UPDATE pipeline_action_states SET polling=0, next_check_at=?1
+              WHERE kind='wait_checks' AND polling=1",
+            [&now],
+        )?;
+        const NOT_WAITING_ON_CHECKS: &str =
+            "id NOT IN (SELECT node_run_id FROM pipeline_action_states WHERE kind='wait_checks')";
         let interrupted: Vec<String> = tx
-            .prepare("SELECT DISTINCT execution_id FROM pipeline_node_runs WHERE status='running'")?
+            .prepare(&format!(
+                "SELECT DISTINCT execution_id FROM pipeline_node_runs
+                  WHERE status='running' AND {NOT_WAITING_ON_CHECKS}"
+            ))?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let killed: Vec<(String, String, String, String, Option<String>)> = tx
             .prepare(
                 "SELECT r.id, r.execution_id, e.project_id, r.agent_json, r.started_at
                    FROM pipeline_node_runs r JOIN pipeline_executions e ON e.id=r.execution_id
-                  WHERE r.status='running'",
+                  WHERE r.status='running'
+                    AND r.id NOT IN (SELECT node_run_id FROM pipeline_action_states
+                                      WHERE kind='wait_checks')",
             )?
             .query_map([], |row| {
                 Ok((
@@ -522,9 +611,11 @@ impl PersistenceService {
             }
         }
         tx.execute(
-            "UPDATE pipeline_node_runs SET status='interrupted', error=?2, finished_at=?1,
-                    slot_token=NULL
-              WHERE status='running'",
+            &format!(
+                "UPDATE pipeline_node_runs SET status='interrupted', error=?2, finished_at=?1,
+                        slot_token=NULL
+                  WHERE status='running' AND {NOT_WAITING_ON_CHECKS}"
+            ),
             params![now, INTERRUPTED],
         )?;
         for execution_id in interrupted {
@@ -640,6 +731,7 @@ impl PersistenceService {
                     || crate::persistence_service::pipeline_loops::held_until_later(
                         &tx, &node.id, &now,
                     )?
+                    || crate::persistence_service::pipeline_calls::held_by_call(&tx, &node.id)?
                 {
                     continue;
                 }
@@ -1323,15 +1415,34 @@ impl PersistenceService {
                 .hidden_from
                 .iter()
                 .any(|agent| agent.as_str() == id);
+            // A message from another pipeline was written by its agent, not by the developer
+            // (`N70`): it reads as another agent's output, never as the developer's instruction.
+            let linked: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_execution_links WHERE execution_id=?1)",
+                [&claim.execution_id],
+                |row| row.get(0),
+            )?;
             if !hidden {
-                let item = ExchangeItemV1::new(
-                    ExchangeKind::DeveloperInstructions,
-                    Producer::Human(HumanSource::CliPrompt),
-                );
-                let title = if delivered {
-                    "## Task input"
+                let item = if linked {
+                    ExchangeItemV1::new(
+                        ExchangeKind::DependencyOutput,
+                        Producer::agent(AgentProducer::PipelineStep),
+                    )
                 } else {
-                    "## Pipeline input (context only, delivered to another agent)"
+                    ExchangeItemV1::new(
+                        ExchangeKind::DeveloperInstructions,
+                        Producer::Human(HumanSource::CliPrompt),
+                    )
+                };
+                let title = match (linked, delivered) {
+                    (true, true) => "## Message from another pipeline",
+                    (true, false) => {
+                        "## Message from another pipeline (context only, delivered to another agent)"
+                    }
+                    (false, true) => "## Task input",
+                    (false, false) => {
+                        "## Pipeline input (context only, delivered to another agent)"
+                    }
                 };
                 user.push('\n');
                 user.push_str(&render_for_model(&item, title, input).text);
@@ -1367,6 +1478,24 @@ impl PersistenceService {
             };
             user.push('\n');
             user.push_str(&render_for_model(&item, &title, &content).text);
+        }
+        if let Some((pipeline, answer)) =
+            crate::persistence_service::pipeline_calls::call_answer_for(&db, &claim.node_run_id)?
+        {
+            // The answer is the called pipeline's agent output, not a fact of the host.
+            let item = ExchangeItemV1::new(
+                ExchangeKind::DependencyOutput,
+                Producer::agent(AgentProducer::PipelineStep),
+            );
+            user.push('\n');
+            user.push_str(
+                &render_for_model(
+                    &item,
+                    &format!("## Answer from the pipeline `{pipeline}` you called"),
+                    &answer,
+                )
+                .text,
+            );
         }
         if let Some((kind, text)) = crate::persistence_service::pipeline_checkpoints::guidance_for(
             &db,
@@ -1512,17 +1641,35 @@ impl PersistenceService {
                     Ok(db) => crate::persistence_service::pipeline_loops::round_resume_session(
                         &db, claim, backend,
                     )
-                    .unwrap_or(None),
+                    .unwrap_or(None)
+                    .or_else(|| {
+                        // The run a call held resumes the caller's own session (`N111`).
+                        crate::persistence_service::pipeline_calls::call_resume_session(
+                            &db,
+                            &claim.node_run_id,
+                            backend,
+                        )
+                        .unwrap_or(None)
+                    }),
                     Err(_) => None,
                 };
                 let is_viewing =
                     self.viewing_execution().as_deref() == Some(claim.execution_id.as_str());
                 let request = AutomationStepRequest {
                     project_id: claim.project_id.clone(),
-                    slot_id: format!(
-                        "pipeline:{}:{}:{}",
-                        claim.project_id, claim.pipeline_id, claim.agent.id
-                    ),
+                    // One active run per slot: executions that run side by side (`retrigger:
+                    // parallel`) each get their own (`F28-Q68`).
+                    slot_id: if claim.file.retrigger == RetriggerPolicy::Parallel {
+                        format!(
+                            "pipeline:{}:{}:{}:{}",
+                            claim.project_id, claim.pipeline_id, claim.execution_id, claim.agent.id
+                        )
+                    } else {
+                        format!(
+                            "pipeline:{}:{}:{}",
+                            claim.project_id, claim.pipeline_id, claim.agent.id
+                        )
+                    },
                     label: format!(
                         "{} \u{b7} {} \u{b7} run {}",
                         claim.file.name, context.label, claim.run_index
@@ -1550,10 +1697,7 @@ impl PersistenceService {
                 let completion = if needs_session {
                     let grant = claim.agent.permissions.sky.clone().unwrap_or_default();
                     // Every round of an agent shares one Sky budget (`N217`, `N226`).
-                    let sky_key = ikore_sky::tools::ExecutionId(format!(
-                        "pipeline-agent:{}:{}",
-                        claim.execution_id, claim.agent.id
-                    ));
+                    let sky_key = agent_sky_key(&claim.execution_id, claim.agent.id.as_str());
                     let session = self
                         .prepare_sky_agent_session(
                             &claim.project_id,
@@ -1665,6 +1809,61 @@ impl PersistenceService {
     ) -> Result<(), Error> {
         use crate::persistence_service::pipeline_loops as loops;
         use ikore_contracts::loop_contract::LoopTrigger;
+        // An agent that calls another pipeline ends its turn there (`N111`): its run frees its
+        // slot and hands nothing on, and its next run waits for the answer without a slot.
+        if !claim.agent.calls.is_empty()
+            && let NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            } = &answer
+            && let Some(call) = crate::persistence_service::pipeline_calls::split_call(raw)
+        {
+            let mut db = self.connection()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = now_text(self);
+            tx.execute(
+                "DELETE FROM runtime_slots WHERE token=?1",
+                [&claim.slot_token],
+            )?;
+            let placed = crate::persistence_service::pipeline_calls::place_call_in(
+                &tx,
+                claim,
+                &call,
+                terminal_run_id.as_deref(),
+                &now,
+            )?;
+            if !placed {
+                tx.execute(
+                    "UPDATE pipeline_node_runs
+                        SET status='failed', error=?2, terminal_run_id=?3, finished_at=?4,
+                            slot_token=NULL
+                      WHERE id=?1 AND status='running'",
+                    params![
+                        claim.node_run_id,
+                        format!(
+                            "`{}` called `{}`, which it may not call, or it already made the most calls one agent may make in an execution.",
+                            claim.agent.id, call.pipeline
+                        ),
+                        terminal_run_id,
+                        now
+                    ],
+                )?;
+                stop_execution_in(
+                    &tx,
+                    &claim.execution_id,
+                    ExecutionStatus::Failed,
+                    Some(&format!(
+                        "`{}` called `{}`, which it may not call, or it already made the most calls one agent may make in an execution.",
+                        claim.agent.id, call.pipeline
+                    )),
+                    &now,
+                )?;
+            }
+            settle_execution(&tx, &claim.execution_id, &now)?;
+            tx.commit()?;
+            self.runtime_control.wakeup.notify_waiters();
+            return Ok(());
+        }
         // An agent allowed to ask the developer stops at a question (`N47`): its run ends, it
         // hands nothing on, and its next run gets the answer.
         if claim.agent.permissions.ask_developer
@@ -2034,6 +2233,24 @@ impl PersistenceService {
                       WHERE id=?1 AND status='running'",
                     params![claim.node_run_id, outputs.text, terminal_run_id, now],
                 )?;
+                // What the exporter sends out is all another pipeline ever receives (`N62`).
+                if let Some(exported) = &outputs.exported {
+                    tx.execute(
+                        "INSERT INTO pipeline_exports(execution_id, node_run_id, agent_id,
+                             fields_json, created_at)
+                         VALUES(?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(execution_id) DO UPDATE SET node_run_id=excluded.node_run_id,
+                             agent_id=excluded.agent_id, fields_json=excluded.fields_json,
+                             created_at=excluded.created_at",
+                        params![
+                            claim.execution_id,
+                            claim.node_run_id,
+                            claim.agent.id.as_str(),
+                            json(exported)?,
+                            now
+                        ],
+                    )?;
+                }
                 for handoff in &outputs.handoffs {
                     tx.execute(
                         "INSERT INTO pipeline_artifacts(id, execution_id, node_run_id, producer_agent,
@@ -2358,7 +2575,10 @@ pub(crate) fn file_listeners(
                 PortTrigger::DomainEvent { event, stage } => {
                     PipelineTrigger::DomainEvent { event, stage }
                 }
-                PortTrigger::Manual | PortTrigger::AppAction { .. } => return None,
+                PortTrigger::Manual
+                | PortTrigger::AppAction { .. }
+                | PortTrigger::Schedule { .. }
+                | PortTrigger::Pipelines { .. } => return None,
             };
             Some((pipeline_id, trigger))
         })
@@ -2376,6 +2596,23 @@ pub(crate) fn start_from_registry_in_tx(
     trigger: ExecutionTrigger,
     now: &str,
 ) -> Result<Started, Error> {
+    start_linked_from_registry_in_tx(db, project_id, pipeline_id, trigger, None, now)
+}
+
+/// Like [`start_from_registry_in_tx`], with what the input port delivers (`N3`): the message of
+/// another pipeline (`N10`), sanitized before any agent reads it.
+pub(crate) fn start_linked_from_registry_in_tx(
+    db: &Connection,
+    project_id: &str,
+    pipeline_id: &str,
+    trigger: ExecutionTrigger,
+    input: Option<&str>,
+    now: &str,
+) -> Result<Started, Error> {
+    let input = input
+        .map(crate::llm::adapter::sanitize_model_text)
+        .transpose()
+        .map_err(|error| Error::Validation(error.to_string()))?;
     let cached: Option<(String, Option<String>)> = db
         .query_row(
             "SELECT storage, branch FROM pipeline_definitions WHERE project_id=?1 AND pipeline_id=?2",
@@ -2443,9 +2680,9 @@ pub(crate) fn start_from_registry_in_tx(
         branch: None,
         trigger,
         origin: JobOrigin::Background,
-        input: None,
+        input: input.clone(),
     };
-    start_in_tx(db, &request, &runnable, None, now)
+    start_in_tx(db, &request, &runnable, input.as_deref(), now)
 }
 
 fn insert_execution(
@@ -2483,7 +2720,7 @@ fn insert_execution(
             now
         ],
     )?;
-    for block in &runnable.file.agents {
+    for block in crate::pipeline_files::execution::node_blocks(&runnable.file) {
         db.execute(
             "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index, agent_version,
                  agent_json, status, created_at)
@@ -2491,9 +2728,9 @@ fn insert_execution(
             params![
                 Uuid::new_v4().to_string(),
                 execution_id,
-                block.id.as_str(),
-                agent_version(block),
-                json(block)?,
+                block.id,
+                block.version,
+                block.json,
                 now
             ],
         )?;
@@ -2574,9 +2811,18 @@ pub(crate) fn settle_execution(
 ) -> Result<(), Error> {
     let status = execution_status(db, execution_id)?;
     let nodes = latest_nodes(db, execution_id)?;
+    let idle: HashSet<String> = db
+        .prepare(
+            "SELECT a.node_run_id FROM pipeline_action_states a
+               JOIN pipeline_node_runs n ON n.id=a.node_run_id
+              WHERE n.execution_id=?1 AND a.kind='wait_checks' AND a.polling=0",
+        )?
+        .query_map([execution_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    // A wait for checks between two reads runs nothing: it never keeps a pause from landing.
     let running = nodes
         .values()
-        .any(|node| node.status == NodeStatus::Running);
+        .any(|node| node.status == NodeStatus::Running && !idle.contains(&node.id));
     match status {
         ExecutionStatus::Running => {
             let waiting_checkpoint: bool = db.query_row(
@@ -2597,6 +2843,12 @@ pub(crate) fn settle_execution(
                 crate::persistence_service::pipeline_checkpoints::notify_completed_in(
                     db,
                     execution_id,
+                    now,
+                )?;
+                crate::persistence_service::pipeline_calls::execution_ended_in(
+                    db,
+                    execution_id,
+                    ExecutionStatus::Completed,
                     now,
                 )?;
             } else if !running {
@@ -2680,9 +2932,12 @@ fn execution_view(
     };
     let nodes = db
         .prepare(
-            "SELECT id, agent_id, run_index, agent_version, status, reused_from, output_text,
-                    terminal_run_id, error, started_at, finished_at
-               FROM pipeline_node_runs WHERE execution_id=?1 ORDER BY created_at, run_index, agent_id",
+            "SELECT n.id, n.agent_id, n.run_index, n.agent_version, n.status, n.reused_from,
+                    n.output_text, n.terminal_run_id, n.error, n.started_at, n.finished_at,
+                    a.progress, a.warning
+               FROM pipeline_node_runs n
+               LEFT JOIN pipeline_action_states a ON a.node_run_id=n.id
+              WHERE n.execution_id=?1 ORDER BY n.created_at, n.run_index, n.agent_id",
         )?
         .query_map([execution_id], |row| {
             Ok(NodeRunView {
@@ -2697,6 +2952,8 @@ fn execution_view(
                 error: row.get(8)?,
                 started_at: row.get(9)?,
                 finished_at: row.get(10)?,
+                progress: row.get(11)?,
+                warning: row.get(12)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

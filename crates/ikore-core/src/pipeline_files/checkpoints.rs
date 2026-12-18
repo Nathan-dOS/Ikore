@@ -324,7 +324,7 @@ fn clip(text: &str) -> String {
     format!("{}...", &text[..end])
 }
 
-fn notify_in(
+pub(crate) fn notify_in(
     db: &Connection,
     project_id: &str,
     execution_id: Option<&str>,
@@ -958,6 +958,15 @@ impl PersistenceService {
     /// each saying how many files it holds and how many executions wait for them (`N116`).
     /// Safe to call on every tick and after a restart: each reminder is recorded once.
     pub fn tick_checkpoint_reminders(&self) -> Result<usize, Error> {
+        // A read first: the write lock is taken only while a checkpoint waits.
+        let waiting: bool = self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints WHERE state='pending')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !waiting {
+            return Ok(0);
+        }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = self.clock.now();

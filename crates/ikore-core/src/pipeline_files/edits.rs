@@ -374,7 +374,10 @@ impl PersistenceService {
             ],
         )?;
         let mut reused_ids: HashMap<String, String> = HashMap::new();
-        for (index, block) in file.agents.iter().enumerate() {
+        for (index, block) in crate::pipeline_files::execution::node_blocks(&file)
+            .into_iter()
+            .enumerate()
+        {
             let agent_id = block.id.as_str();
             let node_id = Uuid::new_v4().to_string();
             if rerun.contains(&index) {
@@ -382,14 +385,7 @@ impl PersistenceService {
                     "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index,
                          agent_version, agent_json, status, created_at)
                      VALUES(?1, ?2, ?3, 1, ?4, ?5, 'waiting', ?6)",
-                    params![
-                        node_id,
-                        new_id,
-                        agent_id,
-                        agent_version(block),
-                        json(block)?,
-                        now
-                    ],
+                    params![node_id, new_id, agent_id, block.version, block.json, now],
                 )?;
             } else {
                 let old = old_nodes

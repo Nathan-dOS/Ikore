@@ -12,6 +12,7 @@ mod de;
 pub mod digest;
 pub mod execution;
 pub mod graph;
+pub mod sky_matrix;
 /// Live edits, re-runs and generic agents live beside the engine in `persistence_service`.
 pub use crate::persistence_service::{
     AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,

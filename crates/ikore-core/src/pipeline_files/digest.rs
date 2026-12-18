@@ -224,6 +224,21 @@ pub fn from_check_output(command: &str, output: &str) -> LoopFailureDigestV1 {
     })
 }
 
+/// The excerpt of a commit hook that refused the delivery: the rule first, then what the hook
+/// printed (`N126`, `OF7`).
+pub fn from_hook_failure(rule: &str, output: &str) -> LoopFailureDigestV1 {
+    let output = redact(output);
+    let lines: Vec<String> = output.lines().take(40).map(cut_line).collect();
+    bounded(LoopFailureDigestV1 {
+        trigger: LoopTrigger::HostCheckFailed,
+        failed_tests: Vec::new(),
+        build_error: Some(format!("{rule}\n{}", lines.join("\n"))),
+        artifact_type_diff: None,
+        reviewer_opinion: None,
+        truncated: false,
+    })
+}
+
 /// The excerpt of an answer that broke its declared output contract.
 pub fn from_invalid_artifact(expected: &str, found: &str) -> LoopFailureDigestV1 {
     bounded(LoopFailureDigestV1 {
