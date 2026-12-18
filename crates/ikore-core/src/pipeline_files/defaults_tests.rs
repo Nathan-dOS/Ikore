@@ -107,6 +107,7 @@ fn a_default_turned_off_starts_nothing_and_turned_on_starts_again() {
             STAR_REPAIR,
             Some(&choice("claude")),
             Some("main"),
+            false,
             ExecutionTrigger::Manual,
             Some("{}"),
             "2026-12-18T00:00:00Z",

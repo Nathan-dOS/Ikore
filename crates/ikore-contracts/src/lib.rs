@@ -4,6 +4,7 @@
 
 pub mod app_actions;
 pub mod app_commands;
+pub mod architecture;
 pub mod component_tree;
 pub mod custom_pipeline;
 pub mod env;

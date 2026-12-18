@@ -235,6 +235,7 @@ impl PersistenceService {
         // The scheduler looks when the app opens and then every minute (`N125`).
         let mut next_schedule_tick = std::time::Instant::now();
         let mut next_defaults_pass = std::time::Instant::now();
+        let charges_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         loop {
             // Register BEFORE inspection so a wakeup between the two is not lost.
             let notified = self.runtime_control.wakeup.notified();
@@ -391,6 +392,19 @@ impl PersistenceService {
                     tokio::task::spawn_blocking(move || service.kick_star_repairs()).await
                 {
                     eprintln!("star repair: {error}");
+                }
+                // F28 3G: the charge of the whole project, one step between batches, off the
+                // lane: a layer's commit runs the repository's hooks. One pass at a time.
+                if !charges_in_flight.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let service = self.clone();
+                    let flag = charges_in_flight.clone();
+                    let handle = tokio::runtime::Handle::current();
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(error) = handle.block_on(service.advance_project_charges()) {
+                            eprintln!("project charge: {error}");
+                        }
+                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                    });
                 }
             }
             // F28 3A: ready agents of repository pipelines, through unified admission.
