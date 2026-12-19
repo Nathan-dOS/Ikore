@@ -964,6 +964,39 @@ impl PersistenceService {
         evidence
             .findings
             .extend(unreachable_script_findings(&inputs.sources));
+        // F28 3G: the accepted architecture rules and the declared fit, against what the
+        // delivery touched (`N283`, `N290`). Findings for the review, never a block.
+        let touched: Vec<String> = inputs
+            .sources
+            .iter()
+            .filter(|source| source.origin.class() == EvidenceClass::Candidate)
+            .map(|source| source.path.as_str().to_owned())
+            .collect();
+        if !touched.is_empty() {
+            let project = self.project_of(pulsation_id)?;
+            let service = self.clone();
+            let pulsation = pulsation_id.to_owned();
+            // Counting the graph reads Sky's index and the manifests: off the async runtime.
+            let checked = tokio::task::spawn_blocking(move || {
+                service.architecture_close_findings(&project, &pulsation, &touched)
+            })
+            .await
+            .map_err(|error| PersistenceServiceError::Runtime(error.to_string()));
+            match checked {
+                Ok(Ok(found)) => {
+                    evidence.findings.extend(found.findings);
+                    for gap in found.gaps {
+                        evidence
+                            .gaps
+                            .push(EvidenceGap::global(GapCode::CheckUnverifiable, gap));
+                    }
+                }
+                Ok(Err(error)) | Err(error) => evidence.gaps.push(EvidenceGap::global(
+                    GapCode::CheckUnverifiable,
+                    format!("The architecture rules could not be checked: {error}"),
+                )),
+            }
+        }
         if !reads.workspace_available {
             evidence.gaps.push(EvidenceGap::global(
                 GapCode::WorkspaceUnavailable,

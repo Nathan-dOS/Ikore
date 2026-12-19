@@ -13,6 +13,7 @@ historical check applies to the source and environment identified in that report
 | Feature 28 Sublayer 3E | [Default pipelines outside the pulsation and the Feature 27 template swap](f28-3e-default-pipelines-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 1 | [The charge of the whole project, layers 1 and 2](f28-3g-r1-project-charge-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 2 | [Module summaries, the architecture portrait and its proposals](f28-3g-r2-architecture-portrait-2026-12-18.md) |
+| Feature 28 Sublayer 3G, cut 3 | [The architecture rule engine and the decisive proof of 3G](f28-3g-r3-rule-engine-2026-12-18.md) |
 | Feature 28 Sublayers 3A and 3B | [Repository pipeline files, graph engine and return loop](f28-3a-3b-pipeline-files-and-loop-2026-12-17.md) |
 | Feature 28 Sublayer 2D | [Timed terminal recording size & retention measurement](f28-2d-recording-size-2026-12-16.md) |
 | Feature 28 Sublayer 2A | [Real CLI idle memory (0 tokens)](f28-2a-cli-idle-memory-2026-12-15.md) |

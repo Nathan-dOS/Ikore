@@ -403,6 +403,14 @@ impl PersistenceService {
                         if let Err(error) = handle.block_on(service.advance_project_charges()) {
                             eprintln!("project charge: {error}");
                         }
+                        // The rule engine at each new commit, and the commit of a portrait
+                        // made outside a charge (F28 3G cut 3).
+                        if let Err(error) = service.architecture_rules_pass() {
+                            eprintln!("architecture rules: {error}");
+                        }
+                        if let Err(error) = handle.block_on(service.commit_portrait_updates()) {
+                            eprintln!("architecture portrait: {error}");
+                        }
                         flag.store(false, std::sync::atomic::Ordering::SeqCst);
                     });
                 }

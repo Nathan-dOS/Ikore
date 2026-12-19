@@ -979,3 +979,160 @@ fn a_stop_that_lands_while_a_layer_runs_keeps_the_charge_stopped_and_commits_not
     assert_eq!(repo.commits(), before);
     assert!(repo.charge().commits.is_empty());
 }
+
+/// Plays the charge to `until`: the lane's step, and each agent's turn when its step waits for
+/// it.
+fn drive(repo: &Repo, until: ChargeState) {
+    for _ in 0..80 {
+        let charge = repo.charge();
+        if charge.state == until {
+            return;
+        }
+        assert!(!charge.paused, "{charge:?}");
+        let waiting = charge
+            .batches
+            .iter()
+            .filter(|batch| batch.state == "running")
+            .find(|batch| {
+                let status: String = repo
+                    .service
+                    .connection()
+                    .unwrap()
+                    .query_row(
+                        "SELECT status FROM pipeline_executions WHERE id=?1",
+                        [&batch.execution_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                matches!(status.as_str(), "queued" | "running")
+            })
+            .map(|batch| batch.phase.clone());
+        match waiting.as_deref() {
+            Some("sample" | "layer_2") => repo.answer_batch(),
+            Some("layer_3") => {
+                repo.answer_summary();
+            }
+            Some(_) => repo.answer_portrait(),
+            None => {
+                repo.advance();
+            }
+        }
+    }
+    panic!("the charge never reached {until:?}: {:?}", repo.charge());
+}
+
+fn executions(repo: &Repo, pipeline: &str) -> i64 {
+    repo.service
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM pipeline_executions WHERE pipeline_id=?1",
+            [pipeline],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// The decisive proof of 3G: the charge is interrupted after the sample and again between
+/// layers 2 and 3; each time the app closes, the developer changes and commits a file, and the
+/// charge resumes. It goes on from where it stopped, from the code as it is now, repeats nothing
+/// it delivered, writes nothing outside `observatory/`, and commits once per layer.
+#[test]
+fn decisive_proof_interrupted_after_the_sample_and_between_layers_goes_on_without_repeating() {
+    use super::super::pipeline_defaults::{ARCHITECTURE_PORTRAIT, SKY_CHART, SKY_SUMMARY};
+    let repo = setup();
+    repo.consent();
+    repo.limit(1);
+    let start = git(&repo.root, &["rev-parse", "HEAD"]);
+    let before = repo.commits();
+    repo.started(repo.service.load_the_rest(&repo.project, true).unwrap());
+    drive(&repo, ChargeState::AwaitingConfirmation);
+    let sampled = repo.charge();
+    assert_eq!(sampled.head_oid, start);
+    assert_eq!(sampled.estimate.counts.symbols_without_star, 4);
+    assert_eq!(repo.commits(), before, "the sample is never committed");
+    // First interruption: the app closes after the sample; the developer adds a public symbol.
+    drop(PersistenceService::initialize(&repo.data).unwrap());
+    let vat = format!("{VAT}\n\ndef reduced_vat(amount):\n    return amount * 10 // 100\n");
+    std::fs::write(repo.root.join("src/tax/vat.py"), vat).unwrap();
+    git(&repo.root, &["commit", "-qam", "reduced vat"]);
+    repo.app
+        .reindex_after_human_edit(&repo.project, &repo.root, "src/tax/vat.py")
+        .unwrap();
+    let changed = git(&repo.root, &["rev-parse", "HEAD"]);
+    repo.service.confirm_project_charge(&sampled.id).unwrap();
+    drive(&repo, ChargeState::Layer3);
+    let layered = repo.charge();
+    // The charge follows the code as it is now: the developer's commit, then its own layers.
+    assert_ne!(layered.head_oid, start, "the count was revalidated");
+    assert_eq!(
+        layered.estimate.counts.public_symbols, 5,
+        "the new symbol is counted"
+    );
+    assert!(
+        git(
+            &repo.root,
+            &["merge-base", "--is-ancestor", &changed, "HEAD"]
+        )
+        .is_empty(),
+        "the developer's commit is in the history"
+    );
+    assert_eq!(
+        layered
+            .batches
+            .iter()
+            .filter(|batch| matches!(batch.phase.as_str(), "sample" | "layer_2"))
+            .count(),
+        5,
+        "four symbols and the new one, each charted once"
+    );
+    // Second interruption, between layers 2 and 3: the app closes; the developer changes a
+    // charted function. Its Star goes stale for the repair; the charge does not chart it again.
+    drop(PersistenceService::initialize(&repo.data).unwrap());
+    let rate = std::fs::read_to_string(repo.root.join("src/shipping/rate.py"))
+        .unwrap()
+        .replace("return weight * 3", "return weight * 4");
+    std::fs::write(repo.root.join("src/shipping/rate.py"), rate).unwrap();
+    git(&repo.root, &["commit", "-qam", "new rate"]);
+    repo.app
+        .reindex_after_human_edit(&repo.project, &repo.root, "src/shipping/rate.py")
+        .unwrap();
+    drive(&repo, ChargeState::Done);
+    let done = repo.charge();
+    // Nothing delivered twice: the chart's executions are the five batches, one summary, one
+    // portrait; four layer commits beside the developer's two.
+    assert_eq!(executions(&repo, SKY_CHART), 5);
+    assert_eq!(executions(&repo, SKY_SUMMARY), 1);
+    assert_eq!(executions(&repo, ARCHITECTURE_PORTRAIT), 1);
+    assert_eq!(done.commits.len(), 4);
+    assert_eq!(repo.commits(), before + 2 + 4);
+    for commit in &done.commits {
+        let sha = commit.commit_sha.clone().unwrap();
+        let files = git(&repo.root, &["show", "--name-only", "--format=", &sha]);
+        assert!(
+            files.lines().all(|file| file.starts_with("observatory/")),
+            "{files}"
+        );
+    }
+    // The charge wrote nothing outside observatory/: the developer's own changes are committed
+    // and the tree outside observatory/ is clean.
+    assert!(
+        git(
+            &repo.root,
+            &["status", "--porcelain", "--", ".", ":!observatory"]
+        )
+        .is_empty()
+    );
+    let stars = std::fs::read_to_string(repo.root.join("observatory/shipping/rates.md"))
+        .unwrap()
+        .matches("for the charge.")
+        .count();
+    assert_eq!(stars, 3, "each shipping symbol charted once");
+    // A project in Python has no graph: the portrait proposes nothing to count.
+    let review = repo
+        .service
+        .architecture_review(&repo.project)
+        .unwrap()
+        .unwrap();
+    assert!(review.proposals.is_empty());
+}

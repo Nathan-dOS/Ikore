@@ -1100,6 +1100,38 @@ impl PersistenceService {
         text.push_str(&format!(
             "\n### Limits\nThe app keeps at most {limit} proposals in the developer's queue, by level (system, parts, modules), then by reach and evidence. A rule needs at least {RULE_MIN_CASES} cases and no exception; a near rule at least {NEAR_RULE_MIN_CASES} cases and {NEAR_RULE_MIN_PERCENT}% of them (provisional cuts); below that a pattern stays a fact in the portrait.\n"
         ));
+        // A portrait outside a charge updates only what changed, or one part (`N274`, `N281`).
+        let scope: Option<(Option<String>, String)> = self
+            .connection()?
+            .query_row(
+                "SELECT part, changes_json FROM architecture_portrait_scopes WHERE portrait_id=?1",
+                [&portrait.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((part, changes)) = scope {
+            let current = self
+                .architecture_review(&claim.project_id)?
+                .and_then(|review| review.map);
+            text.push_str("\n### Scope\n");
+            match part {
+                Some(part) => text.push_str(&format!(
+                    "Portray only the part `{part}`: rewrite what the map says about it, keep the rest as it is, and propose only decisions about it.\n"
+                )),
+                None => text.push_str(&format!(
+                    "Update only what changed since the last portrait ({}); keep the rest of the map as it is.\n",
+                    serde_json::from_str::<Vec<String>>(&changes)
+                        .unwrap_or_default()
+                        .join("; ")
+                )),
+            }
+            if let Some(current) = current {
+                text.push_str(&format!(
+                    "The current map:\n```json\n{}\n```\n",
+                    serde_json::to_string_pretty(&current).unwrap_or_default()
+                ));
+            }
+        }
         Ok(Some(text))
     }
 
@@ -1254,6 +1286,14 @@ impl PersistenceService {
                 tx.execute(
                     "INSERT OR IGNORE INTO project_charge_paths(charge_id, layer, path) VALUES(?1, 4, ?2)",
                     params![charge, path],
+                )?;
+            }
+        } else {
+            // A portrait outside a charge commits its own files (the lane's pass).
+            for path in &paths {
+                tx.execute(
+                    "INSERT OR IGNORE INTO architecture_portrait_paths(portrait_id, path) VALUES(?1, ?2)",
+                    params![portrait.id, path],
                 )?;
             }
         }
@@ -1714,6 +1754,8 @@ impl PersistenceService {
                         answer,
                         ProposalAnswer::AcceptAsDebt | ProposalAnswer::DocumentWins
                     ),
+                    expires_at: None,
+                    condition: None,
                 })
                 .collect();
             ArchitectureRuleV1 {
@@ -2329,12 +2371,21 @@ fn record_proposals(
             Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
         })?
         .collect::<Result<_, _>>()?;
-    // A newer portrait replaces the pending proposals of the older ones.
-    tx.execute(
-        "UPDATE architecture_proposals SET state='superseded'
-          WHERE project_id=?1 AND state='pending' AND portrait_id<>?2",
-        params![project, portrait.id],
+    // A newer portrait of the whole project replaces the pending proposals of the older ones; a
+    // portrait of one part adds to them.
+    let partial: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM architecture_portrait_scopes
+            WHERE portrait_id=?1 AND part IS NOT NULL)",
+        [&portrait.id],
+        |row| row.get(0),
     )?;
+    if !partial {
+        tx.execute(
+            "UPDATE architecture_proposals SET state='superseded'
+              WHERE project_id=?1 AND state='pending' AND portrait_id<>?2",
+            params![project, portrait.id],
+        )?;
+    }
     // A pattern already accepted as a rule is not proposed again.
     let ruled: BTreeSet<String> = tx
         .prepare(
