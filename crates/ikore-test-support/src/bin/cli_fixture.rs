@@ -313,6 +313,7 @@ fn main() {
         }
         if stdin.contains("You are Amber, the Feature Agent of Ikore.")
             || stdin.contains("You are Compass, the Planner of Ikore.")
+            || stdin.contains("You are Prumo, the independent Plan Reviewer of Ikore.")
             || stdin.contains("You are Sextant, the Assessor of Ikore.")
         {
             let text = create_feature_fixture_answer(&stdin, &args);
@@ -1068,6 +1069,17 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
             )
             .to_owned();
         }
+        let mut decisions = vec!["Receipts go by email.".to_owned()];
+        for marker in [
+            "[fixture:sky-mcp]",
+            "[fixture:compass-always-bad]",
+            "[fixture:compass-bad-once]",
+            "[fixture:prumo-flow]",
+        ] {
+            if stdin.contains(marker) {
+                decisions.push(format!("Fixture harness mode {marker}."));
+            }
+        }
         return format!(
             "```json\n{}\n```",
             serde_json::json!({
@@ -1077,7 +1089,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                 "behavior": "The customer gets a receipt by email after the charge.",
                 "scope": "Email receipts.",
                 "exclusions": "Printed receipts.",
-                "decisions": ["Receipts go by email."],
+                "decisions": decisions,
                 "pendingDecisions": [],
                 "assumptions": [{"id": "a1", "text": "Emails are sent in English.", "reason": "No language was asked for.", "category": "ux"}],
                 "suggestedPrerequisites": [],
@@ -1148,6 +1160,22 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                 })
             );
         }
+        if stdin.contains("## The developer asked for an adjustment")
+            && stdin.contains("[fixture:prumo-flow]")
+        {
+            return format!(
+                "```json\n{}\n```",
+                serde_json::json!({
+                    "criteria": [
+                        {"id": "c1", "outcome": "A receipt email is sent within 30 seconds of the charge.", "why": "Customers want fast proof.", "verify": "An integration test checks delivery under 30 seconds."}
+                    ],
+                    "tasks": [
+                        {"id": "t1", "title": "Send the receipt email with retry", "kind": "feature", "description": "Send after charge with idempotent retry.", "criteria": [{"id": "t1-1", "description": "Sent once with retry."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                    ],
+                    "foundation": false
+                })
+            );
+        }
         return format!(
             "```json\n{}\n```",
             serde_json::json!({
@@ -1158,6 +1186,95 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                     {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                 ],
                 "foundation": false
+            })
+        );
+    }
+    if stdin.contains("You are Prumo, the independent Plan Reviewer of Ikore.") {
+        if stdin.contains("[fixture:sky-mcp]") {
+            exercise_create_feature_sky_mcp(args, "prumo", false);
+        }
+        if stdin.contains("[fixture:prumo-flow]") {
+            let calls_path = env::current_exe()
+                .unwrap()
+                .with_file_name("prumo-flow.calls");
+            let count = std::fs::read_to_string(&calls_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+                + 1;
+            let _ = std::fs::write(&calls_path, count.to_string());
+            // Reject the first 3 attempts (initial + 2 auto rounds) so N218 pause opens, then
+            // pass with a caveat on manual round 4 and on plan v2.
+            if count <= 3 {
+                return format!(
+                    "```json\n{}\n```",
+                    serde_json::json!({
+                        "summary": "Plan needs tighter error-handling verification before cards open.",
+                        "findings": [
+                            {
+                                "id": "f1",
+                                "targetKind": "task",
+                                "targetId": "t1",
+                                "verdict": "problem",
+                                "reason": "Task t1 omits retry behavior when the mail relay times out.",
+                                "evidenceRefs": ["brief:behavior"]
+                            }
+                        ],
+                        "checklist": [
+                            {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after billing charge commit."},
+                            {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "problem", "fixedQuestion": "reopen_crash_delete", "note": "Crash before email delivery needs idempotent retry."},
+                            {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                            {"id": "q4", "question": "Does the plan stay within brief scope?", "targetRef": "t1", "status": "ok", "note": "Only email receipts."},
+                            {"id": "q5", "question": "Does the plan fit one batch?", "targetRef": "t1", "status": "ok", "note": "Single focused task."}
+                        ]
+                    })
+                );
+            }
+            return format!(
+                "```json\n{}\n```",
+                serde_json::json!({
+                    "summary": "Plan passes review with one non-blocking caveat.",
+                    "findings": [
+                        {
+                            "id": "f1",
+                            "targetKind": "task",
+                            "targetId": "t1",
+                            "verdict": "caveat",
+                            "reason": "Keep retry backoff bounded under 30 seconds.",
+                            "evidenceRefs": ["brief:scope"]
+                        }
+                    ],
+                    "checklist": [
+                        {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after billing charge commit."},
+                        {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "caveat", "fixedQuestion": "reopen_crash_delete", "note": "Bounded retry handles restarts."},
+                        {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                        {"id": "q4", "question": "Does the plan stay within brief scope?", "targetRef": "t1", "status": "ok", "note": "Only email receipts."},
+                        {"id": "q5", "question": "Does the plan fit one batch?", "targetRef": "t1", "status": "ok", "note": "Single focused task."}
+                    ]
+                })
+            );
+        }
+        return format!(
+            "```json\n{}\n```",
+            serde_json::json!({
+                "summary": "Plan covers the brief cleanly and passes all quality checks.",
+                "findings": [
+                    {
+                        "id": "f1",
+                        "targetKind": "task",
+                        "targetId": "t1",
+                        "verdict": "caveat",
+                        "reason": "Verify duplicate receipt suppression on retry.",
+                        "evidenceRefs": ["brief:behavior"]
+                    }
+                ],
+                "checklist": [
+                    {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after order charge commit."},
+                    {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "ok", "fixedQuestion": "reopen_crash_delete", "note": "Idempotent receipt key prevents duplicates."},
+                    {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                    {"id": "q4", "question": "Is every criterion concretely testable?", "targetRef": "c1", "status": "ok", "note": "Bounded to 60 seconds."},
+                    {"id": "q5", "question": "Does the plan fit one batch without scope creep?", "targetRef": "t1", "status": "ok", "note": "Single task within brief."}
+                ]
             })
         );
     }
@@ -1277,6 +1394,32 @@ fn exercise_create_feature_sky_mcp(args: &[String], agent: &str, is_retry: bool)
                     "compass budget exhaustion code: {exhausted}"
                 );
             }
+        }
+        "prumo" => {
+            // Prumo has Compass's read-only scope (including `symbol`) with 3 queries total; the
+            // 4th query must fail with `budget_exhausted` (`N253`, `I76`).
+            for idx in 0..3 {
+                let ok = call(
+                    "tools/call",
+                    serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "symbol", "symbol": "charge"}]}}),
+                );
+                assert_eq!(
+                    ok["result"]["isError"], false,
+                    "prumo query {idx} must succeed: {ok}"
+                );
+            }
+            let exhausted = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "symbol", "symbol": "charge"}]}}),
+            );
+            assert_eq!(
+                exhausted["result"]["isError"], true,
+                "prumo 4th query must fail: {exhausted}"
+            );
+            assert!(
+                exhausted.to_string().contains("budget_exhausted"),
+                "prumo budget exhaustion code: {exhausted}"
+            );
         }
         "sextant" => {
             let ok = call(

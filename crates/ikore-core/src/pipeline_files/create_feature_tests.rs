@@ -305,6 +305,52 @@ fn plan(with_gap: bool) -> String {
     )
 }
 
+fn prumo_review(problem: Option<(&str, &str, &str)>, caveat: Option<(&str, &str)>) -> String {
+    let mut findings = Vec::new();
+    if let Some((kind, target, reason)) = problem {
+        findings.push(json!({
+            "id": "f-problem",
+            "targetKind": kind,
+            "targetId": target,
+            "verdict": "problem",
+            "reason": reason,
+            "evidenceRefs": ["brief:scope"]
+        }));
+    }
+    if let Some((target, reason)) = caveat {
+        findings.push(json!({
+            "id": "f-caveat",
+            "targetKind": "task",
+            "targetId": target,
+            "verdict": "caveat",
+            "reason": reason,
+            "evidenceRefs": ["brief:behavior"]
+        }));
+    }
+    format!(
+        "```json\n{}\n```",
+        json!({
+            "summary": if problem.is_some() {
+                "The plan has a blocking defect that Compass must fix."
+            } else {
+                "The plan covers the brief cleanly."
+            },
+            "findings": findings,
+            "checklist": [
+                {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after billing charge."},
+                {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "ok", "fixedQuestion": "reopen_crash_delete", "note": "Idempotent receipt key prevents duplicates."},
+                {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                {"id": "q4", "question": "Is every criterion concretely testable?", "targetRef": "c1", "status": "ok", "note": "Measured within 60 seconds."},
+                {"id": "q5", "question": "Does the plan fit one batch without scope creep?", "targetRef": "t1", "status": "ok", "note": "Single task matching the brief."}
+            ]
+        })
+    )
+}
+
+fn prumo_ok() -> String {
+    prumo_review(None, None)
+}
+
 fn assessment(decision: Option<&str>, dependency: &str) -> String {
     let conflicts = decision
         .map(|handle| {
@@ -407,6 +453,8 @@ fn the_journey_runs_as_one_execution_from_the_conversation_to_ready() {
     assert!(project.pending().is_empty());
     let compass = project.claim(COMPASS);
     assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     let view = project
         .service
         .feature_creation(&creation.id)
@@ -696,6 +744,7 @@ fn a_developer_pipeline_for_create_feature_keeps_every_step_the_app_judges() {
     let base = create_feature_definition(&CreationModels {
         amber: opus.clone(),
         compass: opus.clone(),
+        prumo: opus.clone(),
         sextant: opus,
     });
     let save = |file: &ikore_contracts::pipeline_file::PipelineFileV1, id: &str| {
@@ -727,13 +776,27 @@ fn a_developer_pipeline_for_create_feature_keeps_every_step_the_app_judges() {
         .artifact_types
         .retain(|artifact| artifact.name != "assessment");
     let mut untyped_plan = base.clone();
-    untyped_plan.links[1].artifact = None;
+    for link in &mut untyped_plan.links {
+        if link.artifact.as_deref() == Some("plan") {
+            link.artifact = None;
+        }
+    }
     let mut untyped_brief = base.clone();
     untyped_brief.links[0].artifact = None;
     let mut no_plan_checkpoint = base.clone();
-    no_plan_checkpoint.agents[1].checkpoint = None;
+    no_plan_checkpoint
+        .agents
+        .iter_mut()
+        .find(|a| a.id.as_str() == COMPASS)
+        .unwrap()
+        .checkpoint = None;
     let mut no_final_checkpoint = base.clone();
-    no_final_checkpoint.agents[2].checkpoint = None;
+    no_final_checkpoint
+        .agents
+        .iter_mut()
+        .find(|a| a.id.as_str() == SEXTANT)
+        .unwrap()
+        .checkpoint = None;
     let mut with_input = base.clone();
     with_input.input.inputs = vec!["idea".into()];
     let mut sky_proposal_limit = base.clone();
@@ -751,16 +814,31 @@ fn a_developer_pipeline_for_create_feature_keeps_every_step_the_app_judges() {
         .unwrap()
         .propose_star_kinds = vec![ikore_contracts::custom_pipeline::AgentSkyStarKind::Behavior];
     let mut sky_structure_writes = base.clone();
-    sky_structure_writes.agents[2]
+    sky_structure_writes
+        .agents
+        .iter_mut()
+        .find(|a| a.id.as_str() == SEXTANT)
+        .unwrap()
         .permissions
         .sky
         .as_mut()
         .unwrap()
         .structure_ops = vec![ikore_contracts::custom_pipeline::AgentSkyStructureOp::Ensure];
     let mut disconnected = base.clone();
-    disconnected.agents.push(disconnected.agents[1].clone());
-    disconnected.agents[3].id = ikore_contracts::identity::AgentId::try_new("extra").unwrap();
-    disconnected.links[1].from = ikore_contracts::identity::AgentId::try_new("extra").unwrap();
+    let mut extra_planner = disconnected.agents[1].clone();
+    extra_planner.id = ikore_contracts::identity::AgentId::try_new("extra").unwrap();
+    disconnected.agents.push(extra_planner);
+    for link in &mut disconnected.links {
+        if link.artifact.as_deref() == Some("plan") && link.to.as_str() == SEXTANT {
+            link.from = ikore_contracts::identity::AgentId::try_new("extra").unwrap();
+        }
+    }
+    disconnected
+        .links
+        .retain(|link| link.from.as_str() != PRUMO && link.to.as_str() != PRUMO);
+    disconnected
+        .agents
+        .retain(|agent| agent.id.as_str() != PRUMO);
     let mut missing_export = base.clone();
     missing_export.output = None;
     let mut brief_not_entry = base.clone();
@@ -1057,6 +1135,8 @@ fn at_the_assessment(project: &Project) -> CreationView {
     assert!(answered(&project.answer(&amber, &brief(&project.billing))));
     let compass = project.claim(COMPASS);
     assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     project
         .service
         .decide_creation_card(
@@ -1146,6 +1226,8 @@ fn changing_the_conversation_redoes_the_plan_and_the_assessment_but_not_the_prep
         "the note was Amber's"
     );
     assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     let decision: String = project
         .service
         .connection()
@@ -1294,6 +1376,8 @@ fn the_agents_time_counts_toward_the_balance_but_the_wait_for_the_developer_does
     let compass = project.claim(COMPASS);
     project.clock.advance(Duration::seconds(30));
     assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     assert_eq!(
         paused(),
         None,
@@ -1446,6 +1530,8 @@ fn brief_validates_sources_assumptions_and_principles_precedence() {
     assert!(answered(&project.answer(&amber, &good)));
     let compass = project.claim(COMPASS);
     assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     project
         .service
         .answer_creation_plan(&creation.id, 1, None)
@@ -1549,6 +1635,8 @@ fn multi_task_cycle_and_exhausted_loop_open_loop_exhausted_checkpoint_and_recove
         .unwrap();
     let compass = project.claim(COMPASS);
     assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     assert_eq!(project.pending()[0].kind, CheckpointKind::AgentReview);
 }
 
@@ -2351,6 +2439,8 @@ fn note_seed_persists_companion_note_feature_link_and_budget_pause_coordinates_w
         Some("budget")
     );
     project.service.extend_creation_budget(&c1.id).unwrap();
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo, &prumo_ok())));
     assert!(
         project
             .service
@@ -2752,6 +2842,7 @@ fn adversarial_guards_cover_security_state_machines_loops_and_starvation() {
     let base = create_feature_definition(&CreationModels {
         amber: opus.clone(),
         compass: opus.clone(),
+        prumo: opus.clone(),
         sextant: opus,
     });
     let mut with_internet = base.clone();
@@ -2853,5 +2944,1043 @@ input: {delivery: [reader], trigger: {kind: domain_event, event: note_captured}}
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[test]
+fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why() {
+    let project = project();
+    // Allow both opus and haiku so Prumo receives an independent cheaper model than Compass (`N255`).
+    project
+        .service
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO project_allowed_models(project_id, backend, model, updated_at)
+             VALUES('{id}', 'claude', 'opus', 'now'), ('{id}', 'claude', 'haiku', 'now');",
+            id = project.id
+        ))
+        .unwrap();
+    let creation = project
+        .service
+        .start_feature_creation(
+            &project.id,
+            CreationSeed::Text {
+                text: "Send order receipts (secret-raw-conversation-phrase-987).".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(creation.models.compass.model, "opus");
+    assert_eq!(
+        creation.models.prumo.model, "haiku",
+        "Prumo uses a cheaper independent model when allowed (N255)"
+    );
+    assert_ne!(creation.models.prumo, creation.models.compass);
+
+    // Amber delivers the Brief.
+    let amber = project.claim(AMBER);
+    assert!(answered(&project.answer(&amber, &brief(&project.billing))));
+
+    // Bad plan 1: vague criterion ("fast" without a measure).
+    let vague_plan = json!({
+        "criteria": [{"id": "c1", "outcome": "A receipt email is fast.", "why": "UX.", "verify": "Check."}],
+        "tasks": [{"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "dependsOn": []}],
+        "foundation": false
+    })
+    .to_string();
+    let compass = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass, &vague_plan)));
+
+    // Prumo runs in its own independent session: sees host vague warning & Brief/Plan, NEVER raw
+    // conversation text (`N14`, `N250`) — verify BOTH `create_feature_context` AND full CLI
+    // `node_context` (`H1`).
+    let prumo = project.claim(PRUMO);
+    let prumo_ctx = project
+        .service
+        .create_feature_context(&prumo)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !prumo_ctx.contains("secret-raw-conversation-phrase-987"),
+        "Prumo must never see Amber's raw conversation"
+    );
+    let full_prumo_prompt = project.service.node_context(&prumo).unwrap();
+    assert!(
+        !full_prumo_prompt
+            .user
+            .contains("secret-raw-conversation-phrase-987"),
+        "H1: raw seed must never leak into Prumo's actual CLI prompt: {}",
+        full_prumo_prompt.user
+    );
+    assert!(
+        prumo_ctx.contains("\"fast\" without a measure"),
+        "Prumo receives host consistency check report: {prumo_ctx}"
+    );
+
+    // Contract enforcement: Prumo omitting one of the 3 fixed N309 questions is rejected back to Prumo.
+    let missing_n309 = json!({
+        "summary": "Looks fine.",
+        "findings": [],
+        "checklist": [
+            {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Billing."},
+            {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "ok", "fixedQuestion": "reopen_crash_delete", "note": "Idempotent."},
+            {"id": "q3", "question": "Extra question 1?", "targetRef": "c1", "status": "ok", "note": "Ok."},
+            {"id": "q4", "question": "Extra question 2?", "targetRef": "t1", "status": "ok", "note": "Ok."},
+            {"id": "q5", "question": "Extra question 3?", "targetRef": "gap:scope", "status": "ok", "note": "Ok."}
+        ]
+    })
+    .to_string();
+    let bad_prumo = project.answer(&prumo, &missing_n309);
+    assert!(
+        rejected(&bad_prumo)
+            .failed_tests
+            .iter()
+            .any(|c| c.message.contains("removed_callers")),
+        "missing N309 fixed question must be rejected back to Prumo"
+    );
+
+    // Prumo rejects the vague criterion back to Compass carrying ONLY Prumo's opinion (`N214`, `N215`).
+    let prumo = project.claim(PRUMO);
+    let reject_vague = prumo_review(
+        Some((
+            "criterion",
+            "c1",
+            "Criterion c1 uses vague wording 'fast' without a measurable threshold.",
+        )),
+        None,
+    );
+    assert!(answered(&project.answer(&prumo, &reject_vague)));
+    assert!(
+        project.pending().is_empty(),
+        "Plan checkpoint must NOT open while Prumo rejects"
+    );
+
+    // Compass receives ONLY Prumo's opinion in its return-round digest (`N215`).
+    let compass = project.claim(COMPASS);
+    let digest_back = crate::persistence_service::pipeline_loops::round_of(
+        &project.service.connection().unwrap(),
+        &compass.node_run_id,
+    )
+    .unwrap()
+    .expect("Compass must receive Prumo's return-round digest");
+    assert_eq!(digest_back.trigger, LoopTrigger::ReviewerRejected);
+    let opinion = digest_back.reviewer_opinion.unwrap();
+    assert!(opinion.contains("vague wording 'fast'"));
+    assert!(!opinion.contains("secret-raw-conversation-phrase-987"));
+
+    // Bad plan 2: out-of-scope task (Brief excludes printed receipts!).
+    let out_of_scope_plan = json!({
+        "criteria": [{"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
+        "tasks": [
+            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Print thermal paper receipt", "kind": "feature", "description": "Print paper copies.", "criteria": [{"id": "t2-1", "description": "Prints."}], "criterionLinks": ["c1"], "dependsOn": []}
+        ],
+        "foundation": false
+    })
+    .to_string();
+    assert!(answered(&project.answer(&compass, &out_of_scope_plan)));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(
+        &prumo,
+        &prumo_review(
+            Some((
+                "task",
+                "t2",
+                "Task t2 prints paper receipts, which is explicitly excluded by the Brief."
+            )),
+            None
+        )
+    )));
+
+    // Compass now delivers the valid control plan -> Prumo approves with a caveat feeding card `"why"`.
+    let compass = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(
+        &prumo,
+        &prumo_review(
+            None,
+            Some((
+                "t1",
+                "Keep receipt delivery idempotent across relay timeouts."
+            ))
+        )
+    )));
+    let view = project
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(project.pending()[0].agent_id, COMPASS);
+    assert_eq!(
+        view.plan_card_why.get("t1").map(Vec::as_slice),
+        Some(&["Keep receipt delivery idempotent across relay timeouts.".to_owned()][..])
+    );
+
+    // Bad plans 3 & 4: greenfield without foundation + over-batch plan visibility in Prumo's context.
+    let gf_dir = tempfile::tempdir().unwrap();
+    let gf_root = gf_dir.path().join("empty_repo");
+    std::fs::create_dir_all(&gf_root).unwrap();
+    let gf_project = project
+        .service
+        .create_project(CreateProjectRequest {
+            workspace_path: gf_root.to_string_lossy().into_owned(),
+            name: Some("Greenfield".into()),
+        })
+        .unwrap()
+        .project
+        .id;
+    project
+        .service
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO cli_agent_configs(project_id, agent_role, execution_mode, backend, model, created_at, updated_at)
+             VALUES(?1, 'integrator', 'cli_process', 'claude', 'opus', 'now', 'now')",
+            [&gf_project],
+        )
+        .unwrap();
+    // Shrink batch context limit so an over-batch plan triggers the host batch-fit warning.
+    project
+        .service
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO runtime_settings(key, value, updated_at)
+             VALUES('runtime.context_chars_limit', '1200', 'now')",
+            [],
+        )
+        .unwrap();
+    let gf_creation = project
+        .service
+        .start_feature_creation(
+            &gf_project,
+            CreationSeed::Text {
+                text: "Start a brand new order app.".into(),
+            },
+        )
+        .unwrap();
+    let amber = project.claim(AMBER);
+    assert!(answered(&project.answer(&amber, &brief(&project.billing))));
+    let overbatch_no_foundation = json!({
+        "criteria": [{"id": "c1", "outcome": "Orders are stored within 50 ms.", "why": "Core.", "verify": "Integration test."}],
+        "tasks": [
+            {"id": "t1", "title": "Build full order engine", "kind": "feature", "description": "Implement complete order engine. ".repeat(120), "criteria": [{"id": "t1-1", "description": "Works."}], "criterionLinks": ["c1"], "dependsOn": []}
+        ],
+        "foundation": false
+    })
+    .to_string();
+    let compass = project.claim(COMPASS);
+    assert!(answered(
+        &project.answer(&compass, &overbatch_no_foundation)
+    ));
+    let prumo = project.claim(PRUMO);
+    let gf_ctx = project
+        .service
+        .create_feature_context(&prumo)
+        .unwrap()
+        .unwrap();
+    assert!(
+        gf_ctx.contains("Greenfield (no application code yet)"),
+        "Prumo receives greenfield warning: {gf_ctx}"
+    );
+    assert!(
+        gf_ctx.contains("does not fit one batch"),
+        "Prumo receives host over-batch warning: {gf_ctx}"
+    );
+    assert!(answered(&project.answer(
+        &prumo,
+        &prumo_review(
+            Some((
+                "gap",
+                "foundation",
+                "Greenfield project has no foundation tasks and exceeds one batch."
+            )),
+            None
+        )
+    )));
+    // Compass gets scheduled for return round after Prumo flags greenfield + over-batch.
+    assert_eq!(
+        project.claim(COMPASS).execution_id,
+        gf_creation.execution_id
+    );
+}
+
+#[test]
+fn prumo_two_auto_rounds_pause_proceed_with_warnings_never_bypasses_host_criticals_and_i9_flag_blocks()
+ {
+    let project = project();
+    let creation = project
+        .service
+        .start_feature_creation(
+            &project.id,
+            CreationSeed::Text {
+                text: "Send order receipts.".into(),
+            },
+        )
+        .unwrap();
+    let amber = project.claim(AMBER);
+    assert!(answered(&project.answer(&amber, &brief(&project.billing))));
+
+    // Initial attempt + 2 automatic rounds (`N217`) rejected by Prumo -> pauses (`N218`).
+    for round in 0..=2 {
+        let compass = project.claim(COMPASS);
+        assert!(answered(&project.answer(&compass, &plan(false))));
+        let prumo = project.claim(PRUMO);
+        assert!(answered(&project.answer(
+            &prumo,
+            &prumo_review(
+                Some((
+                    "task",
+                    "t1",
+                    &format!("Round {round}: missing relay timeout edge case.")
+                )),
+                None
+            )
+        )));
+    }
+    let paused = project
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paused.pause_reason.as_deref(), Some("loop_exhausted"));
+    let exhausted = project.pending().remove(0);
+    assert_eq!(exhausted.kind, CheckpointKind::LoopExhausted);
+
+    // 1) "Mais uma volta" (`MoreRound`) runs Compass again carrying Prumo's opinion, then Prumo reviews again.
+    let more = project
+        .service
+        .resolve_loop_exhausted(
+            &creation.execution_id,
+            COMPASS,
+            ikore_contracts::loop_contract::LoopExhaustedAction::MoreRound,
+            "prumo-more-round",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        more,
+        crate::persistence_service::pipeline_loops::LoopActionOutcome::Applied
+    );
+    let compass = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass, &plan(false))));
+    let prumo = project.claim(PRUMO);
+    assert!(answered(&project.answer(
+        &prumo,
+        &prumo_review(
+            Some(("task", "t1", "Still missing relay timeout backoff.")),
+            None
+        )
+    )));
+    assert_eq!(project.pending()[0].kind, CheckpointKind::LoopExhausted);
+    // C2: `answer_creation_plan` must refuse while Compass is paused at `LoopExhausted`.
+    assert!(
+        project
+            .service
+            .answer_creation_plan(&creation.id, 4, None)
+            .is_err(),
+        "answer_creation_plan must never match or resolve a LoopExhausted checkpoint"
+    );
+
+    // 2) "Seguir com os avisos" (`proceed_creation_plan_with_warnings`): opens Plan checkpoint K1
+    // with Prumo's warning preserved on `t1`, NEVER skipping K1, Sextant, M6, or human approval!
+    let proceeded = project
+        .service
+        .proceed_creation_plan_with_warnings(&creation.id, "proceed-warnings-1")
+        .unwrap();
+    assert_eq!(
+        proceeded,
+        crate::persistence_service::pipeline_loops::LoopActionOutcome::Applied
+    );
+    // H5 (`I37`): replaying the same `command_id` returns `Duplicate`, never `Refused`.
+    assert!(matches!(
+        project
+            .service
+            .proceed_creation_plan_with_warnings(&creation.id, "proceed-warnings-1")
+            .unwrap(),
+        crate::persistence_service::pipeline_loops::LoopActionOutcome::Duplicate { .. }
+    ));
+    let plan_cp = project.pending().remove(0);
+    assert_eq!(plan_cp.kind, CheckpointKind::AgentReview);
+    assert_eq!(plan_cp.agent_id, COMPASS);
+    assert!(
+        project
+            .service
+            .claim_next_pipeline_node()
+            .unwrap()
+            .is_none(),
+        "Sextant must wait for Plan checkpoint K1 even after Proceed with warnings"
+    );
+    let view = project
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        view.plan_card_why
+            .get("t1")
+            .is_some_and(|lines| lines.iter().any(|l| l.contains("timeout backoff"))),
+        "Prumo warnings remain visible on the Plan card: {:?}",
+        view.plan_card_why
+    );
+    let plan_v = view.plan.as_ref().unwrap().0;
+
+    // Flag an `I9` checklist item: unreviewed warns without blocking, flagged blocks approval until resolved!
+    project
+        .service
+        .flag_creation_checklist_item(&creation.id, plan_v, "q2", true, None)
+        .unwrap();
+    project
+        .service
+        .answer_creation_plan(&creation.id, plan_v, None)
+        .unwrap();
+
+    // Also verify `EditAndApprove` on Sextant persists cleanly into `V105` `pipeline_exports`.
+    for _ in 0..=2 {
+        let sextant = project.claim(SEXTANT);
+        let _ = project.answer(&sextant, &assessment(Some("adr-999"), &project.billing));
+    }
+    let sextant_exhausted = project.pending().remove(0);
+    assert_eq!(sextant_exhausted.kind, CheckpointKind::LoopExhausted);
+    assert_eq!(
+        project
+            .service
+            .resolve_pipeline_checkpoint(
+                &sextant_exhausted.id,
+                CheckpointDecision::EditAndApprove {
+                    output: assessment(None, &project.billing)
+                },
+                "sextant-edit-approve"
+            )
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    let export_count: i64 = project
+        .service
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM pipeline_exports WHERE execution_id=?1 AND agent_id='sextant'",
+            [&creation.execution_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(export_count, 1);
+
+    // Approval must be blocked while `I9` checklist item `q2` is flagged, and `CreationView`
+    // exposes `checklist_flags` (`L2`).
+    let flagged_view = project
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(flagged_view.checklist_flags.get("q2"), Some(&(true, None)));
+    let err = project
+        .service
+        .approve_feature_creation(&creation.id, 1, plan_v)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("quality checklist item"),
+        "flagged I9 item must block approval: {err}"
+    );
+    // C4: Resolving the flag lets `approve_feature_creation` succeed cleanly on Sextant's K2
+    // checkpoint opened by `EditAndApprove`!
+    project
+        .service
+        .flag_creation_checklist_item(
+            &creation.id,
+            plan_v,
+            "q2",
+            false,
+            Some("Covered by idempotent key"),
+        )
+        .unwrap();
+    project
+        .service
+        .approve_feature_creation(&creation.id, 1, plan_v)
+        .unwrap();
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&creation.id)
+            .unwrap()
+            .unwrap()
+            .step,
+        CreationStep::Dependencies
+    );
+
+    // 3) Host critical (`I5`) exhaustion MUST refuse "Seguir com os avisos" (`I66`, `N218`) —
+    // even when an earlier valid Plan v1 exists before "Ask for another plan" — and "Parar" stops cleanly.
+    let c2 = project
+        .service
+        .start_feature_creation(
+            &project.id,
+            CreationSeed::Text {
+                text: "Second creation with host critical.".into(),
+            },
+        )
+        .unwrap();
+    let amber2 = project.claim(AMBER);
+    assert!(answered(&project.answer(&amber2, &brief(&project.billing))));
+    let compass2_v1 = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass2_v1, &plan(false))));
+    let prumo2_v1 = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo2_v1, &prumo_ok())));
+    project
+        .service
+        .answer_creation_plan(&c2.id, 1, Some("Add a second criterion."))
+        .unwrap();
+    for _ in 0..=2 {
+        let compass2 = project.claim(COMPASS);
+        let _ = project.answer(&compass2, &plan(true)); // missing criterion link -> host critical I5
+    }
+    let refused = project
+        .service
+        .proceed_creation_plan_with_warnings(&c2.id, "try-bypass-critical")
+        .unwrap();
+    assert!(
+        matches!(
+            refused,
+            crate::persistence_service::pipeline_loops::LoopActionOutcome::Refused { .. }
+        ),
+        "Proceed with warnings must NEVER bypass host critical I5: {refused:?}"
+    );
+    let stopped = project
+        .service
+        .resolve_loop_exhausted(
+            &c2.execution_id,
+            COMPASS,
+            ikore_contracts::loop_contract::LoopExhaustedAction::Stop,
+            "prumo-stop",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        stopped,
+        crate::persistence_service::pipeline_loops::LoopActionOutcome::Applied
+    );
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c2.id)
+            .unwrap()
+            .unwrap()
+            .step,
+        CreationStep::Stopped
+    );
+}
+
+#[test]
+fn ask_for_another_plan_sends_only_unsent_pertinent_card_notes_keeps_plan_v1_intact_and_reruns_prumo()
+ {
+    let project = project();
+    let creation = project
+        .service
+        .start_feature_creation(
+            &project.id,
+            CreationSeed::Text {
+                text: "Multi-task order receipts.".into(),
+            },
+        )
+        .unwrap();
+    let amber = project.claim(AMBER);
+    assert!(answered(&project.answer(&amber, &brief(&project.billing))));
+
+    let plan_v1 = json!({
+        "criteria": [{"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."}],
+        "tasks": [
+            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Deliver receipt email", "kind": "feature", "description": "Call mail relay.", "criteria": [{"id": "t2-1", "description": "Delivered."}], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+        ],
+        "foundation": false
+    })
+    .to_string();
+    let compass1 = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass1, &plan_v1)));
+    let prumo1 = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo1, &prumo_ok())));
+
+    // Developer accepts t1, adjusts t2, refuses t3, and adds a general note (`N121`).
+    project
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            1,
+            "t1",
+            CardDecision::Accept,
+            None,
+        )
+        .unwrap();
+    project
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            1,
+            "t2",
+            CardDecision::Adjust,
+            Some("Add bounded retry on relay timeout."),
+        )
+        .unwrap();
+    project
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            1,
+            "t3",
+            CardDecision::Refuse,
+            Some("Drop analytics ping completely."),
+        )
+        .unwrap();
+    project
+        .service
+        .answer_creation_plan(&creation.id, 1, Some("Keep everything inside one batch."))
+        .unwrap();
+
+    // Compass run 2 receives ONLY pertinent notes (t2, t3) + general note — NEVER accepted t1!
+    let compass2 = project.claim(COMPASS);
+    let (_, guidance_v2) = crate::persistence_service::pipeline_checkpoints::guidance_for(
+        &project.service.connection().unwrap(),
+        &creation.execution_id,
+        COMPASS,
+        compass2.run_index,
+    )
+    .unwrap()
+    .expect("Compass must receive N121 card notes");
+    assert!(guidance_v2.contains("Keep everything inside one batch."));
+    assert!(guidance_v2.contains("Add bounded retry on relay timeout."));
+    assert!(guidance_v2.contains("Drop analytics ping completely."));
+    assert!(
+        !guidance_v2.contains("`t1`"),
+        "accepted card t1 must not be sent: {guidance_v2}"
+    );
+
+    let plan_v2 = json!({
+        "criteria": [{"id": "c1", "outcome": "A receipt email is sent within 30 seconds.", "why": "Proof.", "verify": "Integration test."}],
+        "tasks": [
+            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Deliver receipt email with retry", "kind": "feature", "description": "Call mail relay with bounded retry.", "criteria": [{"id": "t2-1", "description": "Delivered once."}], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+        ],
+        "foundation": false
+    })
+    .to_string();
+    assert!(answered(&project.answer(&compass2, &plan_v2)));
+    // Plan v1 stays intact in history while v2 becomes latest (`I66`).
+    let v1_saved = project
+        .service
+        .creation_plan_version(&creation.id, 1)
+        .unwrap()
+        .expect("Plan v1 must stay intact");
+    assert_eq!(v1_saved.tasks[1].title, "Deliver receipt email");
+    assert!(
+        project.pending().is_empty(),
+        "Plan v2 must pass through Prumo again before Plan checkpoint opens"
+    );
+
+    // Prumo reviews Plan v2 in a fresh run before Plan v2 checkpoint opens!
+    let prumo2 = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo2, &prumo_ok())));
+    assert_eq!(project.pending()[0].agent_id, COMPASS);
+    let view_v2 = project
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(view_v2.plan_versions, vec![1, 2]);
+    assert_eq!(
+        project
+            .service
+            .creation_plan_reviews(&creation.id, 2)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // On Plan v2: t3's note is unchanged (already delivered), t2's note is edited -> asking for
+    // Plan v3 must send ONLY the newly edited t2 note, NOT repeat unchanged t3 (`N121`).
+    project
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            2,
+            "t3",
+            CardDecision::Refuse,
+            Some("Drop analytics ping completely."),
+        )
+        .unwrap();
+    project
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            2,
+            "t2",
+            CardDecision::Adjust,
+            Some("Use exponential backoff capped at 10s."),
+        )
+        .unwrap();
+    project
+        .service
+        .answer_creation_plan(&creation.id, 2, None)
+        .unwrap();
+    let compass3 = project.claim(COMPASS);
+    let (_, guidance_v3) = crate::persistence_service::pipeline_checkpoints::guidance_for(
+        &project.service.connection().unwrap(),
+        &creation.execution_id,
+        COMPASS,
+        compass3.run_index,
+    )
+    .unwrap()
+    .expect("Compass must receive edited note");
+    assert!(guidance_v3.contains("Use exponential backoff capped at 10s."));
+    assert!(
+        !guidance_v3.contains("Drop analytics ping completely."),
+        "unchanged already-sent card note must not be resent (N121): {guidance_v3}"
+    );
+}
+
+#[test]
+fn prumo_adversarial_guards_cover_c1_c4_h2_h4_h6_m1_m2_m4_m6_and_l1_l2() {
+    let project = project();
+
+    // C3: Custom CreateFeature pipeline with unwired plan reviewer (`dummy -> compass` without
+    // `dummy -> sextant`) is refused by `validate_create_feature_contract`.
+    let opus = DefaultAgentChoice {
+        backend: "claude".into(),
+        model: "opus".into(),
+    };
+    let mut unwired = create_feature_definition(&CreationModels {
+        amber: opus.clone(),
+        compass: opus.clone(),
+        prumo: opus.clone(),
+        sextant: opus,
+    });
+    unwired
+        .links
+        .retain(|l| !(l.from.as_str() == PRUMO && l.to.as_str() == SEXTANT));
+    let codes: Vec<String> = unwired.validate().into_iter().map(|v| v.code).collect();
+    assert!(
+        codes.contains(&"pipeline_file.create_feature_plan_reviewer_unwired".to_owned()),
+        "unwired plan reviewer must be rejected: {codes:?}"
+    );
+
+    // L1: duplicate fixed_question & cross-set id collision rejected by `PlanReviewV1::validate`.
+    let dup_review = json!({
+        "summary": "Review.",
+        "findings": [{"id": "q1", "targetKind": "task", "targetId": "t1", "verdict": "ok", "reason": "Ok.", "evidenceRefs": []}],
+        "checklist": [
+            {"id": "q1", "question": "Q1?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Ok."},
+            {"id": "q2", "question": "Q2?", "targetRef": "t1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Dup."},
+            {"id": "q3", "question": "Q3?", "targetRef": "t1", "status": "ok", "fixedQuestion": "reopen_crash_delete", "note": "Ok."},
+            {"id": "q4", "question": "Q4?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Ok."},
+            {"id": "q5", "question": "Q5?", "targetRef": "c1", "status": "ok", "note": "Ok."}
+        ]
+    });
+    let parsed_review: PlanReviewV1 = serde_json::from_value(dup_review).unwrap();
+    let parsed_plan: FeaturePlanV1 = parse_json_answer(&plan(false)).unwrap();
+    let errs = parsed_review.validate(&parsed_plan);
+    assert!(errs.iter().any(|e| e.contains("duplicated")), "{errs:?}");
+    assert!(errs.iter().any(|e| e.contains("collides")), "{errs:?}");
+
+    // C1: Prumo itself exhausts its loop -> EditAndApprove with a "problem" review routes Compass
+    // back without running Sextant; EditAndApprove with an "ok" review opens K1 without skipping it!
+    let c1 = project
+        .service
+        .start_feature_creation(
+            &project.id,
+            CreationSeed::Text {
+                text: "Prumo edit-and-approve flow.".into(),
+            },
+        )
+        .unwrap();
+    let amber = project.claim(AMBER);
+    assert!(answered(&project.answer(&amber, &brief(&project.billing))));
+    let compass = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass, &plan(false))));
+    for _ in 0..=2 {
+        let prumo = project.claim(PRUMO);
+        let _ = project.answer(&prumo, "not valid review json");
+    }
+    let prumo_exhausted = project.pending().remove(0);
+    assert_eq!(prumo_exhausted.agent_id, PRUMO);
+    assert_eq!(prumo_exhausted.kind, CheckpointKind::LoopExhausted);
+    assert_eq!(
+        project
+            .service
+            .resolve_pipeline_checkpoint(
+                &prumo_exhausted.id,
+                CheckpointDecision::EditAndApprove {
+                    output: prumo_review(Some(("task", "t1", "Edited problem finding.")), None),
+                },
+                "c1-prumo-edit-problem"
+            )
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    // Compass runs again (not Sextant!) and carries the edited review opinion (`C1`).
+    let compass_retry = project.claim(COMPASS);
+    // H4 (`N299`): Compass contests `f-problem` on its reviewer-rejected round!
+    let contested_answer = format!(
+        "{}\nCONTEST f-problem: Already handled by idempotent receipt store.",
+        plan(false)
+    );
+    assert!(answered(&project.answer(&compass_retry, &contested_answer)));
+    let prumo2 = project.claim(PRUMO);
+    assert!(answered(&project.answer(
+        &prumo2,
+        &prumo_review(Some(("task", "t1", "Edited problem finding.")), None)
+    )));
+    // Disagreement pauses for developer WITHOUT spending Compass's remaining auto round, and sets pause_reason!
+    let contested_view = project.service.feature_creation(&c1.id).unwrap().unwrap();
+    assert!(
+        contested_view
+            .pause_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("contested")),
+        "H4: contested pause must set pause_reason: {:?}",
+        contested_view.pause_reason
+    );
+
+    // M2 + M1: Advance clock 2 hours while developer thinks, then EditAndApprove Compass with a
+    // MODIFIED Plan -> original `finished_at` preserved (zero budget wait billing, M1) AND Prumo
+    // stays waiting to review the edited Plan instead of attaching stale v1 rejection (M2)!
+    project.clock.advance(Duration::hours(2));
+    let compass_cp = project.pending().remove(0);
+    let edited_plan = plan(false).replace("within 60 seconds", "within 45 seconds");
+    assert_eq!(
+        project
+            .service
+            .resolve_pipeline_checkpoint(
+                &compass_cp.id,
+                CheckpointDecision::EditAndApprove {
+                    output: edited_plan,
+                },
+                "m2-compass-edit-modified"
+            )
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    // Prumo MUST run on the newly edited Plan before K1 opens (`M2`)!
+    let prumo_for_edit = project.claim(PRUMO);
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c1.id)
+            .unwrap()
+            .unwrap()
+            .pause_reason,
+        None,
+        "M1: 2h human wait before EditAndApprove must not trigger budget pause"
+    );
+    // Exhaust Prumo again and resolve Prumo's EditAndApprove with an OK review -> K1 opens cleanly (`C1`).
+    for i in 0..=2 {
+        let p = if i == 0 {
+            prumo_for_edit.clone()
+        } else {
+            project.claim(PRUMO)
+        };
+        let _ = project.answer(&p, "bad json");
+    }
+    let prumo_ex2 = project.pending().remove(0);
+    assert_eq!(
+        project
+            .service
+            .resolve_pipeline_checkpoint(
+                &prumo_ex2.id,
+                CheckpointDecision::EditAndApprove { output: prumo_ok() },
+                "c1-prumo-edit-ok"
+            )
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    let k1 = project.pending().remove(0);
+    assert_eq!(k1.agent_id, COMPASS, "C1: OK Prumo edit opens K1");
+    assert_eq!(k1.kind, CheckpointKind::AgentReview);
+
+    // H2: Generic `resolve_pipeline_checkpoint(..., RequestAdjustment)` on K1 re-queues BOTH
+    // Compass AND Prumo so Sextant cannot bypass Prumo on the revised Plan!
+    assert_eq!(
+        project
+            .service
+            .resolve_pipeline_checkpoint(
+                &k1.id,
+                CheckpointDecision::RequestAdjustment {
+                    note: "Generic checkpoint adjustment.".into(),
+                },
+                "h2-generic-adjust"
+            )
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    let compass_adj = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass_adj, &plan(false))));
+    assert!(
+        project.pending().is_empty(),
+        "H2: K1 must wait for Prumo to re-review"
+    );
+    let prumo_adj = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo_adj, &prumo_ok())));
+    assert_eq!(project.pending()[0].agent_id, COMPASS);
+
+    // M4: Accepting a card clears its N121 delivery digest, and `Mudar` clears all digests.
+    let v_now = project
+        .service
+        .feature_creation(&c1.id)
+        .unwrap()
+        .unwrap()
+        .plan
+        .unwrap()
+        .0;
+    project
+        .service
+        .decide_creation_card(
+            &c1.id,
+            CreationStep::Plan,
+            v_now,
+            "t1",
+            CardDecision::Adjust,
+            Some("Keep retries idempotent."),
+        )
+        .unwrap();
+    project
+        .service
+        .answer_creation_plan(&c1.id, v_now, None)
+        .unwrap();
+    let compass_n = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass_n, &plan(false))));
+    let prumo_n = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo_n, &prumo_ok())));
+    // Mudar on Plan clears card delivery digests (`M4`).
+    project
+        .service
+        .change_feature_creation(&c1.id, CreationStep::Plan, "Redo plan cleanly.")
+        .unwrap();
+    let compass_m = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass_m, &plan(false))));
+    let prumo_m = project.claim(PRUMO);
+    assert!(answered(&project.answer(&prumo_m, &prumo_ok())));
+    let v_after = project
+        .service
+        .feature_creation(&c1.id)
+        .unwrap()
+        .unwrap()
+        .plan
+        .unwrap()
+        .0;
+    project
+        .service
+        .decide_creation_card(
+            &c1.id,
+            CreationStep::Plan,
+            v_after,
+            "t1",
+            CardDecision::Adjust,
+            Some("Keep retries idempotent."),
+        )
+        .unwrap();
+    // Same note text now succeeds cleanly after Mudar (`M4`)!
+    project
+        .service
+        .answer_creation_plan(&c1.id, v_after, None)
+        .unwrap();
+
+    // H6: Stopping a creation while Prumo is running ensures `settle_plan_review` never resurrects
+    // `step` from `stopped` back to `plan`.
+    let compass_stop = project.claim(COMPASS);
+    assert!(answered(&project.answer(&compass_stop, &plan(false))));
+    let prumo_in_flight = project.claim(PRUMO);
+    project.service.stop_feature_creation(&c1.id).unwrap();
+    let _ = project.answer(&prumo_in_flight, &prumo_ok());
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c1.id)
+            .unwrap()
+            .unwrap()
+            .step,
+        CreationStep::Stopped,
+        "H6: finishing agent must never resurrect stopped creation"
+    );
+
+    // M6 + C2 + L2: Simultaneous budget exhaustion + Sextant LoopExhausted restores
+    // `pause_reason = 'loop_exhausted'` on `extend_creation_budget`, refuses `approve_feature_creation`
+    // while Sextant is exhausted (`C2`), and rejects `plan_version = 0` with Validation (`L2`).
+    let c2 = project
+        .service
+        .start_feature_creation(
+            &project.id,
+            CreationSeed::Text {
+                text: "M6 and C2 verification.".into(),
+            },
+        )
+        .unwrap();
+    assert!(
+        project
+            .service
+            .flag_creation_checklist_item(&c2.id, 0, "q1", false, None)
+            .is_err(),
+        "L2: plan_version = 0 must return Validation error"
+    );
+    let a2 = project.claim(AMBER);
+    assert!(answered(&project.answer(&a2, &brief(&project.billing))));
+    let co2 = project.claim(COMPASS);
+    assert!(answered(&project.answer(&co2, &plan(false))));
+    let pr2 = project.claim(PRUMO);
+    assert!(answered(&project.answer(&pr2, &prumo_ok())));
+    project
+        .service
+        .answer_creation_plan(&c2.id, 1, None)
+        .unwrap();
+    project
+        .service
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO token_usage_records(source_kind, source_id, unit_key, project_id, transport,
+                 provider_id, total_tokens, quality, started_at, updated_at)
+             VALUES('terminal_run', 'm6-sex-run', 'u', ?1, 'cli', 'claude', ?2, 'complete', 'now', 'now')",
+            params![project.id, CREATION_BUDGET_TOKENS],
+        )
+        .unwrap();
+    for i in 0..=2 {
+        let s = project.claim(SEXTANT);
+        let run_id = (i == 2).then(|| "m6-sex-run".to_owned());
+        let _ = project.answer_with_run(&s, &assessment(Some("adr-999"), &project.billing), run_id);
+    }
+    // Budget pause recorded while Sextant is ALSO loop_exhausted.
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c2.id)
+            .unwrap()
+            .unwrap()
+            .pause_reason
+            .as_deref(),
+        Some("budget")
+    );
+    // C2: approving while Sextant is exhausted MUST fail.
+    assert!(
+        project
+            .service
+            .approve_feature_creation(&c2.id, 1, 1)
+            .is_err()
+    );
+    // M6: extending budget restores `pause_reason = 'loop_exhausted'` since Sextant's loop is still exhausted.
+    project.service.extend_creation_budget(&c2.id).unwrap();
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c2.id)
+            .unwrap()
+            .unwrap()
+            .pause_reason
+            .as_deref(),
+        Some("loop_exhausted")
     );
 }

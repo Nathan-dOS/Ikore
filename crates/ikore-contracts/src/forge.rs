@@ -352,6 +352,395 @@ impl FeaturePlanV1 {
     }
 }
 
+/// Minimum and maximum items in Prumo's `I9` quality checklist (`N250`, `N309`).
+pub const PLAN_REVIEW_MIN_CHECKLIST: usize = 5;
+pub const PLAN_REVIEW_MAX_CHECKLIST: usize = 10;
+
+/// Verdict of one Prumo finding or quality checklist item (`N250`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanReviewVerdictV1 {
+    Ok,
+    Caveat,
+    Problem,
+}
+
+impl PlanReviewVerdictV1 {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Caveat => "caveat",
+            Self::Problem => "problem",
+        }
+    }
+}
+
+/// What a Prumo finding points to (`N250`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanReviewTargetKindV1 {
+    Criterion,
+    Task,
+    Gap,
+}
+
+impl PlanReviewTargetKindV1 {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Criterion => "criterion",
+            Self::Task => "task",
+            Self::Gap => "gap",
+        }
+    }
+}
+
+/// One finding of Prumo's independent plan review (`N250`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanReviewFindingV1 {
+    pub id: String,
+    pub target_kind: PlanReviewTargetKindV1,
+    pub target_id: String,
+    pub verdict: PlanReviewVerdictV1,
+    /// One-line explanation; caveats feed the card's "why" line.
+    pub reason: String,
+    #[serde(default)]
+    pub evidence_refs: Vec<String>,
+}
+
+/// The three mandatory fixed questions in Prumo's quality checklist (`N309`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixedQualityQuestionV1 {
+    /// Where does the product invoke each criterion?
+    ProductEntryPoint,
+    /// What happens on reopen, mid-flow crash, or delete?
+    ReopenCrashDelete,
+    /// Who still calls or depends on anything being removed?
+    RemovedCallers,
+}
+
+impl FixedQualityQuestionV1 {
+    pub const ALL: [Self; 3] = [
+        Self::ProductEntryPoint,
+        Self::ReopenCrashDelete,
+        Self::RemovedCallers,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProductEntryPoint => "product_entry_point",
+            Self::ReopenCrashDelete => "reopen_crash_delete",
+            Self::RemovedCallers => "removed_callers",
+        }
+    }
+
+    pub const fn canonical_question(self) -> &'static str {
+        match self {
+            Self::ProductEntryPoint => "Where does the product invoke each criterion?",
+            Self::ReopenCrashDelete => "What happens on reopen, mid-flow crash, or delete?",
+            Self::RemovedCallers => "Who still calls or depends on anything being removed?",
+        }
+    }
+}
+
+/// One question of Prumo's quality checklist (`I9` of Feature 24, `N309`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QualityChecklistItemV1 {
+    pub id: String,
+    pub question: String,
+    /// Criterion id, task id, or `gap:<topic>`.
+    pub target_ref: String,
+    pub status: PlanReviewVerdictV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_question: Option<FixedQualityQuestionV1>,
+    pub note: String,
+}
+
+/// Prumo's independent plan review (`N250`, `I66`, `I9`, `N309`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanReviewV1 {
+    pub summary: String,
+    #[serde(default)]
+    pub findings: Vec<PlanReviewFindingV1>,
+    pub checklist: Vec<QualityChecklistItemV1>,
+}
+
+impl PlanReviewV1 {
+    /// True when any finding or checklist item is a blocking problem that returns to Compass.
+    pub fn has_problems(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.verdict == PlanReviewVerdictV1::Problem)
+            || self
+                .checklist
+                .iter()
+                .any(|item| item.status == PlanReviewVerdictV1::Problem)
+    }
+
+    /// Worst verdict across findings and checklist items.
+    pub fn overall_verdict(&self) -> PlanReviewVerdictV1 {
+        if self.has_problems() {
+            PlanReviewVerdictV1::Problem
+        } else if self
+            .findings
+            .iter()
+            .any(|finding| finding.verdict == PlanReviewVerdictV1::Caveat)
+            || self
+                .checklist
+                .iter()
+                .any(|item| item.status == PlanReviewVerdictV1::Caveat)
+        {
+            PlanReviewVerdictV1::Caveat
+        } else {
+            PlanReviewVerdictV1::Ok
+        }
+    }
+
+    /// One-line caveats/warnings targeting `target_id` to feed the card's `"why"` line (`N250`).
+    pub fn caveats_for_target(&self, target_id: &str) -> Vec<String> {
+        let target = target_id.trim();
+        let mut lines = Vec::new();
+        for finding in &self.findings {
+            if finding.target_id.trim() == target
+                && matches!(
+                    finding.verdict,
+                    PlanReviewVerdictV1::Caveat | PlanReviewVerdictV1::Problem
+                )
+            {
+                let line = finding.reason.trim();
+                if !line.is_empty() {
+                    lines.push(line.to_owned());
+                }
+            }
+        }
+        for item in &self.checklist {
+            if item.target_ref.trim() == target
+                && matches!(
+                    item.status,
+                    PlanReviewVerdictV1::Caveat | PlanReviewVerdictV1::Problem
+                )
+            {
+                let line = item.note.trim();
+                if !line.is_empty() && !lines.iter().any(|existing| existing == line) {
+                    lines.push(line.to_owned());
+                }
+            }
+        }
+        lines
+    }
+
+    /// Blocking findings as `(id, message)` pairs for `N299` contest tracking.
+    pub fn blocking_items(&self) -> Vec<(String, String)> {
+        let mut items: Vec<(String, String)> = self
+            .findings
+            .iter()
+            .filter(|finding| finding.verdict == PlanReviewVerdictV1::Problem)
+            .map(|finding| (finding.id.clone(), finding.reason.clone()))
+            .collect();
+        for item in &self.checklist {
+            if item.status == PlanReviewVerdictV1::Problem {
+                items.push((item.id.clone(), item.note.clone()));
+            }
+        }
+        items
+    }
+
+    /// Concise reviewer opinion sent back to Compass on rejection (`N214`, `N215`).
+    pub fn problem_opinion(&self) -> String {
+        let mut lines = vec![self.summary.trim().to_owned()];
+        for finding in &self.findings {
+            if finding.verdict == PlanReviewVerdictV1::Problem {
+                let refs = if finding.evidence_refs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [refs: {}]", finding.evidence_refs.join(", "))
+                };
+                lines.push(format!(
+                    "- {} ({} `{}`): {}{}",
+                    finding.id,
+                    finding.target_kind.as_str(),
+                    finding.target_id,
+                    finding.reason.trim(),
+                    refs
+                ));
+            }
+        }
+        for item in &self.checklist {
+            if item.status == PlanReviewVerdictV1::Problem {
+                lines.push(format!(
+                    "- {} (checklist `{}`): {} — {}",
+                    item.id,
+                    item.target_ref,
+                    item.question.trim(),
+                    item.note.trim()
+                ));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// Structural and semantic contract checks for `PlanReviewV1` against `plan` (`I66`, `I9`,
+    /// `N309`). Returns every violation so the host can send them back to Prumo.
+    pub fn validate(&self, plan: &FeaturePlanV1) -> Vec<String> {
+        const MAX_FINDINGS: usize = 64;
+        const MAX_EVIDENCE_REFS: usize = 16;
+        const MAX_EVIDENCE_REF_CHARS: usize = 200;
+        const MAX_TARGET_ID_CHARS: usize = 128;
+
+        let mut errors = Vec::new();
+        if self.summary.trim().is_empty()
+            || self.summary.chars().count() > 2_000
+            || self.summary.contains('\0')
+        {
+            errors.push(
+                "`summary` must be non-empty and at most 2000 characters without null bytes."
+                    .to_owned(),
+            );
+        }
+        if self.findings.len() > MAX_FINDINGS {
+            errors.push(format!(
+                "`findings` may contain at most {MAX_FINDINGS} entries; found {}.",
+                self.findings.len()
+            ));
+        }
+        if !(PLAN_REVIEW_MIN_CHECKLIST..=PLAN_REVIEW_MAX_CHECKLIST).contains(&self.checklist.len())
+        {
+            errors.push(format!(
+                "`checklist` must contain between {PLAN_REVIEW_MIN_CHECKLIST} and {PLAN_REVIEW_MAX_CHECKLIST} quality questions (`I9`); found {}.",
+                self.checklist.len()
+            ));
+        }
+        let criteria: BTreeSet<&str> = plan.criteria.iter().map(|c| c.id.as_str()).collect();
+        let tasks: BTreeSet<&str> = plan.tasks.iter().map(|t| t.id.as_str()).collect();
+
+        let mut all_ids = BTreeSet::new();
+        for finding in &self.findings {
+            let fid = finding.id.trim();
+            if fid.is_empty() || fid.chars().count() > 64 || fid.contains('\0') {
+                errors.push("Every finding needs a non-empty id (at most 64 chars).".to_owned());
+            } else if !all_ids.insert(fid) {
+                errors.push(format!("Finding id `{fid}` is repeated."));
+            }
+            let target = finding.target_id.trim();
+            if target.is_empty()
+                || target.chars().count() > MAX_TARGET_ID_CHARS
+                || target.contains('\0')
+            {
+                errors.push(format!(
+                    "Finding `{fid}` needs a non-empty `targetId` (at most {MAX_TARGET_ID_CHARS} chars)."
+                ));
+            } else {
+                match finding.target_kind {
+                    PlanReviewTargetKindV1::Criterion if !criteria.contains(target) => {
+                        errors.push(format!(
+                            "Finding `{fid}` targets unknown criterion `{target}`."
+                        ));
+                    }
+                    PlanReviewTargetKindV1::Task if !tasks.contains(target) => {
+                        errors.push(format!("Finding `{fid}` targets unknown task `{target}`."));
+                    }
+                    _ => {}
+                }
+            }
+            if finding.reason.trim().is_empty()
+                || finding.reason.chars().count() > 500
+                || finding.reason.contains('\n')
+                || finding.reason.contains('\r')
+                || finding.reason.contains('\0')
+            {
+                errors.push(format!(
+                    "Finding `{fid}` needs a non-empty single-line `reason` (at most 500 chars)."
+                ));
+            }
+            if finding.evidence_refs.len() > MAX_EVIDENCE_REFS {
+                errors.push(format!(
+                    "Finding `{fid}` may cite at most {MAX_EVIDENCE_REFS} evidence references."
+                ));
+            }
+            if finding.evidence_refs.iter().any(|r| {
+                r.trim().is_empty()
+                    || r.chars().count() > MAX_EVIDENCE_REF_CHARS
+                    || r.contains('\0')
+            }) {
+                errors.push(format!(
+                    "Finding `{fid}` has an invalid or oversized evidence reference (at most {MAX_EVIDENCE_REF_CHARS} chars)."
+                ));
+            }
+            if finding.verdict != PlanReviewVerdictV1::Ok && finding.evidence_refs.is_empty() {
+                errors.push(format!(
+                    "Finding `{fid}` ({}) must cite at least one non-empty evidence reference.",
+                    finding.verdict.as_str()
+                ));
+            }
+        }
+
+        let mut covered_fixed = BTreeSet::new();
+        for item in &self.checklist {
+            let qid = item.id.trim();
+            if qid.is_empty() || qid.chars().count() > 64 || qid.contains('\0') {
+                errors.push(
+                    "Every checklist item needs a non-empty id (at most 64 chars).".to_owned(),
+                );
+            } else if !all_ids.insert(qid) {
+                errors.push(format!(
+                    "Checklist id `{qid}` is repeated or collides with a finding id."
+                ));
+            }
+            if item.question.trim().is_empty()
+                || item.question.chars().count() > 500
+                || item.question.contains('\0')
+            {
+                errors.push(format!(
+                    "Checklist item `{qid}` needs a non-empty question (at most 500 chars)."
+                ));
+            }
+            if item.note.trim().is_empty()
+                || item.note.chars().count() > 1_000
+                || item.note.contains('\0')
+            {
+                errors.push(format!(
+                    "Checklist item `{qid}` needs a non-empty note (at most 1000 chars)."
+                ));
+            }
+            let target = item.target_ref.trim();
+            let valid_target = target.chars().count() <= MAX_TARGET_ID_CHARS
+                && !target.contains('\0')
+                && (criteria.contains(target)
+                    || tasks.contains(target)
+                    || target
+                        .strip_prefix("gap:")
+                        .is_some_and(|rest| !rest.trim().is_empty()));
+            if !valid_target {
+                errors.push(format!(
+                    "Checklist item `{qid}` targetRef `{}` must reference a known criterion, task, or `gap:<topic>`.",
+                    item.target_ref
+                ));
+            }
+            if let Some(fixed) = item.fixed_question
+                && !covered_fixed.insert(fixed)
+            {
+                errors.push(format!(
+                    "Fixed quality question `{}` is duplicated in checklist.",
+                    fixed.label()
+                ));
+            }
+        }
+        for required in FixedQualityQuestionV1::ALL {
+            if !covered_fixed.contains(&required) {
+                errors.push(format!(
+                    "Missing mandatory N309 fixed quality question `{}` ({}).",
+                    required.label(),
+                    required.canonical_question()
+                ));
+            }
+        }
+        errors
+    }
+}
+
 /// The ICE score, with the reason for each grade (`N251`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -632,5 +1021,105 @@ mod tests {
             foundation: false,
         };
         assert!(diamond.check().is_empty(), "{:?}", diamond.check());
+    }
+
+    fn valid_checklist_item(
+        id: &str,
+        target_ref: &str,
+        fixed_question: Option<FixedQualityQuestionV1>,
+        status: PlanReviewVerdictV1,
+    ) -> QualityChecklistItemV1 {
+        QualityChecklistItemV1 {
+            id: id.into(),
+            question: fixed_question
+                .map(|q| q.canonical_question().to_owned())
+                .unwrap_or_else(|| format!("Check quality item {id}?")),
+            target_ref: target_ref.into(),
+            status,
+            fixed_question,
+            note: "Checked against brief and plan.".into(),
+        }
+    }
+
+    #[test]
+    fn plan_review_enforces_i9_checklist_bounds_n309_fixed_questions_and_valid_targets() {
+        let plan = FeaturePlanV1 {
+            criteria: vec![criterion("c1", "Expired tokens are rejected within 50 ms.")],
+            tasks: vec![task("t1", &["c1"], &[])],
+            foundation: false,
+        };
+        let mut review = PlanReviewV1 {
+            summary: "Plan covers the brief with one minor caveat.".into(),
+            findings: vec![PlanReviewFindingV1 {
+                id: "f1".into(),
+                target_kind: PlanReviewTargetKindV1::Task,
+                target_id: "t1".into(),
+                verdict: PlanReviewVerdictV1::Caveat,
+                reason: "Verify edge case on clock skew during validation.".into(),
+                evidence_refs: vec!["brief:scope".into()],
+            }],
+            checklist: vec![
+                valid_checklist_item(
+                    "q1",
+                    "c1",
+                    Some(FixedQualityQuestionV1::ProductEntryPoint),
+                    PlanReviewVerdictV1::Ok,
+                ),
+                valid_checklist_item(
+                    "q2",
+                    "t1",
+                    Some(FixedQualityQuestionV1::ReopenCrashDelete),
+                    PlanReviewVerdictV1::Ok,
+                ),
+                valid_checklist_item(
+                    "q3",
+                    "gap:removals",
+                    Some(FixedQualityQuestionV1::RemovedCallers),
+                    PlanReviewVerdictV1::Ok,
+                ),
+                valid_checklist_item("q4", "c1", None, PlanReviewVerdictV1::Ok),
+                valid_checklist_item("q5", "t1", None, PlanReviewVerdictV1::Ok),
+            ],
+        };
+        assert!(
+            review.validate(&plan).is_empty(),
+            "{:?}",
+            review.validate(&plan)
+        );
+        assert!(!review.has_problems());
+        assert_eq!(review.overall_verdict(), PlanReviewVerdictV1::Caveat);
+        assert_eq!(
+            review.caveats_for_target("t1"),
+            vec!["Verify edge case on clock skew during validation."]
+        );
+
+        // Missing one fixed N309 question fails validation.
+        review.checklist[2].fixed_question = None;
+        assert!(
+            review
+                .validate(&plan)
+                .iter()
+                .any(|e| e.contains("removed_callers"))
+        );
+        review.checklist[2].fixed_question = Some(FixedQualityQuestionV1::RemovedCallers);
+
+        // Fewer than 5 checklist items fails I9.
+        let popped = review.checklist.pop().unwrap();
+        assert!(
+            review
+                .validate(&plan)
+                .iter()
+                .any(|e| e.contains("between 5 and 10"))
+        );
+        review.checklist.push(popped);
+
+        // Unknown target in finding fails validation.
+        review.findings[0].target_id = "t99".into();
+        assert!(
+            review
+                .validate(&plan)
+                .iter()
+                .any(|e| e.contains("unknown task `t99`"))
+        );
     }
 }

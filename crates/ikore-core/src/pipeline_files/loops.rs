@@ -964,8 +964,42 @@ impl PersistenceService {
         if command_id.trim().is_empty() {
             return Err(Error::Validation("A command id is required.".into()));
         }
+        let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (outcome, processes) = self.resolve_loop_exhausted_in(
+            &tx,
+            execution_id,
+            agent_id,
+            action,
+            command_id,
+            approved_output,
+            None,
+            &now,
+        )?;
+        tx.commit()?;
+        self.cancel_node_processes(&processes);
+        if matches!(outcome, LoopActionOutcome::Applied) {
+            self.runtime_control.wakeup.notify_waiters();
+        }
+        Ok(outcome)
+    }
+
+    /// Atomic transaction body for `resolve_loop_exhausted`, shared with
+    /// `proceed_creation_plan_with_warnings` (`H5`, `I37`) so `command_id` idempotency, trigger
+    /// checks, and state mutations never split across transactions.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve_loop_exhausted_in(
+        &self,
+        tx: &Connection,
+        execution_id: &str,
+        agent_id: &str,
+        action: LoopExhaustedAction,
+        command_id: &str,
+        approved_output: Option<String>,
+        require_trigger: Option<&str>,
+        now: &str,
+    ) -> Result<(LoopActionOutcome, Vec<String>), Error> {
         let first: Option<String> = tx
             .query_row(
                 "SELECT outcome FROM pipeline_loop_actions WHERE command_id=?1",
@@ -974,29 +1008,52 @@ impl PersistenceService {
             )
             .optional()?;
         if let Some(first_outcome) = first {
-            return Ok(LoopActionOutcome::Duplicate { first_outcome });
+            return Ok((LoopActionOutcome::Duplicate { first_outcome }, Vec::new()));
         }
-        let state: Option<String> = tx
+        let loop_row: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT state FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
+                "SELECT state, last_trigger FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
                 params![execution_id, agent_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if state.as_deref() != Some("exhausted") {
-            return Ok(LoopActionOutcome::Refused {
-                reason: "This agent is not waiting for a decision.".into(),
-            });
+        let Some((state, last_trigger)) = loop_row else {
+            return Ok((
+                LoopActionOutcome::Refused {
+                    reason: "This agent is not waiting for a decision.".into(),
+                },
+                Vec::new(),
+            ));
+        };
+        if state != "exhausted" {
+            return Ok((
+                LoopActionOutcome::Refused {
+                    reason: "This agent is not waiting for a decision.".into(),
+                },
+                Vec::new(),
+            ));
+        }
+        if let Some(expected) = require_trigger
+            && last_trigger.as_deref() != Some(expected)
+        {
+            return Ok((
+                LoopActionOutcome::Refused {
+                    reason: "Cannot proceed with warnings over a host critical or contract failure; fix the plan or ask for one more round.".into(),
+                },
+                Vec::new(),
+            ));
         }
         if !matches!(
-            execution_status(&tx, execution_id)?,
+            execution_status(tx, execution_id)?,
             ExecutionStatus::Paused | ExecutionStatus::Running
         ) {
-            return Ok(LoopActionOutcome::Refused {
-                reason: "This execution has ended.".into(),
-            });
+            return Ok((
+                LoopActionOutcome::Refused {
+                    reason: "This execution has ended.".into(),
+                },
+                Vec::new(),
+            ));
         }
-        let now = now_text(self);
         let action_db = match action {
             LoopExhaustedAction::MoreRound => "more_round",
             LoopExhaustedAction::EditAndApprove => "edit_and_approve",
@@ -1020,12 +1077,12 @@ impl PersistenceService {
                             Some("reviewer_rejected") => LoopTrigger::ReviewerRejected,
                             _ => LoopTrigger::HostCheckFailed,
                         };
-                        insert_round(&tx, execution_id, agent_id, trigger, &digest, true, &now)?;
+                        insert_round(tx, execution_id, agent_id, trigger, &digest, true, now)?;
                     }
                     // A developer pause (CLI failure, time limit): the same run again, keeping
                     // the round it repeats, if any.
                     None => {
-                        repeat_run(&tx, execution_id, agent_id, &now)?;
+                        repeat_run(tx, execution_id, agent_id, now)?;
                         if trigger.as_deref() == Some("time_limit") {
                             // The developer grants this run a fresh time allowance (`N43`).
                             tx.execute(
@@ -1043,7 +1100,7 @@ impl PersistenceService {
                       WHERE execution_id=?1 AND agent_id=?2",
                     params![execution_id, agent_id, now],
                 )?;
-                resume_unless_waiting(&tx, execution_id, &now)?;
+                resume_unless_waiting(tx, execution_id, now)?;
             }
             LoopExhaustedAction::EditAndApprove => {
                 let output = approved_output
@@ -1053,7 +1110,7 @@ impl PersistenceService {
                     })?;
                 let output = crate::llm::adapter::sanitize_model_text(&output)
                     .map_err(|error| Error::Validation(error.to_string()))?;
-                let nodes = latest_nodes(&tx, execution_id)?;
+                let nodes = latest_nodes(tx, execution_id)?;
                 let node = nodes
                     .get(agent_id)
                     .ok_or_else(|| Error::Runtime("The agent has no run.".into()))?;
@@ -1064,33 +1121,34 @@ impl PersistenceService {
                 )?;
                 let is_create_feature =
                     pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE;
-                let final_output = if is_create_feature {
+                let (final_output, plan_was_edited) = if is_create_feature {
                     match self.settle_edited_creation_in(
-                        &tx,
+                        tx,
                         execution_id,
                         agent_id,
                         &node.id,
                         &output,
-                        &now,
+                        now,
                     ) {
-                        Ok(canonical) => canonical,
+                        Ok(result) => result,
                         Err(Error::Validation(reason)) => {
-                            return Ok(LoopActionOutcome::Refused { reason });
+                            return Ok((LoopActionOutcome::Refused { reason }, Vec::new()));
                         }
                         Err(other) => return Err(other),
                     }
                 } else {
-                    output
+                    (output, true)
                 };
-                // The developer's result is what the agents after it receive, plainly attributed,
-                // replacing whatever the run had handed on.
+                // M1: preserve original `finished_at` so developer checkpoint wait time is never
+                // billed against the 45-minute agent runtime budget (`N255`).
                 tx.execute(
                     "DELETE FROM pipeline_artifacts WHERE node_run_id=?1",
                     [&node.id],
                 )?;
                 tx.execute(
                     "UPDATE pipeline_node_runs SET status='completed', output_text=?2,
-                            error='Approved by the developer after an edit.', finished_at=?3
+                            error='Approved by the developer after an edit.',
+                            finished_at=COALESCE(finished_at, ?3)
                       WHERE id=?1",
                     params![node.id, final_output, now],
                 )?;
@@ -1101,64 +1159,290 @@ impl PersistenceService {
                 } else {
                     "markdown"
                 };
-                for link in file
-                    .links
-                    .iter()
-                    .filter(|link| link.kind == LinkKind::Forward && link.from.as_str() == agent_id)
-                {
-                    tx.execute(
-                        "INSERT INTO pipeline_artifacts(id, execution_id, node_run_id, producer_agent,
-                             recipient_agent, artifact_type, format, content, created_at)
-                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                        params![
-                            Uuid::new_v4().to_string(),
+
+                // C1: If the edited agent is itself a reviewer (`ReviewerReturnsToAuthor`), apply
+                // its edited verdict: a rejecting review routes the author back (without handing
+                // off downstream), while a passing review hands off and opens the author's
+                // mandatory `AgentReview` checkpoint (K1).
+                let reviewer_target = reviewed_author(&file, agent_id).and_then(|author| {
+                    file.agents
+                        .iter()
+                        .find(|block| block.id.as_str() == author)
+                        .filter(|author_block| {
+                            active_loop(author_block)
+                                .is_some_and(|config| config.triggers.reviewer_rejected)
+                        })
+                });
+                let mut reviewer_rejected_author = false;
+                if let Some(author_block) = reviewer_target {
+                    let rejection_opinion = if is_create_feature
+                        && agent_id == crate::persistence_service::pipeline_defaults::PRUMO
+                    {
+                        match serde_json::from_str::<ikore_contracts::forge::PlanReviewV1>(
+                            &final_output,
+                        ) {
+                            Ok(review) if review.has_problems() => Some(review.problem_opinion()),
+                            Ok(_) => None,
+                            Err(error) => {
+                                return Ok((
+                                    LoopActionOutcome::Refused {
+                                        reason: format!(
+                                            "Edited Prumo review is not valid PlanReviewV1: {error}"
+                                        ),
+                                    },
+                                    Vec::new(),
+                                ));
+                            }
+                        }
+                    } else {
+                        match ikore_contracts::custom_pipeline::parse_verdict(&final_output) {
+                            Ok(verdict)
+                                if verdict.verdict
+                                    == ikore_contracts::custom_pipeline::Verdict::Reject =>
+                            {
+                                Some(
+                                    std::iter::once(verdict.summary)
+                                        .chain(verdict.findings.into_iter().map(|finding| {
+                                            format!("- {}: {}", finding.id, finding.message)
+                                        }))
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                )
+                            }
+                            Ok(_) => None,
+                            Err(error) => {
+                                return Ok((
+                                    LoopActionOutcome::Refused {
+                                        reason: format!(
+                                            "Edited reviewer output is not a valid verdict: {error}"
+                                        ),
+                                    },
+                                    Vec::new(),
+                                ));
+                            }
+                        }
+                    };
+                    if let Some(opinion) = rejection_opinion {
+                        reviewer_rejected_author = true;
+                        let decision = schedule_round_in(
+                            tx,
                             execution_id,
-                            node.id,
-                            agent_id,
-                            link.to.as_str(),
-                            link.artifact,
-                            format,
-                            final_output,
-                            now
-                        ],
+                            author_block,
+                            LoopTrigger::ReviewerRejected,
+                            &crate::pipeline_files::digest::from_reviewer(&opinion),
+                            now,
+                        )?;
+                        if matches!(decision, RoundDecision::Exhausted) {
+                            tx.execute(
+                                "UPDATE forge_creations SET pause_reason='loop_exhausted', updated_at=?2
+                                  WHERE execution_id=?1 AND step NOT IN ('done', 'archived', 'stopped')",
+                                params![execution_id, now],
+                            )?;
+                        }
+                        tx.execute(
+                            "INSERT INTO pipeline_node_runs(id, execution_id, agent_id, run_index,
+                                 agent_version, agent_json, status, created_at)
+                             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
+                            params![
+                                Uuid::new_v4().to_string(),
+                                execution_id,
+                                node.agent_id,
+                                node.run_index + 1,
+                                node.agent_version,
+                                node.agent_json,
+                                now
+                            ],
+                        )?;
+                    } else if author_block.checkpoint.is_some() {
+                        let author_output: Option<String> = tx
+                            .query_row(
+                                "SELECT output_text FROM pipeline_node_runs
+                                  WHERE execution_id=?1 AND agent_id=?2 AND status='completed'
+                                  ORDER BY run_index DESC LIMIT 1",
+                                params![execution_id, author_block.id.as_str()],
+                                |row| row.get(0),
+                            )
+                            .optional()?
+                            .flatten();
+                        super::pipeline_checkpoints::create_checkpoint_in(
+                            tx,
+                            execution_id,
+                            author_block,
+                            super::pipeline_checkpoints::CheckpointKind::AgentReview,
+                            author_output.as_deref(),
+                            None,
+                            None,
+                            now,
+                        )?;
+                    }
+                }
+
+                if !reviewer_rejected_author {
+                    for link in file.links.iter().filter(|link| {
+                        link.kind == LinkKind::Forward && link.from.as_str() == agent_id
+                    }) {
+                        tx.execute(
+                            "INSERT INTO pipeline_artifacts(id, execution_id, node_run_id, producer_agent,
+                                 recipient_agent, artifact_type, format, content, created_at)
+                             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            params![
+                                Uuid::new_v4().to_string(),
+                                execution_id,
+                                node.id,
+                                agent_id,
+                                link.to.as_str(),
+                                link.artifact,
+                                format,
+                                final_output,
+                                now
+                            ],
+                        )?;
+                    }
+                }
+
+                let settled_review = last_trigger.as_deref() == Some("reviewer_rejected");
+                let skip_reviewer_on_edit = settled_review
+                    && !(is_create_feature
+                        && agent_id == crate::persistence_service::pipeline_defaults::COMPASS
+                        && plan_was_edited);
+                if skip_reviewer_on_edit {
+                    // The developer settled a reviewer's rejection without changing the Plan
+                    // ("Proceed with warnings" / non-CreateFeature `EditAndApprove`): skip
+                    // re-running the reviewer and carry its latest validated review forward.
+                    for reviewer in file.links.iter().filter(|link| {
+                        link.kind == LinkKind::ReviewerReturnsToAuthor
+                            && link.to.as_str() == agent_id
+                    }) {
+                        let waiting_reviewer_run: Option<String> = tx
+                            .query_row(
+                                "SELECT id FROM pipeline_node_runs
+                                  WHERE execution_id=?1 AND agent_id=?2 AND status='waiting'
+                                  ORDER BY run_index DESC LIMIT 1",
+                                params![execution_id, reviewer.from.as_str()],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        tx.execute(
+                            "UPDATE pipeline_node_runs
+                                SET status='completed', finished_at=COALESCE(finished_at, ?3),
+                                    output_text='Not reviewed: the developer approved the result.'
+                              WHERE execution_id=?1 AND agent_id=?2 AND status='waiting'",
+                            params![execution_id, reviewer.from.as_str(), now],
+                        )?;
+                        if let Some(waiting_id) = waiting_reviewer_run {
+                            let prior_review: Option<String> = tx
+                                .query_row(
+                                    "SELECT output_text FROM pipeline_node_runs
+                                      WHERE execution_id=?1 AND agent_id=?2 AND status='completed'
+                                        AND id<>?3 AND output_text IS NOT NULL
+                                      ORDER BY run_index DESC LIMIT 1",
+                                    params![execution_id, reviewer.from.as_str(), waiting_id],
+                                    |row| row.get(0),
+                                )
+                                .optional()?
+                                .flatten();
+                            if let Some(review_text) = prior_review {
+                                for out_link in file.links.iter().filter(|link| {
+                                    link.kind == LinkKind::Forward && link.from == reviewer.from
+                                }) {
+                                    tx.execute(
+                                        "INSERT INTO pipeline_artifacts(id, execution_id, node_run_id,
+                                             producer_agent, recipient_agent, artifact_type, format,
+                                             content, created_at)
+                                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                        params![
+                                            Uuid::new_v4().to_string(),
+                                            execution_id,
+                                            waiting_id,
+                                            reviewer.from.as_str(),
+                                            out_link.to.as_str(),
+                                            out_link.artifact,
+                                            format,
+                                            review_text,
+                                            now
+                                        ],
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    // In Create feature, "Proceed with warnings" after Prumo exhaustion opens the
+                    // Plan checkpoint (`K1`) so the developer still reviews the Plan cards with
+                    // Prumo's warnings before Sextant runs (never bypassing K1, M6 or approval).
+                    if is_create_feature
+                        && agent_id == crate::persistence_service::pipeline_defaults::COMPASS
+                        && let Some(block) = file.agents.iter().find(|block| {
+                            block.id.as_str() == agent_id && block.checkpoint.is_some()
+                        })
+                    {
+                        super::pipeline_checkpoints::create_checkpoint_in(
+                            tx,
+                            execution_id,
+                            block,
+                            super::pipeline_checkpoints::CheckpointKind::AgentReview,
+                            Some(&final_output),
+                            None,
+                            None,
+                            now,
+                        )?;
+                    }
+                } else if is_create_feature
+                    && agent_id == crate::persistence_service::pipeline_defaults::COMPASS
+                    && settled_review
+                    && plan_was_edited
+                {
+                    // M2: the developer edited the Plan into a NEW version after Prumo rejection:
+                    // reset Prumo's loop budget and let Prumo's waiting run review the new Plan
+                    // before K1 opens (never attach stale Plan v(N-1)'s rejection to Plan vN).
+                    for reviewer in file.links.iter().filter(|link| {
+                        link.kind == LinkKind::ReviewerReturnsToAuthor
+                            && link.to.as_str() == agent_id
+                    }) {
+                        tx.execute(
+                            "DELETE FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
+                            params![execution_id, reviewer.from.as_str()],
+                        )?;
+                    }
+                }
+
+                // C4: In Create feature, `EditAndApprove` on Sextant still opens Sextant's
+                // mandatory `AgentReview` checkpoint (K2) before `settle_execution` so the
+                // developer explicitly approves through `approve_feature_creation` (checking M6,
+                // flagged assumptions, and flagged I9 checklist items).
+                if is_create_feature
+                    && agent_id == crate::persistence_service::pipeline_defaults::SEXTANT
+                    && let Some(block) = file
+                        .agents
+                        .iter()
+                        .find(|block| block.id.as_str() == agent_id && block.checkpoint.is_some())
+                {
+                    super::pipeline_checkpoints::create_checkpoint_in(
+                        tx,
+                        execution_id,
+                        block,
+                        super::pipeline_checkpoints::CheckpointKind::AgentReview,
+                        Some(&final_output),
+                        None,
+                        None,
+                        now,
                     )?;
                 }
-                // The developer settled a reviewer's rejection: that reviewer does not review the
-                // approved result again (`N218`, `N299`). Any other pause leaves reviews alone.
-                let settled_review: bool = tx.query_row(
-                    "SELECT COALESCE(last_trigger, '')='reviewer_rejected' FROM pipeline_node_loops
-                      WHERE execution_id=?1 AND agent_id=?2",
-                    params![execution_id, agent_id],
-                    |row| row.get(0),
-                )?;
-                for reviewer in file.links.iter().filter(|link| {
-                    settled_review
-                        && link.kind == LinkKind::ReviewerReturnsToAuthor
-                        && link.to.as_str() == agent_id
-                }) {
-                    tx.execute(
-                        "UPDATE pipeline_node_runs
-                            SET status='completed', finished_at=?3,
-                                output_text='Not reviewed: the developer approved the result.'
-                          WHERE execution_id=?1 AND agent_id=?2 AND status='waiting'",
-                        params![execution_id, reviewer.from.as_str(), now],
-                    )?;
-                }
+
                 tx.execute(
                     "UPDATE pipeline_node_loops
                         SET state='passed', exhausted_reason=NULL, contested_json=NULL, updated_at=?3
                       WHERE execution_id=?1 AND agent_id=?2",
                     params![execution_id, agent_id, now],
                 )?;
-                resume_unless_waiting(&tx, execution_id, &now)?;
+                resume_unless_waiting(tx, execution_id, now)?;
             }
             LoopExhaustedAction::Stop => {
                 processes = super::pipeline_engine::stop_execution_in(
-                    &tx,
+                    tx,
                     execution_id,
                     ExecutionStatus::Cancelled,
                     Some("The developer stopped this execution after the return rounds."),
-                    &now,
+                    now,
                 )?;
                 tx.execute(
                     "UPDATE pipeline_node_loops SET state='stopped', updated_at=?3
@@ -1168,7 +1452,7 @@ impl PersistenceService {
             }
         }
         super::pipeline_checkpoints::settle_loop_checkpoint_in(
-            &tx,
+            tx,
             execution_id,
             agent_id,
             match action {
@@ -1176,18 +1460,15 @@ impl PersistenceService {
                 LoopExhaustedAction::EditAndApprove => "edit_and_approve",
                 LoopExhaustedAction::Stop => "stop",
             },
-            &now,
+            now,
         )?;
         tx.execute(
             "INSERT INTO pipeline_loop_actions(command_id, execution_id, agent_id, action, outcome, applied_at)
              VALUES(?1, ?2, ?3, ?4, 'applied', ?5)",
             params![command_id, execution_id, agent_id, action_db, now],
         )?;
-        super::pipeline_engine::settle_execution(&tx, execution_id, &now)?;
-        tx.commit()?;
-        self.cancel_node_processes(&processes);
-        self.runtime_control.wakeup.notify_waiters();
-        Ok(LoopActionOutcome::Applied)
+        super::pipeline_engine::settle_execution(tx, execution_id, now)?;
+        Ok((LoopActionOutcome::Applied, processes))
     }
 }
 
