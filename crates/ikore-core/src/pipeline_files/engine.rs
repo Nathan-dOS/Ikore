@@ -738,13 +738,42 @@ impl PersistenceService {
                         .is_some_and(|row| row.status.delivered())
                 });
                 for &before in graph.predecessors(index) {
-                    if ready
-                        && let Some(row) = nodes.get(graph.id(before).as_str())
+                    if !ready {
+                        break;
+                    }
+                    let before_id = graph.id(before).as_str();
+                    if let Some(row) = nodes.get(before_id)
                         && crate::persistence_service::pipeline_checkpoints::pending_for_run(
                             &tx, &row.id,
                         )?
                     {
                         ready = false;
+                        break;
+                    }
+                    // C3: if a predecessor is reviewed via `ReviewerReturnsToAuthor`, no
+                    // downstream node other than that reviewer may run while any reviewer of that
+                    // predecessor has not finished reviewing its latest delivery.
+                    let before_reviewed = file
+                        .agents
+                        .iter()
+                        .find(|block| block.id.as_str() == before_id)
+                        .and_then(crate::persistence_service::pipeline_loops::active_loop)
+                        .is_some_and(|config| config.triggers.reviewer_rejected);
+                    if before_reviewed {
+                        for rev in file.links.iter().filter(|link| {
+                            link.kind
+                                == ikore_contracts::pipeline_file::LinkKind::ReviewerReturnsToAuthor
+                                && link.to.as_str() == before_id
+                                && link.from.as_str() != agent_id
+                        }) {
+                            let rev_done = nodes
+                                .get(rev.from.as_str())
+                                .is_some_and(|rev_row| rev_row.status.delivered());
+                            if !rev_done {
+                                ready = false;
+                                break;
+                            }
+                        }
                     }
                 }
                 if !ready
@@ -2152,52 +2181,91 @@ impl PersistenceService {
                         && loops::active_loop(author_block)
                             .is_some_and(|config| config.triggers.reviewer_rejected)
                     {
-                        match ikore_contracts::custom_pipeline::parse_verdict(&raw) {
-                            Ok(verdict)
-                                if verdict.verdict
-                                    == ikore_contracts::custom_pipeline::Verdict::Reject =>
+                        if claim.pipeline_id
+                            == crate::persistence_service::pipeline_defaults::CREATE_FEATURE
+                            && claim.agent.id.as_str()
+                                == crate::persistence_service::pipeline_defaults::PRUMO
+                        {
+                            match serde_json::from_str::<ikore_contracts::forge::PlanReviewV1>(&raw)
                             {
-                                let blocking: Vec<(String, String)> = verdict
-                                    .findings
-                                    .iter()
-                                    .filter(|finding| {
-                                        finding.severity
-                                            == ikore_contracts::custom_pipeline::FindingSeverity::Blocking
-                                    })
-                                    .map(|finding| (finding.id.clone(), finding.message.clone()))
-                                    .collect();
-                                disagreement = self.connection().ok().and_then(|db| {
-                                    loops::contested_disagreement(
-                                        &db,
-                                        &claim.execution_id,
-                                        author,
-                                        &blocking,
-                                    )
-                                    .ok()
-                                    .flatten()
-                                });
-                                let opinion = std::iter::once(verdict.summary.clone())
-                                    .chain(verdict.findings.iter().map(|finding| {
-                                        format!("- {}: {}", finding.id, finding.message)
-                                    }))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                round = Some((
-                                    author_block.clone(),
-                                    LoopTrigger::ReviewerRejected,
-                                    crate::pipeline_files::digest::from_reviewer(&opinion),
-                                ));
-                            }
-                            Ok(_) => {
-                                if author_block.checkpoint.is_some() {
-                                    reviewed_and_passed = Some(author_block.clone());
+                                Ok(review) if review.has_problems() => {
+                                    let blocking = review.blocking_items();
+                                    disagreement = self.connection().ok().and_then(|db| {
+                                        loops::contested_disagreement(
+                                            &db,
+                                            &claim.execution_id,
+                                            author,
+                                            &blocking,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    });
+                                    let opinion = review.problem_opinion();
+                                    round = Some((
+                                        author_block.clone(),
+                                        LoopTrigger::ReviewerRejected,
+                                        crate::pipeline_files::digest::from_reviewer(&opinion),
+                                    ));
+                                }
+                                Ok(_) => {
+                                    if author_block.checkpoint.is_some() {
+                                        reviewed_and_passed = Some(author_block.clone());
+                                    }
+                                }
+                                Err(error) => {
+                                    developer = Some(format!(
+                                        "Prumo did not return a valid PlanReviewV1: {error}"
+                                    ));
                                 }
                             }
-                            Err(error) => {
-                                developer = Some(format!(
-                                    "The reviewer `{}` did not return a verdict: {error}",
-                                    claim.agent.id
-                                ));
+                        } else {
+                            match ikore_contracts::custom_pipeline::parse_verdict(&raw) {
+                                Ok(verdict)
+                                    if verdict.verdict
+                                        == ikore_contracts::custom_pipeline::Verdict::Reject =>
+                                {
+                                    let blocking: Vec<(String, String)> = verdict
+                                        .findings
+                                        .iter()
+                                        .filter(|finding| {
+                                            finding.severity
+                                                == ikore_contracts::custom_pipeline::FindingSeverity::Blocking
+                                        })
+                                        .map(|finding| (finding.id.clone(), finding.message.clone()))
+                                        .collect();
+                                    disagreement = self.connection().ok().and_then(|db| {
+                                        loops::contested_disagreement(
+                                            &db,
+                                            &claim.execution_id,
+                                            author,
+                                            &blocking,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    });
+                                    let opinion = std::iter::once(verdict.summary.clone())
+                                        .chain(verdict.findings.iter().map(|finding| {
+                                            format!("- {}: {}", finding.id, finding.message)
+                                        }))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    round = Some((
+                                        author_block.clone(),
+                                        LoopTrigger::ReviewerRejected,
+                                        crate::pipeline_files::digest::from_reviewer(&opinion),
+                                    ));
+                                }
+                                Ok(_) => {
+                                    if author_block.checkpoint.is_some() {
+                                        reviewed_and_passed = Some(author_block.clone());
+                                    }
+                                }
+                                Err(error) => {
+                                    developer = Some(format!(
+                                        "The reviewer `{}` did not return a verdict: {error}",
+                                        claim.agent.id
+                                    ));
+                                }
                             }
                         }
                     }
@@ -2297,6 +2365,7 @@ impl PersistenceService {
                     let decision = match &disagreement {
                         // Contested findings never spend a round (`N299`).
                         Some(reason) => {
+                            creation_pause_reason = Some(reason.clone());
                             loops::pause_for_developer_in(
                                 &tx,
                                 &claim.execution_id,
@@ -2332,6 +2401,9 @@ impl PersistenceService {
                     )?;
                     // Whatever comes next (a round, the developer's decision), the reviewer
                     // reviews again before anything after it runs.
+                    if matches!(decision, loops::RoundDecision::Exhausted) {
+                        creation_pause_reason = Some("loop_exhausted".to_owned());
+                    }
                     match decision {
                         loops::RoundDecision::Scheduled | loops::RoundDecision::Exhausted => {
                             let nodes = latest_nodes(&tx, &claim.execution_id)?;

@@ -261,6 +261,14 @@ pub fn create_feature_compass_grant() -> AgentSkyGrantV1 {
     }
 }
 
+/// The independent Plan Reviewer, Prumo (`N253`, `I66`, `I76`): Compass's read-only scope with 3
+/// queries shared across rounds, zero proposals.
+pub fn create_feature_prumo_grant() -> AgentSkyGrantV1 {
+    let mut prumo = create_feature_compass_grant();
+    prumo.query_limit = Some(3);
+    prumo
+}
+
 /// The Assessor (`N253`): project, feature, docs, kind and `read_star`, 3 queries.
 pub fn create_feature_sextant_grant() -> AgentSkyGrantV1 {
     AgentSkyGrantV1 {

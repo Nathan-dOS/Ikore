@@ -40,8 +40,9 @@ fn every_default_is_a_valid_pipeline_a_developer_could_save_as_a_file() {
         let file = default_definition(id, Some(&choice("claude"))).unwrap();
         assert!(file.validate().is_empty(), "{id}: {:?}", file.validate());
         if id == CREATE_FEATURE {
-            // Amber, Compass and Sextant; the Plan and the Assessment wait for the developer.
-            assert_eq!(file.agents.len(), 3, "{id}");
+            // Amber, Compass, Prumo and Sextant; the Plan (Compass) and the Assessment (Sextant)
+            // wait for the developer (`N248`, `N250`).
+            assert_eq!(file.agents.len(), 4, "{id}");
             assert!(file.agents[0].permissions.ask_developer, "only Amber asks");
             assert!(
                 file.agents[1..]
@@ -49,9 +50,16 @@ fn every_default_is_a_valid_pipeline_a_developer_could_save_as_a_file() {
                     .all(|agent| !agent.permissions.ask_developer)
             );
             assert!(
-                file.agents[1..]
-                    .iter()
-                    .all(|agent| agent.checkpoint.is_some())
+                file.agents[1].checkpoint.is_some(),
+                "Compass has Plan checkpoint"
+            );
+            assert!(
+                file.agents[2].checkpoint.is_none(),
+                "Prumo reviews before Plan checkpoint"
+            );
+            assert!(
+                file.agents[3].checkpoint.is_some(),
+                "Sextant has Assessment checkpoint"
             );
             assert!(
                 file.agents
