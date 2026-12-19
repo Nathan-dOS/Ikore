@@ -205,7 +205,8 @@ impl PersistenceService {
             // from the database it left half done (F28-Q41).
             service.recover_pipeline_executions()?;
             service.requeue_running_visualizers()?;
-            service.reconcile_legacy_exports()
+            service.reconcile_legacy_exports()?;
+            service.reconcile_pending_forge_on_startup()
         })
         .await
         {

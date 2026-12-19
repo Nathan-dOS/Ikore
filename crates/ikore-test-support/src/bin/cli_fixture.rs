@@ -311,6 +311,14 @@ fn main() {
             emit_official_text(backend, &args, &text);
             return;
         }
+        if stdin.contains("You are Amber, the Feature Agent of Ikore.")
+            || stdin.contains("You are Compass, the Planner of Ikore.")
+            || stdin.contains("You are Sextant, the Assessor of Ikore.")
+        {
+            let text = create_feature_fixture_answer(&stdin, &args);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
         if stdin.contains("pipeline-step-fixture:sky-mcp") {
             assert_eq!(backend, "claude");
             let text = exercise_sky_mcp_fixture(&args);
@@ -1044,6 +1052,255 @@ fn find_receipt(value: &serde_json::Value) -> Option<String> {
             .and_then(find_receipt),
         _ => None,
     }
+}
+
+fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
+    if stdin.contains("You are Amber, the Feature Agent of Ikore.") {
+        if stdin.contains("[fixture:sky-mcp]") {
+            exercise_create_feature_sky_mcp(args, "amber", false);
+        }
+        if stdin.contains("[fixture:ask-once]")
+            && !stdin.contains("## The developer answered your question")
+        {
+            return concat!(
+                "ASK {\"prompt\": \"Send receipts by email or SMS?\", \"options\": [{\"label\": \"SMS\"}, {\"label\": \"Email\", \"recommended\": true}]}\n",
+                "ASK {\"prompt\": \"Include tax details?\", \"options\": []}\n",
+            )
+            .to_owned();
+        }
+        return format!(
+            "```json\n{}\n```",
+            serde_json::json!({
+                "title": "Order receipts",
+                "objective": "Send a receipt when an order is charged.",
+                "audience": "Shop customers.",
+                "behavior": "The customer gets a receipt by email after the charge.",
+                "scope": "Email receipts.",
+                "exclusions": "Printed receipts.",
+                "decisions": ["Receipts go by email."],
+                "pendingDecisions": [],
+                "assumptions": [{"id": "a1", "text": "Emails are sent in English.", "reason": "No language was asked for.", "category": "ux"}],
+                "suggestedPrerequisites": [],
+                "sources": ["src/lib.rs"]
+            })
+        );
+    }
+    if stdin.contains("You are Compass, the Planner of Ikore.") {
+        let is_retry = stdin.contains("## Your previous attempt was sent back");
+        if stdin.contains("[fixture:sky-mcp]") {
+            exercise_create_feature_sky_mcp(args, "compass", is_retry);
+            if !is_retry {
+                // Intentionally emit a missing criterion link so the return loop fires round 2,
+                // where the fixture verifies the 7th Sky search is refused (`budget_exhausted`).
+                return format!(
+                    "```json\n{}\n```",
+                    serde_json::json!({
+                        "criteria": [
+                            {"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."},
+                            {"id": "c2", "outcome": "The receipt lists every line item.", "why": "Clarity.", "verify": "Unit test."}
+                        ],
+                        "tasks": [
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        ],
+                        "foundation": false
+                    })
+                );
+            }
+        }
+        if stdin.contains("[fixture:compass-always-bad]") {
+            let calls_path = env::current_exe()
+                .unwrap()
+                .with_file_name("compass-bad.calls");
+            let count = std::fs::read_to_string(&calls_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+                + 1;
+            let _ = std::fs::write(&calls_path, count.to_string());
+            if count <= 3 {
+                return format!(
+                    "```json\n{}\n```",
+                    serde_json::json!({
+                        "criteria": [
+                            {"id": "c1", "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
+                            {"id": "c2", "outcome": "Uncovered criterion.", "why": "Force loop exhaustion.", "verify": "Test."}
+                        ],
+                        "tasks": [
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        ],
+                        "foundation": false
+                    })
+                );
+            }
+        }
+        if stdin.contains("[fixture:compass-bad-once]") && !is_retry {
+            return format!(
+                "```json\n{}\n```",
+                serde_json::json!({
+                    "criteria": [
+                        {"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
+                        {"id": "c2", "outcome": "Missing task criterion.", "why": "Return loop test.", "verify": "Test."}
+                    ],
+                    "tasks": [
+                        {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                    ],
+                    "foundation": false
+                })
+            );
+        }
+        return format!(
+            "```json\n{}\n```",
+            serde_json::json!({
+                "criteria": [
+                    {"id": "c1", "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}
+                ],
+                "tasks": [
+                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                ],
+                "foundation": false
+            })
+        );
+    }
+    if stdin.contains("[fixture:sky-mcp]") {
+        exercise_create_feature_sky_mcp(args, "sextant", false);
+    }
+    format!(
+        "```json\n{}\n```",
+        serde_json::json!({
+            "ice": {"impact": 4, "impactWhy": "Customers ask for it.", "confidence": 4, "confidenceWhy": "Clear scope.", "effort": 2, "effortWhy": "One email."},
+            "dimensions": {"value": "Customers get proof of payment.", "alignment": "It fits the shop.", "feasibility": "The mailer exists.", "usability": "No action is needed."},
+            "level": 1,
+            "recommendation": "approve",
+            "rationale": "Small and valuable.",
+            "conflicts": [],
+            "dependencies": []
+        })
+    )
+}
+
+/// Real Sky MCP bridge check for Create feature (`I76`, `N253`): verifies read-only grants,
+/// out-of-scope query refusal (`type_not_granted`), and Compass's 6-query budget across rounds
+/// (`budget_exhausted` on the 7th query in round 2).
+fn exercise_create_feature_sky_mcp(args: &[String], agent: &str, is_retry: bool) {
+    use std::io::{BufRead, BufReader};
+
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config")
+            .expect("create-feature agent must receive Sky MCP config"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut next_id = 1u64;
+    let mut call = |method: &str, params: serde_json::Value| {
+        let id = next_id;
+        next_id += 1;
+        let payload =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(input, "{payload}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "Sky MCP bridge exited before replying for {agent}"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    let initialized = call(
+        "initialize",
+        serde_json::json!({"protocolVersion": "2025-11-25"}),
+    );
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "ikore");
+    let listed = call("tools/list", serde_json::json!({}));
+    let tool_names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        !tool_names.contains(&"propose_stars") && !tool_names.contains(&"propose_constellation"),
+        "{agent} must have zero Sky write tools: {tool_names:?}"
+    );
+    match agent {
+        "amber" => {
+            let ok = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "docs", "query": "charge"}]}}),
+            );
+            assert_eq!(ok["result"]["isError"], false, "amber docs search: {ok}");
+            let denied = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "symbol", "symbol": "crate::charge"}]}}),
+            );
+            assert_eq!(
+                denied["result"]["isError"], true,
+                "amber symbol search must fail: {denied}"
+            );
+            assert!(
+                denied.to_string().contains("type_not_granted"),
+                "amber symbol refusal code: {denied}"
+            );
+        }
+        "compass" => {
+            // Spend 3 queries in round 1 and 3 more in round 2 (total 6 ok), then verify the 7th
+            // in round 2 fails with `budget_exhausted`.
+            for idx in 0..3 {
+                let ok = call(
+                    "tools/call",
+                    serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "path", "path": "src/lib.rs"}]}}),
+                );
+                assert_eq!(
+                    ok["result"]["isError"], false,
+                    "compass query {idx} (retry={is_retry}) must succeed: {ok}"
+                );
+            }
+            if is_retry {
+                let exhausted = call(
+                    "tools/call",
+                    serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "path", "path": "src/lib.rs"}]}}),
+                );
+                assert_eq!(
+                    exhausted["result"]["isError"], true,
+                    "compass 7th query across rounds must fail: {exhausted}"
+                );
+                assert!(
+                    exhausted.to_string().contains("budget_exhausted"),
+                    "compass budget exhaustion code: {exhausted}"
+                );
+            }
+        }
+        "sextant" => {
+            let ok = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "kind", "query": "charge", "kinds": ["behavior"]}]}}),
+            );
+            assert_eq!(ok["result"]["isError"], false, "sextant kind search: {ok}");
+            let denied = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "path", "path": "src/lib.rs"}]}}),
+            );
+            assert_eq!(
+                denied["result"]["isError"], true,
+                "sextant path search must fail: {denied}"
+            );
+            assert!(
+                denied.to_string().contains("type_not_granted"),
+                "sextant path refusal code: {denied}"
+            );
+        }
+        _ => {}
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 fn exercise_sky_mcp_fixture(args: &[String]) -> String {

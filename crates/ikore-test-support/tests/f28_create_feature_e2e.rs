@@ -1,0 +1,529 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test-only integration helpers fail immediately when fixture setup is invalid"
+)]
+//! Feature 28 3F cut 1 end to end: the "Create feature" journey runs through the production
+//! supervisor automation lane (`run_job_worker_until` + `TerminalService` + `cli_fixture` on PATH),
+//! covering the 6 steps, reopen survival (`N249`), host contract return loops (`I65`), loop
+//! exhaustion (`N218`), Companion note link (`I72`), `FeatureApproved` delivery after publication
+//! (`F28-Q46`), and real Sky MCP bridge grants and cross-round budget (`I76`, `N253`).
+//! No network, keyring, or real provider.
+
+mod composition_support;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use composition_support::SilentEvents;
+use ikore_core::feature_forge::Wave;
+use ikore_core::persistence_service::{
+    CardDecision, CheckpointDecision, CheckpointKind, CreateProjectRequest, CreationSeed,
+    CreationStep, PersistenceService, PipelineCheckpointView, ReadyAction,
+};
+use ikore_core::pipeline_files::registry::{
+    SavePipelineDefinitionOutcome, SavePipelineDefinitionRequest,
+};
+use ikore_core::terminals::TerminalService;
+use ikore_test_support::{FixedEmbeddingGateway, MemoryCredentialStore};
+use rusqlite::Connection;
+use tokio_util::sync::CancellationToken;
+
+static PATH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+struct PathRestore(Option<std::ffi::OsString>);
+
+impl Drop for PathRestore {
+    fn drop(&mut self) {
+        // SAFETY: PATH_LOCK serializes every PATH mutation of this binary.
+        unsafe {
+            match &self.0 {
+                Some(path) => std::env::set_var("PATH", path),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+}
+
+struct Fixtures {
+    _directory: tempfile::TempDir,
+    _restore: PathRestore,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Fixtures {
+    fn install() -> Self {
+        let lock = PATH_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["codex", "claude", "gemini", "opencode", "agy"] {
+            std::fs::copy(
+                env!("CARGO_BIN_EXE_cli_fixture"),
+                directory
+                    .path()
+                    .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+        }
+        let original = std::env::var_os("PATH");
+        let mut paths = vec![directory.path().to_path_buf()];
+        if let Some(original) = &original {
+            paths.extend(std::env::split_paths(original));
+        }
+        // SAFETY: PATH_LOCK is held, and PathRestore restores PATH on drop.
+        unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+        Self {
+            _directory: directory,
+            _restore: PathRestore(original),
+            _lock: lock,
+        }
+    }
+}
+
+struct Harness {
+    data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
+    service: PersistenceService,
+    project: String,
+    runtime: Option<tokio::runtime::Runtime>,
+    worker: Option<tokio::task::JoinHandle<()>>,
+    stop: CancellationToken,
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+impl Harness {
+    fn open_service(data_path: &Path) -> PersistenceService {
+        let deps = ikore_core::AppCoreDependencies::default();
+        PersistenceService::initialize_with_dependencies(
+            data_path,
+            Arc::new(SilentEvents),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(FixedEmbeddingGateway::default()),
+            deps.clock,
+            deps.jitter,
+            deps.http_client,
+        )
+        .unwrap()
+    }
+
+    fn spawn_worker(
+        service: &PersistenceService,
+    ) -> (
+        tokio::runtime::Runtime,
+        tokio::task::JoinHandle<()>,
+        CancellationToken,
+    ) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let terminals = TerminalService::new(
+            service.database_path(),
+            runtime.handle().clone(),
+            Arc::new(SilentEvents),
+        )
+        .unwrap();
+        service.attach_terminal_service(Arc::new(terminals));
+        let stop = CancellationToken::new();
+        let worker = {
+            let service = service.clone();
+            let stop = stop.clone();
+            runtime.spawn(async move { service.run_job_worker_until(stop).await })
+        };
+        (runtime, worker, stop)
+    }
+
+    fn start() -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        std::fs::write(
+            workspace.path().join("src/lib.rs"),
+            "pub fn charge(amount: u32) -> u32 { amount }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.path().join("PROJECT_AGENT.md"),
+            "# Principles\n\nKeep the checkout native.\n",
+        )
+        .unwrap();
+        git(workspace.path(), &["init", "-q", "-b", "main"]);
+        git(workspace.path(), &["config", "user.name", "Test"]);
+        git(
+            workspace.path(),
+            &["config", "user.email", "test@example.com"],
+        );
+        git(workspace.path(), &["add", "."]);
+        git(workspace.path(), &["commit", "-q", "-m", "initial"]);
+
+        let service = Self::open_service(data.path());
+        let project = service
+            .create_project(CreateProjectRequest {
+                workspace_path: workspace.path().to_string_lossy().into_owned(),
+                name: Some("ForgeE2E".into()),
+            })
+            .unwrap()
+            .project
+            .id;
+        // Claude CLI on Integrator so Sky MCP injects `--mcp-config`; `haiku` matches the
+        // `cli_fixture` Claude observed model (`claude-haiku-4-5-20251001`).
+        Connection::open(service.database_path())
+            .unwrap()
+            .execute(
+                "INSERT INTO cli_agent_configs(project_id, agent_role, execution_mode, backend, model,
+                     created_at, updated_at)
+                 VALUES(?1, 'integrator', 'cli_process', 'claude', 'haiku', 'now', 'now')",
+                [&project],
+            )
+            .unwrap();
+        let (runtime, worker, stop) = Self::spawn_worker(&service);
+        Self {
+            data,
+            workspace,
+            service,
+            project,
+            runtime: Some(runtime),
+            worker: Some(worker),
+            stop,
+        }
+    }
+
+    fn reopen(&mut self) {
+        self.shut_down();
+        self.service = Self::open_service(self.data.path());
+        let (runtime, worker, stop) = Self::spawn_worker(&self.service);
+        self.runtime = Some(runtime);
+        self.worker = Some(worker);
+        self.stop = stop;
+    }
+
+    #[cfg(windows)]
+    fn index_sky(&self) {
+        let app = ikore_core::sky_host::app::sky_app(self.service.database_path());
+        app.attach_persistence(self.service.clone());
+        app.ensure_project(&self.project, self.workspace.path())
+            .unwrap();
+        app.writer().flush();
+    }
+
+    fn wait_checkpoint(&self, agent_id: &str, kind: CheckpointKind) -> PipelineCheckpointView {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let pending = self
+                .service
+                .pending_pipeline_checkpoints(&self.project)
+                .unwrap();
+            if let Some(cp) = pending
+                .into_iter()
+                .find(|cp| cp.agent_id == agent_id && cp.kind == kind)
+            {
+                return cp;
+            }
+            if Instant::now() >= deadline {
+                let db = Connection::open(self.service.database_path()).unwrap();
+                let dump = |sql: &str| -> Vec<String> {
+                    db.prepare(sql)
+                        .unwrap()
+                        .query_map([], |row| row.get::<_, String>(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap()
+                };
+                panic!(
+                    "timed out waiting for checkpoint {agent_id}/{kind:?}\nexecutions {:?}\nruns {:?}\ncheckpoints {:?}",
+                    dump(
+                        "SELECT id||' '||status||' '||COALESCE(error,'') FROM pipeline_executions"
+                    ),
+                    dump(
+                        "SELECT agent_id||' #'||run_index||' '||status||' '||COALESCE(error,'') FROM pipeline_node_runs"
+                    ),
+                    dump("SELECT agent_id||' '||kind||' '||state FROM pipeline_checkpoints"),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    fn shut_down(&mut self) {
+        self.stop.cancel();
+        self.service.cancel_all_active_jobs();
+        if let Some(runtime) = self.runtime.take() {
+            if let Some(worker) = self.worker.take() {
+                runtime.block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_secs(30), worker).await;
+                });
+            }
+            runtime.shutdown_timeout(Duration::from_secs(10));
+        }
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
+}
+
+#[test]
+fn create_feature_runs_six_steps_end_to_end_on_production_lane_and_survives_reopen() {
+    let _fixtures = Fixtures::install();
+    let mut harness = Harness::start();
+
+    // Activate a YAML listener on `FeatureApproved` to verify single delivery after Pronto.
+    let listener_yaml = "\
+schemaVersion: 1
+name: Approval observer
+agents:
+  - id: observer
+    instructions: Record approval. pipeline-step-fixture:text
+    agent: {transport: cli, backend: claude, model: haiku}
+input: {delivery: [observer], trigger: {kind: domain_event, event: feature_approved}}
+";
+    let SavePipelineDefinitionOutcome::Saved { definition } = harness
+        .service
+        .save_pipeline_definition(SavePipelineDefinitionRequest {
+            project_id: harness.project.clone(),
+            pipeline_id: "approval-observer".into(),
+            yaml: listener_yaml.into(),
+            expected_sha256: None,
+        })
+        .unwrap()
+    else {
+        panic!("listener should save");
+    };
+    harness
+        .service
+        .activate_pipeline(
+            &harness.project,
+            "approval-observer",
+            definition.content_sha256.as_deref().unwrap(),
+        )
+        .unwrap();
+
+    // Start from a Companion note with question round + Compass return loop (`I63`, `I65`, `I72`).
+    let creation = harness
+        .service
+        .start_feature_creation(
+            &harness.project,
+            CreationSeed::Note {
+                note_id: "note-e2e-1".into(),
+                text: "Send order receipts [fixture:ask-once] [fixture:compass-bad-once]".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        harness
+            .service
+            .feature_links_for_note(&harness.project, "note-e2e-1")
+            .unwrap(),
+        vec![creation.feature_id.clone()]
+    );
+
+    // Step 1 (Conversation): Amber asks 2 questions; recommended option comes first.
+    let q = harness.wait_checkpoint("amber", CheckpointKind::Question);
+    assert_eq!(q.question.as_ref().unwrap().options[0].label, "Email");
+    harness
+        .service
+        .answer_pipeline_question(&q.id, 0, Some("Email"), "e2e-q1")
+        .unwrap();
+
+    // Simulate full app close & reopen mid-question (`N249`): second question resumes cleanly.
+    harness.reopen();
+    let again = harness.service.pipeline_checkpoint(&q.id).unwrap().unwrap();
+    assert_eq!(again.state, "pending");
+    assert_eq!(
+        again.question.as_ref().unwrap().prompt,
+        "Include tax details?"
+    );
+    harness
+        .service
+        .answer_pipeline_question(&q.id, 1, Some("Yes"), "e2e-q2")
+        .unwrap();
+
+    // Step 2 (Plan): Compass fails round 1 (uncovered c2) and succeeds on round 2 via loop (`I65`).
+    let plan_cp = harness.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    assert!(
+        plan_cp.rounds >= 1,
+        "Compass must have looped after missing criterion link: {plan_cp:?}"
+    );
+    harness
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            1,
+            "t1",
+            CardDecision::Accept,
+            None,
+        )
+        .unwrap();
+    harness
+        .service
+        .answer_creation_plan(&creation.id, 1, None)
+        .unwrap();
+
+    // Step 3 (Assessment): Sextant delivers and waits for explicit developer approval (`N251`).
+    let _assessment_cp = harness.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+    harness
+        .service
+        .approve_feature_creation(&creation.id, 1, 1)
+        .unwrap();
+
+    // Step 4 & 5 (Dependencies + Wave).
+    let (wave, _) = harness.service.suggest_creation_wave(&creation.id).unwrap();
+    assert_eq!(wave, Wave::Current);
+    harness
+        .service
+        .choose_creation_wave(&creation.id, wave)
+        .unwrap();
+
+    // Step 6 (Pronto): commits feature, tasks, published note, and releases `FeatureApproved` once.
+    let created = harness
+        .service
+        .finish_feature_creation(&creation.id, ReadyAction::LeaveInWave)
+        .unwrap();
+    assert_eq!(created.title, "Order receipts");
+    assert_eq!(created.approved_revision, Some(created.revision));
+    let plan_note = harness.workspace.path().join(format!(
+        "knowledge/obsidian/product/features/{}/revision-{}.md",
+        created.id, created.revision
+    ));
+    assert!(plan_note.exists(), "plan note published to disk");
+    assert_eq!(
+        harness
+            .service
+            .feature_creation(&creation.id)
+            .unwrap()
+            .unwrap()
+            .step,
+        CreationStep::Done
+    );
+    // The production supervisor worker dispatches `FeatureApproved` automatically once the
+    // publication is applied, running `approval-observer` to completion exactly once.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let executions = harness
+            .service
+            .pipeline_executions(&harness.project, "approval-observer")
+            .unwrap();
+        if executions.len() == 1
+            && executions[0].status
+                == ikore_core::pipeline_files::execution::ExecutionStatus::Completed
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for approval-observer execution: {executions:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let outbox_state: String = Connection::open(harness.service.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT state FROM domain_trigger_outbox WHERE event='feature_approved' AND subject_id=?1",
+            [&created.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(outbox_state, "dispatched");
+    assert_eq!(
+        harness
+            .service
+            .pipeline_executions(&harness.project, "approval-observer")
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn create_feature_enforces_sky_mcp_grants_and_cross_round_budget_on_real_bridge() {
+    let _fixtures = Fixtures::install();
+    let harness = Harness::start();
+    harness.index_sky();
+
+    let creation = harness
+        .service
+        .start_feature_creation(
+            &harness.project,
+            CreationSeed::Text {
+                text: "Send order receipts [fixture:sky-mcp]".into(),
+            },
+        )
+        .unwrap();
+
+    // Amber verifies docs search ok & symbol search refused (`type_not_granted`);
+    // Compass runs 2 rounds spending 3+3 queries ok & verifying 7th refused (`budget_exhausted`).
+    let plan_cp = harness.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    assert!(plan_cp.rounds >= 1);
+    harness
+        .service
+        .answer_creation_plan(&creation.id, 1, None)
+        .unwrap();
+
+    // Sextant verifies kind search ok & path search refused (`type_not_granted`), zero write tools.
+    let _assessment_cp = harness.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+    let view = harness
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert!(view.brief.is_some());
+    assert!(view.plan.is_some());
+    assert!(view.assessment.is_some());
+}
+
+#[test]
+fn create_feature_loop_exhaustion_opens_checkpoint_and_recovers_on_production_lane() {
+    let _fixtures = Fixtures::install();
+    let harness = Harness::start();
+
+    let creation = harness
+        .service
+        .start_feature_creation(
+            &harness.project,
+            CreationSeed::Text {
+                text: "Send order receipts [fixture:compass-always-bad]".into(),
+            },
+        )
+        .unwrap();
+
+    // Compass exhausts its 2 automatic rounds -> pauses at `LoopExhausted` (`N218`), never `failed`.
+    let exhausted = harness.wait_checkpoint("compass", CheckpointKind::LoopExhausted);
+    let exec_status: String = Connection::open(harness.service.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT status FROM pipeline_executions WHERE id=?1",
+            [&creation.execution_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(exec_status, "paused");
+
+    // Developer grants "Mais uma volta" (`RequestAdjustment`) -> Compass delivers valid Plan.
+    harness
+        .service
+        .resolve_pipeline_checkpoint(
+            &exhausted.id,
+            CheckpointDecision::RequestAdjustment {
+                note: "Fix missing criterion link [fixture:compass-now-good]".into(),
+            },
+            "e2e-more-round",
+        )
+        .unwrap();
+    let plan_cp = harness.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    assert_eq!(plan_cp.agent_id, "compass");
+}

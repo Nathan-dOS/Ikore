@@ -69,6 +69,17 @@ pub enum RetriggerPolicy {
     Parallel,
 }
 
+/// The artifacts of the "Create feature" action (`I74`): the Brief, the Plan and the Assessment,
+/// each checked by the app against `crate::forge`.
+pub const CREATE_FEATURE_BRIEF: &str = "brief";
+pub const CREATE_FEATURE_PLAN: &str = "plan";
+pub const CREATE_FEATURE_ASSESSMENT: &str = "assessment";
+pub const CREATE_FEATURE_ARTIFACTS: [&str; 3] = [
+    CREATE_FEATURE_BRIEF,
+    CREATE_FEATURE_PLAN,
+    CREATE_FEATURE_ASSESSMENT,
+];
+
 /// Declared wire format of an inter-agent artifact (`N61`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -876,8 +887,215 @@ impl PipelineFileV1 {
         );
         self.validate_input_port(&agent_index_by_id, &mut violations);
         self.validate_output_port(&agent_index_by_id, &mut violations);
+        if matches!(
+            self.input.trigger,
+            PortTrigger::AppAction {
+                action: crate::app_actions::AppActionKind::CreateFeature
+            }
+        ) {
+            self.validate_create_feature_contract(&mut violations);
+        }
 
         violations
+    }
+
+    /// The contract of the "Create feature" action (`N59`, `N248`, `N251`, `I74`). The app creates
+    /// and approves the feature itself, once per revision, after the plan check, the M6 check and a
+    /// developer's checkpoint; a pipeline standing in for the default keeps every step the host
+    /// judges and never writes to the repository or Sky.
+    fn validate_create_feature_contract(&self, violations: &mut Vec<ContractViolation>) {
+        let refuse =
+            |violations: &mut Vec<ContractViolation>, code: &str, path: String, message: &str| {
+                violations.push(ContractViolation::new(
+                    format!("pipeline_file.create_feature_{code}"),
+                    path,
+                    message,
+                ));
+            };
+        for (index, agent) in self.agents.iter().enumerate() {
+            let permissions = &agent.permissions;
+            if !permissions.write_files.folders.is_empty()
+                || !permissions.write_files.extensions.is_empty()
+                || !permissions.run_commands.is_empty()
+            {
+                refuse(
+                    violations,
+                    "writes",
+                    format!("agents[{index}].permissions"),
+                    "No agent of \"Create feature\" writes files or runs commands: the app creates the feature.",
+                );
+            }
+            if !agent.calls.is_empty() {
+                refuse(
+                    violations,
+                    "writes",
+                    format!("agents[{index}].calls"),
+                    "No agent of \"Create feature\" calls other pipelines: the app coordinates every side effect.",
+                );
+            }
+            if permissions.internet || !permissions.external_mcp.is_empty() {
+                refuse(
+                    violations,
+                    "writes",
+                    format!("agents[{index}].permissions"),
+                    "No agent of \"Create feature\" uses internet or external MCP tools.",
+                );
+            }
+            if let Some(sky) = &permissions.sky
+                && (sky.proposal_limit.is_some_and(|limit| limit > 0)
+                    || !sky.propose_star_kinds.is_empty()
+                    || !sky.delete_star_kinds.is_empty()
+                    || !sky.structure_types.is_empty()
+                    || !sky.structure_ops.is_empty())
+            {
+                refuse(
+                    violations,
+                    "sky_writes",
+                    format!("agents[{index}].permissions.sky"),
+                    "No agent of \"Create feature\" writes or proposes in Sky: the app records decisions at Ready.",
+                );
+            }
+        }
+        if !self.actions.is_empty() {
+            refuse(
+                violations,
+                "writes",
+                "actions".into(),
+                "\"Create feature\" has no commit nor pull request: the app creates the feature.",
+            );
+        }
+        for name in CREATE_FEATURE_ARTIFACTS {
+            if !self
+                .artifact_types
+                .iter()
+                .any(|artifact| artifact.name == name && artifact.format == ArtifactFormat::Json)
+            {
+                refuse(
+                    violations,
+                    "artifact_missing",
+                    "artifactTypes".into(),
+                    &format!(
+                        "\"Create feature\" declares the JSON artifact `{name}`: the app checks it before the approval."
+                    ),
+                );
+            }
+        }
+        let typed_links = |name: &str| -> Vec<&AgentLinkV1> {
+            self.links
+                .iter()
+                .filter(|link| {
+                    link.kind == LinkKind::Forward && link.artifact.as_deref() == Some(name)
+                })
+                .collect()
+        };
+        let brief_links = typed_links(CREATE_FEATURE_BRIEF);
+        if brief_links.len() != 1 {
+            refuse(
+                violations,
+                "brief_link_missing",
+                "links".into(),
+                "The Brief must go to the planner through exactly one link typed `brief`.",
+            );
+        }
+        let plan_links = typed_links(CREATE_FEATURE_PLAN);
+        if plan_links.len() != 1 {
+            refuse(
+                violations,
+                "plan_link_missing",
+                "links".into(),
+                "The Plan must go to the assessor through exactly one link typed `plan`: the app checks it first.",
+            );
+        }
+        let brief = (brief_links.len() == 1).then(|| brief_links[0]);
+        let plan = (plan_links.len() == 1).then(|| plan_links[0]);
+        if let Some(brief_link) = brief {
+            if !self.input.delivery.contains(&brief_link.from) {
+                refuse(
+                    violations,
+                    "brief_not_entry",
+                    "input.delivery".into(),
+                    "The Brief author must receive the creation input directly.",
+                );
+            }
+            for (index, agent) in self.agents.iter().enumerate() {
+                if agent.permissions.ask_developer && agent.id != brief_link.from {
+                    refuse(
+                        violations,
+                        "ask_developer_forbidden",
+                        format!("agents[{index}].permissions.askDeveloper"),
+                        "Only the Conversation (Brief) agent may ask the developer questions.",
+                    );
+                }
+            }
+            if let Some(plan_link) = plan
+                && brief_link.to != plan_link.from
+            {
+                refuse(
+                    violations,
+                    "links_disconnected",
+                    "links".into(),
+                    "The Brief link must deliver to the same planner that emits the Plan link (`brief.to == plan.from`).",
+                );
+            }
+        }
+        if let Some(plan) = plan {
+            for (role, id) in [("planner", &plan.from), ("assessor", &plan.to)] {
+                let has_checkpoint = self
+                    .agents
+                    .iter()
+                    .find(|agent| &agent.id == id)
+                    .is_some_and(|agent| agent.checkpoint.is_some());
+                if !has_checkpoint {
+                    refuse(
+                        violations,
+                        "checkpoint_missing",
+                        "agents".into(),
+                        &format!(
+                            "The {role} `{}` stops at the developer's checkpoint: the developer approves, never an agent.",
+                            id.as_str()
+                        ),
+                    );
+                }
+            }
+            if self
+                .links
+                .iter()
+                .any(|link| link.kind == LinkKind::Forward && link.from == plan.to)
+            {
+                refuse(
+                    violations,
+                    "assessment_not_last",
+                    "links".into(),
+                    "The Assessment is the last delivery: the developer approves right after it.",
+                );
+            }
+            // Any agent outside the brief -> plan -> assessment chain (except a reviewer returning
+            // to an author in the chain) cannot bypass checkpoints or export on its own.
+            let exports_assessment = self.output.as_ref().is_some_and(|output| {
+                output.exporters.len() == 1
+                    && output.exporters[0] == plan.to
+                    && output.message.fields.iter().any(|field| {
+                        field.name == CREATE_FEATURE_ASSESSMENT
+                            && field.kind == OutputFieldKind::Text
+                            && field.required
+                    })
+            });
+            if !exports_assessment {
+                refuse(
+                    violations,
+                    "assessment_export_missing",
+                    "output".into(),
+                    "The assessor must be the sole exporter of the required `assessment` field on the output port.",
+                );
+            }
+        } else if self.output.is_none() {
+            refuse(
+                violations,
+                "assessment_export_missing",
+                "output".into(),
+                "The assessor must export the required `assessment` field on the output port.",
+            );
+        }
     }
 
     fn validate_artifact_types(&self, violations: &mut Vec<ContractViolation>) -> HashSet<&str> {

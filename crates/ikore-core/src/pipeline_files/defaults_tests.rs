@@ -39,15 +39,36 @@ fn every_default_is_a_valid_pipeline_a_developer_could_save_as_a_file() {
     for id in DEFAULT_PIPELINES.into_iter().chain(CHARGE_PIPELINES) {
         let file = default_definition(id, Some(&choice("claude"))).unwrap();
         assert!(file.validate().is_empty(), "{id}: {:?}", file.validate());
-        assert_eq!(
-            file.agents.len(),
-            1,
-            "{id}: one agent (`N221`, `N225`, `N227`)"
-        );
-        assert!(
-            file.agents[0].checkpoint.is_none(),
-            "{id}: no checkpoint by default"
-        );
+        if id == CREATE_FEATURE {
+            // Amber, Compass and Sextant; the Plan and the Assessment wait for the developer.
+            assert_eq!(file.agents.len(), 3, "{id}");
+            assert!(file.agents[0].permissions.ask_developer, "only Amber asks");
+            assert!(
+                file.agents[1..]
+                    .iter()
+                    .all(|agent| !agent.permissions.ask_developer)
+            );
+            assert!(
+                file.agents[1..]
+                    .iter()
+                    .all(|agent| agent.checkpoint.is_some())
+            );
+            assert!(
+                file.agents
+                    .iter()
+                    .all(|agent| agent.permissions.write_files.folders.is_empty())
+            );
+        } else {
+            assert_eq!(
+                file.agents.len(),
+                1,
+                "{id}: one agent (`N221`, `N225`, `N227`)"
+            );
+            assert!(
+                file.agents[0].checkpoint.is_none(),
+                "{id}: no checkpoint by default"
+            );
+        }
         // The copy a developer edits (`N59`) is a strict file like any other (`N98`).
         let yaml = serde_yaml::to_string(&file).unwrap();
         let parsed = crate::pipeline_files::parse_pipeline_file(yaml.as_bytes()).unwrap();

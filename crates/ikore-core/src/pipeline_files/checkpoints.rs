@@ -167,11 +167,98 @@ pub struct PipelineNotification {
 /// Splits an answer into the answer proper and a question the agent asks (`N47`): one line
 /// `ASK {"prompt": ..., "options": [{"label": ..., "recommended": true}]}`.
 pub(crate) fn split_question(raw: &str) -> Option<CheckpointQuestion> {
-    raw.lines().find_map(|line| {
-        let text = line.trim_start().strip_prefix(ASK_MARKER)?;
-        let question: CheckpointQuestion = serde_json::from_str(text.trim()).ok()?;
-        (!question.prompt.trim().is_empty()).then_some(question)
+    split_questions(raw).into_iter().next()
+}
+
+/// Parses every `ASK` line in `raw` without truncating to `MAX_QUESTIONS_AT_ONCE`, sorting
+/// options with `recommended: true` first (`I63`).
+pub(crate) fn parse_all_questions(raw: &str) -> Vec<CheckpointQuestion> {
+    raw.lines()
+        .filter_map(|line| {
+            let text = line.trim_start().strip_prefix(ASK_MARKER)?;
+            let mut question: CheckpointQuestion = serde_json::from_str(text.trim()).ok()?;
+            if question.prompt.trim().is_empty() {
+                return None;
+            }
+            question.options.sort_by_key(|option| !option.recommended);
+            Some(question)
+        })
+        .collect()
+}
+
+/// Questions an agent asks at once, at most three, each on its own `ASK` line (`N47`, `R70`).
+/// Options with `recommended: true` are always placed first (`I63`).
+/// The developer sees one at a time; the agent runs again only when all have an answer.
+pub(crate) fn split_questions(raw: &str) -> Vec<CheckpointQuestion> {
+    parse_all_questions(raw)
+        .into_iter()
+        .take(MAX_QUESTIONS_AT_ONCE)
+        .collect()
+}
+
+/// Questions an agent may ask at once (`R70`).
+pub const MAX_QUESTIONS_AT_ONCE: usize = 3;
+
+/// The text the developer's skip reaches the agent as.
+pub const SKIPPED_ANSWER: &str =
+    "Skipped by the developer: use your recommended option or an assumption.";
+
+/// The questions of a batch beyond the first, the answers so far and the question shown now.
+pub(crate) fn record_question_batch_in(
+    db: &Connection,
+    checkpoint_id: &str,
+    questions: &[CheckpointQuestion],
+    now: &str,
+) -> Result<(), Error> {
+    if questions.len() < 2 {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO pipeline_question_batches(checkpoint_id, questions_json, updated_at)
+         VALUES(?1, ?2, ?3)",
+        params![checkpoint_id, json(&questions)?, now],
+    )?;
+    Ok(())
+}
+
+/// Questions of one batch, the answers so far and the position shown.
+type QuestionBatch = (Vec<CheckpointQuestion>, Vec<String>, usize);
+
+/// The batch of a checkpoint: its questions, the answers so far and the position shown.
+fn question_batch(db: &Connection, checkpoint_id: &str) -> Result<Option<QuestionBatch>, Error> {
+    let row: Option<(String, String, usize)> = db
+        .query_row(
+            "SELECT questions_json, answers_json, position FROM pipeline_question_batches
+              WHERE checkpoint_id=?1",
+            [checkpoint_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(questions, answers, position)| {
+        Ok((
+            serde_json::from_str(&questions).map_err(|error| Error::Runtime(error.to_string()))?,
+            serde_json::from_str(&answers).map_err(|error| Error::Runtime(error.to_string()))?,
+            position,
+        ))
     })
+    .transpose()
+}
+
+/// Every question of a batch with its answer, as the agent reads them.
+fn batch_text(questions: &[CheckpointQuestion], answers: &[String]) -> String {
+    questions
+        .iter()
+        .zip(answers)
+        .enumerate()
+        .map(|(index, (question, answer))| {
+            format!(
+                "Question {}: {}\nThe developer answered: {answer}",
+                index + 1,
+                question.prompt
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn execution_file(db: &Connection, execution_id: &str) -> Result<PipelineFileV1, Error> {
@@ -510,18 +597,55 @@ pub(crate) fn stop_checkpoints_in(
     Ok(())
 }
 
+/// Recent conversation turns carried when the CLI cannot resume a session (ADR-016).
+pub const MAX_RECENT_QUESTION_TURNS: usize = 6;
+
+/// Native session id from the immediately preceding question turn when the CLI supports
+/// pipeline session resume (`N213`, `F28-Q45`).
+pub(crate) fn question_resume_session(
+    db: &Connection,
+    claim: &super::pipeline_engine::NodeClaim,
+    backend: ikore_terminal::CliBackend,
+) -> Result<Option<String>, Error> {
+    if !claim.agent.permissions.ask_developer
+        || !ikore_terminal::resume_capability(backend).can_resume_pipeline_session
+        || claim.run_index <= 1
+    {
+        return Ok(None);
+    }
+    let session: Option<String> = db
+        .query_row(
+            "SELECT t.native_session_id FROM pipeline_node_runs n
+               JOIN terminal_runs t ON t.id=n.terminal_run_id
+              WHERE n.execution_id=?1 AND n.agent_id=?2 AND n.run_index=?3
+                AND n.error='Asked the developer.'
+                AND EXISTS(SELECT 1 FROM pipeline_checkpoints c
+                            WHERE c.node_run_id=n.id AND c.kind='question' AND c.state='answered')",
+            params![
+                claim.execution_id,
+                claim.agent.id.as_str(),
+                claim.run_index.saturating_sub(1)
+            ],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(session.filter(|id| !id.trim().is_empty()))
+}
+
 /// What the developer told the agent, for its next runs until one of them delivers: the answer
-/// to its question (`N47`) or the adjustment it asked for (`N121`). A retry, a resume or a return
-/// round in between still carries it.
+/// to its question (`N47`, keeping up to 6 recent turns per ADR-016 when the CLI does not resume)
+/// or the adjustment it asked for (`N121`). A retry, a resume or a return round in between still
+/// carries it.
 pub(crate) fn guidance_for(
     db: &Connection,
     execution_id: &str,
     agent_id: &str,
     run_index: u32,
 ) -> Result<Option<(CheckpointKind, String)>, Error> {
-    let row: Option<(String, Option<String>, Option<String>)> = db
+    let row: Option<(String, Option<String>, Option<String>, String)> = db
         .query_row(
-            "SELECT c.kind, c.question_json, c.decision_text FROM pipeline_checkpoints c
+            "SELECT c.kind, c.question_json, c.decision_text, c.id FROM pipeline_checkpoints c
                JOIN pipeline_node_runs r ON r.id=c.node_run_id
               WHERE c.execution_id=?1 AND c.agent_id=?2 AND r.run_index < ?3
                 AND c.state IN ('answered', 'adjusting')
@@ -531,26 +655,77 @@ pub(crate) fn guidance_for(
                                   AND d.status IN ('completed', 'reused'))
               ORDER BY r.run_index DESC, c.created_at DESC LIMIT 1",
             params![execution_id, agent_id, run_index],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    Ok(row.map(|(kind, question, text)| {
-        let kind = CheckpointKind::parse(&kind);
-        let text = text.unwrap_or_default();
-        match kind {
-            CheckpointKind::Question => {
-                let prompt = question
-                    .and_then(|text| serde_json::from_str::<CheckpointQuestion>(&text).ok())
-                    .map(|question| question.prompt)
-                    .unwrap_or_default();
-                (
-                    kind,
-                    format!("You asked: {prompt}\nThe developer answered: {text}"),
-                )
-            }
-            _ => (kind, text),
-        }
-    }))
+    let Some((kind_raw, question, text, id)) = row else {
+        return Ok(None);
+    };
+    let kind = CheckpointKind::parse(&kind_raw);
+    if kind != CheckpointKind::Question {
+        return Ok(Some((kind, text.unwrap_or_default())));
+    }
+    let last_delivery: u32 = db.query_row(
+        "SELECT COALESCE(MAX(d.run_index), 0) FROM pipeline_node_runs d
+              WHERE d.execution_id=?1 AND d.agent_id=?2 AND d.run_index < ?3
+                AND d.status IN ('completed', 'reused')
+                AND COALESCE(d.error, '') <> 'Asked the developer.'",
+        params![execution_id, agent_id, run_index],
+        |row| row.get(0),
+    )?;
+    let mut turns: Vec<(String, Option<String>, Option<String>)> = db
+        .prepare(
+            "SELECT c.id, c.question_json, c.decision_text FROM pipeline_checkpoints c
+               JOIN pipeline_node_runs r ON r.id=c.node_run_id
+              WHERE c.execution_id=?1 AND c.agent_id=?2
+                AND r.run_index > ?3 AND r.run_index < ?4
+                AND c.kind='question' AND c.state='answered'
+              ORDER BY r.run_index DESC, c.created_at DESC
+              LIMIT ?5",
+        )?
+        .query_map(
+            params![
+                execution_id,
+                agent_id,
+                last_delivery,
+                run_index,
+                MAX_RECENT_QUESTION_TURNS as i64
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    if turns.is_empty() {
+        turns.push((id, question, text));
+    } else {
+        turns.reverse();
+    }
+    let mut formatted = Vec::with_capacity(turns.len());
+    for (turn_id, turn_question, turn_text) in turns {
+        let entry = if let Some((questions, answers, _)) = question_batch(db, &turn_id)? {
+            batch_text(&questions, &answers)
+        } else {
+            let prompt = turn_question
+                .and_then(|raw| serde_json::from_str::<CheckpointQuestion>(&raw).ok())
+                .map(|q| q.prompt)
+                .unwrap_or_default();
+            format!(
+                "You asked: {prompt}\nThe developer answered: {}",
+                turn_text.unwrap_or_default()
+            )
+        };
+        formatted.push(entry);
+    }
+    let combined = if formatted.len() == 1 {
+        formatted.remove(0)
+    } else {
+        formatted
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| format!("Turn {}:\n{entry}", index + 1))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    Ok(Some((CheckpointKind::Question, combined)))
 }
 
 fn view_in(db: &Connection, id: &str) -> Result<Option<PipelineCheckpointView>, Error> {
@@ -663,10 +838,20 @@ impl PersistenceService {
         decision: CheckpointDecision,
         command_id: &str,
     ) -> Result<CheckpointOutcome, Error> {
+        self.resolve_pipeline_checkpoint_inner(checkpoint_id, decision, command_id, None)
+    }
+
+    fn resolve_pipeline_checkpoint_inner(
+        &self,
+        checkpoint_id: &str,
+        decision: CheckpointDecision,
+        command_id: &str,
+        expected_question_position: Option<usize>,
+    ) -> Result<CheckpointOutcome, Error> {
         if command_id.trim().is_empty() {
             return Err(Error::Validation("A command id is required.".into()));
         }
-        let (execution_id, agent_id, kind, state, node_run_id): (
+        let (execution_id, agent_id, kind, state, _node_run_id): (
             String,
             String,
             String,
@@ -690,7 +875,7 @@ impl PersistenceService {
             )
             .optional()?
             .ok_or_else(|| Error::NotFound("Checkpoint not found.".into()))?;
-        // A repeated command returns its first outcome, wherever it was recorded.
+        // A repeated command returns its first outcome, wherever it was recorded (`I37`).
         let first: Option<String> = {
             let db = self.connection()?;
             db.query_row(
@@ -746,6 +931,35 @@ impl PersistenceService {
         }
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_text(self);
+        let (outcome, processes) = self.resolve_non_loop_checkpoint_in(
+            &tx,
+            checkpoint_id,
+            decision,
+            command_id,
+            expected_question_position,
+            &now,
+        )?;
+        tx.commit()?;
+        self.cancel_node_processes(&processes);
+        if matches!(outcome, CheckpointOutcome::Applied) {
+            self.runtime_control.wakeup.notify_waiters();
+        }
+        Ok(outcome)
+    }
+
+    /// Resolves a non-loop checkpoint inside an existing `Immediate` transaction so callers such
+    /// as `answer_creation_plan` and `approve_feature_creation` can commit checkpoint resolution
+    /// and `forge_creations` state transitions atomically (no TOCTOU or crash split).
+    pub(crate) fn resolve_non_loop_checkpoint_in(
+        &self,
+        tx: &Connection,
+        checkpoint_id: &str,
+        decision: CheckpointDecision,
+        command_id: &str,
+        expected_question_position: Option<usize>,
+        now: &str,
+    ) -> Result<(CheckpointOutcome, Vec<String>), Error> {
         if let Some(first_outcome) = tx
             .query_row(
                 "SELECT outcome FROM pipeline_checkpoint_actions WHERE command_id=?1",
@@ -754,9 +968,41 @@ impl PersistenceService {
             )
             .optional()?
         {
-            return Ok(CheckpointOutcome::Duplicate { first_outcome });
+            return Ok((CheckpointOutcome::Duplicate { first_outcome }, Vec::new()));
         }
-        let now = now_text(self);
+        let (execution_id, agent_id, node_run_id, kind, current_state, rounds): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            u32,
+        ) = tx
+            .query_row(
+                "SELECT execution_id, agent_id, node_run_id, kind, state, rounds
+                   FROM pipeline_checkpoints WHERE id=?1",
+                [checkpoint_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound("Checkpoint not found.".into()))?;
+        if current_state != "pending" {
+            return Ok((
+                CheckpointOutcome::Refused {
+                    reason: "This checkpoint was already answered.".into(),
+                },
+                Vec::new(),
+            ));
+        }
         let fits = match (&decision, CheckpointKind::parse(&kind)) {
             (CheckpointDecision::Answer { text }, CheckpointKind::Question) => {
                 !text.trim().is_empty()
@@ -768,22 +1014,129 @@ impl PersistenceService {
             _ => true,
         };
         if !fits {
-            return Ok(CheckpointOutcome::Refused {
-                reason: "This decision does not fit this checkpoint.".into(),
-            });
+            return Ok((
+                CheckpointOutcome::Refused {
+                    reason: "This decision does not fit this checkpoint.".into(),
+                },
+                Vec::new(),
+            ));
         }
+        // Check question position atomically inside the transaction (no TOCTOU, `N117`/`I37`).
+        let batch = question_batch(tx, checkpoint_id)?;
+        if let Some(expected_pos) = expected_question_position {
+            let current_pos = batch.as_ref().map_or(0, |(_, _, position)| *position);
+            if expected_pos != current_pos {
+                return Ok((
+                    CheckpointOutcome::Refused {
+                        reason: "This question was already answered.".into(),
+                    },
+                    Vec::new(),
+                ));
+            }
+        }
+        // A question of a batch: the answer is kept and the next question shown (including an
+        // updated `host_tree_json`); only the last answer resumes the agent, with all of them
+        // (`R70`).
+        if let (CheckpointDecision::Answer { text }, CheckpointKind::Question) =
+            (&decision, CheckpointKind::parse(&kind))
+            && let Some((questions, mut answers, position)) = batch
+            && position + 1 < questions.len()
+        {
+            answers.push(text.trim().to_owned());
+            let next = &questions[position + 1];
+            let label = execution_file(tx, &execution_id)
+                .ok()
+                .and_then(|file| {
+                    file.agents
+                        .into_iter()
+                        .find(|a| a.id.as_str() == agent_id)
+                        .map(|a| a.display_name.unwrap_or_else(|| a.id.as_str().to_owned()))
+                })
+                .unwrap_or_else(|| agent_id.clone());
+            let next_tree = host_tree(
+                CheckpointKind::Question,
+                &label,
+                rounds,
+                Vec::new(),
+                None,
+                Some(next),
+                None,
+            );
+            tx.execute(
+                "UPDATE pipeline_question_batches SET answers_json=?2, position=?3, updated_at=?4
+                  WHERE checkpoint_id=?1",
+                params![checkpoint_id, json(&answers)?, position + 1, now],
+            )?;
+            tx.execute(
+                "UPDATE pipeline_checkpoints SET question_json=?2, host_tree_json=?3
+                  WHERE id=?1 AND state='pending'",
+                params![checkpoint_id, json(next)?, json(&next_tree)?],
+            )?;
+            tx.execute(
+                "INSERT INTO pipeline_checkpoint_actions(command_id, checkpoint_id, action, outcome, applied_at)
+                 VALUES(?1, ?2, 'answer', 'applied', ?3)",
+                params![command_id, checkpoint_id, now],
+            )?;
+            return Ok((CheckpointOutcome::Applied, Vec::new()));
+        }
+        // For `builtin:create-feature`, `EditAndApprove` must still pass host contract/secret/M6
+        // checks and write canonical JSON into `forge_creation_artifacts` and `pipeline_artifacts`.
+        let pipeline_id: String = tx.query_row(
+            "SELECT pipeline_id FROM pipeline_executions WHERE id=?1",
+            [&execution_id],
+            |row| row.get(0),
+        )?;
+        let settled_edit = if let CheckpointDecision::EditAndApprove { output } = &decision
+            && pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE
+        {
+            let sanitized = crate::llm::adapter::sanitize_model_text(output)
+                .map_err(|error| Error::Validation(error.to_string()))?;
+            match self.settle_edited_creation_in(
+                tx,
+                &execution_id,
+                &agent_id,
+                &node_run_id,
+                &sanitized,
+                now,
+            ) {
+                Ok(canonical) => Some(canonical),
+                Err(Error::Validation(reason)) => {
+                    return Ok((CheckpointOutcome::Refused { reason }, Vec::new()));
+                }
+                Err(other) => return Err(other),
+            }
+        } else {
+            None
+        };
         let (next_state, decision_db, decision_text) = match &decision {
             CheckpointDecision::Approve => ("approved", "approve", None),
             CheckpointDecision::RequestAdjustment { note } => (
                 "adjusting",
                 "adjust",
-                Some(adjustment_batch(&tx, checkpoint_id, note)?),
+                Some(adjustment_batch(tx, checkpoint_id, note)?),
             ),
-            CheckpointDecision::EditAndApprove { output } => {
-                ("approved", "edit_and_approve", Some(output.clone()))
-            }
+            CheckpointDecision::EditAndApprove { output } => (
+                "approved",
+                "edit_and_approve",
+                Some(settled_edit.clone().unwrap_or_else(|| output.clone())),
+            ),
             CheckpointDecision::Stop => ("stopped", "stop", None),
-            CheckpointDecision::Answer { text } => ("answered", "answer", Some(text.clone())),
+            CheckpointDecision::Answer { text } => {
+                let combined = match question_batch(tx, checkpoint_id)? {
+                    Some((questions, mut answers, position)) => {
+                        answers.push(text.trim().to_owned());
+                        tx.execute(
+                            "UPDATE pipeline_question_batches SET answers_json=?2, position=?3,
+                                 updated_at=?4
+                              WHERE checkpoint_id=?1",
+                            params![checkpoint_id, json(&answers)?, position, now],
+                        )?;
+                        batch_text(&questions, &answers)
+                    }
+                    None => text.clone(),
+                };
+                ("answered", "answer", Some(combined))
+            }
         };
         // The first answer wins: a checkpoint already answered stays as it was.
         let changed = tx.execute(
@@ -795,29 +1148,48 @@ impl PersistenceService {
             params![checkpoint_id, next_state, decision_db, decision_text, now],
         )?;
         if changed == 0 {
-            return Ok(CheckpointOutcome::Refused {
-                reason: "This checkpoint was already answered.".into(),
-            });
+            return Ok((
+                CheckpointOutcome::Refused {
+                    reason: "This checkpoint was already answered.".into(),
+                },
+                Vec::new(),
+            ));
         }
         let mut processes = Vec::new();
         match &decision {
             CheckpointDecision::Approve => {}
             CheckpointDecision::RequestAdjustment { .. } | CheckpointDecision::Answer { .. } => {
                 // The agent works again; its prompt carries the answer or the batch.
-                repeat_agent_in(&tx, &execution_id, &agent_id, &now)?;
+                repeat_agent_in(tx, &execution_id, &agent_id, now)?;
             }
             CheckpointDecision::EditAndApprove { output } => {
-                let output = crate::llm::adapter::sanitize_model_text(output)
-                    .map_err(|error| Error::Validation(error.to_string()))?;
-                replace_output_in(&tx, &execution_id, &agent_id, &node_run_id, &output, &now)?;
+                let final_output = match settled_edit {
+                    Some(canonical) => canonical,
+                    None => crate::llm::adapter::sanitize_model_text(output)
+                        .map_err(|error| Error::Validation(error.to_string()))?,
+                };
+                replace_output_in(
+                    tx,
+                    &execution_id,
+                    &agent_id,
+                    &node_run_id,
+                    &final_output,
+                    now,
+                )?;
+                if pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE {
+                    tx.execute(
+                        "UPDATE pipeline_artifacts SET format='json' WHERE node_run_id=?1",
+                        [&node_run_id],
+                    )?;
+                }
             }
             CheckpointDecision::Stop => {
                 processes = super::pipeline_engine::stop_execution_in(
-                    &tx,
+                    tx,
                     &execution_id,
                     ExecutionStatus::Cancelled,
                     Some("The developer stopped this execution at a checkpoint."),
-                    &now,
+                    now,
                 )?;
             }
         }
@@ -826,20 +1198,47 @@ impl PersistenceService {
              VALUES(?1, ?2, ?3, 'applied', ?4)",
             params![command_id, checkpoint_id, decision_db, now],
         )?;
+        // Only hold the execution paused on budget if there are still waiting/running nodes left;
+        // if Sextant was the last node and was just approved, allow `settle_execution` to finish it.
         tx.execute(
             "UPDATE pipeline_executions SET status='running', updated_at=?2
               WHERE id=?1 AND status='paused'
                 AND NOT EXISTS(SELECT 1 FROM pipeline_checkpoints
                                 WHERE execution_id=?1 AND state='pending')
                 AND NOT EXISTS(SELECT 1 FROM pipeline_node_loops
-                                WHERE execution_id=?1 AND state='exhausted')",
+                                WHERE execution_id=?1 AND state='exhausted')
+                AND NOT (
+                    EXISTS(SELECT 1 FROM forge_creations
+                            WHERE execution_id=?1 AND pause_reason='budget')
+                    AND EXISTS(SELECT 1 FROM pipeline_node_runs
+                                WHERE execution_id=?1 AND status IN ('waiting', 'running'))
+                )",
             params![execution_id, now],
         )?;
-        super::pipeline_engine::settle_execution(&tx, &execution_id, &now)?;
-        tx.commit()?;
-        self.cancel_node_processes(&processes);
-        self.runtime_control.wakeup.notify_waiters();
-        Ok(CheckpointOutcome::Applied)
+        super::pipeline_engine::settle_execution(tx, &execution_id, now)?;
+        Ok((CheckpointOutcome::Applied, processes))
+    }
+
+    /// The developer answers the question shown at `position` (the first is 0), or skips it with
+    /// `None`. An answer to a question already answered is refused (`N117`); replaying the same
+    /// `command_id` returns its idempotent receipt (`I37`).
+    pub fn answer_pipeline_question(
+        &self,
+        checkpoint_id: &str,
+        position: usize,
+        answer: Option<&str>,
+        command_id: &str,
+    ) -> Result<CheckpointOutcome, Error> {
+        let text = match answer {
+            Some(text) if !text.trim().is_empty() => text.to_owned(),
+            _ => SKIPPED_ANSWER.to_owned(),
+        };
+        self.resolve_pipeline_checkpoint_inner(
+            checkpoint_id,
+            CheckpointDecision::Answer { text },
+            command_id,
+            Some(position),
+        )
     }
 
     /// A note on one line or range of the checkpoint's diff (`N121`). New notes are unsent.

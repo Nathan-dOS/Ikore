@@ -156,6 +156,8 @@ pub const REPLACED_NOTES_TEMPLATE_WARNING: &str =
 pub const REPLACED_VISUALIZER_TEMPLATE_WARNING: &str =
     "The Visualizer of each checkpoint replaced this template.";
 pub const RETIRED_LEARNING_TEMPLATE_WARNING: &str = "This template was retired while the Learning agent is on hold; its advisory action after Done stays.";
+/// Feature 28 3F (`N254`, `I75`): the readiness checklist now runs before the approval.
+pub const REPLACED_HANDOFF_TEMPLATE_WARNING: &str = "The plan check of \"Create feature\" replaced this template: the readiness check runs before the approval.";
 
 /// The reason a retired built-in template no longer runs, by its key.
 pub fn retired_template_warning(template_key: &str) -> &'static str {
@@ -163,6 +165,7 @@ pub fn retired_template_warning(template_key: &str) -> &'static str {
         "builtin:companion-notes" => REPLACED_NOTES_TEMPLATE_WARNING,
         "builtin:checkpoint-visualizer" => REPLACED_VISUALIZER_TEMPLATE_WARNING,
         "builtin:post-pulsation-learning" => RETIRED_LEARNING_TEMPLATE_WARNING,
+        "builtin:feature-handoff" => REPLACED_HANDOFF_TEMPLATE_WARNING,
         _ => RETIRED_RECONCILER_WARNING,
     }
 }

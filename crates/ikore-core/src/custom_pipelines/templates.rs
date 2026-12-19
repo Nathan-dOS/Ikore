@@ -9,15 +9,12 @@
 //! `builtin:checkpoint-visualizer` by the Visualizer of each checkpoint (3C), and
 //! `builtin:post-pulsation-learning` is retired while Learning is on hold (`N224`). An
 //! installation that seeded them keeps their rows and history; they no longer run nor listen,
-//! and say what replaced them. `builtin:feature-handoff` stays until 3F (`N254`).
+//! and say what replaced them. 3F retired `builtin:feature-handoff` the same way (`N254`).
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{PersistenceService, PersistenceServiceError};
-use crate::custom_pipelines::{
-    CUSTOM_PIPELINE_SCHEMA_VERSION, CanonicalPipelineRole, CanonicalStep,
-    CustomPipelineDefinitionV1, DomainEvent, GateStep, PipelineStep, PipelineTrigger,
-};
+use crate::custom_pipelines::CustomPipelineDefinitionV1;
 
 struct BuiltinTemplateSpec {
     id: &'static str,
@@ -26,36 +23,12 @@ struct BuiltinTemplateSpec {
     description: &'static str,
 }
 
+/// The built-in templates still seeded. Feature 28 3F (`N254`, `I75`) retired the last one,
+/// `builtin:feature-handoff`: its readiness checklist runs before the approval, in the plan check
+/// of "Create feature". An installation that seeded it keeps the row and its history; it no
+/// longer runs nor listens, and says what replaced it.
 fn builtin_specs() -> Vec<(BuiltinTemplateSpec, CustomPipelineDefinitionV1)> {
-    vec![(
-        BuiltinTemplateSpec {
-            id: "builtin-feature-handoff",
-            template_key: "builtin:feature-handoff",
-            name: "Feature handoff review",
-            description: "Prepares an implementation readiness checklist after a feature is approved.",
-        },
-        CustomPipelineDefinitionV1 {
-            schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
-            trigger: PipelineTrigger::DomainEvent {
-                event: DomainEvent::FeatureApproved,
-                stage: None,
-            },
-            steps: vec![
-                PipelineStep::Canonical(CanonicalStep {
-                    id: "feature-readiness".into(),
-                    label: "Feature agent".into(),
-                    role: CanonicalPipelineRole::FeatureAgent,
-                    instructions_append: String::new(),
-                }),
-                PipelineStep::Gate(GateStep {
-                    id: "confirm-handoff".into(),
-                    label: "Confirm handoff notes".into(),
-                    prompt: "Review the readiness checklist and approve to complete handoff."
-                        .into(),
-                }),
-            ],
-        },
-    )]
+    Vec::new()
 }
 
 const SEED_TIMESTAMP: &str = "2026-11-26T00:00:00Z";

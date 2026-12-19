@@ -2196,7 +2196,7 @@ async fn triage_analysis_records_the_verdict_without_reopening_the_feature() {
 }
 
 #[tokio::test]
-async fn triage_analysis_recommending_approval_advances_a_ready_feature() {
+async fn triage_analysis_recommending_approval_never_approves_by_itself() {
     let f = Fixture::new();
     let feature = f.feature("Export workflow");
     let runtime = analysis_runtime(&f, triage_payload("approve"));
@@ -2205,10 +2205,27 @@ async fn triage_analysis_recommending_approval_advances_a_ready_feature() {
         .unwrap();
     runtime.wait_for_idle().await;
 
+    // `N251`: the recommendation is recorded; the approval stays the developer's.
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
-    assert_eq!(stored.state, FeatureState::Approved);
-    assert_eq!(stored.approved_revision, Some(feature.revision));
+    assert_eq!(stored.state, FeatureState::InTriage);
+    assert_eq!(stored.approved_revision, None);
     assert_eq!(stored.evaluation.confidence, Some(4));
+    let turn = runtime
+        .history(&f.project, &feature.id)
+        .unwrap()
+        .into_iter()
+        .find(|turn| turn.kind == TurnKind::Triage)
+        .unwrap();
+    assert!(
+        turn.assistant_message
+            .unwrap()
+            .contains("the developer approves")
+    );
+    f.forge()
+        .approve(&f.project, &feature.id, feature.revision)
+        .unwrap();
+    let stored = f.forge().get(&f.project, &feature.id).unwrap();
+    assert_eq!(stored.approved_revision, Some(feature.revision));
 }
 
 #[tokio::test]
@@ -3945,8 +3962,11 @@ async fn a_changed_decision_or_a_new_revision_needs_a_new_triage() {
         "an old revision's finding cannot be resolved for the new one"
     );
 
-    // Triaging the new revision without conflicts lets the approval through.
+    // Triaging the new revision without conflicts lets the developer's approval through.
     triaged(&f, &revised, triage_with_conflicts("approve", json!([]))).await;
+    f.forge()
+        .approve(&f.project, &revised.id, revised.revision)
+        .unwrap();
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
     assert_eq!(stored.approved_revision, Some(revised.revision));
     let latest = f.forge().snapshot(&f.project).unwrap().preflight[0].clone();
@@ -3968,6 +3988,13 @@ async fn an_advisory_conflict_or_a_project_without_decisions_never_blocks() {
         ),
     )
     .await;
+    // `N251`: triage records the verdict; the developer approves without being blocked by an
+    // advisory conflict.
+    let stored = f.forge().get(&f.project, &feature.id).unwrap();
+    assert_eq!(stored.state, FeatureState::InTriage);
+    f.forge()
+        .approve(&f.project, &feature.id, feature.revision)
+        .unwrap();
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
     assert_eq!(stored.state, FeatureState::Approved);
     let finding = &f.forge().snapshot(&f.project).unwrap().preflight[0];
@@ -3985,6 +4012,13 @@ async fn an_advisory_conflict_or_a_project_without_decisions_never_blocks() {
             .unwrap()
             .contains("ARCHITECTURAL CONFORMANCE")
     );
+    assert_eq!(
+        bare.forge().get(&bare.project, &feature.id).unwrap().state,
+        FeatureState::InTriage
+    );
+    bare.forge()
+        .approve(&bare.project, &feature.id, feature.revision)
+        .unwrap();
     assert_eq!(
         bare.forge().get(&bare.project, &feature.id).unwrap().state,
         FeatureState::Approved

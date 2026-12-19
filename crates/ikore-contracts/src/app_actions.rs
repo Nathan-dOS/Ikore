@@ -332,9 +332,9 @@ pub struct ActionContractV1 {
 
 /// Returns the frozen named-input contract for `action`, when one is defined (`N59`, `N126`).
 ///
-/// `AppActionKind::CreateFeature` and `AppActionKind::Pulsation` intentionally return
-/// `None`: Feature Forge is being redesigned separately and `N126` currently freezes
-/// only `Commit` and `PullRequest`.
+/// `AppActionKind::CreateFeature` takes no named input: the app delivers what it froze for the
+/// creation, and the pipeline file keeps the action's structural contract (`I74`, checked in
+/// `PipelineFileV1::validate`). `AppActionKind::Pulsation` intentionally returns `None`.
 pub fn action_contract(action: AppActionKind) -> Option<ActionContractV1> {
     match action {
         AppActionKind::Commit => Some(ActionContractV1 {
@@ -353,7 +353,12 @@ pub fn action_contract(action: AppActionKind) -> Option<ActionContractV1> {
             ],
             optional_input_names: vec!["linkedIssue"],
         }),
-        AppActionKind::CreateFeature | AppActionKind::Pulsation => None,
+        AppActionKind::CreateFeature => Some(ActionContractV1 {
+            action,
+            input_names: Vec::new(),
+            optional_input_names: Vec::new(),
+        }),
+        AppActionKind::Pulsation => None,
     }
 }
 
@@ -524,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn action_contracts_match_n126_fields_and_leave_forge_actions_uncontracted() {
+    fn action_contracts_match_n126_fields_and_create_feature_takes_no_input() {
         let commit_contract = action_contract(AppActionKind::Commit).unwrap();
         assert_eq!(commit_contract.action, AppActionKind::Commit);
         assert_eq!(
@@ -578,7 +583,9 @@ mod tests {
             pr_input
         );
 
-        assert_eq!(action_contract(AppActionKind::CreateFeature), None);
+        // F28 3F (`I74`): "Create feature" takes no named input; its contract is structural.
+        let create = action_contract(AppActionKind::CreateFeature).unwrap();
+        assert!(create.input_names.is_empty());
         assert_eq!(action_contract(AppActionKind::Pulsation), None);
     }
 
@@ -627,10 +634,11 @@ mod tests {
         assert_eq!(violations[0].code, "app_actions.input_duplicate");
         assert_eq!(violations[0].path, "inputs.patch");
 
-        let no_contract = validate_replacement_inputs(AppActionKind::CreateFeature, &[]);
-        assert_eq!(no_contract.len(), 1);
-        assert_eq!(no_contract[0].code, "app_actions.no_contract");
-        assert_eq!(no_contract[0].path, "action");
+        assert!(validate_replacement_inputs(AppActionKind::CreateFeature, &[]).is_empty());
+        let with_input =
+            validate_replacement_inputs(AppActionKind::CreateFeature, &["idea".into()]);
+        assert_eq!(with_input.len(), 1);
+        assert_eq!(with_input[0].code, "app_actions.input_unknown");
 
         let no_contract_pulsation = validate_replacement_inputs(AppActionKind::Pulsation, &[]);
         assert_eq!(no_contract_pulsation.len(), 1);

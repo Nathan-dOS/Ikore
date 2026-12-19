@@ -861,13 +861,21 @@ fn repeat_run(db: &Connection, execution_id: &str, agent_id: &str, now: &str) ->
     inherit_round(db, &node.id, &id, now)
 }
 
-/// The execution goes on unless another agent still waits for the developer.
+/// The execution goes on unless another agent still waits for the developer or a creation budget
+/// pause is still open.
 fn resume_unless_waiting(db: &Connection, execution_id: &str, now: &str) -> Result<(), Error> {
+    db.execute(
+        "UPDATE forge_creations SET pause_reason=NULL, updated_at=?2
+          WHERE execution_id=?1 AND pause_reason IS NOT NULL AND pause_reason<>'budget'",
+        params![execution_id, now],
+    )?;
     db.execute(
         "UPDATE pipeline_executions SET status='running', updated_at=?2
           WHERE id=?1 AND status='paused'
             AND NOT EXISTS(SELECT 1 FROM pipeline_node_loops
-                            WHERE execution_id=?1 AND state='exhausted')",
+                            WHERE execution_id=?1 AND state='exhausted')
+            AND NOT EXISTS(SELECT 1 FROM forge_creations
+                            WHERE execution_id=?1 AND pause_reason='budget')",
         params![execution_id, now],
     )?;
     Ok(())
@@ -1049,6 +1057,31 @@ impl PersistenceService {
                 let node = nodes
                     .get(agent_id)
                     .ok_or_else(|| Error::Runtime("The agent has no run.".into()))?;
+                let (pipeline_id, file_json): (String, String) = tx.query_row(
+                    "SELECT pipeline_id, definition_json FROM pipeline_executions WHERE id=?1",
+                    [execution_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let is_create_feature =
+                    pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE;
+                let final_output = if is_create_feature {
+                    match self.settle_edited_creation_in(
+                        &tx,
+                        execution_id,
+                        agent_id,
+                        &node.id,
+                        &output,
+                        &now,
+                    ) {
+                        Ok(canonical) => canonical,
+                        Err(Error::Validation(reason)) => {
+                            return Ok(LoopActionOutcome::Refused { reason });
+                        }
+                        Err(other) => return Err(other),
+                    }
+                } else {
+                    output
+                };
                 // The developer's result is what the agents after it receive, plainly attributed,
                 // replacing whatever the run had handed on.
                 tx.execute(
@@ -1059,15 +1092,15 @@ impl PersistenceService {
                     "UPDATE pipeline_node_runs SET status='completed', output_text=?2,
                             error='Approved by the developer after an edit.', finished_at=?3
                       WHERE id=?1",
-                    params![node.id, output, now],
-                )?;
-                let file_json: String = tx.query_row(
-                    "SELECT definition_json FROM pipeline_executions WHERE id=?1",
-                    [execution_id],
-                    |row| row.get(0),
+                    params![node.id, final_output, now],
                 )?;
                 let file: PipelineFileV1 = serde_json::from_str(&file_json)
                     .map_err(|error| Error::Runtime(error.to_string()))?;
+                let format = if is_create_feature {
+                    "json"
+                } else {
+                    "markdown"
+                };
                 for link in file
                     .links
                     .iter()
@@ -1076,7 +1109,7 @@ impl PersistenceService {
                     tx.execute(
                         "INSERT INTO pipeline_artifacts(id, execution_id, node_run_id, producer_agent,
                              recipient_agent, artifact_type, format, content, created_at)
-                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'markdown', ?7, ?8)",
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                         params![
                             Uuid::new_v4().to_string(),
                             execution_id,
@@ -1084,7 +1117,8 @@ impl PersistenceService {
                             agent_id,
                             link.to.as_str(),
                             link.artifact,
-                            output,
+                            format,
+                            final_output,
                             now
                         ],
                     )?;

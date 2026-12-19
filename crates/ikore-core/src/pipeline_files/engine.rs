@@ -227,6 +227,13 @@ pub(crate) fn stop_execution_in(
         params![execution_id, now],
     )?;
     crate::persistence_service::pipeline_checkpoints::stop_checkpoints_in(db, execution_id, now)?;
+    if matches!(status, ExecutionStatus::Cancelled | ExecutionStatus::Failed) {
+        db.execute(
+            "UPDATE forge_creations SET step='stopped', pause_reason=NULL, updated_at=?2
+              WHERE execution_id=?1 AND step NOT IN ('done', 'archived', 'stopped')",
+            params![execution_id, now],
+        )?;
+    }
     let mut running = running;
     if !status.is_active() {
         running.extend(
@@ -457,6 +464,18 @@ impl PersistenceService {
             return Err(Error::Validation(format!(
                 "The call from `{agent}` to `{pipeline}` got no answer: call it again or stop."
             )));
+        }
+        let budget_paused: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM forge_creations
+                WHERE execution_id=?1 AND pause_reason='budget'
+                  AND step NOT IN ('done', 'archived', 'stopped'))",
+            [execution_id],
+            |row| row.get(0),
+        )?;
+        if budget_paused {
+            return Err(Error::Validation(
+                "This creation spent its budget: choose A little more or Stop.".into(),
+            ));
         }
         let checkpoint: Option<String> = tx
             .query_row(
@@ -1112,11 +1131,11 @@ impl PersistenceService {
     /// judge each Star or symbol and publish what they may; other pipelines pass unchanged.
     async fn settle_default_answer(&self, claim: &NodeClaim, answer: NodeAnswer) -> NodeAnswer {
         use crate::persistence_service::pipeline_defaults::{
-            ARCHITECTURE_PORTRAIT, SKY_CHART, SKY_SUMMARY, STAR_REPAIR,
+            ARCHITECTURE_PORTRAIT, CREATE_FEATURE, SKY_CHART, SKY_SUMMARY, STAR_REPAIR,
         };
         if !matches!(
             claim.pipeline_id.as_str(),
-            STAR_REPAIR | SKY_CHART | SKY_SUMMARY | ARCHITECTURE_PORTRAIT
+            STAR_REPAIR | SKY_CHART | SKY_SUMMARY | ARCHITECTURE_PORTRAIT | CREATE_FEATURE
         ) {
             return answer;
         }
@@ -1134,6 +1153,7 @@ impl PersistenceService {
             STAR_REPAIR => service.star_repair_settle(&owned, raw, terminal_run_id),
             SKY_SUMMARY => service.sky_summary_settle(&owned, raw, terminal_run_id),
             ARCHITECTURE_PORTRAIT => service.portrait_settle(&owned, raw, terminal_run_id),
+            CREATE_FEATURE => service.create_feature_settle(&owned, raw, terminal_run_id),
             _ => service.sky_chart_settle(&owned, raw, terminal_run_id),
         })
         .await
@@ -1569,6 +1589,10 @@ impl PersistenceService {
             crate::persistence_service::pipeline_defaults::SKY_SUMMARY => {
                 Some(("## Modules to summarize", self.sky_summary_context(claim)?))
             }
+            crate::persistence_service::pipeline_defaults::CREATE_FEATURE => Some((
+                "## What the app froze for this creation",
+                self.create_feature_context(claim)?,
+            )),
             crate::persistence_service::pipeline_defaults::ARCHITECTURE_PORTRAIT => Some((
                 "## The project's facts, summaries and documents",
                 self.portrait_context(claim)?,
@@ -1713,6 +1737,13 @@ impl PersistenceService {
                             backend,
                         )
                         .unwrap_or(None)
+                    })
+                    .or_else(|| {
+                        // Question continuation resumes when the CLI truly supports it (`N213`, `F28-Q45`).
+                        crate::persistence_service::pipeline_checkpoints::question_resume_session(
+                            &db, claim, backend,
+                        )
+                        .unwrap_or(None)
                     }),
                     Err(_) => None,
                 };
@@ -1759,8 +1790,38 @@ impl PersistenceService {
                     || has_toolbox_scope(&context.permissions);
                 let completion = if needs_session {
                     let grant = claim.agent.permissions.sky.clone().unwrap_or_default();
-                    // Every round of an agent shares one Sky budget (`N217`, `N226`).
-                    let sky_key = agent_sky_key(&claim.execution_id, claim.agent.id.as_str());
+                    // Every round of an agent shares one Sky budget (`N217`, `N226`); for Amber in
+                    // "Create feature", the 3-query budget resets per developer message turn while
+                    // auto-retry loops within the same message still share it (`N253`, `I76`).
+                    let sky_key = if claim.pipeline_id
+                        == crate::persistence_service::pipeline_defaults::CREATE_FEATURE
+                        && claim.agent.id.as_str()
+                            == crate::persistence_service::pipeline_defaults::AMBER
+                    {
+                        let turn = self
+                            .connection()
+                            .ok()
+                            .and_then(|db| {
+                                db.query_row(
+                                    "SELECT (SELECT count(*) FROM pipeline_checkpoints
+                                              WHERE execution_id=?1 AND agent_id=?2
+                                                AND kind='question' AND state='answered')
+                                          + (SELECT count(*) FROM forge_creation_changes c
+                                               JOIN forge_creations fc ON fc.id=c.creation_id
+                                              WHERE fc.execution_id=?1 AND c.step='conversation')",
+                                    params![claim.execution_id, claim.agent.id.as_str()],
+                                    |row| row.get::<_, i64>(0),
+                                )
+                                .ok()
+                            })
+                            .unwrap_or(0);
+                        agent_sky_key(
+                            &claim.execution_id,
+                            &format!("{}:m{turn}", claim.agent.id.as_str()),
+                        )
+                    } else {
+                        agent_sky_key(&claim.execution_id, claim.agent.id.as_str())
+                    };
                     let session = self
                         .prepare_sky_agent_session(
                             &claim.project_id,
@@ -1934,8 +1995,9 @@ impl PersistenceService {
                 raw,
                 terminal_run_id,
             } = &answer
-            && let Some(question) =
-                crate::persistence_service::pipeline_checkpoints::split_question(raw)
+            && let questions =
+                crate::persistence_service::pipeline_checkpoints::split_questions(raw)
+            && let Some(question) = questions.first().cloned()
         {
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1952,14 +2014,28 @@ impl PersistenceService {
                 params![claim.node_run_id, question.prompt, terminal_run_id, now],
             )?;
             if changed == 1 && execution_status(&tx, &claim.execution_id)?.is_active() {
-                crate::persistence_service::pipeline_checkpoints::create_checkpoint_in(
+                let checkpoint =
+                    crate::persistence_service::pipeline_checkpoints::create_checkpoint_in(
+                        &tx,
+                        &claim.execution_id,
+                        &claim.agent,
+                        crate::persistence_service::pipeline_checkpoints::CheckpointKind::Question,
+                        None,
+                        Some(&question),
+                        None,
+                        &now,
+                    )?;
+                crate::persistence_service::pipeline_checkpoints::record_question_batch_in(
+                    &tx,
+                    &checkpoint,
+                    &questions,
+                    &now,
+                )?;
+            }
+            if claim.pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE {
+                crate::persistence_service::forge_creation::check_creation_budget_in(
                     &tx,
                     &claim.execution_id,
-                    &claim.agent,
-                    crate::persistence_service::pipeline_checkpoints::CheckpointKind::Question,
-                    None,
-                    Some(&question),
-                    None,
                     &now,
                 )?;
             }
@@ -2200,6 +2276,7 @@ impl PersistenceService {
         )?;
         let execution = execution_status(&tx, &claim.execution_id)?;
         let mut running_to_cancel = Vec::new();
+        let mut creation_pause_reason = developer.clone();
         match parsed {
             Ok((outputs, terminal_run_id))
                 if execution.is_active()
@@ -2412,7 +2489,7 @@ impl PersistenceService {
                     && let Some((block, trigger, digest)) = &round
                 {
                     // Sent back to the agent instead of failing the execution (`N213`).
-                    loops::schedule_round_in(
+                    let decision = loops::schedule_round_in(
                         &tx,
                         &claim.execution_id,
                         block,
@@ -2420,6 +2497,9 @@ impl PersistenceService {
                         digest,
                         &now,
                     )?;
+                    if matches!(decision, loops::RoundDecision::Exhausted) {
+                        creation_pause_reason = Some("loop_exhausted".to_owned());
+                    }
                 } else if status == NodeStatus::Failed
                     && let Some((reason, not_before)) = &requeue
                 {
@@ -2442,6 +2522,20 @@ impl PersistenceService {
                         reason,
                         &now,
                     )?;
+                } else if status == NodeStatus::Failed
+                    && claim.pipeline_id
+                        == crate::persistence_service::pipeline_defaults::CREATE_FEATURE
+                {
+                    // `I73`: CLI crash or unavailability pauses the creation in Arriving with its
+                    // reason so the developer can resume or stop without losing progress.
+                    loops::pause_for_developer_in(
+                        &tx,
+                        &claim.execution_id,
+                        claim.agent.id.as_str(),
+                        &error,
+                        &now,
+                    )?;
+                    creation_pause_reason = Some(error.clone());
                 } else if status == NodeStatus::Failed {
                     running_to_cancel = stop_execution_in(
                         &tx,
@@ -2472,6 +2566,14 @@ impl PersistenceService {
                     )?;
                 }
             }
+        }
+        if claim.pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE {
+            crate::persistence_service::forge_creation::sync_creation_pause_and_budget_in(
+                &tx,
+                &claim.execution_id,
+                creation_pause_reason.as_deref(),
+                &now,
+            )?;
         }
         settle_execution(&tx, &claim.execution_id, &now)?;
         let finished = execution_status(&tx, &claim.execution_id)?;

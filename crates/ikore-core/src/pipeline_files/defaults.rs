@@ -40,15 +40,21 @@ pub const SKY_SUMMARY: &str = "builtin:sky-summary";
 pub const ARCHITECTURE_PORTRAIT: &str = "builtin:architecture-portrait";
 /// Every default pipeline of the app, in the order the Pipelines screen lists them.
 pub const DEFAULT_PIPELINES: [&str; 3] = [STAR_REPAIR, SKY_CHART, NOTES];
-/// The app's own pipelines that only the charge of the whole project starts (F28-Q91): they
-/// are not on the Pipelines screen, and run only inside a charge the developer chose.
-pub const CHARGE_PIPELINES: [&str; 2] = [SKY_SUMMARY, ARCHITECTURE_PORTRAIT];
+/// The "Create feature" journey of the Forge (`N248`, F28-Q95).
+pub const CREATE_FEATURE: &str = "builtin:create-feature";
+/// The app's own pipelines the developer starts only through their own journey (the charge of
+/// the whole project, F28-Q91; the creation of a feature, F28-Q95): not on the Pipelines screen.
+pub const CHARGE_PIPELINES: [&str; 3] = [SKY_SUMMARY, ARCHITECTURE_PORTRAIT, CREATE_FEATURE];
 
 /// The single agent of each default.
 pub const STAR_REPAIRER: &str = "star-repairer";
 pub const SKY_CHARTER: &str = "sky-charter";
 pub const NOTES_SCRIBE: &str = "notes-scribe";
 pub const MODULE_SUMMARIZER: &str = "module-summarizer";
+/// The agents of "Create feature" (`N248`): the Feature Agent, the Planner and the Assessor.
+pub const AMBER: &str = "amber";
+pub const COMPASS: &str = "compass";
+pub const SEXTANT: &str = "sextant";
 pub const TEODOLITO: &str = "teodolito";
 
 /// Automatic rounds of the repair and the chart: a Star or a symbol the host still rejects
@@ -88,6 +94,18 @@ Each decision: {"key": "kebab-case", "title": "...", "statement": "...", "checke
 - origin is "declared" or "both" only when a document states the decision; then document quotes the document word for word.
 - Propose a pattern that holds with no exception, or one with few exceptions you list by path or unit. The app counts every fact again: a wrong count comes back to you.
 - Never cite a part or Region the facts do not list. A part the facts mark not measured has no dependency facts: say so in the map, never guess."#;
+
+const AMBER_INSTRUCTIONS: &str = r#"You are Amber, the Feature Agent of Ikore. Turn the developer's idea into a Brief. Fill gaps with assumptions (category scope, security, ux or technical, each with its reason) and ask only about a material decision that has no acceptable default. You are the only agent that asks the developer. To ask, end with up to three lines, each `ASK {"prompt": "...", "options": [{"label": "...", "recommended": true}, {"label": "..."}]}`, the recommended option first; the developer answers them one at a time and you run again with every answer. When nothing material is open, answer with one ```json block holding the Brief and nothing after it:
+{"title": "...", "objective": "...", "audience": "...", "behavior": "...", "scope": "...", "exclusions": "...", "decisions": ["..."], "pendingDecisions": [], "assumptions": [{"id": "a1", "text": "...", "reason": "...", "category": "scope"}], "suggestedPrerequisites": [{"featureId": "...", "rationale": "..."}], "sources": ["..."]}
+Talk with the developer in their language; write the Brief in English. Never plan tasks, write code or files."#;
+
+const COMPASS_INSTRUCTIONS: &str = r#"You are Compass, the Planner of Ikore. From the frozen Brief, the principles, the inventory and the existing tasks, write the Plan: acceptance criteria (id, the outcome that can be seen, why, how to verify it) and tasks (id, title, kind among bug, adjustment, improvement, refactor, feature or foundation, description, local criteria, criterionLinks naming the feature's criteria the task delivers, an optional destinationHint, dependsOn naming other tasks of the plan). In a project without code, add the foundation tasks first and set foundation. Every criterion needs a task; every task links to a criterion. Answer with one ```json block and nothing after it:
+{"criteria": [{"id": "c1", "outcome": "...", "why": "...", "verify": "..."}], "tasks": [{"id": "t1", "title": "...", "kind": "feature", "description": "...", "criteria": [{"id": "t1-1", "description": "..."}], "criterionLinks": ["c1"], "destinationHint": "...", "dependsOn": []}], "foundation": false}
+Write in English. Never ask the developer, write code or files."#;
+
+const SEXTANT_INSTRUCTIONS: &str = r#"You are Sextant, the Assessor of Ikore. Judge the feature by its Brief and accepted Plan, separate from who wrote them. Answer with one ```json block and nothing after it:
+{"ice": {"impact": 1-5, "impactWhy": "...", "confidence": 1-5, "confidenceWhy": "...", "effort": 1-5 (5 the largest), "effortWhy": "..."}, "dimensions": {"value": "...", "alignment": "...", "feasibility": "...", "usability": "..."}, "level": 0 foundation | 1 domain | 2 interface | 3 optimization, "recommendation": "approve" | "archive", "rationale": "...", "conflicts": [{"decisionRef": "<a handle the input lists>", "conflict": "...", "severity": "blocking" | "advisory"}], "dependencies": [{"featureId": "<a known feature id>", "direction": "waits" | "frees", "confidence": 1-5, "rationale": "..."}]}
+Cite only decisions and features the input lists. Your recommendation never approves by itself: the developer decides. Write in English. Never ask the developer, write code or files."#;
 
 const NOTES_SCRIBE_INSTRUCTIONS: &str = "You are the Notes Scribe of Ikore. Structure the developer's note in their own language, from their words only. You have no tools, no repository and no Sky.";
 
@@ -274,6 +292,13 @@ pub fn default_definition(
             ),
             PortTrigger::Manual,
         )),
+        CREATE_FEATURE => choice.map(|choice| {
+            create_feature_definition(&CreationModels {
+                amber: choice.clone(),
+                compass: choice.clone(),
+                sextant: choice.clone(),
+            })
+        }),
         NOTES => {
             let mut notes = single_agent(
                 "Notes",
@@ -304,6 +329,103 @@ pub fn default_definition(
         }
         _ => None,
     }
+}
+
+/// The model pinned for each agent of one creation (`N255`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreationModels {
+    pub amber: DefaultAgentChoice,
+    pub compass: DefaultAgentChoice,
+    pub sextant: DefaultAgentChoice,
+}
+
+/// "Create feature" (`N248`): Amber talks and writes the Brief, Compass plans, Sextant assesses.
+/// Every agent only reads (`N60`); only Amber asks (`N47`); the Plan and the Assessment stop at
+/// the developer's checkpoint; the app's nodes are the host's verdict on each delivery.
+pub(crate) fn create_feature_definition(models: &CreationModels) -> PipelineFileV1 {
+    use crate::pipeline_files::sky_matrix::{
+        create_feature_amber_grant, create_feature_compass_grant, create_feature_sextant_grant,
+    };
+    let mut amber = block(
+        AMBER,
+        "Amber",
+        AMBER_INSTRUCTIONS,
+        cli_agent(Some(&models.amber)),
+        Some(create_feature_amber_grant()),
+        host_loop(DEFAULT_LOOP_ROUNDS, true, true),
+    );
+    amber.permissions.ask_developer = true;
+    amber.agent.thinking_level = "default".to_owned();
+    let mut compass = block(
+        COMPASS,
+        "Compass",
+        COMPASS_INSTRUCTIONS,
+        cli_agent(Some(&models.compass)),
+        Some(create_feature_compass_grant()),
+        host_loop(DEFAULT_LOOP_ROUNDS, true, true),
+    );
+    compass.agent.thinking_level = "default".to_owned();
+    compass.checkpoint = Some(ikore_contracts::pipeline_file::AgentCheckpointV1::default());
+    let mut sextant = block(
+        SEXTANT,
+        "Sextant",
+        SEXTANT_INSTRUCTIONS,
+        cli_agent(Some(&models.sextant)),
+        Some(create_feature_sextant_grant()),
+        host_loop(DEFAULT_LOOP_ROUNDS, true, true),
+    );
+    sextant.agent.thinking_level = "default".to_owned();
+    sextant.checkpoint = Some(ikore_contracts::pipeline_file::AgentCheckpointV1::default());
+    let mut file = single_agent(
+        "Create feature",
+        "Turns an idea into an approved feature: conversation, plan, assessment, dependencies, wave and ready.",
+        amber,
+        PortTrigger::AppAction {
+            action: ikore_contracts::app_actions::AppActionKind::CreateFeature,
+        },
+    );
+    file.agents.push(compass);
+    file.agents.push(sextant);
+    // The action's contract (`I74`): the three JSON artifacts the app checks, on typed links.
+    file.artifact_types = ikore_contracts::pipeline_file::CREATE_FEATURE_ARTIFACTS
+        .into_iter()
+        .map(|name| ikore_contracts::pipeline_file::ArtifactTypeV1 {
+            name: name.to_owned(),
+            format: ikore_contracts::pipeline_file::ArtifactFormat::Json,
+            json_schema: None,
+        })
+        .collect();
+    file.links = vec![
+        ikore_contracts::pipeline_file::AgentLinkV1 {
+            from: agent_id(AMBER),
+            to: agent_id(COMPASS),
+            kind: ikore_contracts::pipeline_file::LinkKind::Forward,
+            artifact: Some(ikore_contracts::pipeline_file::CREATE_FEATURE_BRIEF.to_owned()),
+        },
+        ikore_contracts::pipeline_file::AgentLinkV1 {
+            from: agent_id(COMPASS),
+            to: agent_id(SEXTANT),
+            kind: ikore_contracts::pipeline_file::LinkKind::Forward,
+            artifact: Some(ikore_contracts::pipeline_file::CREATE_FEATURE_PLAN.to_owned()),
+        },
+    ];
+    file.output = Some(ikore_contracts::pipeline_file::PipelineOutputPort {
+        exporters: vec![agent_id(SEXTANT)],
+        message: ikore_contracts::pipeline_file::OutputMessageContractV1 {
+            fields: vec![ikore_contracts::pipeline_file::OutputFieldV1 {
+                name: ikore_contracts::pipeline_file::CREATE_FEATURE_ASSESSMENT.to_owned(),
+                kind: ikore_contracts::pipeline_file::OutputFieldKind::Text,
+                required: true,
+            }],
+        },
+    });
+    // A person starts it and watches it: foreground, with the quota warning (`N106`), and
+    // parallel so multiple drafts in Arriving progress independently with distinct slot ids
+    // (`F28-Q68`).
+    file.always_foreground = true;
+    file.retrigger = RetriggerPolicy::Parallel;
+    file
 }
 
 /// Whether the default is on in the project: it is, unless the developer turned it off.

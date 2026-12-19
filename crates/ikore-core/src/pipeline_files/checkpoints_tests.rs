@@ -777,3 +777,187 @@ input: {delivery: [author], trigger: {kind: manual}}
         .unwrap();
     assert_eq!(f.view(&execution).status, ExecutionStatus::Completed);
 }
+
+#[test]
+fn three_questions_at_once_are_shown_one_by_one_and_the_agent_runs_once_with_every_answer() {
+    let f = fixture(&REVIEWED.replacen(
+        "    checkpoint: {}\n",
+        "    permissions: {askDeveloper: true}\n",
+        1,
+    ));
+    f.started();
+    let writer = f.claim().unwrap();
+    f.answer(
+        &writer,
+        concat!(
+            "ASK {\"prompt\": \"Which audience?\", \"options\": [{\"label\": \"Experts\", \"recommended\": true}, {\"label\": \"Beginners\"}]}\n",
+            "ASK {\"prompt\": \"Which language?\", \"options\": []}\n",
+            "ASK {\"prompt\": \"How long?\", \"options\": []}\n",
+            "ASK {\"prompt\": \"A fourth question is never asked.\", \"options\": []}\n",
+        ),
+    );
+    let question = f.pending().remove(0);
+    assert_eq!(
+        question.question.as_ref().unwrap().prompt,
+        "Which audience?"
+    );
+    // The first answer shows the second question; the agent does not run.
+    assert!(matches!(
+        f.service
+            .answer_pipeline_question(&question.id, 0, Some("Experts"), "b1")
+            .unwrap(),
+        CheckpointOutcome::Applied
+    ));
+    assert!(f.claim().is_none(), "the agent waits for every answer");
+    let shown = f
+        .service
+        .pipeline_checkpoint(&question.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown.state, "pending");
+    assert_eq!(shown.question.unwrap().prompt, "Which language?");
+    // An answer to the question already answered is refused.
+    assert!(matches!(
+        f.service
+            .answer_pipeline_question(&question.id, 0, Some("Again"), "b2")
+            .unwrap(),
+        CheckpointOutcome::Refused { .. }
+    ));
+    // Skipping counts as an answer.
+    f.service
+        .answer_pipeline_question(&question.id, 1, None, "b3")
+        .unwrap();
+    assert!(f.claim().is_none());
+    f.service
+        .answer_pipeline_question(&question.id, 2, Some("Two weeks"), "b4")
+        .unwrap();
+    let again = f.claim().unwrap();
+    assert_eq!(again.run_index, 2, "one run for the three answers");
+    let context = f.service.node_context(&again).unwrap();
+    assert!(
+        context.user.contains("Question 1: Which audience?"),
+        "{}",
+        context.user
+    );
+    assert!(context.user.contains("Experts"));
+    assert!(context.user.contains(SKIPPED_ANSWER));
+    assert!(context.user.contains("Question 3: How long?"));
+    assert!(context.user.contains("Two weeks"));
+    assert!(!context.user.contains("fourth question"));
+}
+
+#[test]
+fn recommended_option_comes_first_concurrent_answers_pick_one_winner_and_six_turns_stay_in_history()
+{
+    let f = fixture(&REVIEWED.replacen(
+        "    checkpoint: {}\n",
+        "    permissions: {askDeveloper: true}\n",
+        1,
+    ));
+    f.started();
+    // Turn 1: recommended option emitted second is sorted first, and two concurrent threads race
+    // on position 0 — exactly one wins, the other is refused, and replaying the winner returns
+    // Duplicate.
+    let writer = f.claim().unwrap();
+    f.answer(
+        &writer,
+        r#"ASK {"prompt": "Turn 1?", "options": [{"label": "Manual"}, {"label": "Auto", "recommended": true}]}"#,
+    );
+    let cp = f.pending().remove(0);
+    let opts = &cp.question.as_ref().unwrap().options;
+    assert_eq!(opts[0].label, "Auto");
+    assert!(opts[0].recommended);
+    assert_eq!(opts[1].label, "Manual");
+
+    let barrier = Arc::new(Barrier::new(2));
+    let s1 = f.service.clone();
+    let s2 = f.service.clone();
+    let id1 = cp.id.clone();
+    let id2 = cp.id.clone();
+    let b1 = Arc::clone(&barrier);
+    let b2 = Arc::clone(&barrier);
+    let t1 = std::thread::spawn(move || {
+        b1.wait();
+        s1.answer_pipeline_question(&id1, 0, Some("Auto"), "race-a")
+            .unwrap()
+    });
+    let t2 = std::thread::spawn(move || {
+        b2.wait();
+        s2.answer_pipeline_question(&id2, 0, Some("Manual"), "race-b")
+            .unwrap()
+    });
+    let o1 = t1.join().unwrap();
+    let o2 = t2.join().unwrap();
+    let applied = [
+        matches!(o1, CheckpointOutcome::Applied),
+        matches!(o2, CheckpointOutcome::Applied),
+    ]
+    .into_iter()
+    .filter(|yes| *yes)
+    .count();
+    let refused = [
+        matches!(o1, CheckpointOutcome::Refused { .. }),
+        matches!(o2, CheckpointOutcome::Refused { .. }),
+    ]
+    .into_iter()
+    .filter(|yes| *yes)
+    .count();
+    assert_eq!((applied, refused), (1, 1), "o1={o1:?}, o2={o2:?}");
+    let winner_receipt = if matches!(o1, CheckpointOutcome::Applied) {
+        "race-a"
+    } else {
+        "race-b"
+    };
+    assert!(matches!(
+        f.service
+            .answer_pipeline_question(&cp.id, 0, Some("Auto"), winner_receipt)
+            .unwrap(),
+        CheckpointOutcome::Duplicate { .. }
+    ));
+
+    // Turns 2..=6: all 6 recent answered turns remain chronologically in guidance_for when a CLI
+    // cannot resume the prior session (`N219`).
+    for turn in 2..=6 {
+        let next = f.claim().unwrap();
+        f.answer(
+            &next,
+            &format!(r#"ASK {{"prompt": "Turn {turn}?", "options": []}}"#),
+        );
+        let q = f.pending().remove(0);
+        assert!(matches!(
+            f.service
+                .answer_pipeline_question(
+                    &q.id,
+                    0,
+                    Some(&format!("Answer {turn}")),
+                    &format!("rcpt-{turn}")
+                )
+                .unwrap(),
+            CheckpointOutcome::Applied
+        ));
+    }
+    let after_six = f.claim().unwrap();
+    let ctx = f.service.node_context(&after_six).unwrap();
+    for turn in 1..=6 {
+        assert!(
+            ctx.user.contains(&format!("Turn {turn}?")),
+            "turn {turn} missing in:\n{}",
+            ctx.user
+        );
+    }
+    let pos_1 = ctx.user.find("Turn 1?").unwrap();
+    let pos_6 = ctx.user.find("Turn 6?").unwrap();
+    assert!(pos_1 < pos_6, "turns must remain chronological");
+
+    // Turn 7 pushes out Turn 1, keeping the 6 most recent turns bounded.
+    f.answer(&after_six, r#"ASK {"prompt": "Turn 7?", "options": []}"#);
+    let q7 = f.pending().remove(0);
+    f.service
+        .answer_pipeline_question(&q7.id, 0, Some("Answer 7"), "rcpt-7")
+        .unwrap();
+    let after_seven = f.claim().unwrap();
+    let ctx7 = f.service.node_context(&after_seven).unwrap();
+    assert!(!ctx7.user.contains("Turn 1?"), "capped at 6 recent turns");
+    assert!(ctx7.user.contains("Turn 2?"));
+    assert!(ctx7.user.contains("Turn 7?"));
+}

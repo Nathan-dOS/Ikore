@@ -68,7 +68,11 @@ impl FeatureForgeService {
     /// Retry the same absent-or-identical publication after the developer resolves a conflict.
     pub fn retry_plan_publications(&self, project: &str) -> Result<(), Error> {
         self.persistence.connection()?.execute("UPDATE forge_publications SET state='pending' WHERE state='conflict' AND feature_id IN (SELECT id FROM forge_features WHERE project_id=?1)",[project])?;
-        self.reconcile_plan_publications(project)
+        self.reconcile_plan_publications(project)?;
+        let _ = self
+            .persistence
+            .reconcile_pending_feature_creations(project);
+        Ok(())
     }
     pub fn reconcile_plan_publications(&self, project: &str) -> Result<(), Error> {
         let mut db = self.persistence.connection()?;
@@ -84,6 +88,7 @@ impl FeatureForgeService {
             |r| r.get(0),
         )?;
         let pending=tx.prepare("SELECT p.feature_id,p.revision,p.relative_path,p.content FROM forge_publications p JOIN forge_features f ON f.id=p.feature_id WHERE f.project_id=?1 AND p.state='pending' ORDER BY p.feature_id,p.revision LIMIT 10")?.query_map([project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?.collect::<Result<Vec<_>,_>>()?;
+        let mut applied_any = false;
         for (feature, revision, path, content) in pending {
             use crate::mediated_writes::{Actor, Outcome, Publisher};
             let publisher = Publisher {
@@ -122,6 +127,7 @@ impl FeatureForgeService {
             match result {
                 Ok(()) => {
                     tx.execute("UPDATE forge_publications SET state='applied',error=NULL WHERE feature_id=?1 AND revision=?2",params![feature,revision])?;
+                    applied_any = true;
                 }
                 Err(error) => {
                     tx.execute("UPDATE forge_publications SET state='conflict',error=?3 WHERE feature_id=?1 AND revision=?2",params![feature,revision,error.to_string()])?;
@@ -129,6 +135,9 @@ impl FeatureForgeService {
             }
         }
         tx.commit()?;
+        if applied_any {
+            self.persistence.notify_automation_wakeup();
+        }
         Ok(())
     }
     pub fn publication_issues(&self, project: &str) -> Result<Vec<String>, Error> {
