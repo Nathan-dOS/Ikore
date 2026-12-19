@@ -1,7 +1,8 @@
 //! Feature 28 3E (`I61`, `N230`): an installation upgraded from V105 keeps the Feature 27
 //! templates it had seeded, with their history, while the default pipelines replace three of
 //! them. Nothing is deleted or re-pointed: the retired templates stop listening and say what
-//! replaced them; `builtin:feature-handoff` stays until 3F.
+//! replaced them. 3F (`I75`) retires `builtin:feature-handoff` the same way: the plan check of
+//! "Create feature" runs the readiness check before the approval.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,8 +10,8 @@
 )]
 
 use ikore_contracts::custom_pipeline::{
-    REPLACED_NOTES_TEMPLATE_WARNING, REPLACED_VISUALIZER_TEMPLATE_WARNING,
-    RETIRED_LEARNING_TEMPLATE_WARNING,
+    REPLACED_HANDOFF_TEMPLATE_WARNING, REPLACED_NOTES_TEMPLATE_WARNING,
+    REPLACED_VISUALIZER_TEMPLATE_WARNING, RETIRED_LEARNING_TEMPLATE_WARNING,
 };
 use ikore_core::persistence_service::PersistenceService;
 use rusqlite::{Connection, params};
@@ -146,14 +147,14 @@ fn v105_to_v106_keeps_the_feature_27_templates_and_their_history_and_retires_thr
     let snapshot = service
         .custom_pipelines_snapshot("upgrade-project")
         .unwrap();
-    // Only the handoff is offered for a new activation; 3F retires it.
+    // No template is offered for a new activation: 3F retired the handoff.
     let offered: Vec<&str> = snapshot
         .available_globals
         .iter()
         .filter(|global| global.is_builtin)
         .map(|global| global.id.as_str())
         .collect();
-    assert_eq!(offered, ["builtin-feature-handoff"]);
+    assert!(offered.is_empty(), "{offered:?}");
 
     // The project's activations stay visible, do not run, and say what replaced them.
     for (id, warning) in [
@@ -191,22 +192,19 @@ fn v105_to_v106_keeps_the_feature_27_templates_and_their_history_and_retires_thr
         "the Scribe and the gate it had"
     );
 
-    // The Forge's trigger stays until 3F: the handoff still activates and listens to it.
-    let handoff = service
+    // 3F (`I75`): the handoff no longer runs nor listens to the Forge's approval, and says what
+    // replaced it; its row and history stay.
+    let refused = service
         .activate_custom_pipeline("upgrade-project", "builtin-feature-handoff")
-        .unwrap();
-    let ikore_core::custom_pipelines::SaveCustomPipelineOutcome::Saved { pipeline } = handoff
-    else {
-        panic!("the handoff activates");
-    };
-    assert!(pipeline.ready);
-    assert_eq!(
-        pipeline.definition.trigger,
-        ikore_core::custom_pipelines::PipelineTrigger::DomainEvent {
-            event: ikore_core::custom_pipelines::DomainEvent::FeatureApproved,
-            stage: None,
-        }
-    );
+        .map(|outcome| match outcome {
+            ikore_core::custom_pipelines::SaveCustomPipelineOutcome::Saved { pipeline } => {
+                assert!(!pipeline.ready, "a retired template never runs");
+                pipeline.needs_edit_reason.unwrap_or_default()
+            }
+            other => format!("{other:?}"),
+        })
+        .unwrap_or_else(|error| error.to_string());
+    assert_eq!(refused, REPLACED_HANDOFF_TEMPLATE_WARNING);
 
     // The defaults are there, on, beside the developer's own pipelines.
     let defaults: Vec<String> = service
@@ -223,7 +221,7 @@ fn v105_to_v106_keeps_the_feature_27_templates_and_their_history_and_retires_thr
 }
 
 #[test]
-fn a_new_installation_seeds_only_the_feature_handoff_template() {
+fn a_new_installation_seeds_no_template() {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join("ikore.db");
     let _service = PersistenceService::initialize(data.path()).unwrap();
@@ -236,5 +234,5 @@ fn a_new_installation_seeds_only_the_feature_handoff_template() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(keys, ["builtin:feature-handoff"]);
+    assert!(keys.is_empty(), "{keys:?}");
 }

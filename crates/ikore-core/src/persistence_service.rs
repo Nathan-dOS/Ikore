@@ -165,6 +165,12 @@ pub use pipeline_calls::{CallDecision, JoinDecision, PipelineCallView};
 pub(crate) mod architecture_graph;
 #[path = "pipeline_files/rules.rs"]
 pub(crate) mod architecture_rules;
+#[path = "pipeline_files/create_feature.rs"]
+pub(crate) mod forge_creation;
+pub use forge_creation::{
+    CardDecision, CreationSeed, CreationStep, CreationView, FrozenContext, KnownTask,
+    PrinciplesFile, ReadyAction,
+};
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
 #[path = "pipeline_files/defaults.rs"]

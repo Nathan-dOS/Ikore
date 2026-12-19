@@ -74,12 +74,31 @@ impl PersistenceService {
     /// Returns the number of newly started runs.
     pub(crate) fn dispatch_domain_triggers(&self) -> Result<usize, PersistenceServiceError> {
         let mut db = self.connection()?;
+        // Filter out `feature_approved` rows whose Forge plan publication is not yet `applied` so
+        // conflicted publications cannot cause head-of-line starvation for other outbox events.
         let pending = db
             .prepare(
-                "SELECT id, project_id, event, stage, payload_json
-                   FROM domain_trigger_outbox
-                  WHERE state='pending'
-                  ORDER BY created_at, id
+                "SELECT o.id, o.project_id, o.event, o.stage, o.payload_json
+                   FROM domain_trigger_outbox o
+                  WHERE o.state='pending'
+                    AND (
+                        o.event <> 'feature_approved'
+                        OR o.subject_id IS NULL
+                        OR NOT EXISTS(
+                            SELECT 1 FROM forge_features f WHERE f.id = o.subject_id
+                        )
+                        OR EXISTS(
+                            SELECT 1 FROM forge_publications p
+                              JOIN forge_features f ON f.id = p.feature_id
+                             WHERE p.feature_id = o.subject_id
+                               AND p.revision = COALESCE(
+                                   CAST(json_extract(o.payload_json, '$.revision') AS INTEGER),
+                                   f.approved_revision
+                               )
+                               AND p.state = 'applied'
+                        )
+                    )
+                  ORDER BY o.created_at, o.id
                   LIMIT ?1",
             )?
             .query_map([DISPATCH_BATCH], |row| {
@@ -120,6 +139,12 @@ impl PersistenceService {
                 )?;
                 continue;
             };
+            // F28 3F (`I69`, F28-Q46): an approval reaches its listeners only once the plan it
+            // published is on disk; until the host reconciles the files (or the developer
+            // decides a conflict), the event waits in the outbox.
+            if event == DomainEvent::FeatureApproved && approval_unpublished(&tx, &outbox_id)? {
+                continue;
+            }
             let matching: Vec<String> = listeners(&tx, &project_id)?
                 .into_iter()
                 .filter(|(_, trigger)| trigger_matches(trigger, event, stage.as_deref()))
@@ -203,4 +228,64 @@ impl PersistenceService {
         }
         Ok(started)
     }
+}
+
+/// True while the Forge publication of the approved revision behind an outbox row is not applied
+/// (`F28-Q46`, `I69`). Fail-closed for every real Forge feature: a missing, pending, or conflicted
+/// publication row for the approved revision holds `FeatureApproved` until applied.
+fn approval_unpublished(
+    tx: &rusqlite::Transaction<'_>,
+    outbox_id: &str,
+) -> Result<bool, PersistenceServiceError> {
+    use rusqlite::OptionalExtension;
+
+    let Some((subject_id, payload_json)): Option<(Option<String>, String)> = tx
+        .query_row(
+            "SELECT subject_id, payload_json FROM domain_trigger_outbox WHERE id=?1",
+            [outbox_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let Some(feature_id) = subject_id else {
+        return Ok(false);
+    };
+    let payload_revision = serde_json::from_str::<Value>(&payload_json)
+        .ok()
+        .and_then(|value| value.get("revision").and_then(Value::as_u64));
+    let approved_revision: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT approved_revision FROM forge_features WHERE id=?1",
+            [&feature_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let target_revision = payload_revision
+        .map(|rev| i64::try_from(rev).unwrap_or(i64::MAX))
+        .or_else(|| approved_revision.flatten());
+    if let Some(revision) = target_revision {
+        // Real Forge approval: require an applied publication for this exact revision.
+        let applied: bool = tx.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM forge_publications
+                  WHERE feature_id=?1 AND revision=?2 AND state='applied')",
+            params![feature_id, revision],
+            |row| row.get(0),
+        )?;
+        return Ok(!applied);
+    }
+    if approved_revision.is_some() {
+        // Feature exists in Forge without an approved revision yet: hold.
+        return Ok(true);
+    }
+    // Synthetic outbox event with no Forge feature row: only hold if a publication row is unapplied.
+    Ok(tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM forge_publications
+              WHERE feature_id=?1 AND state<>'applied')",
+        [&feature_id],
+        |row| row.get(0),
+    )?)
 }

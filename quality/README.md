@@ -15,6 +15,7 @@ historical check applies to the source and environment identified in that report
 | Feature 28 Sublayer 3G, cut 2 | [Module summaries, the architecture portrait and its proposals](f28-3g-r2-architecture-portrait-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 3 | [The architecture rule engine and the decisive proof of 3G](f28-3g-r3-rule-engine-2026-12-18.md) |
 | Feature 28 Sublayer 3G, BB1 | [The BB1 protocol, reference and offline rehearsal, before any model call](f28-3g-bb1-protocol-2026-12-18.md) |
+| Feature 28 Sublayer 3F, cut 1 | ["Create feature" as one pipeline execution, host verdicts, recovery, and measurement protocol](f28-3f-create-feature-r1-2026-12-19.md) |
 | Feature 28 Sublayers 3A and 3B | [Repository pipeline files, graph engine and return loop](f28-3a-3b-pipeline-files-and-loop-2026-12-17.md) |
 | Feature 28 Sublayer 2D | [Timed terminal recording size & retention measurement](f28-2d-recording-size-2026-12-16.md) |
 | Feature 28 Sublayer 2A | [Real CLI idle memory (0 tokens)](f28-2a-cli-idle-memory-2026-12-15.md) |

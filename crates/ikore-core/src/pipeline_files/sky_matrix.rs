@@ -228,6 +228,55 @@ pub fn teodolito_grant() -> AgentSkyGrantV1 {
     }
 }
 
+/// The Feature Agent of "Create feature" (`N253`): project, docs, kind and `read_star`, 3 queries.
+pub fn create_feature_amber_grant() -> AgentSkyGrantV1 {
+    AgentSkyGrantV1 {
+        search_types: vec![
+            AgentSkySearchType::Project,
+            AgentSkySearchType::Docs,
+            AgentSkySearchType::Kind,
+        ],
+        read_star: true,
+        query_limit: Some(3),
+        proposal_limit: Some(0),
+        ..AgentSkyGrantV1::default()
+    }
+}
+
+/// The Planner (`N253`): adds feature, symbol and path, 6 queries like the investigators.
+pub fn create_feature_compass_grant() -> AgentSkyGrantV1 {
+    AgentSkyGrantV1 {
+        search_types: vec![
+            AgentSkySearchType::Project,
+            AgentSkySearchType::Feature,
+            AgentSkySearchType::Docs,
+            AgentSkySearchType::Kind,
+            AgentSkySearchType::Symbol,
+            AgentSkySearchType::Path,
+        ],
+        read_star: true,
+        query_limit: Some(6),
+        proposal_limit: Some(0),
+        ..AgentSkyGrantV1::default()
+    }
+}
+
+/// The Assessor (`N253`): project, feature, docs, kind and `read_star`, 3 queries.
+pub fn create_feature_sextant_grant() -> AgentSkyGrantV1 {
+    AgentSkyGrantV1 {
+        search_types: vec![
+            AgentSkySearchType::Project,
+            AgentSkySearchType::Feature,
+            AgentSkySearchType::Docs,
+            AgentSkySearchType::Kind,
+        ],
+        read_star: true,
+        query_limit: Some(3),
+        proposal_limit: Some(0),
+        ..AgentSkyGrantV1::default()
+    }
+}
+
 /// What the app itself writes for the portrait: the `hub` and the accepted `decision`
 /// Constellations with their Stars (`N268`, `N273`). No agent holds this grant.
 pub(crate) fn portrait_host_grant() -> AgentSkyGrantV1 {

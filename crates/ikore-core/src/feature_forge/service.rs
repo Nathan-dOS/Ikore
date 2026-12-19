@@ -291,36 +291,9 @@ impl FeatureForgeService {
         Self { persistence }
     }
     pub fn create(&self, request: CreateFeatureRequest) -> Result<Feature, Error> {
-        text(&request.title, 200)?;
-        text(&request.idea, 20_000)?;
         let mut db = self.persistence.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_project(&tx, &request.project_id)?;
-        if let Some(result) = replay(
-            &tx,
-            &request.project_id,
-            &request.request_id,
-            "create_feature",
-            &request,
-        )? {
-            return Ok(result);
-        }
-        let feature_id = id();
-        let brief = FeatureBrief::default();
-        tx.execute("INSERT INTO forge_features(id,project_id,title,original_idea,brief_json,evaluation_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![feature_id,request.project_id,request.title.trim(),request.idea,json(&brief)?,json(&FeatureEvaluation::default())?,now()])?;
-        tx.execute(
-            "INSERT INTO forge_feature_revisions(feature_id,revision,brief_json) VALUES(?1,1,?2)",
-            params![feature_id, json(&brief)?],
-        )?;
-        let result = feature(&tx, &request.project_id, &feature_id)?;
-        record(
-            &tx,
-            &request.project_id,
-            &request.request_id,
-            "create_feature",
-            &request,
-            &result,
-        )?;
+        let result = create_feature_in_tx(&tx, &request)?;
         tx.commit()?;
         Ok(result)
     }
@@ -475,8 +448,8 @@ impl FeatureForgeService {
         editable_feature(&tx, &f, expected)?;
         let result = apply_approval(&tx, project, &f, expected)?;
         tx.commit()?;
-        self.persistence.notify_automation_wakeup();
         self.reconcile_plan_publications(project)?;
+        self.persistence.notify_automation_wakeup();
         Ok(result)
     }
     /// ADR-034 M6: the developer's decision on a blocking pre-flight finding
@@ -730,6 +703,41 @@ pub(crate) fn enum_string(value: &impl Serialize) -> Result<String, Error> {
         .ok_or_else(|| invalid("Expected enum string"))?
         .into())
 }
+pub(crate) fn create_feature_in_tx(
+    tx: &Connection,
+    request: &CreateFeatureRequest,
+) -> Result<Feature, Error> {
+    text(&request.title, 200)?;
+    text(&request.idea, 20_000)?;
+    check_project(tx, &request.project_id)?;
+    if let Some(result) = replay(
+        tx,
+        &request.project_id,
+        &request.request_id,
+        "create_feature",
+        request,
+    )? {
+        return Ok(result);
+    }
+    let feature_id = id();
+    let brief = FeatureBrief::default();
+    tx.execute("INSERT INTO forge_features(id,project_id,title,original_idea,brief_json,evaluation_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![feature_id,request.project_id,request.title.trim(),request.idea,json(&brief)?,json(&FeatureEvaluation::default())?,now()])?;
+    tx.execute(
+        "INSERT INTO forge_feature_revisions(feature_id,revision,brief_json) VALUES(?1,1,?2)",
+        params![feature_id, json(&brief)?],
+    )?;
+    let result = feature(tx, &request.project_id, &feature_id)?;
+    record(
+        tx,
+        &request.project_id,
+        &request.request_id,
+        "create_feature",
+        request,
+        &result,
+    )?;
+    Ok(result)
+}
+
 pub(crate) fn feature(db: &Connection, project: &str, feature_id: &str) -> Result<Feature, Error> {
     let row=db.query_row("SELECT id,project_id,title,original_idea,revision,approved_revision,state,brief_json,evaluation_json,structural_level,wave,position,archive_reason FROM forge_features WHERE id=?1 AND project_id=?2",params![feature_id,project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,Option<u64>>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?,r.get::<_,u8>(9)?,r.get::<_,Option<String>>(10)?,r.get::<_,i64>(11)?,r.get::<_,Option<String>>(12)?))).optional()?.ok_or_else(||invalid("Feature not found in this project"))?;
     Ok(Feature {
@@ -991,6 +999,7 @@ pub(crate) fn apply_approval(
             "kind": "domain_event",
             "event": "feature_approved",
             "featureId": feature_id,
+            "revision": result.revision,
             "title": result.title,
         }),
         &now(),
