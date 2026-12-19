@@ -9,6 +9,8 @@
 //! the measured code reads `std::time::Instant` directly; the pure logic below does not.
 
 pub mod baseline;
+pub mod bb1;
+pub mod consumption;
 pub mod m1_database;
 pub mod m1b_wal_lifecycle;
 pub mod m2_cli_ceiling;

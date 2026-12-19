@@ -526,3 +526,120 @@ fn the_charge_samples_waits_for_the_developer_then_commits_the_four_layers() {
         "a project in Python has no import graph: {hub}"
     );
 }
+
+/// The offline rehearsal of BB1 (`I86`): one cell of the measurement ledger runs the whole charge
+/// through the lane, with `cli_fixture` in place of the models, and records what the real run
+/// will record: the time, the tokens the CLI reported, the symbols charted and the score of the
+/// portrait's proposals against a written reference. No network, login or provider.
+#[cfg(windows)]
+#[test]
+fn bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline() {
+    use ikore_core::persistence_service::{ChargeStartOutcome, ChargeState};
+    use ikore_test_support::f28_bench::{bb1, consumption};
+    let fixtures = Fixtures::install();
+    let harness = Harness::start(shipping_and_tax);
+    Connection::open(harness.service.database_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO runtime_settings(key, value, updated_at)
+             VALUES('sky_chart.max_symbols', '1', 'now')",
+            [],
+        )
+        .unwrap();
+    harness.baseline();
+    harness
+        .service
+        .set_brownfield_onboarding_consent(&harness.project, true)
+        .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let ledger_path = scratch.path().join("bb1-ledger.json");
+    let cells = [("fixture-1".to_owned(), "fixture".to_owned())];
+    let mut ledger = consumption::Ledger::new(
+        "bb1-rehearsal",
+        consumption::Budget {
+            total_tokens: 1_000_000,
+            per_group_tokens: Default::default(),
+        },
+        &cells,
+    );
+    let consumption::Next::Run(cell) = ledger.next_cell() else {
+        panic!("the first cell runs");
+    };
+    ledger.save(&ledger_path).unwrap();
+    let started = Instant::now();
+    let ChargeStartOutcome::Started { estimate, .. } = harness
+        .service
+        .load_the_rest(&harness.project, true)
+        .unwrap()
+    else {
+        panic!("the charge starts");
+    };
+    let wait_for = |state: ChargeState| {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            let charge = harness
+                .service
+                .project_charge(&harness.project)
+                .unwrap()
+                .unwrap();
+            if charge.state == state {
+                return charge;
+            }
+            assert!(
+                Instant::now() < deadline && !charge.paused,
+                "the charge stopped at {charge:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let sampled = wait_for(ChargeState::AwaitingConfirmation);
+    harness.service.confirm_project_charge(&sampled.id).unwrap();
+    wait_for(ChargeState::Done);
+    let tokens: i64 = Connection::open(harness.service.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT COALESCE(SUM(total_tokens), 0) FROM token_usage_records",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let review = harness
+        .service
+        .architecture_review(&harness.project)
+        .unwrap()
+        .unwrap();
+    let decisions: Vec<_> = review
+        .proposals
+        .iter()
+        .map(|proposal| proposal.decision.clone())
+        .collect();
+    let score = bb1::score(&decisions, &bb1::ikore_reference());
+    ledger
+        .record(
+            &cell,
+            consumption::CellStatus::Done {
+                tokens: Some(u64::try_from(tokens).unwrap()),
+                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap(),
+                result: serde_json::json!({
+                    "symbols": estimate.counts.symbols_without_star,
+                    "calls": fixtures.default_calls(),
+                    "lightModel": review.light_model,
+                    "score": score,
+                }),
+            },
+        )
+        .unwrap();
+    assert_eq!(ledger.next_cell(), consumption::Next::Finished);
+    ledger.save(&ledger_path).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&ledger_path).unwrap()).unwrap();
+    let result = &saved["cells"][0];
+    assert_eq!(result["status"]["status"], "done", "{saved}");
+    assert!(result["status"]["tokens"].as_u64().unwrap() > 0, "{saved}");
+    assert_eq!(result["status"]["result"]["symbols"], 3);
+    assert_eq!(
+        result["status"]["result"]["score"]["reference"].as_u64(),
+        Some(bb1::ikore_reference().len() as u64),
+        "a project without the Ikore's crates finds none of its rules"
+    );
+}
