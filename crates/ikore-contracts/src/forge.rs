@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+#[path = "forge_stories.rs"]
+mod stories;
+pub use stories::*;
+
 /// Version of the artifacts of this module.
 pub const FORGE_SCHEMA_VERSION: u32 = 1;
 
@@ -42,9 +46,17 @@ pub struct SuggestedPrerequisiteV1 {
 }
 
 /// What the conversation settled (`N248`): the Feature Agent's Brief.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeatureBriefV1 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stories: Vec<BriefStoryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_cases: Vec<BriefEdgeCaseV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub success_criteria: Vec<BriefSuccessCriterionV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technical_direction: Option<TechnicalDirectionV1>,
     pub title: String,
     pub objective: String,
     pub audience: String,
@@ -68,6 +80,8 @@ pub struct FeatureBriefV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanCriterionV1 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub story_ids: Vec<String>,
     pub id: String,
     /// The result that can be seen.
     pub outcome: String,
@@ -100,6 +114,8 @@ pub enum PlanTaskKindV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanTaskV1 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub story_ids: Vec<String>,
     pub id: String,
     pub title: String,
     pub kind: PlanTaskKindV1,
@@ -856,6 +872,103 @@ impl FeatureAssessmentV1 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn storyless_legacy_json_roundtrips_without_inventing_a_story_or_link() {
+        let old = serde_json::json!({"title":"Old","objective":"Proof","audience":"Users","behavior":"Mail","scope":"Orders","exclusions":""});
+        let legacy: FeatureBriefV1 = serde_json::from_value(old).unwrap();
+        assert!(
+            legacy.stories.is_empty()
+                && legacy.edge_cases.is_empty()
+                && legacy.success_criteria.is_empty()
+                && legacy.technical_direction.is_none()
+        );
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("stories")
+                .is_none()
+        );
+        let c: PlanCriterionV1 =
+            serde_json::from_str(r#"{"id":"a","outcome":"Seen","why":"Proof","verify":"Read"}"#)
+                .unwrap();
+        let t: PlanTaskV1 = serde_json::from_str(
+            r#"{"id":"old","title":"Mail","kind":"feature","description":"Sends"}"#,
+        )
+        .unwrap();
+        assert!(c.story_ids.is_empty() && t.story_ids.is_empty());
+        assert!(
+            serde_json::from_str::<BriefScenarioV1>(
+                r#"{"given":"A","when":"B","then":"C","bogus":true}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn story_contract_distinguishes_post_use_and_checks_cross_story_coverage() {
+        let mut brief:FeatureBriefV1=serde_json::from_value(serde_json::json!({
+            "stories": [{"id":"s1","title":"Receive a receipt","priority":1,"rationale":"Customers need proof.","independentTest":"Read the receipt in an empty inbox.","scenarios":[{"given":"A paid order","when":"The charge clears","then":"One receipt arrives"}]}],
+"edgeCases": [{"id":"e1","description":"The mailer is offline.","storyIds":["s1"]}],
+"successCriteria": [{"id":"m1","kind":"verifiable","description":"One receipt per charge.","storyIds":["s1"],"criterionIds":["c1"]},{"id":"m2","kind":"post_use","description":"Fewer support tickets.","storyIds":["s1"]}],
+"technicalDirection":{"developerInput":"Reuse the mailer.","recommendation":"Queue receipts.","rationale":"Handle outages.","rejectedAlternatives":["Send synchronously."]},
+            "title":"Orders","objective":"Proof","audience":"Users","behavior":"Mail","scope":"Orders","exclusions":""
+        })).unwrap();
+        let mut second = brief.stories[0].clone();
+        second.id = "s2".into();
+        second.priority = 2;
+        brief.stories.push(second);
+        let mut plan = FeaturePlanV1 {
+            criteria: vec![criterion("c1", "Mail arrives.")],
+            tasks: vec![task("t1", &["c1"], &[])],
+            foundation: false,
+        };
+        plan.criteria[0].story_ids = vec!["s1".into(), "s2".into()];
+        plan.tasks[0].story_ids = plan.criteria[0].story_ids.clone();
+        assert!(brief.story_errors().is_empty());
+        assert!(plan.story_findings(&brief).is_empty());
+        plan.tasks[0].story_ids.pop();
+        assert!(
+            plan.story_findings(&brief)
+                .iter()
+                .any(|f| f.target == "s2" && f.severity == CheckSeverityV1::High)
+        );
+        brief.success_criteria[0].criterion_ids = vec!["missing".into()];
+        assert!(
+            plan.story_findings(&brief)
+                .iter()
+                .any(|f| f.severity == CheckSeverityV1::Critical && f.target == "m1")
+        );
+        brief.success_criteria[1].criterion_ids = vec!["c1".into()];
+        assert!(
+            brief
+                .story_errors()
+                .iter()
+                .any(|(key, _)| *key == "successCriteria")
+        );
+        brief.stories[1].id = "s1".into();
+        assert!(
+            brief
+                .story_errors()
+                .iter()
+                .any(|(key, _)| *key == "stories")
+        );
+        brief.stories[1].id = "s2".into();
+        brief.stories[0].priority = 0;
+        assert!(
+            brief
+                .story_errors()
+                .iter()
+                .any(|(key, _)| *key == "stories")
+        );
+        brief.edge_cases[0].story_ids = vec!["unknown".into()];
+        assert!(
+            brief
+                .story_errors()
+                .iter()
+                .any(|(key, _)| *key == "edgeCases")
+        );
+    }
+
     fn task(id: &str, links: &[&str], depends: &[&str]) -> PlanTaskV1 {
         PlanTaskV1 {
             id: id.into(),
@@ -863,6 +976,7 @@ mod tests {
             kind: PlanTaskKindV1::Feature,
             description: "Do it.".into(),
             criteria: Vec::new(),
+            story_ids: Vec::new(),
             criterion_links: links.iter().map(|link| (*link).to_owned()).collect(),
             destination_hint: None,
             depends_on: depends
@@ -875,6 +989,7 @@ mod tests {
     fn criterion(id: &str, outcome: &str) -> PlanCriterionV1 {
         PlanCriterionV1 {
             id: id.into(),
+            story_ids: Vec::new(),
             outcome: outcome.into(),
             why: "Because.".into(),
             verify: "A test.".into(),

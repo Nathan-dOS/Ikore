@@ -271,6 +271,11 @@ impl PersistenceService {
                         "Feature tasks require the approved revision in the current wave",
                     ));
                 }
+                if !crate::feature_forge::service::creation_publication_ready(&tx, &f)? {
+                    return Err(invalid(
+                        "Finish publication before dispatching this feature revision.",
+                    ));
+                }
                 if !features.iter().any(|entry: &Feature| entry.id == f.id) {
                     features.push(f);
                 }
@@ -509,7 +514,14 @@ impl PersistenceService {
             if let Some(feature_id) = &t.draft.feature_id
                 && !features.iter().any(|f| &f.id == feature_id)
             {
-                features.push(feature(&db, project_id, feature_id)?);
+                let f = feature(&db, project_id, feature_id)?;
+                if !crate::feature_forge::service::creation_publication_ready(&db, &f)? {
+                    return Ok(DispatchGateStatus {
+                        blocked: true,
+                        ..Default::default()
+                    });
+                }
+                features.push(f);
             }
             drafts.push(t);
         }

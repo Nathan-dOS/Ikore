@@ -397,6 +397,38 @@ fn batch_guidance(manifest: &BatchManifest, inputs: &StageInputs) -> String {
             single_line(brief.scope.trim()),
             single_line(brief.exclusions.trim())
         ));
+        if !brief.stories.is_empty() {
+            // The batch references selected tasks by position, unlike Compass' local plan ids.
+            // The approval receipt is the only authority for this translation.
+            for (position, task) in manifest.tasks.iter().enumerate() {
+                if let Some(local) = brief.task_bindings.get(&task.id) {
+                    let ids = brief
+                        .task_stories
+                        .get(local)
+                        .map(|links| links.join(", "))
+                        .unwrap_or_default();
+                    let criteria = brief
+                        .task_criterion_links
+                        .get(local)
+                        .map(|links| links.join(", "))
+                        .unwrap_or_default();
+                    text.push_str(&format!(
+                        "task_{}: plan {}, stories [{}], criteria [{}]\n",
+                        position + 1,
+                        single_line(local),
+                        single_line(&ids),
+                        single_line(&criteria)
+                    ));
+                }
+            }
+            let scope = serde_json::json!({"stories":brief.stories,"edgeCases":brief.edge_cases,
+                "successCriteria":brief.success_criteria,"technicalDirection":brief.technical_direction,
+                "acceptanceCriteria":brief.criteria,"criterionStories":brief.criterion_stories});
+            text.push_str(&format!(
+                "Approved scope (post_use indicators are outside Integrator verification): {}\n",
+                single_line(&scope.to_string())
+            ));
+        }
         for decision in &brief.decisions {
             text.push_str(&format!("- decision: {}\n", single_line(decision)));
         }

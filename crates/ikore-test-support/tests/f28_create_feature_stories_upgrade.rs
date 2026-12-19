@@ -1,0 +1,161 @@
+//! Populated V111 -> V112 upgrade and interruption, including legacy brief and plan data.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Upgrade fixtures build fixed databases and assert exact rows."
+)]
+
+use ikore_core::persistence_service::PersistenceService;
+use rusqlite::{Connection, params};
+use std::fs;
+
+mod v112_migrations {
+    use refinery::embed_migrations;
+    embed_migrations!("../ikore-core/migrations");
+}
+
+fn populated_v111_database() -> (tempfile::TempDir, std::path::PathBuf, String) {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = data.path().join("repo");
+    fs::create_dir_all(workspace.join("src")).unwrap();
+    fs::write(
+        workspace.join("src/lib.rs"),
+        "pub fn ok() -> bool { true }\n",
+    )
+    .unwrap();
+    let path = data.path().join("ikore.db");
+    let mut db = Connection::open(&path).unwrap();
+    v112_migrations::migrations::runner()
+        .set_target(refinery::Target::Version(111))
+        .run(&mut db)
+        .unwrap();
+    let ws = workspace.to_string_lossy().into_owned();
+    db.execute(
+        "INSERT INTO projects(id,name,workspace_path,created_at,updated_at)
+         VALUES('p1','PrumoUpgrade',?1,'2026-12-19T00:00:00Z','2026-12-19T00:00:00Z')",
+        [&ws],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO cli_agent_configs(project_id,agent_role,execution_mode,backend,model,created_at,updated_at)
+         VALUES('p1','integrator','cli_process','claude','opus','2026-12-19T00:00:00Z','2026-12-19T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let empty_brief = r#"{"objective":"Charge","audience":"Owners","behavior":"Charges","scope":"Payments","exclusions":"","alternatives":[],"decisions":[],"pendingDecisions":[],"criteria":[],"tasks":[],"sources":[],"coverage":"partial","foundation":false}"#;
+    let empty_eval = r#"{"value":"","alignment":"","feasibility":"","usability":"","impact":null,"confidence":null,"effort":null}"#;
+    db.execute(
+        "INSERT INTO forge_features(id,project_id,title,original_idea,brief_json,evaluation_json,created_at,updated_at)
+         VALUES('feat-v111','p1','Receipts','Send receipts',?1,?2,'2026-12-19T00:00:00Z','2026-12-19T00:00:00Z')",
+        params![empty_brief, empty_eval],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO pipeline_executions(id,project_id,pipeline_id,storage,relative_path,
+             content_sha256,definition_json,trigger_kind,origin,status,created_at,updated_at)
+         VALUES('exec-v111','p1','builtin:create-feature','app','builtin:create-feature',
+                'sha','{}','manual','developer','running','2026-12-19T00:00:00Z','2026-12-19T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let v111_models = r#"{"amber":{"backend":"claude","model":"opus"},"compass":{"backend":"claude","model":"opus"},"prumo":{"backend":"claude","model":"haiku"},"sextant":{"backend":"claude","model":"haiku"}}"#;
+    let frozen = r#"{"branch":"main","revision":"abc","principles":[],"knownFeatures":[],"knownTasks":[],"inventory":["src/lib.rs"],"greenfield":false}"#;
+    db.execute(
+        "INSERT INTO forge_creations(id,project_id,feature_id,execution_id,seed_kind,seed_text,
+             frozen_json,models_json,budget_tokens,budget_ms,step,created_at,updated_at)
+         VALUES('cre-v111','p1','feat-v111','exec-v111','text','Send receipts',?1,?2,400000,2700000,
+                'assessment','2026-12-19T00:00:00Z','2026-12-19T00:00:00Z')",
+        params![frozen, v111_models],
+    )
+    .unwrap();
+    for (idx, agent) in ["amber", "compass", "prumo", "sextant"]
+        .into_iter()
+        .enumerate()
+    {
+        db.execute(
+            "INSERT INTO pipeline_node_runs(id,execution_id,agent_id,run_index,agent_version,
+                 agent_json,status,created_at,finished_at)
+             VALUES(?1,'exec-v111',?2,1,1,'{}','completed','2026-12-19T00:00:00Z','2026-12-19T00:00:01Z')",
+            params![format!("run-v111-{idx}"), agent],
+        )
+        .unwrap();
+    }
+    let brief_json = r#"{"title":"Receipts","objective":"Send receipts.","audience":"Customers.","behavior":"Emails receipts.","scope":"Email.","exclusions":"","decisions":[],"pendingDecisions":[],"assumptions":[],"suggestedPrerequisites":[],"sources":[]}"#;
+    let plan_json = r#"{"criteria":[{"id":"c1","outcome":"Sent in 60s.","why":"Proof.","verify":"Test."}],"tasks":[{"id":"t1","title":"Send email","kind":"feature","description":"Send.","criteria":[{"id":"t1-1","description":"Sent."}],"criterionLinks":["c1"],"dependsOn":[]}],"foundation":false}"#;
+    db.execute(
+        "INSERT INTO forge_creation_artifacts(creation_id,kind,version,artifact_json,notices_json,execution_run,created_at)
+         VALUES('cre-v111','brief',1,?1,'[]','run-v111-0','2026-12-19T00:00:01Z'),
+               ('cre-v111','plan',1,?2,'[]','run-v111-1','2026-12-19T00:00:01Z')",
+        params![brief_json, plan_json],
+    )
+    .unwrap();
+    (data, workspace, path.to_string_lossy().into_owned())
+}
+
+fn table_sql(path: &str) -> Vec<(String, String)> {
+    let db = Connection::open(path).unwrap();
+    db.prepare(
+        "SELECT name, sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL ORDER BY name",
+    )
+    .unwrap()
+    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[test]
+fn populated_v111_upgrade_preserves_legacy_approvals_and_rollback_reopens_once() {
+    let (data, _root, path) = populated_v111_database();
+    let before = table_sql(&path);
+    {
+        let mut db = Connection::open(&path).unwrap();
+        db.execute("INSERT INTO forge_creation_plan_reviews(id,creation_id,plan_version,review_version,node_run_id,verdict,summary,review_json,created_at)
+            VALUES('review','cre-v111',1,1,'run-v111-2','ok','Approved.','{\"summary\":\"Approved.\",\"findings\":[],\"checklist\":[]}','now')",[]).unwrap();
+        db.execute("UPDATE forge_creations SET approved_plan_version=1,approved_brief_version=1 WHERE id='cre-v111'",[]).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(include_str!(
+            "../../ikore-core/migrations/V112__forge_corrective_revisions.sql"
+        ))
+        .unwrap();
+        assert!(
+            tx.prepare("SELECT * FROM forge_corrective_revisions")
+                .is_ok()
+        );
+        drop(tx);
+    }
+    assert_eq!(before, table_sql(&path));
+    for _ in 0..2 {
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        let c = service.feature_creation("cre-v111").unwrap().unwrap();
+        assert_eq!(c.approved_versions, Some((1, 1)));
+        assert!(c.brief.unwrap().1.stories.is_empty());
+        assert!(c.plan.unwrap().1.tasks[0].story_ids.is_empty());
+        assert_eq!(c.plan_review.unwrap().1.summary, "Approved.");
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM forge_corrective_revisions",
+                [],
+                |row| row.get::<_, u32>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM refinery_schema_history WHERE version=112",
+                [],
+                |row| row.get::<_, u32>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+    let after = table_sql(&path);
+    assert!(before.iter().all(|table| after.contains(table)));
+}

@@ -16,6 +16,7 @@ historical check applies to the source and environment identified in that report
 | Feature 28 Sublayer 3G, cut 3 | [The architecture rule engine and the decisive proof of 3G](f28-3g-r3-rule-engine-2026-12-18.md) |
 | Feature 28 Sublayer 3G, BB1 | [The BB1 protocol, reference and offline rehearsal, before any model call](f28-3g-bb1-protocol-2026-12-18.md) |
 | Feature 28 Sublayer 3F, cut 1 | ["Create feature" as one pipeline execution, host verdicts, recovery, and measurement protocol](f28-3f-create-feature-r1-2026-12-19.md) |
+| Feature 28 Sublayer 3F, cut 3 | [Stories, approved direction, corrective revisions and story batches](f28-3f-create-feature-r3-2026-12-19.md) |
 | Feature 28 Sublayer 3F, cut 2 | [Prumo independent plan reviewer, `I9` + `N309` checklist, return loop, and `"Ask for another plan"`](f28-3f-create-feature-r2-2026-12-19.md) |
 | Feature 28 Sublayers 3A and 3B | [Repository pipeline files, graph engine and return loop](f28-3a-3b-pipeline-files-and-loop-2026-12-17.md) |
 | Feature 28 Sublayer 2D | [Timed terminal recording size & retention measurement](f28-2d-recording-size-2026-12-16.md) |

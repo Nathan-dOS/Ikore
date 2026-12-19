@@ -169,7 +169,7 @@ pub(crate) mod architecture_rules;
 pub(crate) mod forge_creation;
 pub use forge_creation::{
     CardDecision, CreationSeed, CreationStep, CreationView, FrozenContext, KnownTask,
-    PrinciplesFile, ReadyAction,
+    PrinciplesFile, ReadyAction, StoryBatchSuggestion,
 };
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;

@@ -1084,6 +1084,10 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
             "```json\n{}\n```",
             serde_json::json!({
                 "title": "Order receipts",
+                "stories": [{"id":"s1","title":"Receive a receipt","priority":1,"rationale":"Customers need proof.","independentTest":"Read the receipt in an empty inbox.","scenarios":[{"given":"A paid order","when":"The charge clears","then":"One receipt arrives"}]}],
+                "edgeCases": [{"id":"e1","description":"The mailer is offline.","storyIds":["s1"]}],
+                "successCriteria": [{"id":"m1","kind":"verifiable","description":"One receipt per charge.","storyIds":["s1"],"criterionIds":["c1"]},{"id":"m2","kind":"post_use","description":"Fewer support tickets.","storyIds":["s1"]}],
+                "technicalDirection":{"developerInput":null,"recommendation":"Queue receipts.","rationale":"Handle outages.","rejectedAlternatives":["Send synchronously."]},
                 "objective": "Send a receipt when an order is charged.",
                 "audience": "Shop customers.",
                 "behavior": "The customer gets a receipt by email after the charge.",
@@ -1108,11 +1112,11 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                     "```json\n{}\n```",
                     serde_json::json!({
                         "criteria": [
-                            {"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."},
-                            {"id": "c2", "outcome": "The receipt lists every line item.", "why": "Clarity.", "verify": "Unit test."}
+                            {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."},
+                            {"id": "c2", "storyIds": ["s1"], "outcome": "The receipt lists every line item.", "why": "Clarity.", "verify": "Unit test."}
                         ],
                         "tasks": [
-                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                         ],
                         "foundation": false
                     })
@@ -1134,11 +1138,11 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                     "```json\n{}\n```",
                     serde_json::json!({
                         "criteria": [
-                            {"id": "c1", "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
-                            {"id": "c2", "outcome": "Uncovered criterion.", "why": "Force loop exhaustion.", "verify": "Test."}
+                            {"id": "c1", "storyIds": ["s1"], "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
+                            {"id": "c2", "storyIds": ["s1"], "outcome": "Uncovered criterion.", "why": "Force loop exhaustion.", "verify": "Test."}
                         ],
                         "tasks": [
-                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                         ],
                         "foundation": false
                     })
@@ -1150,11 +1154,11 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                 "```json\n{}\n```",
                 serde_json::json!({
                     "criteria": [
-                        {"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
-                        {"id": "c2", "outcome": "Missing task criterion.", "why": "Return loop test.", "verify": "Test."}
+                        {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
+                        {"id": "c2", "storyIds": ["s1"], "outcome": "Missing task criterion.", "why": "Return loop test.", "verify": "Test."}
                     ],
                     "tasks": [
-                        {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                     ],
                     "foundation": false
                 })
@@ -1167,10 +1171,10 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                 "```json\n{}\n```",
                 serde_json::json!({
                     "criteria": [
-                        {"id": "c1", "outcome": "A receipt email is sent within 30 seconds of the charge.", "why": "Customers want fast proof.", "verify": "An integration test checks delivery under 30 seconds."}
+                        {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 30 seconds of the charge.", "why": "Customers want fast proof.", "verify": "An integration test checks delivery under 30 seconds."}
                     ],
                     "tasks": [
-                        {"id": "t1", "title": "Send the receipt email with retry", "kind": "feature", "description": "Send after charge with idempotent retry.", "criteria": [{"id": "t1-1", "description": "Sent once with retry."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        {"id": "t1", "title": "Send the receipt email with retry", "kind": "feature", "description": "Send after charge with idempotent retry.", "criteria": [{"id": "t1-1", "description": "Sent once with retry."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                     ],
                     "foundation": false
                 })
@@ -1180,10 +1184,10 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
             "```json\n{}\n```",
             serde_json::json!({
                 "criteria": [
-                    {"id": "c1", "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}
+                    {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}
                 ],
                 "tasks": [
-                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                 ],
                 "foundation": false
             })

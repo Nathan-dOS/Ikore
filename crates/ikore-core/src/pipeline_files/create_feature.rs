@@ -32,13 +32,17 @@ use super::pipeline_defaults::{
 use super::pipeline_engine::{NodeAnswer, NodeClaim, now_text};
 use super::{PersistenceService, PersistenceServiceError as Error};
 use crate::feature_forge::{
-    AcceptanceCriterion, AssumptionCategory, DependencyOrigin, Feature, FeatureAssumption,
-    FeatureBrief, FeatureEvaluation, TaskDraft, TaskKind, Wave,
+    AcceptanceCriterion, AssumptionCategory, DependencyOrigin, Feature, FeatureEvaluation,
+    TaskDraft, TaskKind, Wave,
 };
 use crate::pipeline_files::execution::{
     ExecutionTrigger, StartPipelineOutcome, StartPipelineRequest,
 };
 use crate::pipeline_files::registry::{DefinitionStorage, RunnableDefinition};
+
+#[path = "create_feature_stories.rs"]
+mod stories;
+pub use stories::StoryBatchSuggestion;
 
 /// Tokens one creation may spend before it asks for more (`N255`). Provisional until the
 /// measurement of cut 1 sets it.
@@ -65,6 +69,11 @@ pub enum CreationSeed {
     Text { text: String },
     /// A note, its text the first answer of the conversation.
     Note { note_id: String, text: String },
+    /// Enter the Plan step of an approved, delivered feature without reopening its conversation.
+    CorrectiveRevision {
+        feature_id: String,
+        missing_criteria: Vec<String>,
+    },
 }
 
 /// The step a creation stands at (`N249`).
@@ -123,6 +132,8 @@ pub struct FrozenContext {
     pub known_tasks: Vec<KnownTask>,
     pub inventory: Vec<String>,
     pub greenfield: bool,
+    #[serde(default)]
+    pub story_contract: bool,
 }
 
 /// A principles file, read once and kept with its digest.
@@ -171,6 +182,8 @@ pub struct CreationView {
     pub approved_versions: Option<(u32, u32)>,
     pub wave: Option<String>,
     pub wave_suggested: Option<String>,
+    #[serde(default)]
+    pub suggested_batches: Vec<StoryBatchSuggestion>,
 }
 
 /// The developer's answer to one card (`N113`, `N121`).
@@ -563,7 +576,9 @@ type CreationRecord = (
 
 fn creation_row(db: &Connection, column: &str, value: &str) -> Result<Option<CreationRow>, Error> {
     let sql = format!(
-        "SELECT id, project_id, feature_id, execution_id, seed_kind, seed_note_id, seed_text,
+        "SELECT id, project_id, CASE WHEN seed_kind='revision' THEN
+                (SELECT r.feature_id FROM forge_corrective_revisions r WHERE r.creation_id=forge_creations.id)
+                ELSE feature_id END, execution_id, seed_kind, seed_note_id, seed_text,
                 frozen_json, models_json, budget_tokens, step, pause_reason, approved_brief_version,
                 approved_plan_version, wave, wave_suggested
            FROM forge_creations WHERE {column}=?1"
@@ -819,7 +834,40 @@ impl PersistenceService {
         project_id: &str,
         seed: CreationSeed,
     ) -> Result<CreationView, Error> {
+        self.start_creation_checked(project_id, seed, None)
+    }
+
+    /// Start a correction bound to the revision the developer reviewed. Use this
+    /// entry for later deliveries, including when the same obligation is missing again.
+    pub fn start_corrective_revision(
+        &self,
+        project_id: &str,
+        feature_id: &str,
+        expected_revision: u64,
+        missing_criteria: Vec<String>,
+    ) -> Result<CreationView, Error> {
+        self.start_creation_checked(
+            project_id,
+            CreationSeed::CorrectiveRevision {
+                feature_id: feature_id.to_owned(),
+                missing_criteria,
+            },
+            Some(expected_revision),
+        )
+    }
+
+    fn start_creation_checked(
+        &self,
+        project_id: &str,
+        seed: CreationSeed,
+        expected: Option<u64>,
+    ) -> Result<CreationView, Error> {
         let (seed_kind, seed_note_id, seed_text) = match &seed {
+            CreationSeed::CorrectiveRevision { .. } => (
+                "revision",
+                None,
+                "Correct the selected missing criteria.".to_owned(),
+            ),
             CreationSeed::Text { text } => ("text", None, text.trim().to_owned()),
             CreationSeed::Note { note_id, text } => {
                 let note = note_id.trim();
@@ -855,15 +903,27 @@ impl PersistenceService {
                 "Set a CLI and a model for the Integrator to create features with agents.".into(),
             ));
         };
-        let feature = crate::feature_forge::service::create_feature_in_tx(
-            &tx,
-            &crate::feature_forge::CreateFeatureRequest {
-                project_id: project_id.to_owned(),
-                request_id: format!("creation-{}", Uuid::new_v4()),
-                title,
-                idea: seed_text.clone(),
-            },
-        )?;
+        let correction = stories::prepare_correction(&tx, project_id, &seed, expected)?;
+        if let Some(existing) = correction.as_ref().and_then(|r| r.existing.as_ref()) {
+            drop(tx);
+            drop(db);
+            return self
+                .feature_creation(existing)?
+                .ok_or_else(|| Error::NotFound("The correction disappeared.".into()));
+        }
+        let feature = if let Some(r) = &correction {
+            r.feature.clone()
+        } else {
+            crate::feature_forge::service::create_feature_in_tx(
+                &tx,
+                &crate::feature_forge::CreateFeatureRequest {
+                    project_id: project_id.to_owned(),
+                    request_id: format!("creation-{}", Uuid::new_v4()),
+                    title,
+                    idea: seed_text.clone(),
+                },
+            )?
+        };
         let known_features: Vec<(String, String)> = tx
             .prepare(
                 "SELECT id, title FROM forge_features
@@ -906,6 +966,7 @@ impl PersistenceService {
             known_tasks,
             inventory,
             greenfield,
+            story_contract: true,
         };
         let file = create_feature_definition(&models);
         let definition = json(&file)?;
@@ -945,7 +1006,11 @@ impl PersistenceService {
             params![
                 creation,
                 project_id,
-                feature.id,
+                if correction.is_some() {
+                    format!("revision:{creation}")
+                } else {
+                    feature.id.clone()
+                },
                 execution_id,
                 seed_kind,
                 seed_note_id,
@@ -957,6 +1022,9 @@ impl PersistenceService {
                 now
             ],
         )?;
+        if let Some(source) = &correction {
+            stories::reuse_brief(&tx, &creation, &execution_id, source, &now)?;
+        }
         if let Some(note_id) = &seed_note_id {
             tx.execute(
                 "INSERT OR IGNORE INTO companion_note_feature_links(
@@ -1067,7 +1135,13 @@ impl PersistenceService {
         {
             notices.extend(list);
         }
+        let suggested_batches = if matches!(row.step, CreationStep::Wave | CreationStep::Ready) {
+            self.story_batches_in(&db, &row)?
+        } else {
+            Vec::new()
+        };
         Ok(Some(CreationView {
+            suggested_batches,
             spent_tokens: spent_tokens(&db, &row.execution_id)?,
             id: row.id,
             feature_id: row.feature_id,
@@ -1127,6 +1201,18 @@ impl PersistenceService {
             }
             part
         };
+        if creation.seed_kind == "revision" {
+            let missing = stories::missing(&db, &creation)?;
+            let f = crate::feature_forge::service::feature(
+                &db,
+                &creation.project_id,
+                &creation.feature_id,
+            )?;
+            text.push_str(&format!("### Corrective scope for approved revision {}\nReview only these obligations. The rest of the frozen Brief remains covered by the base revision.\n",f.revision));
+            let obligations: Vec<_>=missing.iter().map(|c|serde_json::json!({"id":c.id,"description":c.description,
+                        "storyIds":f.brief.criterion_stories.get(&c.id).cloned().unwrap_or_default()})).collect();
+            text.push_str(&format!("### Missing criteria for this corrective revision\n{}\nPreserve ids and storyIds. Copy each description as outcome, splitting off its exact verification at ' Verify: ' when present.\n",json(&obligations)?));
+        }
         match claim.agent.id.as_str() {
             AMBER => {
                 text.push_str(&match creation.seed_kind.as_str() {
@@ -1538,7 +1624,29 @@ impl PersistenceService {
                 )));
             }
         };
-        let mut failures = Vec::new();
+        if creation.seed_kind == "revision" {
+            return Err(Error::Validation(
+                "A corrective revision reuses the approved brief.".into(),
+            ));
+        }
+        let mut failures = stories::brief_checks(&brief, creation.frozen.story_contract);
+        if json(&brief)?.len() > crate::feature_forge::service::MAX_BRIEF_BYTES {
+            failures.push(check(
+                "briefSize",
+                "Reduce the Brief to at most 250000 UTF-8 bytes, including its structured fields.",
+            ));
+        }
+        if let Some(input) = brief
+            .technical_direction
+            .as_ref()
+            .and_then(|d| d.developer_input.as_deref())
+            && !stories::human_input(tx, creation, input)?
+        {
+            failures.push(check(
+                "technicalDirection.developerInput",
+                "Quote the developer's exact technical input or omit developerInput.",
+            ));
+        }
         for (field, text, max_chars) in [
             ("title", &brief.title, 200usize),
             ("objective", &brief.objective, 20_000),
@@ -1808,7 +1916,10 @@ impl PersistenceService {
             }
         };
         let mut findings = plan.check();
-        let mut prose = Vec::new();
+        let (_, brief, _) = latest_artifact::<FeatureBriefV1>(tx, &creation.id, "brief")?
+            .ok_or_else(|| Error::Validation("A plan needs a frozen brief.".into()))?;
+        let (story_findings, mut prose) = stories::plan_checks(tx, creation, &brief, &plan)?;
+        findings.extend(story_findings);
         if plan.tasks.len() > 100 {
             prose.push(check("tasks", "A Plan may contain at most 100 tasks."));
         }
@@ -1901,7 +2012,19 @@ impl PersistenceService {
             )));
         }
         // The batch the tasks fit in, with the admission's own count (ADR-016).
-        let fit = self.plan_batch_fit_in(tx, creation, &plan)?;
+        let manifest = self.plan_preview_in(tx, creation, &brief, &plan)?;
+        if json(&manifest.features[0].brief)?.len() > crate::feature_forge::service::MAX_BRIEF_BYTES
+        {
+            return Ok(SettleOutcome::Rejected(digest(
+                LoopTrigger::HostCheckFailed,
+                vec![check(
+                    "briefSize",
+                    "The approved brief including tasks would exceed 250000 UTF-8 bytes. Shorten or split the plan.",
+                )],
+                None,
+            )));
+        }
+        let fit = self.plan_batch_fit_in(tx, creation, &plan, &manifest)?;
         if let Some(warning) = fit {
             findings.push(PlanFindingV1 {
                 severity: CheckSeverityV1::High,
@@ -1981,7 +2104,11 @@ impl PersistenceService {
                             description: criterion.description.clone(),
                         })
                         .collect(),
-                    dependencies: Vec::new(),
+                    dependencies: task
+                        .depends_on
+                        .iter()
+                        .map(|id| format!("{}:{id}", creation.id))
+                        .collect(),
                     feature_id: Some(creation.feature_id.clone()),
                 },
                 feature_revision: None,
@@ -1998,26 +2125,13 @@ impl PersistenceService {
         db: &Connection,
         creation: &CreationRow,
         plan: &FeaturePlanV1,
+        manifest: &crate::feature_forge::BatchManifest,
     ) -> Result<Option<String>, Error> {
-        let feature =
-            crate::feature_forge::service::feature(db, &creation.project_id, &creation.feature_id)?;
-        let manifest = crate::feature_forge::BatchManifest {
-            schema_version: 1,
-            title: feature.title.clone(),
-            tasks: self.work_tasks_of(creation, plan),
-            features: vec![feature],
-            feature_dependencies: Vec::new(),
-            path_confirmation_source: Default::default(),
-            task_destinations: Vec::new(),
-            destination_notices: Vec::new(),
-        };
         let limit = PersistenceService::runtime_config_from(db)?.context_chars_limit;
-        let budget = crate::feature_forge::batch_budget::assess_batch_context(
-            &manifest,
-            crate::orchestration::PipelineVersion::BATCH,
-            limit,
-        )
-        .map_err(|error| Error::Runtime(error.to_string()))?;
+        let (budget, warning) = self.preview_cost_in(db, creation, plan, manifest, limit)?;
+        if warning.is_some() {
+            return Ok(warning);
+        }
         Ok((!budget.fits()).then(|| {
             format!(
                 "The plan does not fit one batch: {} characters for a limit of {}. Split it into smaller features or batches.",
@@ -2387,16 +2501,27 @@ impl PersistenceService {
                 None,
             )));
         }
-        let feature =
-            crate::feature_forge::service::feature(tx, &creation.project_id, &creation.feature_id)?;
-        crate::feature_forge::service::insert_preflight_finding(
-            tx,
-            &creation.project_id,
-            &feature,
-            node_run_id,
-            &decisions,
-            &conflicts,
-        )?;
+        if creation.seed_kind == "revision" {
+            stories::missing(tx, creation)?;
+            tx.execute("INSERT INTO forge_corrective_assessments(creation_id,node_run_id,inputs_json,conflicts_json)
+                VALUES(?1,?2,?3,?4) ON CONFLICT(creation_id,node_run_id) DO UPDATE SET
+                inputs_json=excluded.inputs_json,conflicts_json=excluded.conflicts_json",
+                params![creation.id,node_run_id,json(&decisions)?,json(&conflicts)?])?;
+        } else {
+            let feature = crate::feature_forge::service::feature(
+                tx,
+                &creation.project_id,
+                &creation.feature_id,
+            )?;
+            crate::feature_forge::service::insert_preflight_finding(
+                tx,
+                &creation.project_id,
+                &feature,
+                node_run_id,
+                &decisions,
+                &conflicts,
+            )?;
+        }
         store_artifact(
             tx,
             &creation.id,
@@ -2532,9 +2657,14 @@ impl PersistenceService {
                 "A finished, archived or stopped creation cannot change.".into(),
             ));
         }
+        if creation.seed_kind == "revision" && step == CreationStep::Conversation {
+            return Err(Error::Validation(
+                "Start at Plan to preserve the approved brief.".into(),
+            ));
+        }
         // Once Pronto Phase 1 has committed the approved feature revision, no further step edits
         // are allowed: finish/reconcile the committed publication instead (`C2`, `N249`).
-        if pronto_phase1_committed(&tx, &creation.project_id, &creation.feature_id)? {
+        if pronto_phase1_committed(&tx, &creation)? {
             return Err(Error::Validation(
                 "This feature's approval has already committed; resolve publication and finish it."
                     .into(),
@@ -2776,6 +2906,11 @@ impl PersistenceService {
             if creation.step == CreationStep::Stopped {
                 tx.commit()?;
                 return Ok(());
+            }
+            if creation.step == CreationStep::Ready && pronto_phase1_committed(&tx, &creation)? {
+                return Err(Error::Validation(
+                    "Finish the already approved publication before leaving this creation.".into(),
+                ));
             }
             let processes = super::pipeline_engine::stop_execution_in(
                 &tx,
@@ -3311,6 +3446,11 @@ impl PersistenceService {
                     "A finished, archived or stopped creation cannot be archived.".into(),
                 ));
             }
+            if creation.step == CreationStep::Ready && pronto_phase1_committed(&tx, &creation)? {
+                return Err(Error::Validation(
+                    "Finish the already approved publication before leaving this creation.".into(),
+                ));
+            }
             let processes = super::pipeline_engine::stop_execution_in(
                 &tx,
                 &creation.execution_id,
@@ -3318,17 +3458,16 @@ impl PersistenceService {
                 Some("The developer archived this feature creation."),
                 &now,
             )?;
-            let feature = crate::feature_forge::service::feature(
-                &tx,
-                &creation.project_id,
-                &creation.feature_id,
-            )?;
-            crate::feature_forge::service::editable_feature(&tx, &feature, feature.revision)?;
-            tx.execute(
-                "UPDATE forge_features SET state='archived', archive_reason=?2, wave=NULL, updated_at=?3
-                  WHERE id=?1",
-                params![creation.feature_id, reason, now],
-            )?;
+            if creation.seed_kind != "revision" {
+                let feature = crate::feature_forge::service::feature(
+                    &tx,
+                    &creation.project_id,
+                    &creation.feature_id,
+                )?;
+                crate::feature_forge::service::editable_feature(&tx, &feature, feature.revision)?;
+                tx.execute("UPDATE forge_features SET state='archived', archive_reason=?2, wave=NULL, updated_at=?3 WHERE id=?1",
+                   params![creation.feature_id,reason,now])?;
+            }
             tx.execute(
                 "UPDATE forge_creations
                     SET step='archived', archive_reason=?2, pause_reason=NULL, updated_at=?3
@@ -3571,7 +3710,7 @@ impl PersistenceService {
         if !matches!(creation.step, CreationStep::Wave | CreationStep::Ready) {
             return Err(Error::Validation("The wave is not open yet.".into()));
         }
-        if pronto_phase1_committed(&tx, &creation.project_id, &creation.feature_id)? {
+        if pronto_phase1_committed(&tx, &creation)? {
             return Err(Error::Validation(
                 "This feature's approval has already committed; resolve publication and finish it."
                     .into(),
@@ -3604,6 +3743,12 @@ impl PersistenceService {
             let creation = creation_row(&tx, "id", creation_id)?
                 .ok_or_else(|| Error::NotFound("No such creation.".into()))?;
             if creation.step == CreationStep::Done {
+                let receipt:Option<String>=tx.query_row(
+                    "SELECT receipt_json FROM forge_creation_approvals WHERE creation_id=?1 AND receipt_json IS NOT NULL",
+                    [&creation.id],|row|row.get(0)).optional()?;
+                if let Some(raw) = receipt {
+                    return serde_json::from_str(&raw).map_err(|e| Error::Runtime(e.to_string()));
+                }
                 let feature = crate::feature_forge::service::feature(
                     &tx,
                     &creation.project_id,
@@ -3631,13 +3776,7 @@ impl PersistenceService {
             // Recovery check (`F28-Q46`): if Phase 1 already committed before a crash or
             // publication conflict, reuse the committed revision instead of duplicating tasks or
             // outbox events.
-            let already_committed = previous.approved_revision == Some(previous.revision)
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM forge_publications
-                        WHERE feature_id=?1 AND revision=?2)",
-                    params![previous.id, previous.revision],
-                    |row| row.get::<_, bool>(0),
-                )?;
+            let already_committed = pronto_phase1_committed(&tx, &creation)?;
             let placed = if already_committed {
                 previous
             } else {
@@ -3723,71 +3862,8 @@ impl PersistenceService {
                         content_sha256: hash,
                     });
                 }
-                let positions: BTreeMap<&str, usize> = plan
-                    .tasks
-                    .iter()
-                    .enumerate()
-                    .map(|(index, task)| (task.id.as_str(), index + 1))
-                    .collect();
-                let mut legacy = FeatureBrief {
-                    assumptions: brief
-                        .assumptions
-                        .iter()
-                        .map(|assumption| FeatureAssumption {
-                            id: assumption.id.clone(),
-                            text: assumption.text.clone(),
-                            category: assumption_category(assumption.category),
-                            reason: assumption.reason.clone(),
-                            review: None,
-                        })
-                        .collect(),
-                    objective: brief.objective.clone(),
-                    audience: brief.audience.clone(),
-                    behavior: brief.behavior.clone(),
-                    scope: brief.scope.clone(),
-                    exclusions: brief.exclusions.clone(),
-                    alternatives: Vec::new(),
-                    decisions: brief.decisions.clone(),
-                    pending_decisions: brief.pending_decisions.clone(),
-                    criteria: plan
-                        .criteria
-                        .iter()
-                        .map(|criterion| AcceptanceCriterion {
-                            id: criterion.id.clone(),
-                            description: format!(
-                                "{} Verify: {}",
-                                criterion.outcome, criterion.verify
-                            ),
-                        })
-                        .collect(),
-                    tasks: plan
-                        .tasks
-                        .iter()
-                        .map(|task| TaskDraft {
-                            title: task.title.clone(),
-                            kind: task_kind(task.kind),
-                            description: task.description.clone(),
-                            criteria: task
-                                .criteria
-                                .iter()
-                                .map(|criterion| AcceptanceCriterion {
-                                    id: criterion.id.clone(),
-                                    description: criterion.description.clone(),
-                                })
-                                .collect(),
-                            dependencies: task
-                                .depends_on
-                                .iter()
-                                .filter_map(|dependency| positions.get(dependency.as_str()))
-                                .map(|position| format!("proposal:{position}"))
-                                .collect(),
-                            feature_id: None,
-                        })
-                        .collect(),
-                    sources,
-                    coverage: "partial".into(),
-                    foundation: plan.foundation,
-                };
+                let mut legacy =
+                    stories::approved_brief_for_plan(&creation, &previous, &brief, &plan, sources);
                 let evaluation = FeatureEvaluation {
                     value: assessment.dimensions.value.clone(),
                     alignment: assessment.dimensions.alignment.clone(),
@@ -3859,12 +3935,14 @@ impl PersistenceService {
                     params![creation.feature_id, brief.title.trim()],
                 )?;
                 let current_revision = previous.revision + 1;
-                carry_preflight_finding_to_revision(
-                    &tx,
-                    &previous.id,
-                    previous.revision,
-                    current_revision,
-                )?;
+                if creation.seed_kind != "revision" {
+                    carry_preflight_finding_to_revision(
+                        &tx,
+                        &previous.id,
+                        previous.revision,
+                        current_revision,
+                    )?;
+                }
                 crate::feature_forge::service::apply_evaluation(
                     &tx,
                     &creation.feature_id,
@@ -3876,11 +3954,13 @@ impl PersistenceService {
                     &creation.project_id,
                     &creation.feature_id,
                 )?;
-                let approved = crate::feature_forge::service::apply_approval(
+                stories::record_approval(&tx, &creation, &current)?;
+                let approved = crate::feature_forge::service::approve_revision(
                     &tx,
                     &creation.project_id,
                     &current,
                     current.revision,
+                    creation.seed_kind != "revision",
                 )?;
                 let ready_action_db = match action {
                     ReadyAction::LeaveInWave => "leave_in_wave",
@@ -3953,6 +4033,11 @@ impl PersistenceService {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
+            "UPDATE forge_creation_approvals SET receipt_json=?2
+            WHERE creation_id=?1 AND receipt_json IS NULL AND revision=?3",
+            params![creation.id, json(&placed)?, placed.revision],
+        )?;
+        tx.execute(
             "UPDATE forge_creations SET step='done', pause_reason=NULL, updated_at=?2
               WHERE id=?1 AND step='ready'",
             params![creation.id, now],
@@ -3968,8 +4053,10 @@ impl PersistenceService {
             .connection()?
             .prepare(
                 "SELECT c.id, c.ready_action FROM forge_creations c
-                   JOIN forge_features f ON f.id=c.feature_id
+                   LEFT JOIN forge_corrective_revisions r ON r.creation_id=c.id
+                   JOIN forge_features f ON f.id=COALESCE(r.feature_id,c.feature_id)
                   WHERE c.project_id=?1 AND c.step='ready'
+                    AND (c.seed_kind<>'revision' OR r.published_revision=f.revision)
                     AND f.approved_revision = f.revision
                     AND EXISTS(
                         SELECT 1 FROM forge_publications p
@@ -4003,8 +4090,9 @@ impl PersistenceService {
                   WHERE p.state='pending'
                  UNION
                  SELECT DISTINCT c.project_id FROM forge_creations c
-                   JOIN forge_features f ON f.id=c.feature_id
-                  WHERE c.step='ready' AND f.approved_revision = f.revision",
+                   LEFT JOIN forge_corrective_revisions r ON r.creation_id=c.id
+                   JOIN forge_features f ON f.id=COALESCE(r.feature_id,c.feature_id)
+                  WHERE c.step='ready' AND (c.seed_kind<>'revision' OR r.published_revision=f.revision) AND f.approved_revision = f.revision",
             )?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -4111,20 +4199,26 @@ fn parse_assessment_answer(raw: &str) -> Result<FeatureAssessmentV1, serde_json:
 
 /// True when Pronto Phase 1 has already committed an approved revision with a durable publication
 /// row for this creation's feature (`C2`).
-fn pronto_phase1_committed(
-    db: &Connection,
-    project_id: &str,
-    feature_id: &str,
-) -> Result<bool, Error> {
-    Ok(db.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM forge_features f
-              JOIN forge_publications p ON p.feature_id=f.id AND p.revision=f.revision
-             WHERE f.project_id=?1 AND f.id=?2 AND f.approved_revision = f.revision
-        )",
-        params![project_id, feature_id],
-        |row| row.get(0),
-    )?)
+fn pronto_phase1_committed(db: &Connection, c: &CreationRow) -> Result<bool, Error> {
+    let approval: Option<u64> = db
+        .query_row(
+            "SELECT revision FROM forge_creation_approvals WHERE creation_id=?1 AND feature_id=?2",
+            params![c.id, c.feature_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if c.seed_kind == "revision" && approval.is_none() {
+        return Ok(false);
+    }
+    let published:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM forge_features f JOIN forge_publications p
+        ON p.feature_id=f.id AND p.revision=f.revision WHERE f.project_id=?1 AND f.id=?2 AND f.approved_revision=f.revision
+        AND (?3 IS NULL OR f.revision=?3))",params![c.project_id,c.feature_id,approval],|row|row.get(0))?;
+    if approval.is_some() && !published {
+        return Err(Error::Validation(
+            "The approved revision changed during publication.".into(),
+        ));
+    }
+    Ok(published)
 }
 
 /// Checks creation budget inside `finish_pipeline_node`'s transaction after `finished_at` and
@@ -4216,6 +4310,20 @@ fn creation_blockers_in(
     }) {
         return Err(Error::Validation("The plan has a critical finding.".into()));
     }
+    if let (Some((_, b, _)), Some((_, p, _))) = (&brief, &plan) {
+        let (findings, failures) = stories::plan_checks(db, creation, b, p)?;
+        if findings
+            .iter()
+            .any(|f| f.severity == CheckSeverityV1::Critical)
+            || !failures.is_empty()
+            || (creation.seed_kind != "revision"
+                && !stories::brief_checks(b, creation.frozen.story_contract).is_empty())
+        {
+            return Err(Error::Validation(
+                "The frozen stories and plan need a new review.".into(),
+            ));
+        }
+    }
     // C2: require the latest Sextant run to be completed and backed by a fresh assessment artifact
     // so an exhausted or superseded Sextant cannot be bypassed with an older assessment.
     let latest_sextant: Option<(String, String)> = db
@@ -4250,16 +4358,22 @@ fn creation_blockers_in(
     }
     let feature =
         crate::feature_forge::service::feature(db, &creation.project_id, &creation.feature_id)?;
-    if let Some(finding) =
+    let assessed_hash = if creation.seed_kind == "revision" {
+        stories::missing(db, creation)?;
+        Some(stories::draft_inputs_hash(db, creation, &sextant_run_id)?)
+    } else if let Some(finding) =
         crate::feature_forge::service::preflight_finding_for(db, &feature.id, feature.revision)?
     {
         if finding.blocking > 0
             && finding.resolution != crate::feature_forge::preflight::PreflightResolution::Dismissed
         {
-            return Err(Error::Validation(
-                "A blocking architecture conflict needs a decision first: adjust the feature, propose a decision or dismiss it with a reason.".into(),
-            ));
+            return Err(Error::Validation("A blocking architecture conflict needs a decision first: adjust the feature, propose a decision or dismiss it with a reason.".into()));
         }
+        Some(finding.inputs_sha256)
+    } else {
+        None
+    };
+    if let Some(hash) = assessed_hash {
         // Verify preflight decisions have not changed since Sextant assessed (`M3`, `M6`).
         let root: String = db.query_row(
             "SELECT workspace_path FROM projects WHERE id=?1",
@@ -4275,7 +4389,7 @@ fn creation_blockers_in(
             ),
             None => crate::feature_forge::preflight::read_agent_only_decisions(Path::new(&root)),
         };
-        if current.sha256() != finding.inputs_sha256 {
+        if current.sha256() != hash {
             return Err(Error::Validation(
                 "preflight_stale: the project's decisions changed since the assessment; redo the assessment before approving.".into(),
             ));

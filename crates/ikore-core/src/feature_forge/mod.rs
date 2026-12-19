@@ -16,10 +16,14 @@ mod start;
 
 use crate::orchestration::SourceRevision;
 pub use failure::*;
+use ikore_contracts::forge::{
+    BriefEdgeCaseV1, BriefStoryV1, BriefSuccessCriterionV1, TechnicalDirectionV1,
+};
 pub use runtime::*;
 use serde::{Deserialize, Serialize};
 pub use service::*;
 pub use start::*;
+use std::collections::BTreeMap;
 
 pub const BATCH_PIPELINE_VERSION: u8 = crate::orchestration::PipelineVersion::BATCH.as_u8();
 
@@ -107,6 +111,25 @@ pub struct WorkTask {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeatureBrief {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stories: Vec<BriefStoryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_cases: Vec<BriefEdgeCaseV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub success_criteria: Vec<BriefSuccessCriterionV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technical_direction: Option<TechnicalDirectionV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_plan_ids: Vec<String>,
+    /// Work task UUID to the stable Compass id of this revision. Assigned by the host only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_bindings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub criterion_stories: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_stories: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_criterion_links: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumptions: Vec<FeatureAssumption>,
     pub objective: String,

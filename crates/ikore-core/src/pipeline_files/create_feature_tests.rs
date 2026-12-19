@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::feature_forge::{CreateFeatureRequest, FeatureForgeService};
+use crate::feature_forge::{CreateFeatureRequest, FeatureBrief, FeatureForgeService};
 use crate::llm::{Clock, JitterSource};
 use crate::persistence_service::CreateProjectRequest;
 use crate::persistence_service::pipeline_checkpoints::{
@@ -274,6 +274,10 @@ fn brief(prerequisite: &str) -> String {
         "```json\n{}\n```",
         json!({
             "title": "Order receipts",
+            "stories": [{"id":"s1","title":"Receive a receipt","priority":1,"rationale":"Customers need proof.","independentTest":"Read the receipt in an empty inbox.","scenarios":[{"given":"A paid order","when":"The charge clears","then":"One receipt arrives"}]}],
+            "edgeCases": [{"id":"e1","description":"The mailer is offline.","storyIds":["s1"]}],
+            "successCriteria": [{"id":"m1","kind":"verifiable","description":"One receipt per charge.","storyIds":["s1"],"criterionIds":["c1"]},{"id":"m2","kind":"post_use","description":"Fewer support tickets.","storyIds":["s1"]}],
+            "technicalDirection":{"developerInput":null,"recommendation":"Queue receipts.","rationale":"Handle outages.","rejectedAlternatives":["Send synchronously."]},
             "objective": "Send a receipt when an order is charged.",
             "audience": "Shop customers.",
             "behavior": "The customer gets a receipt by email after the charge.",
@@ -290,16 +294,16 @@ fn brief(prerequisite: &str) -> String {
 
 fn plan(with_gap: bool) -> String {
     let mut criteria = vec![
-        json!({"id": "c1", "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}),
+        json!({"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}),
     ];
     if with_gap {
-        criteria.push(json!({"id": "c2", "outcome": "The receipt lists every item.", "why": "Clarity.", "verify": "A unit test."}));
+        criteria.push(json!({"id": "c2", "storyIds": ["s1"], "outcome": "The receipt lists every item.", "why": "Clarity.", "verify": "A unit test."}));
     }
     format!(
         "```json\n{}\n```",
         json!({
             "criteria": criteria,
-            "tasks": [{"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}],
+            "tasks": [{"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}],
             "foundation": false
         })
     )
@@ -1584,11 +1588,11 @@ fn multi_task_cycle_and_exhausted_loop_open_loop_exhausted_checkpoint_and_recove
     let cyclic_plan = format!(
         "```json\n{}\n```",
         json!({
-            "criteria": [{"id": "c1", "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
+            "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
             "tasks": [
-                {"id": "t1", "title": "Step one", "kind": "feature", "description": "Do step one.", "criteria": [{"id": "t1-1", "description": "Done."}], "criterionLinks": ["c1"], "dependsOn": ["t3"]},
-                {"id": "t2", "title": "Step two", "kind": "feature", "description": "Do step two.", "criteria": [{"id": "t2-1", "description": "Done."}], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
-                {"id": "t3", "title": "Step three", "kind": "feature", "description": "Do step three.", "criteria": [{"id": "t3-1", "description": "Done."}], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+                {"id": "t1", "title": "Step one", "kind": "feature", "description": "Do step one.", "criteria": [{"id": "t1-1", "description": "Done."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t3"]},
+                {"id": "t2", "title": "Step two", "kind": "feature", "description": "Do step two.", "criteria": [{"id": "t2-1", "description": "Done."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+                {"id": "t3", "title": "Step three", "kind": "feature", "description": "Do step three.", "criteria": [{"id": "t3-1", "description": "Done."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
             ],
             "foundation": false
         })
@@ -2691,6 +2695,10 @@ fn adversarial_guards_cover_security_state_machines_loops_and_starvation() {
     let amber = project.claim(AMBER);
     let raw_with_backticks = json!({
         "title": "Order receipts",
+        "stories": [{"id":"s1","title":"Receive a receipt","priority":1,"rationale":"Customers need proof.","independentTest":"Read the receipt in an empty inbox.","scenarios":[{"given":"A paid order","when":"The charge clears","then":"One receipt arrives"}]}],
+        "edgeCases": [{"id":"e1","description":"The mailer is offline.","storyIds":["s1"]}],
+        "successCriteria": [{"id":"m1","kind":"verifiable","description":"One receipt per charge.","storyIds":["s1"],"criterionIds":["c1"]},{"id":"m2","kind":"post_use","description":"Fewer support tickets.","storyIds":["s1"]}],
+        "technicalDirection":{"developerInput":null,"recommendation":"Queue receipts.","rationale":"Handle outages.","rejectedAlternatives":["Send synchronously."]},
         "objective": "Send a receipt formatted as ```text\\nTotal: 10\\n``` after charging.",
         "audience": "Shop customers.",
         "behavior": "The customer receives an email receipt.",
@@ -2783,6 +2791,10 @@ fn adversarial_guards_cover_security_state_machines_loops_and_starvation() {
     let amber = project.claim(AMBER);
     let brief_without_a1 = json!({
         "title": "Order receipts",
+        "stories": [{"id":"s1","title":"Receive a receipt","priority":1,"rationale":"Customers need proof.","independentTest":"Read the receipt in an empty inbox.","scenarios":[{"given":"A paid order","when":"The charge clears","then":"One receipt arrives"}]}],
+        "edgeCases": [{"id":"e1","description":"The mailer is offline.","storyIds":["s1"]}],
+        "successCriteria": [{"id":"m1","kind":"verifiable","description":"One receipt per charge.","storyIds":["s1"],"criterionIds":["c1"]},{"id":"m2","kind":"post_use","description":"Fewer support tickets.","storyIds":["s1"]}],
+        "technicalDirection":{"developerInput":null,"recommendation":"Queue receipts.","rationale":"Handle outages.","rejectedAlternatives":["Send synchronously."]},
         "objective": "Send a receipt when an order is charged.",
         "audience": "Shop customers.",
         "behavior": "The customer gets a receipt by email.",
@@ -2983,8 +2995,8 @@ fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why()
 
     // Bad plan 1: vague criterion ("fast" without a measure).
     let vague_plan = json!({
-        "criteria": [{"id": "c1", "outcome": "A receipt email is fast.", "why": "UX.", "verify": "Check."}],
-        "tasks": [{"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "dependsOn": []}],
+        "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is fast.", "why": "UX.", "verify": "Check."}],
+        "tasks": [{"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []}],
         "foundation": false
     })
     .to_string();
@@ -3070,10 +3082,10 @@ fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why()
 
     // Bad plan 2: out-of-scope task (Brief excludes printed receipts!).
     let out_of_scope_plan = json!({
-        "criteria": [{"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
+        "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
         "tasks": [
-            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "criterionLinks": ["c1"], "dependsOn": []},
-            {"id": "t2", "title": "Print thermal paper receipt", "kind": "feature", "description": "Print paper copies.", "criteria": [{"id": "t2-1", "description": "Prints."}], "criterionLinks": ["c1"], "dependsOn": []}
+            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Print thermal paper receipt", "kind": "feature", "description": "Print paper copies.", "criteria": [{"id": "t2-1", "description": "Prints."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []}
         ],
         "foundation": false
     })
@@ -3163,9 +3175,9 @@ fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why()
     let amber = project.claim(AMBER);
     assert!(answered(&project.answer(&amber, &brief(&project.billing))));
     let overbatch_no_foundation = json!({
-        "criteria": [{"id": "c1", "outcome": "Orders are stored within 50 ms.", "why": "Core.", "verify": "Integration test."}],
+        "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "Orders are stored within 50 ms.", "why": "Core.", "verify": "Integration test."}],
         "tasks": [
-            {"id": "t1", "title": "Build full order engine", "kind": "feature", "description": "Implement complete order engine. ".repeat(120), "criteria": [{"id": "t1-1", "description": "Works."}], "criterionLinks": ["c1"], "dependsOn": []}
+            {"id": "t1", "title": "Build full order engine", "kind": "feature", "description": "Implement complete order engine. ".repeat(120), "criteria": [{"id": "t1-1", "description": "Works."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []}
         ],
         "foundation": false
     })
@@ -3488,11 +3500,11 @@ fn ask_for_another_plan_sends_only_unsent_pertinent_card_notes_keeps_plan_v1_int
     assert!(answered(&project.answer(&amber, &brief(&project.billing))));
 
     let plan_v1 = json!({
-        "criteria": [{"id": "c1", "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."}],
+        "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."}],
         "tasks": [
-            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "criterionLinks": ["c1"], "dependsOn": []},
-            {"id": "t2", "title": "Deliver receipt email", "kind": "feature", "description": "Call mail relay.", "criteria": [{"id": "t2-1", "description": "Delivered."}], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
-            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Deliver receipt email", "kind": "feature", "description": "Call mail relay.", "criteria": [{"id": "t2-1", "description": "Delivered."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
         ],
         "foundation": false
     })
@@ -3560,11 +3572,11 @@ fn ask_for_another_plan_sends_only_unsent_pertinent_card_notes_keeps_plan_v1_int
     );
 
     let plan_v2 = json!({
-        "criteria": [{"id": "c1", "outcome": "A receipt email is sent within 30 seconds.", "why": "Proof.", "verify": "Integration test."}],
+        "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 30 seconds.", "why": "Proof.", "verify": "Integration test."}],
         "tasks": [
-            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "criterionLinks": ["c1"], "dependsOn": []},
-            {"id": "t2", "title": "Deliver receipt email with retry", "kind": "feature", "description": "Call mail relay with bounded retry.", "criteria": [{"id": "t2-1", "description": "Delivered once."}], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
-            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Deliver receipt email with retry", "kind": "feature", "description": "Call mail relay with bounded retry.", "criteria": [{"id": "t2-1", "description": "Delivered once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
         ],
         "foundation": false
     })
@@ -3984,3 +3996,6 @@ fn prumo_adversarial_guards_cover_c1_c4_h2_h4_h6_m1_m2_m4_m6_and_l1_l2() {
         Some("loop_exhausted")
     );
 }
+
+#[path = "create_feature_story_tests.rs"]
+mod story_tests;
