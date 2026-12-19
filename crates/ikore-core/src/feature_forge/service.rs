@@ -6,7 +6,7 @@ use super::{
     CreateFeatureRequest, CreatePulsationFromTasksRequest, CreateTasksRequest, DependencyOrigin,
     DispatchGateStatus, Feature, FeatureAgentRuntime, FeatureBrief, FeatureDependency,
     FeatureEvaluation, FeatureState, FeatureTurn, ForgeNavigation, ForgeSnapshot, Serialize,
-    TaskDraft, TaskSelection, Wave, WorkTask,
+    TaskDraft, TaskKind, TaskSelection, Wave, WorkTask,
 };
 use crate::orchestration::ContentSha256;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
@@ -418,7 +418,7 @@ impl FeatureForgeService {
         expected: u64,
         mut brief: FeatureBrief,
     ) -> Result<Feature, Error> {
-        if json(&brief)?.len() > 250_000 {
+        if json(&brief)?.len() > MAX_BRIEF_BYTES {
             return Err(invalid("Feature brief exceeds its budget"));
         }
         let mut db = self.persistence.connection()?;
@@ -792,7 +792,100 @@ pub(crate) fn validate_task(draft: &TaskDraft) -> Result<(), Error> {
     }
     Ok(())
 }
+pub(crate) const MAX_BRIEF_BYTES: usize = 250_000;
+
+/// Keep both entry points under the same story contract, including manual revisions.
+fn validate_story_scope(b: &FeatureBrief) -> Result<(), Error> {
+    use ikore_contracts::forge::{FeatureBriefV1, SuccessKindV1};
+    if b.stories.is_empty() {
+        if !b.edge_cases.is_empty()
+            || !b.success_criteria.is_empty()
+            || b.technical_direction.is_some()
+            || b.task_stories.values().any(|links| !links.is_empty())
+            || b.criterion_stories.values().any(|links| !links.is_empty())
+        {
+            return Err(invalid("The brief has story fields without any stories."));
+        }
+        return Ok(());
+    }
+    let scope = FeatureBriefV1 {
+        stories: b.stories.clone(),
+        edge_cases: b.edge_cases.clone(),
+        success_criteria: b.success_criteria.clone(),
+        technical_direction: b.technical_direction.clone(),
+        ..Default::default()
+    };
+    if let Some((_, message)) = scope.story_errors().into_iter().next() {
+        return Err(invalid(message));
+    }
+    let stories: HashSet<_> = b.stories.iter().map(|s| s.id.as_str()).collect();
+    let criteria: HashSet<_> = b.criteria.iter().map(|c| c.id.as_str()).collect();
+    let task_keys: HashSet<_> = b.task_plan_ids.iter().map(String::as_str).collect();
+    let valid = |ids: &[String]| {
+        ids.iter().collect::<HashSet<_>>().len() == ids.len()
+            && ids.iter().all(|id| stories.contains(id.as_str()))
+    };
+    if criteria.len() != b.criteria.len()
+        || criteria.len() != b.criterion_stories.len()
+        || b.criterion_stories
+            .iter()
+            .any(|(id, links)| !criteria.contains(id.as_str()) || links.is_empty() || !valid(links))
+        || b.tasks.len() != task_keys.len()
+        || task_keys.len() != b.task_plan_ids.len()
+        || task_keys.len() != b.task_stories.len()
+        || task_keys.len() != b.task_criterion_links.len()
+    {
+        return Err(invalid(
+            "Restore the approved story, criterion and task links before saving.",
+        ));
+    }
+    for (t, id) in b.tasks.iter().zip(&b.task_plan_ids) {
+        if !b.task_stories.get(id).is_some_and(|ids| {
+            valid(ids)
+                && (!ids.is_empty() || matches!(t.kind, TaskKind::Foundation | TaskKind::Refactor))
+        }) || !b
+            .task_criterion_links
+            .get(id)
+            .is_some_and(|links| links.iter().all(|link| criteria.contains(link.as_str())))
+        {
+            return Err(invalid("A task has unknown or missing story links."));
+        }
+    }
+    for measure in &b.success_criteria {
+        if measure.kind == SuccessKindV1::Verifiable
+            && (measure.criterion_ids.iter().any(|id| {
+                !b.criterion_stories.get(id).is_some_and(|links| {
+                    links.iter().any(|story| measure.story_ids.contains(story))
+                })
+            }) || measure.story_ids.iter().any(|story| {
+                !measure.criterion_ids.iter().any(|id| {
+                    b.criterion_stories
+                        .get(id)
+                        .is_some_and(|links| links.contains(story))
+                })
+            }))
+        {
+            return Err(invalid(
+                "The verifiable result no longer matches its acceptance criteria.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A pending or conflicting Create feature publication fences every dispatch path.
+pub(crate) fn creation_publication_ready(db: &Connection, f: &Feature) -> Result<bool, Error> {
+    Ok(db.query_row("SELECT NOT EXISTS(
+        SELECT 1 FROM forge_creations c
+        LEFT JOIN forge_creation_approvals a ON a.creation_id=c.id
+        WHERE c.project_id=?1 AND c.step='ready'
+            AND ((a.feature_id=?2 AND a.revision=?3) OR (a.creation_id IS NULL AND c.feature_id=?2))
+            AND NOT EXISTS(SELECT 1 FROM forge_publications p WHERE p.feature_id=?2 AND p.revision=?3 AND p.state='applied')
+    )",params![f.project_id,f.id,f.revision],|row|row.get(0))?)
+}
+
 pub(crate) fn validate_ready_brief(brief: &FeatureBrief) -> Result<(), Error> {
+    validate_story_scope(brief)?;
     super::assumptions::validate_assumptions(brief)?;
     if brief
         .assumptions
@@ -909,6 +1002,18 @@ pub(crate) fn apply_approval(
     f: &Feature,
     expected: u64,
 ) -> Result<Feature, Error> {
+    approve_revision(db, project, f, expected, true)
+}
+
+/// Corrective work covers an outstanding obligation. A matching title on delivered work
+/// cannot prove it was fulfilled.
+pub(crate) fn approve_revision(
+    db: &Connection,
+    project: &str,
+    f: &Feature,
+    expected: u64,
+    reuse_done: bool,
+) -> Result<Feature, Error> {
     // Approval happens once per revision. Running it twice supersedes the tasks
     // the first run created and inserts a fresh copy of every one of them, so a
     // caller that skips this check silently duplicates delivered work. `approve`
@@ -927,7 +1032,11 @@ pub(crate) fn apply_approval(
         check_source(db, project, source)?;
     }
     db.execute("UPDATE work_tasks SET state='superseded',updated_at=?2 WHERE feature_id=?1 AND state='ready'",params![feature_id,now()])?;
-    let done_tasks = done_tasks_by_title(db, project, feature_id)?;
+    let done_tasks = if reuse_done {
+        done_tasks_by_title(db, project, feature_id)?
+    } else {
+        HashMap::new()
+    };
     // Allocate every identity first so proposals can depend on later proposals.
     // A proposal whose title matches an already-done task of this feature reuses
     // that task's real id instead of inserting a duplicate: `done_tasks` only
@@ -980,6 +1089,33 @@ pub(crate) fn apply_approval(
         db.execute(
             "UPDATE work_task_revisions SET draft_json=?2 WHERE task_id=?1 AND revision=1",
             params![proposed[index].id, json(&persisted)?],
+        )?;
+    }
+    if !f.brief.task_plan_ids.is_empty() {
+        let mut brief = f.brief.clone();
+        brief.task_bindings = proposed
+            .iter()
+            .zip(&brief.task_plan_ids)
+            .map(|(t, local)| (t.id.clone(), local.clone()))
+            .collect();
+        let encoded = json(&brief)?;
+        if brief.task_bindings.len() != proposed.len() || encoded.len() > MAX_BRIEF_BYTES {
+            return Err(invalid(
+                "The approved tasks need distinct identities within the brief budget.",
+            ));
+        }
+        // This transaction allocated the actual task ids. Never rewrite an older approval.
+        if db.execute(
+            "UPDATE forge_feature_revisions SET brief_json=?3
+            WHERE feature_id=?1 AND revision=?2 AND approved_at IS NULL",
+            params![feature_id, expected, encoded],
+        )? != 1
+        {
+            return Err(invalid("The approved revision cannot be changed."));
+        }
+        db.execute(
+            "UPDATE forge_features SET brief_json=?3 WHERE id=?1 AND revision=?2",
+            params![feature_id, expected, encoded],
         )?;
     }
     db.execute("UPDATE forge_features SET approved_revision=revision,state='approved',updated_at=?2 WHERE id=?1",params![feature_id,now()])?;
@@ -1325,6 +1461,24 @@ pub(crate) fn save_brief(
     previous: &Feature,
     brief: &mut FeatureBrief,
 ) -> Result<(), Error> {
+    brief.task_bindings.clear();
+    let prior = &previous.brief;
+    if !prior.stories.is_empty() && brief.stories.is_empty() {
+        if prior.tasks != brief.tasks || prior.criteria != brief.criteria {
+            return Err(invalid(
+                "Revise the stories and their links together with a changed plan.",
+            ));
+        }
+        brief.stories = prior.stories.clone();
+        brief.edge_cases = prior.edge_cases.clone();
+        brief.success_criteria = prior.success_criteria.clone();
+        brief.technical_direction = prior.technical_direction.clone();
+        brief.task_plan_ids = prior.task_plan_ids.clone();
+        brief.criterion_stories = prior.criterion_stories.clone();
+        brief.task_stories = prior.task_stories.clone();
+        brief.task_criterion_links = prior.task_criterion_links.clone();
+    }
+    validate_story_scope(brief)?;
     super::assumptions::carry_reviews(&previous.brief, brief)?;
     persist_brief_revision(db, &previous.id, previous.revision, brief)
 }
@@ -1336,7 +1490,7 @@ pub(super) fn persist_brief_revision(
     brief: &FeatureBrief,
 ) -> Result<(), Error> {
     let encoded = json(brief)?;
-    if encoded.len() > 250_000 {
+    if encoded.len() > MAX_BRIEF_BYTES {
         return Err(invalid("Feature brief exceeds its budget"));
     }
     if db.execute("UPDATE forge_features SET revision=revision+1,brief_json=?3,state='incubating',wave=NULL,updated_at=?4 WHERE id=?1 AND revision=?2",params![feature_id,expected,encoded,now()])?!=1 { return Err(invalid("Feature revision changed")); }

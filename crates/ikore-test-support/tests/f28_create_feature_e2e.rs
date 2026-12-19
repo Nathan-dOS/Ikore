@@ -654,3 +654,94 @@ fn create_feature_prumo_loop_exhaustion_more_round_caveats_and_ask_for_another_p
         .unwrap();
     let _sextant_cp = harness.wait_checkpoint("sextant", CheckpointKind::AgentReview);
 }
+
+#[test]
+fn corrective_revision_reuses_the_approved_brief_on_the_worker_after_reopen() {
+    let _fixtures = Fixtures::install();
+    let mut h = Harness::start();
+    let seed = h
+        .service
+        .start_feature_creation(
+            &h.project,
+            CreationSeed::Text {
+                text: "Send order receipts.".into(),
+            },
+        )
+        .unwrap();
+    let finish = |h: &Harness, id: &str| {
+        h.service.answer_creation_plan(id, 1, None).unwrap();
+        h.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+        h.service.approve_feature_creation(id, 1, 1).unwrap();
+        h.service.suggest_creation_wave(id).unwrap();
+        let view = h.service.feature_creation(id).unwrap().unwrap();
+        assert_eq!(view.suggested_batches[0].story_ids, ["s1"]);
+        h.service.choose_creation_wave(id, Wave::Next).unwrap();
+        h.service
+            .finish_feature_creation(id, ReadyAction::LeaveInWave)
+            .unwrap()
+    };
+    h.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    let approved = finish(&h, &seed.id);
+    let before = h.service.feature_creation(&seed.id).unwrap().unwrap();
+    assert_eq!(approved.brief.stories[0].priority, 1);
+    let note = h.workspace.path().join(format!(
+        "knowledge/obsidian/product/features/{}/revision-{}.md",
+        approved.id, approved.revision
+    ));
+    let bytes = std::fs::read(&note).unwrap();
+    {
+        let db = Connection::open(h.service.database_path()).unwrap();
+        db.execute(
+            "UPDATE work_tasks SET state='done' WHERE feature_id=?1",
+            [&approved.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE forge_features SET state='ready_for_review' WHERE id=?1",
+            [&approved.id],
+        )
+        .unwrap();
+    }
+    let correction = h
+        .service
+        .start_feature_creation(
+            &h.project,
+            CreationSeed::CorrectiveRevision {
+                feature_id: approved.id.clone(),
+                missing_criteria: vec!["c1".into()],
+            },
+        )
+        .unwrap();
+    assert_eq!(correction.brief, before.brief);
+    let cp = h.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    h.reopen();
+    assert_eq!(
+        h.service
+            .pipeline_checkpoint(&cp.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        "pending"
+    );
+    let db = Connection::open(h.service.database_path()).unwrap();
+    let runs = |role: &str| {
+        db.query_row(
+            "SELECT count(*) FROM pipeline_node_runs
+        WHERE execution_id=?1 AND agent_id=?2 AND terminal_run_id IS NOT NULL",
+            rusqlite::params![correction.execution_id, role],
+            |r| r.get::<_, u32>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(runs("amber"), 0);
+    assert_eq!(runs("compass"), 1);
+    assert_eq!(runs("prumo"), 1);
+    let revised = finish(&h, &correction.id);
+    assert_eq!(revised.id, approved.id);
+    assert_eq!(revised.revision, approved.revision + 1);
+    assert_eq!(std::fs::read(&note).unwrap(), bytes);
+    assert_eq!(
+        h.service.feature_creation(&seed.id).unwrap().unwrap().brief,
+        before.brief
+    );
+}

@@ -81,6 +81,12 @@ impl FeatureForgeService {
         let mut blockers = Vec::new();
         let approved = f.approved_revision == Some(f.revision);
         let planned = approved && f.wave == Some(Wave::Current);
+        if approved && !super::service::creation_publication_ready(&tx, &f)? {
+            blockers.push(blocker(
+                "publication_pending",
+                "Finish publication before starting this revision.",
+            ));
+        }
         let active: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM forge_turns WHERE feature_id=?1 AND status='running') OR EXISTS(SELECT 1 FROM work_tasks WHERE feature_id=?1 AND active_pulsation_id IS NOT NULL)", [&f.id], |r| r.get(0))?;
         if active
             || matches!(
@@ -360,6 +366,20 @@ impl FeatureForgeService {
             let f = feature(&tx, &request.project_id, &request.feature_id)?;
             if f.revision != request.expected_revision {
                 return Err(invalid("Feature revision changed"));
+            }
+            if !super::service::creation_publication_ready(&tx, &f)? {
+                drop(tx);
+                drop(db);
+                return self.finish_start_step(
+                    &request,
+                    true,
+                    false,
+                    None,
+                    Some(blocker(
+                        "publication_pending",
+                        "Finish publication before starting this revision.",
+                    )),
+                );
             }
             if command.tasks.is_none() {
                 command.tasks = Some(
