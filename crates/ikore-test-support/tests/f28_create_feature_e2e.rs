@@ -527,3 +527,130 @@ fn create_feature_loop_exhaustion_opens_checkpoint_and_recovers_on_production_la
     let plan_cp = harness.wait_checkpoint("compass", CheckpointKind::AgentReview);
     assert_eq!(plan_cp.agent_id, "compass");
 }
+
+#[test]
+fn create_feature_prumo_loop_exhaustion_more_round_caveats_and_ask_for_another_plan_e2e() {
+    let _fixtures = Fixtures::install();
+    let calls_path = _fixtures._directory.path().join("prumo-flow.calls");
+    let _ = std::fs::remove_file(&calls_path);
+    let harness = Harness::start();
+
+    let creation = harness
+        .service
+        .start_feature_creation(
+            &harness.project,
+            CreationSeed::Text {
+                text: "Send order receipts [fixture:prumo-flow]".into(),
+            },
+        )
+        .unwrap();
+
+    // Prumo rejects initial attempt + 2 automatic rounds (`N217`) -> pauses at `LoopExhausted`
+    // (`N218`) before any Plan card checkpoint opens.
+    let exhausted = harness.wait_checkpoint("compass", CheckpointKind::LoopExhausted);
+    let paused = harness
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paused.pause_reason.as_deref(), Some("loop_exhausted"));
+    assert_eq!(paused.plan_versions, vec![1, 2, 3]);
+    let total_reviews: usize = paused
+        .plan_versions
+        .iter()
+        .map(|v| {
+            harness
+                .service
+                .creation_plan_reviews(&creation.id, *v)
+                .unwrap()
+                .len()
+        })
+        .sum();
+    assert_eq!(
+        total_reviews, 3,
+        "Prumo reviewed initial attempt + 2 automatic rounds"
+    );
+
+    // Developer grants "Mais uma volta" (`RequestAdjustment`) -> Compass runs again, Prumo passes
+    // with a caveat, and Plan checkpoint K1 opens with Prumo's caveat feeding the card's "why".
+    harness
+        .service
+        .resolve_pipeline_checkpoint(
+            &exhausted.id,
+            CheckpointDecision::RequestAdjustment {
+                note: "Address Prumo's timeout retry finding.".into(),
+            },
+            "prumo-e2e-more-round",
+        )
+        .unwrap();
+    let _plan_v1_cp = harness.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    let v1_view = harness
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        v1_view
+            .plan_card_why
+            .get("t1")
+            .is_some_and(|lines| lines.iter().any(|l| l.contains("30 seconds"))),
+        "Prumo caveat must feed card why line: {:?}",
+        v1_view.plan_card_why
+    );
+    let plan_v1_num = v1_view.plan.as_ref().unwrap().0;
+
+    // Developer chooses "Pedir outro plano" with a card adjustment note + general note (`N121`).
+    harness
+        .service
+        .decide_creation_card(
+            &creation.id,
+            CreationStep::Plan,
+            plan_v1_num,
+            "t1",
+            CardDecision::Adjust,
+            Some("Include idempotent retry key."),
+        )
+        .unwrap();
+    harness
+        .service
+        .answer_creation_plan(
+            &creation.id,
+            plan_v1_num,
+            Some("Keep receipt latency under 30 seconds."),
+        )
+        .unwrap();
+
+    // Compass produces a newer plan version, Prumo reviews it again, and K1 reopens cleanly while
+    // the previous plan version remains intact in history (`I66`).
+    let _plan_v2_cp = harness.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    let v2_view = harness
+        .service
+        .feature_creation(&creation.id)
+        .unwrap()
+        .unwrap();
+    let plan_v2_num = v2_view.plan.as_ref().unwrap().0;
+    assert!(plan_v2_num > plan_v1_num);
+    assert!(
+        harness
+            .service
+            .creation_plan_version(&creation.id, plan_v1_num)
+            .unwrap()
+            .is_some(),
+        "previous plan version must remain intact"
+    );
+    assert!(
+        !harness
+            .service
+            .creation_plan_reviews(&creation.id, plan_v2_num)
+            .unwrap()
+            .is_empty(),
+        "new plan version must pass through Prumo again"
+    );
+
+    // Approve the revised plan -> Sextant runs cleanly -> Assessment checkpoint opens.
+    harness
+        .service
+        .answer_creation_plan(&creation.id, plan_v2_num, None)
+        .unwrap();
+    let _sextant_cp = harness.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+}

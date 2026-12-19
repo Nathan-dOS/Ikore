@@ -17,7 +17,8 @@ use std::path::Path;
 
 use ikore_contracts::forge::{
     AssumptionCategoryV1, CheckSeverityV1, ConflictSeverityV1, DependencyDirectionV1,
-    FeatureAssessmentV1, FeatureBriefV1, FeaturePlanV1, PlanFindingV1, PlanTaskKindV1,
+    FeatureAssessmentV1, FeatureBriefV1, FeaturePlanV1, PlanFindingV1, PlanReviewTargetKindV1,
+    PlanReviewV1, PlanReviewVerdictV1, PlanTaskKindV1,
 };
 use ikore_contracts::loop_contract::{FailedCheckV1, LoopFailureDigestV1, LoopTrigger};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -25,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::pipeline_defaults::{
-    AMBER, COMPASS, CREATE_FEATURE, CreationModels, DefaultAgentChoice, SEXTANT, agent_cli_in,
-    checkout_branch, create_feature_definition,
+    AMBER, COMPASS, CREATE_FEATURE, CreationModels, DefaultAgentChoice, PRUMO, SEXTANT,
+    agent_cli_in, checkout_branch, create_feature_definition,
 };
 use super::pipeline_engine::{NodeAnswer, NodeClaim, now_text};
 use super::{PersistenceService, PersistenceServiceError as Error};
@@ -158,7 +159,13 @@ pub struct CreationView {
     pub spent_tokens: i64,
     pub brief: Option<(u32, FeatureBriefV1)>,
     pub plan: Option<(u32, FeaturePlanV1)>,
+    pub plan_versions: Vec<u32>,
     pub plan_findings: Vec<PlanFindingV1>,
+    pub plan_review: Option<(u32, PlanReviewV1)>,
+    /// Caveats/warnings from Prumo keyed by criterion or task id to feed each card's `"why"` line.
+    pub plan_card_why: BTreeMap<String, Vec<String>>,
+    /// Durable `I9` quality checklist flags for the latest Plan version (`flagged`, optional answer).
+    pub checklist_flags: BTreeMap<String, (bool, Option<String>)>,
     pub assessment: Option<(u32, FeatureAssessmentV1)>,
     pub notices: Vec<String>,
     pub approved_versions: Option<(u32, u32)>,
@@ -718,10 +725,30 @@ fn set_step(
     now: &str,
 ) -> Result<(), Error> {
     db.execute(
-        "UPDATE forge_creations SET step=?2, updated_at=?3 WHERE id=?1",
+        "UPDATE forge_creations SET step=?2, updated_at=?3
+          WHERE id=?1 AND step NOT IN ('done', 'archived', 'stopped')",
         params![creation_id, step.as_db(), now],
     )?;
     Ok(())
+}
+
+/// True when the creation and its execution are still live and eligible to record a node delivery
+/// (`H6`): prevents a finishing agent from resurrecting a stopped or archived creation.
+fn creation_active_for_settle_in(db: &Connection, creation: &CreationRow) -> Result<bool, Error> {
+    if matches!(
+        creation.step,
+        CreationStep::Done | CreationStep::Archived | CreationStep::Stopped
+    ) {
+        return Ok(false);
+    }
+    let status: Option<String> = db
+        .query_row(
+            "SELECT status FROM pipeline_executions WHERE id=?1",
+            [&creation.execution_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(matches!(status.as_deref(), Some("running" | "paused")))
 }
 
 /// Tokens the creation's agents spent, as their CLI reported them.
@@ -864,10 +891,12 @@ impl PersistenceService {
             .collect::<Result<_, _>>()?;
         let (strong, _) =
             super::project_portrait::strongest_model_in(&tx, project_id, &integrator)?;
+        let independent = independent_model(&tx, project_id, &strong)?;
         let models = CreationModels {
             amber: strong.clone(),
-            compass: strong.clone(),
-            sextant: independent_model(&tx, project_id, &strong)?,
+            compass: strong,
+            prumo: independent.clone(),
+            sextant: independent,
         };
         let frozen = FrozenContext {
             branch: branch.clone(),
@@ -967,7 +996,65 @@ impl PersistenceService {
         };
         let brief = latest_artifact::<FeatureBriefV1>(&db, &row.id, "brief")?;
         let plan = latest_artifact::<FeaturePlanV1>(&db, &row.id, "plan")?;
+        let plan_versions: Vec<u32> = db
+            .prepare(
+                "SELECT version FROM forge_creation_artifacts
+                  WHERE creation_id=?1 AND kind='plan' ORDER BY version",
+            )?
+            .query_map([&row.id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         let plan_check = latest_artifact::<Vec<PlanFindingV1>>(&db, &row.id, "plan_check")?;
+        let (plan_review, plan_card_why, checklist_flags) =
+            if let Some((plan_version, _, _)) = &plan {
+                let latest_review: Option<(u32, String)> = db
+                    .query_row(
+                        "SELECT review_version, review_json FROM forge_creation_plan_reviews
+                      WHERE creation_id=?1 AND plan_version=?2
+                      ORDER BY review_version DESC LIMIT 1",
+                        params![row.id, plan_version],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let mut flags_map: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
+                let flag_rows: Vec<(String, i64, Option<String>)> = db
+                    .prepare(
+                        "SELECT item_id, flagged, answer FROM forge_creation_checklist_flags
+                      WHERE creation_id=?1 AND plan_version=?2 ORDER BY item_id",
+                    )?
+                    .query_map(params![row.id, plan_version], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                for (item_id, flagged, answer) in flag_rows {
+                    flags_map.insert(item_id, (flagged != 0, answer));
+                }
+                if let Some((review_version, review_json)) = latest_review {
+                    let parsed: PlanReviewV1 = serde_json::from_str(&review_json)
+                        .map_err(|error| Error::Runtime(error.to_string()))?;
+                    let mut why_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                    // L1: only criterion and task notes feed cards so `gap` ids never collide with
+                    // task/criterion cards.
+                    let note_rows: Vec<(String, String)> = db
+                        .prepare(
+                            "SELECT target_id, why_line FROM forge_creation_plan_review_notes
+                          WHERE creation_id=?1 AND plan_version=?2 AND review_version=?3
+                            AND target_kind IN ('criterion', 'task')
+                          ORDER BY target_kind, target_id, why_line",
+                        )?
+                        .query_map(params![row.id, plan_version, review_version], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })?
+                        .collect::<Result<_, _>>()?;
+                    for (target_id, line) in note_rows {
+                        why_map.entry(target_id).or_default().push(line);
+                    }
+                    (Some((review_version, parsed)), why_map, flags_map)
+                } else {
+                    (None, BTreeMap::new(), flags_map)
+                }
+            } else {
+                (None, BTreeMap::new(), BTreeMap::new())
+            };
         let assessment = latest_artifact::<FeatureAssessmentV1>(&db, &row.id, "assessment")?;
         let mut notices = Vec::new();
         for list in [
@@ -992,9 +1079,13 @@ impl PersistenceService {
             budget_tokens: row.budget_tokens,
             brief: brief.map(|(version, brief, _)| (version, brief)),
             plan: plan.map(|(version, plan, _)| (version, plan)),
+            plan_versions,
             plan_findings: plan_check
                 .map(|(_, findings, _)| findings)
                 .unwrap_or_default(),
+            plan_review,
+            plan_card_why,
+            checklist_flags,
             assessment: assessment.map(|(version, assessment, _)| (version, assessment)),
             notices,
             approved_versions: row.approved,
@@ -1093,6 +1184,51 @@ impl PersistenceService {
                     );
                 }
             }
+            PRUMO => {
+                let Some((brief_version, brief, _)) =
+                    latest_artifact::<FeatureBriefV1>(&db, &creation.id, "brief")?
+                else {
+                    return Ok(None);
+                };
+                let Some((plan_version, plan, plan_notices)) =
+                    latest_artifact::<FeaturePlanV1>(&db, &creation.id, "plan")?
+                else {
+                    return Ok(None);
+                };
+                let host_findings =
+                    latest_artifact::<Vec<PlanFindingV1>>(&db, &creation.id, "plan_check")?
+                        .map(|(_, findings, _)| findings)
+                        .unwrap_or_default();
+                text.push_str(&format!(
+                    "### The frozen Brief (version {brief_version})\n```json\n{}\n```\n### The Plan to review (version {plan_version})\n```json\n{}\n```\n",
+                    serde_json::to_string_pretty(&brief).unwrap_or_default(),
+                    serde_json::to_string_pretty(&plan).unwrap_or_default()
+                ));
+                if !host_findings.is_empty() {
+                    text.push_str("### Host consistency report (`I5` & batch fit)\n");
+                    for finding in &host_findings {
+                        text.push_str(&format!(
+                            "- [{:?}] `{}`: {}\n",
+                            finding.severity, finding.target, finding.message
+                        ));
+                    }
+                }
+                if !plan_notices.is_empty() {
+                    text.push_str("### Resolved destinations\n");
+                    for notice in &plan_notices {
+                        text.push_str(&format!("- {notice}\n"));
+                    }
+                }
+                text.push_str(&principles());
+                text.push_str(&format!(
+                    "\n### Repository status\n- {}\n",
+                    if frozen.greenfield {
+                        "Greenfield (no application code yet): verify foundation tasks exist first."
+                    } else {
+                        "Existing codebase."
+                    }
+                ));
+            }
             SEXTANT => {
                 let Some((brief_version, brief, _)) =
                     latest_artifact::<FeatureBriefV1>(&db, &creation.id, "brief")?
@@ -1109,6 +1245,23 @@ impl PersistenceService {
                     serde_json::to_string_pretty(&brief).unwrap_or_default(),
                     serde_json::to_string_pretty(&plan).unwrap_or_default()
                 ));
+                if let Some(review_json) = db
+                    .query_row(
+                        "SELECT review_json FROM forge_creation_plan_reviews
+                          WHERE creation_id=?1 AND plan_version=?2
+                          ORDER BY review_version DESC LIMIT 1",
+                        params![creation.id, plan_version],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                    && let Ok(review) = serde_json::from_str::<PlanReviewV1>(&review_json)
+                {
+                    text.push_str(&format!(
+                        "### Prumo plan review summary ({})\n{}\n",
+                        review.overall_verdict().as_str(),
+                        review.summary
+                    ));
+                }
                 text.push_str(&principles());
                 text.push_str(&features());
                 drop(db);
@@ -1286,6 +1439,7 @@ impl PersistenceService {
         let judged = match claim.agent.id.as_str() {
             AMBER => self.settle_brief(claim, &raw),
             COMPASS => self.settle_plan(claim, &raw),
+            PRUMO => self.settle_plan_review(claim, &raw),
             SEXTANT => self.settle_assessment(claim, &raw),
             _ => Ok(SettleOutcome::Accepted(raw)),
         };
@@ -1348,12 +1502,15 @@ impl PersistenceService {
     /// Conferir o brief (`I64`): the type, the ids, the sources, assumptions, no secret, English
     /// prose; the slips in suggestion fields repaired with a notice.
     fn settle_brief(&self, claim: &NodeClaim, raw: &str) -> Result<SettleOutcome, Error> {
-        let Some(creation) = self.creation_of(&claim.execution_id)? else {
-            return Ok(SettleOutcome::Accepted(raw.to_owned()));
-        };
         let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(creation) = creation_row(&tx, "execution_id", &claim.execution_id)? else {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        };
+        if !creation_active_for_settle_in(&tx, &creation)? {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        }
         let outcome = self.settle_brief_in(&tx, &creation, &claim.node_run_id, raw, &now)?;
         if matches!(outcome, SettleOutcome::Accepted(_)) {
             tx.commit()?;
@@ -1605,12 +1762,15 @@ impl PersistenceService {
     /// Conferir o plano (`I65`): the `I5` consistency check, the batch it fits in and the
     /// destination the app would resolve today. A critical finding goes back to Compass.
     fn settle_plan(&self, claim: &NodeClaim, raw: &str) -> Result<SettleOutcome, Error> {
-        let Some(creation) = self.creation_of(&claim.execution_id)? else {
-            return Ok(SettleOutcome::Accepted(raw.to_owned()));
-        };
         let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(creation) = creation_row(&tx, "execution_id", &claim.execution_id)? else {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        };
+        if !creation_active_for_settle_in(&tx, &creation)? {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        }
         let outcome = self.settle_plan_in(&tx, &creation, &claim.node_run_id, raw, &now)?;
         if matches!(outcome, SettleOutcome::Accepted(_)) {
             tx.commit()?;
@@ -1626,7 +1786,18 @@ impl PersistenceService {
         raw: &str,
         now: &str,
     ) -> Result<SettleOutcome, Error> {
-        let plan: FeaturePlanV1 = match parse_json_answer(raw) {
+        // H4 (`N299`): on a reviewer-rejected return round, Compass may append
+        // `CONTEST <finding id>: <evidence>` lines after its Plan JSON. Strip them before parsing
+        // JSON and re-attach them on acceptance so `finish_pipeline_node` records `contests` while
+        // storing clean JSON in `pipeline_artifacts`.
+        let reviewer_round = super::pipeline_loops::round_of(tx, node_run_id)?
+            .is_some_and(|digest| digest.trigger == LoopTrigger::ReviewerRejected);
+        let (body, contested) = if reviewer_round {
+            super::pipeline_loops::split_contests(raw)
+        } else {
+            (raw.to_owned(), BTreeMap::new())
+        };
+        let plan: FeaturePlanV1 = match parse_json_answer(&body) {
             Ok(plan) => plan,
             Err(error) => {
                 return Ok(SettleOutcome::Rejected(digest(
@@ -1780,7 +1951,11 @@ impl PersistenceService {
             params![creation.id, version],
         )?;
         set_step(tx, &creation.id, CreationStep::Plan, now)?;
-        Ok(SettleOutcome::Accepted(canonical))
+        let mut returned = canonical;
+        for (id, evidence) in contested {
+            returned.push_str(&format!("\nCONTEST {id}: {evidence}"));
+        }
+        Ok(SettleOutcome::Accepted(returned))
     }
 
     fn work_tasks_of(
@@ -1907,15 +2082,198 @@ impl PersistenceService {
         Ok(notices)
     }
 
-    /// Conferir a avaliação (`I67`): the ranges, only the decisions and features the host
-    /// delivered; the M6 finding is recorded. A recommendation never approves.
-    fn settle_assessment(&self, claim: &NodeClaim, raw: &str) -> Result<SettleOutcome, Error> {
-        let Some(creation) = self.creation_of(&claim.execution_id)? else {
-            return Ok(SettleOutcome::Accepted(raw.to_owned()));
-        };
+    /// Prumo (`I66`, `N250`, `I9`, `N309`): validates the independent Plan review contract
+    /// (5–10 checklist items including all 3 fixed `N309` questions, valid criterion/task/gap
+    /// targets, English prose, no secrets) and persists the review and per-card `"why"` notes.
+    fn settle_plan_review(&self, claim: &NodeClaim, raw: &str) -> Result<SettleOutcome, Error> {
         let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(creation) = creation_row(&tx, "execution_id", &claim.execution_id)? else {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        };
+        if !creation_active_for_settle_in(&tx, &creation)? {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        }
+        let outcome = self.settle_plan_review_in(&tx, &creation, &claim.node_run_id, raw, &now)?;
+        if matches!(outcome, SettleOutcome::Accepted(_)) {
+            tx.commit()?;
+        }
+        Ok(outcome)
+    }
+
+    fn settle_plan_review_in(
+        &self,
+        tx: &Connection,
+        creation: &CreationRow,
+        node_run_id: &str,
+        raw: &str,
+        now: &str,
+    ) -> Result<SettleOutcome, Error> {
+        // L3: guard against duplicate inserts on the same `node_run_id`.
+        if let Some(existing) = tx
+            .query_row(
+                "SELECT review_json FROM forge_creation_plan_reviews WHERE node_run_id=?1",
+                [node_run_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(SettleOutcome::Accepted(existing));
+        }
+        let review: PlanReviewV1 = match parse_json_answer(raw) {
+            Ok(review) => review,
+            Err(error) => {
+                return Ok(SettleOutcome::Rejected(digest(
+                    LoopTrigger::InvalidArtifact,
+                    Vec::new(),
+                    Some(format!(
+                        "The Plan review is outside its contract: {error}. Answer with the PlanReviewV1 JSON object only."
+                    )),
+                )));
+            }
+        };
+        let Some((plan_version, plan, _)) =
+            latest_artifact::<FeaturePlanV1>(tx, &creation.id, "plan")?
+        else {
+            return Err(Error::Runtime("Prumo ran before a Plan was stored.".into()));
+        };
+        let mut failures: Vec<FailedCheckV1> = review
+            .validate(&plan)
+            .into_iter()
+            .map(|error| check("plan_review", error))
+            .collect();
+        let canonical = json(&review)?;
+        if holds_secret(&canonical) {
+            failures.push(check(
+                "secrets",
+                "The Plan review holds a secret (a key or a token): remove it.",
+            ));
+        }
+        if !review.summary.trim().is_empty() {
+            failures.extend(english("summary", &review.summary));
+        }
+        for finding in &review.findings {
+            if !finding.reason.trim().is_empty() {
+                failures.extend(english(
+                    &format!("findings.{}.reason", finding.id),
+                    &finding.reason,
+                ));
+            }
+        }
+        for item in &review.checklist {
+            if !item.question.trim().is_empty() {
+                failures.extend(english(
+                    &format!("checklist.{}.question", item.id),
+                    &item.question,
+                ));
+            }
+            if !item.note.trim().is_empty() {
+                failures.extend(english(&format!("checklist.{}.note", item.id), &item.note));
+            }
+        }
+        if !failures.is_empty() {
+            return Ok(SettleOutcome::Rejected(digest(
+                LoopTrigger::HostCheckFailed,
+                failures,
+                None,
+            )));
+        }
+        let review_version: u32 = tx.query_row(
+            "SELECT COALESCE(MAX(review_version), 0) + 1 FROM forge_creation_plan_reviews
+              WHERE creation_id=?1 AND plan_version=?2",
+            params![creation.id, plan_version],
+            |row| row.get(0),
+        )?;
+        let overall = review.overall_verdict().as_str();
+        tx.execute(
+            "INSERT INTO forge_creation_plan_reviews(
+                 id, creation_id, plan_version, review_version, node_run_id, verdict, summary,
+                 review_json, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                Uuid::new_v4().to_string(),
+                creation.id,
+                plan_version,
+                review_version,
+                node_run_id,
+                overall,
+                review.summary.trim(),
+                canonical,
+                now
+            ],
+        )?;
+        // Feed caveats and problems into each card's `"why"` line (`N250`).
+        for finding in &review.findings {
+            if matches!(
+                finding.verdict,
+                PlanReviewVerdictV1::Caveat | PlanReviewVerdictV1::Problem
+            ) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO forge_creation_plan_review_notes(
+                         creation_id, plan_version, review_version, target_kind, target_id,
+                         verdict, why_line)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        creation.id,
+                        plan_version,
+                        review_version,
+                        finding.target_kind.as_str(),
+                        finding.target_id.trim(),
+                        finding.verdict.as_str(),
+                        finding.reason.trim()
+                    ],
+                )?;
+            }
+        }
+        let criterion_ids: BTreeSet<&str> = plan.criteria.iter().map(|c| c.id.as_str()).collect();
+        let task_ids: BTreeSet<&str> = plan.tasks.iter().map(|t| t.id.as_str()).collect();
+        for item in &review.checklist {
+            if matches!(
+                item.status,
+                PlanReviewVerdictV1::Caveat | PlanReviewVerdictV1::Problem
+            ) {
+                let target = item.target_ref.trim();
+                let kind = if criterion_ids.contains(target) {
+                    PlanReviewTargetKindV1::Criterion
+                } else if task_ids.contains(target) {
+                    PlanReviewTargetKindV1::Task
+                } else {
+                    PlanReviewTargetKindV1::Gap
+                };
+                tx.execute(
+                    "INSERT OR IGNORE INTO forge_creation_plan_review_notes(
+                         creation_id, plan_version, review_version, target_kind, target_id,
+                         verdict, why_line)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        creation.id,
+                        plan_version,
+                        review_version,
+                        kind.as_str(),
+                        target,
+                        item.status.as_str(),
+                        item.note.trim()
+                    ],
+                )?;
+            }
+        }
+        set_step(tx, &creation.id, CreationStep::Plan, now)?;
+        Ok(SettleOutcome::Accepted(canonical))
+    }
+
+    /// Conferir a avaliação (`I67`): the ranges, only the decisions and features the host
+    /// delivered; the M6 finding is recorded. A recommendation never approves.
+    fn settle_assessment(&self, claim: &NodeClaim, raw: &str) -> Result<SettleOutcome, Error> {
+        let now = now_text(self);
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(creation) = creation_row(&tx, "execution_id", &claim.execution_id)? else {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        };
+        if !creation_active_for_settle_in(&tx, &creation)? {
+            return Ok(SettleOutcome::Accepted(raw.to_owned()));
+        }
         let outcome = self.settle_assessment_in(&tx, &creation, &claim.node_run_id, raw, &now)?;
         if matches!(outcome, SettleOutcome::Accepted(_)) {
             tx.commit()?;
@@ -2057,7 +2415,9 @@ impl PersistenceService {
 
     /// Validates and persists a developer's `EditAndApprove` JSON for `builtin:create-feature`
     /// inside the checkpoint/loop transaction so `I5`, secrets, English prose, `M6`, and
-    /// `forge_creation_artifacts` are never bypassed (`C4`, `N218`).
+    /// `forge_creation_artifacts` are never bypassed (`C4`, `N218`). Returns `(canonical_json,
+    /// plan_was_edited)` so `loops.rs` can distinguish unmodified "Proceed with warnings" from an
+    /// edited new Plan version (`M2`).
     pub(crate) fn settle_edited_creation_in(
         &self,
         tx: &Connection,
@@ -2066,37 +2426,70 @@ impl PersistenceService {
         node_run_id: &str,
         raw: &str,
         now: &str,
-    ) -> Result<String, Error> {
+    ) -> Result<(String, bool), Error> {
         let Some(creation) = creation_row(tx, "execution_id", execution_id)? else {
-            return Ok(raw.to_owned());
+            return Ok((raw.to_owned(), true));
         };
+        let mut plan_was_edited = true;
         let outcome = match agent_id {
             AMBER => self.settle_brief_in(tx, &creation, node_run_id, raw, now)?,
-            COMPASS => self.settle_plan_in(tx, &creation, node_run_id, raw, now)?,
+            COMPASS => {
+                // If the developer chose "Proceed with warnings" without modifying the latest
+                // validated Plan JSON, re-validate it against host criticals/prose/secrets and
+                // keep the same plan version so Prumo's review notes stay bound to it (`I66`).
+                if let Ok(parsed) = parse_json_answer::<FeaturePlanV1>(raw)
+                    && let Some((_, existing, _)) =
+                        latest_artifact::<FeaturePlanV1>(tx, &creation.id, "plan")?
+                    && parsed == existing
+                {
+                    plan_was_edited = false;
+                    let has_critical = parsed
+                        .check()
+                        .iter()
+                        .any(|finding| finding.severity == CheckSeverityV1::Critical);
+                    let canonical = json(&parsed)?;
+                    if has_critical {
+                        SettleOutcome::Rejected(digest(
+                            LoopTrigger::HostCheckFailed,
+                            vec![check("plan", "The Plan still has a host critical finding.")],
+                            None,
+                        ))
+                    } else if holds_secret(&canonical) {
+                        SettleOutcome::Rejected(digest(
+                            LoopTrigger::HostCheckFailed,
+                            vec![check("secrets", "The Plan holds a secret: remove it.")],
+                            None,
+                        ))
+                    } else {
+                        SettleOutcome::Accepted(canonical)
+                    }
+                } else {
+                    self.settle_plan_in(tx, &creation, node_run_id, raw, now)?
+                }
+            }
+            PRUMO => self.settle_plan_review_in(tx, &creation, node_run_id, raw, now)?,
             SEXTANT => self.settle_assessment_in(tx, &creation, node_run_id, raw, now)?,
             _ => SettleOutcome::Accepted(raw.to_owned()),
         };
         match outcome {
             SettleOutcome::Accepted(canonical) => {
                 if agent_id == SEXTANT {
+                    // `V105`: pipeline_exports(execution_id, node_run_id, agent_id, fields_json, created_at)
+                    let fields_json = serde_json::from_str::<serde_json::Value>(&canonical)
+                        .ok()
+                        .and_then(|value| value.get("message").cloned())
+                        .and_then(|message| serde_json::to_string(&message).ok())
+                        .unwrap_or_else(|| canonical.clone());
                     tx.execute(
-                        "DELETE FROM pipeline_exports WHERE execution_id=?1 AND agent_id=?2",
-                        params![execution_id, SEXTANT],
-                    )?;
-                    tx.execute(
-                        "INSERT INTO pipeline_exports(id, execution_id, node_run_id, agent_id, message_json, created_at)
-                         VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            Uuid::new_v4().to_string(),
-                            execution_id,
-                            node_run_id,
-                            SEXTANT,
-                            canonical,
-                            now
-                        ],
+                        "INSERT INTO pipeline_exports(execution_id, node_run_id, agent_id, fields_json, created_at)
+                         VALUES(?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(execution_id) DO UPDATE SET node_run_id=excluded.node_run_id,
+                             agent_id=excluded.agent_id, fields_json=excluded.fields_json,
+                             created_at=excluded.created_at",
+                        params![execution_id, node_run_id, SEXTANT, fields_json, now],
                     )?;
                 }
-                Ok(canonical)
+                Ok((canonical, plan_was_edited))
             }
             SettleOutcome::Rejected(back) => {
                 let reason = back.build_error.unwrap_or_else(|| {
@@ -2182,16 +2575,25 @@ impl PersistenceService {
             tx.commit()?;
             return Ok(());
         }
-        let agents: &[&str] = match step {
-            CreationStep::Conversation => &[AMBER, COMPASS, SEXTANT],
-            CreationStep::Plan => &[COMPASS, SEXTANT],
-            CreationStep::Assessment => &[SEXTANT],
+        let nodes = super::pipeline_engine::latest_nodes(&tx, &creation.execution_id)?;
+        // H3: in-flight creations started under V110 have a pinned 3-agent definition without
+        // `prumo`; only include `PRUMO` when it exists in `pipeline_node_runs`.
+        let mut agents: Vec<&str> = match step {
+            CreationStep::Conversation => vec![AMBER, COMPASS],
+            CreationStep::Plan => vec![COMPASS],
+            CreationStep::Assessment => vec![SEXTANT],
             _ => {
                 return Err(Error::Validation(
                     "Only the conversation, the plan, the assessment, the dependencies or the wave can change.".into(),
                 ));
             }
         };
+        if matches!(step, CreationStep::Conversation | CreationStep::Plan) {
+            if nodes.contains_key(PRUMO) {
+                agents.push(PRUMO);
+            }
+            agents.push(SEXTANT);
+        }
         let status: String = tx.query_row(
             "SELECT status FROM pipeline_executions WHERE id=?1",
             [&creation.execution_id],
@@ -2230,6 +2632,14 @@ impl PersistenceService {
              VALUES(?1, ?2, ?3, ?4, ?5)",
             params![creation.id, step.as_db(), after, note, now],
         )?;
+        // M4: changing Conversation or Plan invalidates prior N121 card-note delivery digests so
+        // legitimate notes on the revised plan are never suppressed.
+        if matches!(step, CreationStep::Conversation | CreationStep::Plan) {
+            tx.execute(
+                "DELETE FROM forge_creation_card_note_deliveries WHERE creation_id=?1",
+                [&creation.id],
+            )?;
+        }
         // The step waiting for the developer gives way, stale `'adjusting'` guidance on redone
         // agents is retired, loop budgets are reset (`H6`), and waiting runs are cancelled.
         crate::persistence_service::pipeline_checkpoints::stop_checkpoints_in(
@@ -2237,7 +2647,7 @@ impl PersistenceService {
             &creation.execution_id,
             &now,
         )?;
-        for agent in agents {
+        for agent in &agents {
             tx.execute(
                 "UPDATE pipeline_checkpoints SET state='stopped', resolved_at=COALESCE(resolved_at, ?3)
                   WHERE execution_id=?1 AND agent_id=?2 AND state='adjusting'",
@@ -2260,8 +2670,7 @@ impl PersistenceService {
                 params![creation.execution_id, now],
             )?;
         }
-        let nodes = super::pipeline_engine::latest_nodes(&tx, &creation.execution_id)?;
-        for agent in agents {
+        for agent in &agents {
             let node = nodes
                 .get(*agent)
                 .ok_or_else(|| Error::Runtime(format!("`{agent}` has no run to redo.")))?;
@@ -2310,23 +2719,37 @@ impl PersistenceService {
             ));
         }
         let was_budget_pause = creation.pause_reason.as_deref() == Some("budget");
+        // M6: if an exhausted loop still holds the creation paused after the budget is extended,
+        // restore `pause_reason = 'loop_exhausted'` rather than clearing it to NULL.
+        let still_loop_exhausted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_node_loops
+                WHERE execution_id=?1 AND state='exhausted')",
+            [&creation.execution_id],
+            |row| row.get(0),
+        )?;
+        let next_reason: Option<&str> = if was_budget_pause {
+            still_loop_exhausted.then_some("loop_exhausted")
+        } else {
+            creation.pause_reason.as_deref()
+        };
         tx.execute(
             "UPDATE forge_creations
                 SET budget_tokens=budget_tokens+?2, budget_ms=budget_ms+?4,
-                    pause_reason=CASE WHEN pause_reason='budget' THEN NULL ELSE pause_reason END,
-                    updated_at=?3
+                    pause_reason=?5, updated_at=?3
               WHERE id=?1",
-            params![creation.id, CREATION_EXTRA_TOKENS, now, CREATION_EXTRA_MS],
+            params![
+                creation.id,
+                CREATION_EXTRA_TOKENS,
+                now,
+                CREATION_EXTRA_MS,
+                next_reason
+            ],
         )?;
         // Only resume when paused due to budget and no exhausted loop or non-budget pause holds it.
-        if was_budget_pause {
+        if was_budget_pause && !still_loop_exhausted {
             tx.execute(
                 "UPDATE pipeline_executions SET status='running', updated_at=?2
-                  WHERE id=?1 AND status='paused' AND pause_requested=0
-                    AND NOT EXISTS(
-                        SELECT 1 FROM pipeline_node_loops
-                         WHERE execution_id=?1 AND state='exhausted'
-                    )",
+                  WHERE id=?1 AND status='paused' AND pause_requested=0",
                 params![creation.execution_id, now],
             )?;
             super::pipeline_engine::settle_execution(&tx, &creation.execution_id, &now)?;
@@ -2419,6 +2842,15 @@ impl PersistenceService {
                decision=excluded.decision, note=excluded.note, decided_at=excluded.decided_at",
             params![creation.id, version, card, decision.as_db(), note, now],
         )?;
+        // M4: accepting a card clears any prior N121 delivered-note digest for that card so a
+        // later adjustment on a subsequent plan version is never suppressed.
+        if decision == CardDecision::Accept {
+            tx.execute(
+                "DELETE FROM forge_creation_card_note_deliveries
+                  WHERE creation_id=?1 AND card_id=?2",
+                params![creation.id, card],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -2428,19 +2860,212 @@ impl PersistenceService {
         execution_id: &str,
         agent: &str,
     ) -> Result<Option<String>, Error> {
+        // C2: match ONLY `agent_review` checkpoints (never `loop_exhausted` or `question`).
         Ok(db
             .query_row(
                 "SELECT id FROM pipeline_checkpoints
-                  WHERE execution_id=?1 AND agent_id=?2 AND state='pending'",
+                  WHERE execution_id=?1 AND agent_id=?2
+                    AND kind='agent_review' AND state='pending'",
                 params![execution_id, agent],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// The Plan's checkpoint (`N249`): accepted as a whole when no card is refused or adjusted;
-    /// otherwise "Ask for another plan" sends the notes of those cards and the general note.
-    /// Runs atomically in one `Immediate` transaction and verifies `CheckpointOutcome::Applied`.
+    /// Reads a specific historical Plan version intact (`I66`, `N250`).
+    pub fn creation_plan_version(
+        &self,
+        creation_id: &str,
+        version: u32,
+    ) -> Result<Option<FeaturePlanV1>, Error> {
+        let db = self.connection()?;
+        Ok(
+            latest_artifact_version::<FeaturePlanV1>(&db, creation_id, "plan", version)?
+                .map(|(_, plan, _)| plan),
+        )
+    }
+
+    /// Reads every Prumo review recorded for `(creation_id, plan_version)` in order (`I66`).
+    pub fn creation_plan_reviews(
+        &self,
+        creation_id: &str,
+        plan_version: u32,
+    ) -> Result<Vec<(u32, PlanReviewV1)>, Error> {
+        let db = self.connection()?;
+        let rows: Vec<(u32, String)> = db
+            .prepare(
+                "SELECT review_version, review_json FROM forge_creation_plan_reviews
+                  WHERE creation_id=?1 AND plan_version=?2 ORDER BY review_version",
+            )?
+            .query_map(params![creation_id, plan_version], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(version, raw)| {
+                let review = serde_json::from_str(&raw)
+                    .map_err(|error| Error::Runtime(error.to_string()))?;
+                Ok((version, review))
+            })
+            .collect()
+    }
+
+    /// Flags or resolves an `I9` quality checklist item (`I66`, `I9`). Unreviewed items warn
+    /// without blocking; a flagged item blocks approval and Pronto until answered/cleared.
+    pub fn flag_creation_checklist_item(
+        &self,
+        creation_id: &str,
+        plan_version: u32,
+        item_id: &str,
+        flagged: bool,
+        answer: Option<&str>,
+    ) -> Result<(), Error> {
+        let item_id = item_id.trim();
+        if plan_version == 0 {
+            return Err(Error::Validation(
+                "Checklist flags require plan version 1 or higher.".into(),
+            ));
+        }
+        if item_id.is_empty() {
+            return Err(Error::Validation("A checklist item id is required.".into()));
+        }
+        let now = now_text(self);
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let creation = creation_row(&tx, "id", creation_id)?
+            .ok_or_else(|| Error::NotFound("No such creation.".into()))?;
+        if matches!(
+            creation.step,
+            CreationStep::Done | CreationStep::Archived | CreationStep::Stopped
+        ) {
+            return Err(Error::Validation(
+                "A finished, archived or stopped creation cannot change checklist flags.".into(),
+            ));
+        }
+        if flagged {
+            let latest_review_json: Option<String> = tx
+                .query_row(
+                    "SELECT review_json FROM forge_creation_plan_reviews
+                      WHERE creation_id=?1 AND plan_version=?2
+                      ORDER BY review_version DESC LIMIT 1",
+                    params![creation.id, plan_version],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let known = latest_review_json
+                .and_then(|raw| serde_json::from_str::<PlanReviewV1>(&raw).ok())
+                .is_some_and(|review| review.checklist.iter().any(|item| item.id == item_id));
+            if !known {
+                return Err(Error::Validation(
+                    "The plan review has no such checklist item.".into(),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO forge_creation_checklist_flags(
+                     creation_id, plan_version, item_id, flagged, answer, updated_at)
+                 VALUES(?1, ?2, ?3, 1, ?4, ?5)
+                 ON CONFLICT(creation_id, plan_version, item_id) DO UPDATE SET
+                   flagged=1, answer=excluded.answer, updated_at=excluded.updated_at",
+                params![
+                    creation.id,
+                    plan_version,
+                    item_id,
+                    answer.map(str::trim).filter(|s| !s.is_empty()),
+                    now
+                ],
+            )?;
+        } else {
+            // L2: never insert orphan `flagged=0` rows for nonexistent items; clear existing flags.
+            tx.execute(
+                "UPDATE forge_creation_checklist_flags
+                    SET flagged=0, answer=?4, updated_at=?5
+                  WHERE creation_id=?1 AND plan_version=?2 AND item_id=?3",
+                params![
+                    creation.id,
+                    plan_version,
+                    item_id,
+                    answer.map(str::trim).filter(|s| !s.is_empty()),
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// "Proceed with warnings" (`N218`, `I66`): after Compass exhausts its automatic rounds on
+    /// Prumo's rejection, lets the developer carry the validated plan forward to the Plan cards
+    /// checkpoint (`K1`) with Prumo's warnings attached. Runs atomically inside one `Immediate`
+    /// transaction (`H5`, `I37`) and NEVER bypasses host `Critical` (`I5`), mandatory decisions,
+    /// or `M6`.
+    pub fn proceed_creation_plan_with_warnings(
+        &self,
+        creation_id: &str,
+        command_id: &str,
+    ) -> Result<super::pipeline_loops::LoopActionOutcome, Error> {
+        if command_id.trim().is_empty() {
+            return Err(Error::Validation("A command id is required.".into()));
+        }
+        let now = now_text(self);
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(first_outcome) = tx
+            .query_row(
+                "SELECT outcome FROM pipeline_loop_actions WHERE command_id=?1",
+                [command_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(super::pipeline_loops::LoopActionOutcome::Duplicate { first_outcome });
+        }
+        let creation = creation_row(&tx, "id", creation_id)?
+            .ok_or_else(|| Error::NotFound("No such creation.".into()))?;
+        if creation.step != CreationStep::Plan {
+            return Ok(super::pipeline_loops::LoopActionOutcome::Refused {
+                reason: "The plan is not paused after Prumo review.".into(),
+            });
+        }
+        let Some((_, plan, _)) = latest_artifact::<FeaturePlanV1>(&tx, &creation.id, "plan")?
+        else {
+            return Ok(super::pipeline_loops::LoopActionOutcome::Refused {
+                reason: "No validated Plan exists to proceed with.".into(),
+            });
+        };
+        if plan
+            .check()
+            .iter()
+            .any(|finding| finding.severity == CheckSeverityV1::Critical)
+        {
+            return Ok(super::pipeline_loops::LoopActionOutcome::Refused {
+                reason:
+                    "Cannot proceed with warnings while a host critical finding (`I5`) remains."
+                        .into(),
+            });
+        }
+        let plan_json = json(&plan)?;
+        let (outcome, processes) = self.resolve_loop_exhausted_in(
+            &tx,
+            &creation.execution_id,
+            COMPASS,
+            ikore_contracts::loop_contract::LoopExhaustedAction::EditAndApprove,
+            command_id,
+            Some(plan_json),
+            Some("reviewer_rejected"),
+            &now,
+        )?;
+        tx.commit()?;
+        self.cancel_node_processes(&processes);
+        if matches!(outcome, super::pipeline_loops::LoopActionOutcome::Applied) {
+            self.runtime_control.wakeup.notify_waiters();
+        }
+        Ok(outcome)
+    }
+
+    /// The Plan's checkpoint (`N249`, `N121`, `I66`): accepted as a whole when no card is refused
+    /// or adjusted and no general note is given; otherwise "Ask for another plan" sends ONLY the
+    /// unsent/edited pertinent card notes (`adjust`/`refuse`) and the general note, creates plan
+    /// version `version + 1` keeping previous versions intact, and runs Prumo again on it.
     pub fn answer_creation_plan(
         &self,
         creation_id: &str,
@@ -2475,18 +3100,43 @@ impl PersistenceService {
             .collect::<Result<_, _>>()?;
         let checkpoint = Self::pending_checkpoint_in(&tx, &creation.execution_id, COMPASS)?
             .ok_or_else(|| Error::Validation("The plan is not waiting for you.".into()))?;
-        let decision = if notes.is_empty() && general_note.is_none_or(|note| note.trim().is_empty())
-        {
+        let trimmed_general = general_note.map(str::trim).filter(|note| !note.is_empty());
+        let mut delivered_notes: Vec<(String, String)> = Vec::new();
+        let decision = if notes.is_empty() && trimmed_general.is_none() {
             super::pipeline_checkpoints::CheckpointDecision::Approve
         } else {
+            // `N121`: send only pertinent card notes not already sent (or edited since last send),
+            // plus the general note. Accepted cards and unchanged previously sent notes stay out.
             let mut note = String::new();
-            if let Some(general) = general_note.filter(|note| !note.trim().is_empty()) {
+            if let Some(general) = trimmed_general {
                 note.push_str(&format!("General note: {general}\n"));
             }
-            for (card, decision, text) in &notes {
+            for (card, card_decision, text) in &notes {
+                let body = text.as_deref().unwrap_or("").trim();
+                if body.is_empty() {
+                    continue;
+                }
+                let digest_hex =
+                    crate::exchange::render::sha256_hex(&format!("{card_decision}:{body}"));
+                let already_sent: Option<String> = tx
+                    .query_row(
+                        "SELECT sent_note_sha256 FROM forge_creation_card_note_deliveries
+                          WHERE creation_id=?1 AND card_id=?2",
+                        params![creation.id, card],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if already_sent.as_deref() == Some(digest_hex.as_str()) {
+                    continue;
+                }
                 note.push_str(&format!(
-                    "Card `{card}` ({decision}): {}\n",
-                    text.clone().unwrap_or_default()
+                    "Card `{card}` (plan v{version}, {card_decision}): {body}\n"
+                ));
+                delivered_notes.push((card.clone(), digest_hex));
+            }
+            if note.trim().is_empty() {
+                return Err(Error::Validation(
+                    "Add a new or edited card note or a general note before asking for another plan.".into(),
                 ));
             }
             super::pipeline_checkpoints::CheckpointDecision::RequestAdjustment { note }
@@ -2508,6 +3158,31 @@ impl PersistenceService {
             super::pipeline_checkpoints::CheckpointOutcome::Applied => {
                 if approve {
                     set_step(&tx, &creation.id, CreationStep::Assessment, &now)?;
+                } else {
+                    for (card_id, digest_hex) in delivered_notes {
+                        tx.execute(
+                            "INSERT INTO forge_creation_card_note_deliveries(
+                                 creation_id, card_id, sent_note_sha256, sent_for_plan_version,
+                                 sent_at)
+                             VALUES(?1, ?2, ?3, ?4, ?5)
+                             ON CONFLICT(creation_id, card_id) DO UPDATE SET
+                               sent_note_sha256=excluded.sent_note_sha256,
+                               sent_for_plan_version=excluded.sent_for_plan_version,
+                               sent_at=excluded.sent_at",
+                            params![creation.id, card_id, digest_hex, version, now],
+                        )?;
+                    }
+                    // Reset Compass's loop budget for the new plan version (Prumo's loop reset and
+                    // waiting run are already ensured atomically inside
+                    // `resolve_non_loop_checkpoint_in`, `H2`/`M3`).
+                    tx.execute(
+                        "DELETE FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
+                        params![creation.execution_id, COMPASS],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
+                        params![creation.execution_id, PRUMO],
+                    )?;
                 }
             }
             super::pipeline_checkpoints::CheckpointOutcome::Refused { reason } => {
@@ -3541,6 +4216,38 @@ fn creation_blockers_in(
     }) {
         return Err(Error::Validation("The plan has a critical finding.".into()));
     }
+    // C2: require the latest Sextant run to be completed and backed by a fresh assessment artifact
+    // so an exhausted or superseded Sextant cannot be bypassed with an older assessment.
+    let latest_sextant: Option<(String, String)> = db
+        .query_row(
+            "SELECT id, status FROM pipeline_node_runs
+              WHERE execution_id=?1 AND agent_id=?2
+              ORDER BY run_index DESC LIMIT 1",
+            params![creation.execution_id, SEXTANT],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((sextant_run_id, sextant_status)) = latest_sextant else {
+        return Err(Error::Validation(
+            "The Assessment has not completed yet.".into(),
+        ));
+    };
+    if sextant_status != "completed" && sextant_status != "reused" {
+        return Err(Error::Validation(
+            "The Assessment has not completed yet.".into(),
+        ));
+    }
+    let has_current_assessment: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM forge_creation_artifacts
+            WHERE creation_id=?1 AND kind='assessment' AND execution_run=?2)",
+        params![creation.id, sextant_run_id],
+        |row| row.get(0),
+    )?;
+    if !has_current_assessment {
+        return Err(Error::Validation(
+            "The latest Assessment run has not delivered a valid Assessment yet.".into(),
+        ));
+    }
     let feature =
         crate::feature_forge::service::feature(db, &creation.project_id, &creation.feature_id)?;
     if let Some(finding) =
@@ -3575,17 +4282,26 @@ fn creation_blockers_in(
         }
     }
     let flagged: Vec<String> = db
-        .prepare("SELECT assumption_id FROM forge_creation_assumption_flags WHERE creation_id=?1")
-        .and_then(|mut statement| {
-            statement
-                .query_map([&creation.id], |row| row.get(0))?
-                .collect::<Result<Vec<String>, _>>()
-        })
-        .unwrap_or_default();
+        .prepare("SELECT assumption_id FROM forge_creation_assumption_flags WHERE creation_id=?1 ORDER BY assumption_id")?
+        .query_map([&creation.id], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
     if !flagged.is_empty() {
         return Err(Error::Validation(format!(
             "A flagged assumption needs an answer first: {}.",
             flagged.join(", ")
+        )));
+    }
+    let flagged_checklist: Vec<String> = db
+        .prepare(
+            "SELECT item_id FROM forge_creation_checklist_flags
+              WHERE creation_id=?1 AND plan_version=?2 AND flagged=1 ORDER BY item_id",
+        )?
+        .query_map(params![creation.id, plan_version], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    if !flagged_checklist.is_empty() {
+        return Err(Error::Validation(format!(
+            "A flagged quality checklist item needs an answer first: {}.",
+            flagged_checklist.join(", ")
         )));
     }
     Ok(())

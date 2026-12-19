@@ -51,9 +51,11 @@ pub const STAR_REPAIRER: &str = "star-repairer";
 pub const SKY_CHARTER: &str = "sky-charter";
 pub const NOTES_SCRIBE: &str = "notes-scribe";
 pub const MODULE_SUMMARIZER: &str = "module-summarizer";
-/// The agents of "Create feature" (`N248`): the Feature Agent, the Planner and the Assessor.
+/// The agents of "Create feature" (`N248`, `N250`): Feature Agent, Planner, Plan Reviewer and
+/// Assessor.
 pub const AMBER: &str = "amber";
 pub const COMPASS: &str = "compass";
+pub const PRUMO: &str = "prumo";
 pub const SEXTANT: &str = "sextant";
 pub const TEODOLITO: &str = "teodolito";
 
@@ -101,6 +103,10 @@ Talk with the developer in their language; write the Brief in English. Never pla
 
 const COMPASS_INSTRUCTIONS: &str = r#"You are Compass, the Planner of Ikore. From the frozen Brief, the principles, the inventory and the existing tasks, write the Plan: acceptance criteria (id, the outcome that can be seen, why, how to verify it) and tasks (id, title, kind among bug, adjustment, improvement, refactor, feature or foundation, description, local criteria, criterionLinks naming the feature's criteria the task delivers, an optional destinationHint, dependsOn naming other tasks of the plan). In a project without code, add the foundation tasks first and set foundation. Every criterion needs a task; every task links to a criterion. Answer with one ```json block and nothing after it:
 {"criteria": [{"id": "c1", "outcome": "...", "why": "...", "verify": "..."}], "tasks": [{"id": "t1", "title": "...", "kind": "feature", "description": "...", "criteria": [{"id": "t1-1", "description": "..."}], "criterionLinks": ["c1"], "destinationHint": "...", "dependsOn": []}], "foundation": false}
+Write in English. Never ask the developer, write code or files."#;
+
+const PRUMO_INSTRUCTIONS: &str = r#"You are Prumo, the independent Plan Reviewer of Ikore. Review Compass's Plan against the frozen Brief, host check findings and principles, in your own independent session without seeing the raw conversation. Evaluate: (1) is every acceptance criterion concretely testable without vague language? (2) does the Plan cover the entire Brief without scope creep or out-of-scope tasks? (3) do the tasks fit one batch? (4) in greenfield projects, are foundation tasks included first? (5) are edge cases and error cases covered? Include an I9 quality checklist of 5 to 10 items, each referencing a criterion id, task id, or `gap:<topic>`, and ALWAYS include the three mandatory N309 fixed questions with `fixedQuestion`: `product_entry_point` (where does the product invoke each criterion?), `reopen_crash_delete` (what happens on reopen, mid-flow crash, or delete?), and `removed_callers` (who still calls or depends on anything being removed?). Mark blocking defects as `"problem"`, non-blocking notes as `"caveat"`, and passed checks as `"ok"`. Answer with one ```json block and nothing after it:
+{"summary": "...", "findings": [{"id": "f1", "targetKind": "criterion" | "task" | "gap", "targetId": "...", "verdict": "ok" | "caveat" | "problem", "reason": "one-line reason", "evidenceRefs": ["brief:scope"]}], "checklist": [{"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok" | "caveat" | "problem", "fixedQuestion": "product_entry_point", "note": "..."}]}
 Write in English. Never ask the developer, write code or files."#;
 
 const SEXTANT_INSTRUCTIONS: &str = r#"You are Sextant, the Assessor of Ikore. Judge the feature by its Brief and accepted Plan, separate from who wrote them. Answer with one ```json block and nothing after it:
@@ -296,6 +302,7 @@ pub fn default_definition(
             create_feature_definition(&CreationModels {
                 amber: choice.clone(),
                 compass: choice.clone(),
+                prumo: choice.clone(),
                 sextant: choice.clone(),
             })
         }),
@@ -332,20 +339,48 @@ pub fn default_definition(
 }
 
 /// The model pinned for each agent of one creation (`N255`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreationModels {
     pub amber: DefaultAgentChoice,
     pub compass: DefaultAgentChoice,
+    pub prumo: DefaultAgentChoice,
     pub sextant: DefaultAgentChoice,
 }
 
-/// "Create feature" (`N248`): Amber talks and writes the Brief, Compass plans, Sextant assesses.
-/// Every agent only reads (`N60`); only Amber asks (`N47`); the Plan and the Assessment stop at
-/// the developer's checkpoint; the app's nodes are the host's verdict on each delivery.
+impl<'de> Deserialize<'de> for CreationModels {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            amber: DefaultAgentChoice,
+            compass: DefaultAgentChoice,
+            #[serde(default)]
+            prumo: Option<DefaultAgentChoice>,
+            sextant: DefaultAgentChoice,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            amber: wire.amber,
+            compass: wire.compass,
+            prumo: wire.prumo.unwrap_or_else(|| wire.sextant.clone()),
+            sextant: wire.sextant,
+        })
+    }
+}
+
+/// "Create feature" (`N248`, `N250`): Amber talks and writes the Brief, Compass plans, Prumo
+/// reviews the plan in an independent session (returning blocking problems to Compass via the 3B
+/// loop before the developer sees Plan cards), and Sextant assesses. Every agent only reads
+/// (`N60`); only Amber asks (`N47`); the Plan and the Assessment stop at the developer's
+/// checkpoint; the app's nodes are the host's verdict on each delivery.
 pub(crate) fn create_feature_definition(models: &CreationModels) -> PipelineFileV1 {
     use crate::pipeline_files::sky_matrix::{
-        create_feature_amber_grant, create_feature_compass_grant, create_feature_sextant_grant,
+        create_feature_amber_grant, create_feature_compass_grant, create_feature_prumo_grant,
+        create_feature_sextant_grant,
     };
     let mut amber = block(
         AMBER,
@@ -357,16 +392,27 @@ pub(crate) fn create_feature_definition(models: &CreationModels) -> PipelineFile
     );
     amber.permissions.ask_developer = true;
     amber.agent.thinking_level = "default".to_owned();
+    let mut compass_loop = host_loop(DEFAULT_LOOP_ROUNDS, true, true);
+    compass_loop.triggers.reviewer_rejected = true;
     let mut compass = block(
         COMPASS,
         "Compass",
         COMPASS_INSTRUCTIONS,
         cli_agent(Some(&models.compass)),
         Some(create_feature_compass_grant()),
-        host_loop(DEFAULT_LOOP_ROUNDS, true, true),
+        compass_loop,
     );
     compass.agent.thinking_level = "default".to_owned();
     compass.checkpoint = Some(ikore_contracts::pipeline_file::AgentCheckpointV1::default());
+    let mut prumo = block(
+        PRUMO,
+        "Prumo",
+        PRUMO_INSTRUCTIONS,
+        cli_agent(Some(&models.prumo)),
+        Some(create_feature_prumo_grant()),
+        host_loop(DEFAULT_LOOP_ROUNDS, true, true),
+    );
+    prumo.agent.thinking_level = "default".to_owned();
     let mut sextant = block(
         SEXTANT,
         "Sextant",
@@ -379,23 +425,29 @@ pub(crate) fn create_feature_definition(models: &CreationModels) -> PipelineFile
     sextant.checkpoint = Some(ikore_contracts::pipeline_file::AgentCheckpointV1::default());
     let mut file = single_agent(
         "Create feature",
-        "Turns an idea into an approved feature: conversation, plan, assessment, dependencies, wave and ready.",
+        "Turns an idea into an approved feature: conversation, plan, review, assessment, dependencies, wave and ready.",
         amber,
         PortTrigger::AppAction {
             action: ikore_contracts::app_actions::AppActionKind::CreateFeature,
         },
     );
     file.agents.push(compass);
+    file.agents.push(prumo);
     file.agents.push(sextant);
-    // The action's contract (`I74`): the three JSON artifacts the app checks, on typed links.
-    file.artifact_types = ikore_contracts::pipeline_file::CREATE_FEATURE_ARTIFACTS
-        .into_iter()
-        .map(|name| ikore_contracts::pipeline_file::ArtifactTypeV1 {
-            name: name.to_owned(),
-            format: ikore_contracts::pipeline_file::ArtifactFormat::Json,
-            json_schema: None,
-        })
-        .collect();
+    // The action's contract (`I74`): the JSON artifacts the app checks, on typed links.
+    file.artifact_types = [
+        ikore_contracts::pipeline_file::CREATE_FEATURE_BRIEF,
+        ikore_contracts::pipeline_file::CREATE_FEATURE_PLAN,
+        ikore_contracts::pipeline_file::CREATE_FEATURE_PLAN_REVIEW,
+        ikore_contracts::pipeline_file::CREATE_FEATURE_ASSESSMENT,
+    ]
+    .into_iter()
+    .map(|name| ikore_contracts::pipeline_file::ArtifactTypeV1 {
+        name: name.to_owned(),
+        format: ikore_contracts::pipeline_file::ArtifactFormat::Json,
+        json_schema: None,
+    })
+    .collect();
     file.links = vec![
         ikore_contracts::pipeline_file::AgentLinkV1 {
             from: agent_id(AMBER),
@@ -405,9 +457,27 @@ pub(crate) fn create_feature_definition(models: &CreationModels) -> PipelineFile
         },
         ikore_contracts::pipeline_file::AgentLinkV1 {
             from: agent_id(COMPASS),
+            to: agent_id(PRUMO),
+            kind: ikore_contracts::pipeline_file::LinkKind::Forward,
+            artifact: Some(ikore_contracts::pipeline_file::CREATE_FEATURE_PLAN.to_owned()),
+        },
+        ikore_contracts::pipeline_file::AgentLinkV1 {
+            from: agent_id(PRUMO),
+            to: agent_id(COMPASS),
+            kind: ikore_contracts::pipeline_file::LinkKind::ReviewerReturnsToAuthor,
+            artifact: None,
+        },
+        ikore_contracts::pipeline_file::AgentLinkV1 {
+            from: agent_id(COMPASS),
             to: agent_id(SEXTANT),
             kind: ikore_contracts::pipeline_file::LinkKind::Forward,
             artifact: Some(ikore_contracts::pipeline_file::CREATE_FEATURE_PLAN.to_owned()),
+        },
+        ikore_contracts::pipeline_file::AgentLinkV1 {
+            from: agent_id(PRUMO),
+            to: agent_id(SEXTANT),
+            kind: ikore_contracts::pipeline_file::LinkKind::Forward,
+            artifact: Some(ikore_contracts::pipeline_file::CREATE_FEATURE_PLAN_REVIEW.to_owned()),
         },
     ];
     file.output = Some(ikore_contracts::pipeline_file::PipelineOutputPort {
@@ -420,6 +490,9 @@ pub(crate) fn create_feature_definition(models: &CreationModels) -> PipelineFile
             }],
         },
     });
+    // Hide the raw opening seed/note input from Compass, Prumo, and Sextant (`N14`, `N250`):
+    // only Amber reads the raw seed, while downstream roles read only the frozen Brief/Plan.
+    file.input.hidden_from = vec![agent_id(COMPASS), agent_id(PRUMO), agent_id(SEXTANT)];
     // A person starts it and watches it: foreground, with the quota warning (`N106`), and
     // parallel so multiple drafts in Arriving progress independently with distinct slot ids
     // (`F28-Q68`).

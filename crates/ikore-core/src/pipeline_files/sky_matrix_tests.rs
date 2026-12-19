@@ -226,3 +226,19 @@ fn a_role_is_refused_a_search_it_was_not_given_and_the_ports_take_one_exporter()
         "{codes:?}"
     );
 }
+
+#[test]
+fn create_feature_prumo_has_compass_read_only_scope_with_three_queries_and_zero_writes() {
+    let compass = create_feature_compass_grant();
+    let prumo = create_feature_prumo_grant();
+    assert_eq!(prumo.search_types, compass.search_types);
+    assert!(prumo.read_star);
+    assert_eq!(prumo.query_limit, Some(3));
+    assert_eq!(prumo.proposal_limit, Some(0));
+    assert!(prumo.propose_star_kinds.is_empty());
+    assert!(prumo.delete_star_kinds.is_empty());
+    assert!(prumo.structure_types.is_empty());
+    let mut errors = Vec::new();
+    prumo.validate("prumo", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+}

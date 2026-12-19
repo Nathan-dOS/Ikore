@@ -1004,6 +1004,7 @@ impl PersistenceService {
             ));
         }
         let fits = match (&decision, CheckpointKind::parse(&kind)) {
+            (_, CheckpointKind::LoopExhausted) => false,
             (CheckpointDecision::Answer { text }, CheckpointKind::Question) => {
                 !text.trim().is_empty()
             }
@@ -1099,7 +1100,7 @@ impl PersistenceService {
                 &sanitized,
                 now,
             ) {
-                Ok(canonical) => Some(canonical),
+                Ok((canonical, _)) => Some(canonical),
                 Err(Error::Validation(reason)) => {
                     return Ok((CheckpointOutcome::Refused { reason }, Vec::new()));
                 }
@@ -1161,6 +1162,44 @@ impl PersistenceService {
             CheckpointDecision::RequestAdjustment { .. } | CheckpointDecision::Answer { .. } => {
                 // The agent works again; its prompt carries the answer or the batch.
                 repeat_agent_in(tx, &execution_id, &agent_id, now)?;
+                // H2: if this agent has a reviewer (`ReviewerReturnsToAuthor`), queue a fresh
+                // waiting run for that reviewer and reset its loop budget so the revised output is
+                // always reviewed before reopening the author's checkpoint or running downstream.
+                if CheckpointKind::parse(&kind) == CheckpointKind::AgentReview
+                    && let Ok(file) = execution_file(tx, &execution_id)
+                {
+                    let nodes = super::pipeline_engine::latest_nodes(tx, &execution_id)?;
+                    for link in file.links.iter().filter(|link| {
+                        link.kind
+                            == ikore_contracts::pipeline_file::LinkKind::ReviewerReturnsToAuthor
+                            && link.to.as_str() == agent_id
+                    }) {
+                        let reviewer_id = link.from.as_str();
+                        tx.execute(
+                            "DELETE FROM pipeline_node_loops WHERE execution_id=?1 AND agent_id=?2",
+                            params![execution_id, reviewer_id],
+                        )?;
+                        if let Some(reviewer_node) = nodes.get(reviewer_id)
+                            && reviewer_node.status
+                                != crate::pipeline_files::execution::NodeStatus::Waiting
+                        {
+                            tx.execute(
+                                "INSERT INTO pipeline_node_runs(id, execution_id, agent_id,
+                                     run_index, agent_version, agent_json, status, created_at)
+                                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'waiting', ?7)",
+                                params![
+                                    Uuid::new_v4().to_string(),
+                                    execution_id,
+                                    reviewer_id,
+                                    reviewer_node.run_index + 1,
+                                    reviewer_node.agent_version,
+                                    reviewer_node.agent_json,
+                                    now
+                                ],
+                            )?;
+                        }
+                    }
+                }
             }
             CheckpointDecision::EditAndApprove { output } => {
                 let final_output = match settled_edit {

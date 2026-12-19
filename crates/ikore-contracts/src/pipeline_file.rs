@@ -70,9 +70,10 @@ pub enum RetriggerPolicy {
 }
 
 /// The artifacts of the "Create feature" action (`I74`): the Brief, the Plan and the Assessment,
-/// each checked by the app against `crate::forge`.
+/// each checked by the app against `crate::forge`, plus the independent Plan review (`N250`).
 pub const CREATE_FEATURE_BRIEF: &str = "brief";
 pub const CREATE_FEATURE_PLAN: &str = "plan";
+pub const CREATE_FEATURE_PLAN_REVIEW: &str = "plan_review";
 pub const CREATE_FEATURE_ASSESSMENT: &str = "assessment";
 pub const CREATE_FEATURE_ARTIFACTS: [&str; 3] = [
     CREATE_FEATURE_BRIEF,
@@ -998,16 +999,39 @@ impl PipelineFileV1 {
             );
         }
         let plan_links = typed_links(CREATE_FEATURE_PLAN);
-        if plan_links.len() != 1 {
+        let brief = (brief_links.len() == 1).then(|| brief_links[0]);
+        let is_reviewer_of = |reviewer_id: &AgentId, author_id: &AgentId| -> bool {
+            self.links.iter().any(|link| {
+                link.kind == LinkKind::ReviewerReturnsToAuthor
+                    && &link.from == reviewer_id
+                    && &link.to == author_id
+            })
+        };
+        let mut assessor_plan_links = Vec::new();
+        let mut invalid_plan_link = false;
+        for link in &plan_links {
+            if is_reviewer_of(&link.to, &link.from) {
+                continue;
+            }
+            assessor_plan_links.push(*link);
+        }
+        if assessor_plan_links.len() != 1
+            || plan_links
+                .iter()
+                .any(|link| link.from != assessor_plan_links[0].from)
+        {
+            invalid_plan_link = true;
+        }
+        if invalid_plan_link {
             refuse(
                 violations,
                 "plan_link_missing",
                 "links".into(),
-                "The Plan must go to the assessor through exactly one link typed `plan`: the app checks it first.",
+                "The Plan must go from the planner to one assessor through a link typed `plan` (and optionally to a reviewer linked back via `reviewer_returns_to_author`): the app checks it first.",
             );
         }
-        let brief = (brief_links.len() == 1).then(|| brief_links[0]);
-        let plan = (plan_links.len() == 1).then(|| plan_links[0]);
+        let plan =
+            (!invalid_plan_link && assessor_plan_links.len() == 1).then(|| assessor_plan_links[0]);
         if let Some(brief_link) = brief {
             if !self.input.delivery.contains(&brief_link.from) {
                 refuse(
@@ -1039,6 +1063,52 @@ impl PipelineFileV1 {
             }
         }
         if let Some(plan) = plan {
+            // C3 (`I74`): any reviewer attached to the planner via `ReviewerReturnsToAuthor` must
+            // gate the assessor via a Forward link (`reviewer -> assessor`), at most one plan
+            // reviewer may exist, and no reviewer may target the assessor to bypass K2.
+            let plan_reviewers: Vec<&AgentId> = self
+                .links
+                .iter()
+                .filter(|link| {
+                    link.kind == LinkKind::ReviewerReturnsToAuthor && link.to == plan.from
+                })
+                .map(|link| &link.from)
+                .collect();
+            if plan_reviewers.len() > 1 {
+                refuse(
+                    violations,
+                    "plan_reviewer_invalid",
+                    "links".into(),
+                    "At most one independent reviewer may return to the planner.",
+                );
+            }
+            for reviewer_id in &plan_reviewers {
+                let gates_assessor = self.links.iter().any(|link| {
+                    link.kind == LinkKind::Forward
+                        && &link.from == *reviewer_id
+                        && link.to == plan.to
+                });
+                if !gates_assessor {
+                    refuse(
+                        violations,
+                        "plan_reviewer_unwired",
+                        "links".into(),
+                        "A plan reviewer returning to the planner must also connect forward to the assessor so the Plan checkpoint cannot be bypassed.",
+                    );
+                }
+            }
+            if self
+                .links
+                .iter()
+                .any(|link| link.kind == LinkKind::ReviewerReturnsToAuthor && link.to == plan.to)
+            {
+                refuse(
+                    violations,
+                    "assessor_reviewer_forbidden",
+                    "links".into(),
+                    "The Assessment goes directly to the developer's checkpoint, never through a reviewer return link.",
+                );
+            }
             for (role, id) in [("planner", &plan.from), ("assessor", &plan.to)] {
                 let has_checkpoint = self
                     .agents
