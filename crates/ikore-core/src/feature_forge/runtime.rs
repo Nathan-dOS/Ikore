@@ -871,7 +871,7 @@ impl FeatureAgentRuntime {
         let mut skipped_approval = None;
         if result.recommendation == TriageRecommendation::Approve && finding.blocking > 0 {
             skipped_approval = Some(
-                "a blocking architecture conflict needs a decision first: adjust the feature, propose a decision or dismiss the warning with a reason"
+                "a blocking architecture conflict needs a decision first: adjust the feature, break on purpose or explain an agent finding"
                     .to_owned(),
             );
         } else if result.recommendation == TriageRecommendation::Approve {

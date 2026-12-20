@@ -75,7 +75,11 @@ pub const CREATE_FEATURE_BRIEF: &str = "brief";
 pub const CREATE_FEATURE_PLAN: &str = "plan";
 pub const CREATE_FEATURE_PLAN_REVIEW: &str = "plan_review";
 pub const CREATE_FEATURE_ASSESSMENT: &str = "assessment";
-pub const CREATE_FEATURE_ARTIFACTS: [&str; 3] = [
+pub const CREATE_FEATURE_ARCHITECTURE: &str = "architecture_context";
+pub const CREATE_FEATURE_RUPTURES: &str = "rupture_decisions";
+pub const CREATE_FEATURE_ARTIFACTS: [&str; 5] = [
+    CREATE_FEATURE_ARCHITECTURE,
+    CREATE_FEATURE_RUPTURES,
     CREATE_FEATURE_BRIEF,
     CREATE_FEATURE_PLAN,
     CREATE_FEATURE_ASSESSMENT,
@@ -964,6 +968,28 @@ impl PipelineFileV1 {
                 "actions".into(),
                 "\"Create feature\" has no commit nor pull request: the app creates the feature.",
             );
+        }
+        for field in [CREATE_FEATURE_ARCHITECTURE, CREATE_FEATURE_RUPTURES] {
+            if self
+                .links
+                .iter()
+                .any(|link| link.artifact.as_deref() == Some(field))
+                || self
+                    .output
+                    .as_ref()
+                    .is_some_and(|p| p.message.fields.iter().any(|f| f.name == field))
+                || self
+                    .artifact_types
+                    .iter()
+                    .any(|a| a.name == field && a.json_schema.is_some())
+            {
+                refuse(
+                    violations,
+                    "architecture_authority",
+                    "artifactTypes".into(),
+                    "Only the host supplies the architecture base and records every approved rupture.",
+                );
+            }
         }
         for name in CREATE_FEATURE_ARTIFACTS {
             if !self

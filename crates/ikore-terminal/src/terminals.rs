@@ -6685,11 +6685,33 @@ impl TerminalService {
         )
     }
 
+    /// For unconsented, read-only observations the CLI gets a fresh session.
+    /// Retain run state and accounting, never the prompt or either stream.
+    pub async fn execute_transient_automation_step(
+        self: &Arc<Self>,
+        request: AutomationStepRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<AutomationStepCompletion, TerminalError> {
+        self.automation_turn(request, cancellation, sky_mcp::SkyCliTurn::default(), true)
+            .await
+    }
+
     pub async fn execute_automation_sky_turn(
+        self: &Arc<Self>,
+        request: AutomationStepRequest,
+        cancellation: &CancellationToken,
+        sky: sky_mcp::SkyCliTurn,
+    ) -> Result<AutomationStepCompletion, TerminalError> {
+        self.automation_turn(request, cancellation, sky, false)
+            .await
+    }
+
+    async fn automation_turn(
         self: &Arc<Self>,
         mut request: AutomationStepRequest,
         cancellation: &CancellationToken,
         sky: sky_mcp::SkyCliTurn,
+        transient: bool,
     ) -> Result<AutomationStepCompletion, TerminalError> {
         if sky.path_c {
             request.schema = None;
@@ -6883,6 +6905,7 @@ impl TerminalService {
                 None,
                 Some(cli_output_ceiling(AUTOMATION_OUTPUT_TOKENS)),
                 Some(request.background),
+                transient,
             )
             .await;
         cancellation_bridge.abort();
@@ -7422,6 +7445,7 @@ impl TerminalService {
                     .is_none()
                     .then(|| cli_output_ceiling(request.max_output_tokens)),
                 None,
+                false,
             )
             .await;
         cancellation_bridge.abort();
@@ -7578,6 +7602,7 @@ impl TerminalService {
                     None,
                     None,
                     Some(false),
+                    false,
                 )
                 .await
             }
@@ -7626,6 +7651,7 @@ impl TerminalService {
         policy_override: Option<AgentTimeoutPolicy>,
         output_ceiling: Option<u64>,
         background_override: Option<bool>,
+        transient: bool,
     ) -> Result<CliProcessOutcome, TerminalError> {
         if cancellation.is_cancelled() {
             return Err(TerminalError::Cancelled);
@@ -7868,7 +7894,9 @@ impl TerminalService {
         // G9 / N207: open the host-managed timed recording session off the UI thread and write
         // the exact redacted prompt sent to stdin. A recording failure emits ONE visible warning
         // and never aborts the CLI run.
-        let (recording_session, recording_init_warning) = {
+        let (recording_session, recording_init_warning) = if transient {
+            (Some(StreamCapture::Transient), None)
+        } else {
             let host_for_rec = self.host.clone();
             let db_for_rec = self.repository.db_path.clone();
             let run_for_rec = running.clone();
@@ -7876,7 +7904,7 @@ impl TerminalService {
             match tokio::task::spawn_blocking(move || {
                 match host_for_rec.open_recording_session(&db_for_rec, &run_for_rec) {
                     Ok(Some(mut session)) => match session.write_prompt(&prompt_for_rec) {
-                        Ok(()) => (Some(session), None),
+                        Ok(()) => (Some(StreamCapture::Recording(session)), None),
                         Err(err) => (None, Some(err)),
                     },
                     Ok(None) => (None, None),
@@ -8516,6 +8544,11 @@ fn coordinate_process_events_blocking(
     )
 }
 
+enum StreamCapture {
+    Recording(Box<dyn TerminalRecordingSession>),
+    Transient,
+}
+
 async fn coordinate_process_events_with_completion(
     repository: TerminalRepository,
     event_sink: Arc<dyn TerminalEventSink>,
@@ -8529,7 +8562,7 @@ async fn coordinate_process_events_with_completion(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     codex_sessions_root: Option<PathBuf>,
-    recording_session: Option<Box<dyn TerminalRecordingSession>>,
+    recording_session: Option<StreamCapture>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let failure_token = abort_token.clone();
     let failure_reason = abort_reason.clone();
@@ -8577,7 +8610,7 @@ fn coordinate_process_events_blocking_inner(
     output_ceiling: Option<u64>,
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
-    recording_session: Option<Box<dyn TerminalRecordingSession>>,
+    recording_session: Option<StreamCapture>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let mut tracker = ActivityTracker::start(
         PulseIdentity {
@@ -8625,8 +8658,13 @@ fn coordinate_tracked(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     tracker: &mut ActivityTracker,
-    mut recording_session: Option<Box<dyn TerminalRecordingSession>>,
+    capture: Option<StreamCapture>,
 ) -> Result<ProcessEventSummary, TerminalError> {
+    let transient = matches!(capture, Some(StreamCapture::Transient));
+    let mut recording_session = match capture {
+        Some(StreamCapture::Recording(writer)) => Some(writer),
+        _ => None,
+    };
     let host_owner = repository.host.clone();
     let host = host_owner.as_ref();
     // A live target the redactor finds anything in is withheld (specification 5.2).
@@ -8635,6 +8673,7 @@ fn coordinate_tracked(
             .is_ok_and(|result| result.count == 0)
     };
     let mut writer = AuditWriter {
+        transient,
         repository: &repository,
         event_sink: &event_sink,
         run: &run,
@@ -8962,7 +9001,7 @@ fn coordinate_tracked(
         if let Some(reason) = finish_reason {
             summary.finish_reason = Some(reason);
         }
-        if let Some(session_id) = native_session_id {
+        if let Some(session_id) = native_session_id.filter(|_| !transient) {
             // Claude repeats its session id on every frame; one write is enough.
             if persisted_session_id.as_deref() != Some(session_id.as_str()) {
                 if let Err(error) = repository.set_native_session_id(&run.id, &session_id) {
@@ -9505,6 +9544,7 @@ impl HeldAuditEvent {
 /// before any fragment reaches SQLite or subscribers. A run that fails
 /// publishes only the host's action summaries (ADR-040, M1).
 struct AuditWriter<'a> {
+    transient: bool,
     repository: &'a TerminalRepository,
     event_sink: &'a Arc<dyn TerminalEventSink>,
     run: &'a TerminalRun,
@@ -9732,6 +9772,13 @@ impl AuditWriter<'_> {
     /// Redacts the held events, records them in one transaction (ADR-040,
     /// A14) and publishes them.
     fn persist_held(&mut self) -> Result<Vec<TerminalEvent>, TerminalError> {
+        if self.transient {
+            // Both streams, tool arguments and results may echo the prompt.
+            // Keep the operational answer in memory for validation by the host.
+            self.sequence = self.sequence.saturating_sub(self.held.len() as u64);
+            self.held.clear();
+            return Ok(Vec::new());
+        }
         if self.held.is_empty() {
             return Ok(Vec::new());
         }

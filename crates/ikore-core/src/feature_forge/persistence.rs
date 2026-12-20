@@ -416,6 +416,13 @@ impl PersistenceService {
         let now = now();
         tx.execute("INSERT INTO pulsations(id,project_id,feature_name,stage,status,created_at,updated_at,queue_sequence,pipeline_version) VALUES(?1,?2,?3,'Intake','idle',?4,?4,(SELECT COALESCE(MAX(queue_sequence),0)+1 FROM pulsations WHERE project_id=?2),?5)",params![pulse,request.project_id,request.title,now,pipeline_version.as_u8()])?;
         tx.execute("INSERT INTO pulsation_batches(pulsation_id,manifest_json,manifest_sha256) VALUES(?1,?2,?3)",params![pulse,encoded,crate::orchestration::ContentSha256::of(encoded.as_bytes()).as_str()])?;
+        crate::persistence_service::forge_creation::sky::record_batch_fit(
+            self,
+            &tx,
+            &request.project_id,
+            &pulse,
+            &manifest.tasks,
+        )?;
         for (position, t) in manifest.tasks.iter().enumerate() {
             tx.execute("INSERT INTO pulsation_tasks(pulsation_id,task_id,revision,position) VALUES(?1,?2,?3,?4)",params![pulse,t.id,t.revision,position])?;
             tx.execute("UPDATE work_tasks SET state='queued',active_pulsation_id=?2,updated_at=?3 WHERE id=?1",params![t.id,pulse,now])?;

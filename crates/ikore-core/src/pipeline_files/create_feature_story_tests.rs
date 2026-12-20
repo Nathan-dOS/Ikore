@@ -693,7 +693,7 @@ fn story_batches_put_foundation_first_then_ready_priority_and_expose_an_oversize
     let task = |id: &str, kind: &str, stories: &[&str], deps: &[&str]| {
         json!({"id":id,"title":format!("Prepare {id}"),"kind":kind,
         "description":"Send a receipt.","criteria":[{"id":format!("{id}-1"),"description":"Sent once."}],
-        "criterionLinks":["c1"],"storyIds":stories,"dependsOn":deps})
+        "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks":["c1"],"storyIds":stories,"dependsOn":deps})
     };
     v["tasks"] = json!([
         task("late", "feature", &["s2"], &["early"]),
@@ -974,7 +974,8 @@ fn partial_correction_covers_only_the_original_links_for_each_measure() {
 
 #[test]
 fn corrective_conflict_requires_a_reason_for_the_exact_assessment_and_leaves_base_untouched() {
-    let p = project();
+    let p =
+        super::architecture_tests::indexed(Some(ikore_contracts::architecture::RuleChecker::Agent));
     let s = &p.service;
     let (_, f) = approved_story(&p);
     deliver_story(&p, &f);
@@ -998,7 +999,21 @@ fn corrective_conflict_requires_a_reason_for_the_exact_assessment_and_leaves_bas
             .unwrap()
             .contains("project_agent")
     );
-    let conflict = assessment(Some("project_agent"), &p.billing).replace("advisory", "blocking");
+    let unlinked = assessment(Some("project_agent"), &p.billing).replace("advisory", "blocking");
+    assert!(
+        rejected(&p.answer(&claim, &unlinked))
+            .failed_tests
+            .iter()
+            .any(|e| e.name == "conflicts")
+    );
+    let claim = p.claim(SEXTANT);
+    assert!(
+        s.create_feature_context(&claim)
+            .unwrap()
+            .unwrap()
+            .contains("[R-07]")
+    );
+    let conflict = assessment(Some("R-07"), &p.billing).replace("advisory", "blocking");
     assert!(answered(&p.answer(&claim, &conflict)));
     assert!(s.approve_feature_creation(&c.id, 1, 1).is_err());
     assert!(s.explain_corrective_non_conflict(&c.id, 1, " ").is_err());
@@ -1008,6 +1023,17 @@ fn corrective_conflict_requires_a_reason_for_the_exact_assessment_and_leaves_bas
     );
     s.explain_corrective_non_conflict(&c.id, 1, "This correction uses the original native path.")
         .unwrap();
+    let resolved = s
+        .feature_creation(&c.id)
+        .unwrap()
+        .unwrap()
+        .architecture
+        .unwrap();
+    assert_eq!(resolved.ruptures[0].state, "not_conflict");
+    assert!(
+        s.explain_corrective_non_conflict(&c.id, 1, "Overwriting the original.")
+            .is_err()
+    );
     assert_eq!(previous(), original);
     s.change_feature_creation(&c.id, CreationStep::Assessment, "Recheck the native path.")
         .unwrap();

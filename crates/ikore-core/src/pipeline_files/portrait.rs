@@ -162,7 +162,7 @@ pub struct SummaryItem {
 }
 
 /// A host step that writes to Sky through its own tools.
-struct HostWriter {
+pub(crate) struct HostWriter {
     app: std::sync::Arc<crate::sky_host::app::SkyApp>,
     step: crate::sky_host::app::PipelineSkyBinding,
     key: ikore_sky::tools::ExecutionId,
@@ -196,7 +196,7 @@ impl HostWriter {
     }
 
     /// Ensures a Constellation and returns its id and whether it already existed.
-    fn ensure(
+    pub(crate) fn ensure(
         &mut self,
         path: &str,
         constellation_type: ConstellationType,
@@ -219,7 +219,7 @@ impl HostWriter {
     }
 
     /// Replaces the prose of a section, from its current text when the file exists.
-    fn set_prose(
+    pub(crate) fn set_prose(
         &mut self,
         id: &ConstellationId,
         path: &str,
@@ -252,12 +252,12 @@ impl HostWriter {
         .map(|_| ())
     }
 
-    fn discard(&self) {
+    pub(crate) fn discard(&self) {
         self.app.transport().tools().states().discard(&self.key);
     }
 
     /// Publishes what the step prepared and returns the files it wrote.
-    fn publish(self, project_id: &str, root: &Path) -> Result<Vec<String>, String> {
+    pub(crate) fn publish(self, project_id: &str, root: &Path) -> Result<Vec<String>, String> {
         let published = self.app.publish_stage(project_id, root, &self.key);
         self.app.writer().flush();
         self.discard();
@@ -462,7 +462,7 @@ pub(crate) fn proposal_limit_in(db: &Connection, project_id: &str) -> Result<u32
 }
 
 /// How strong a model is, from its name: 3 strong, 2 middle, 1 light (`N265`).
-fn tier(model: &str) -> u8 {
+pub(crate) fn tier(model: &str) -> u8 {
     let name = model.to_ascii_lowercase();
     let segments: Vec<&str> = name
         .split(|character: char| !character.is_ascii_alphanumeric())
@@ -576,7 +576,12 @@ fn digest(
 }
 
 impl PersistenceService {
-    fn host_writer(&self, project_id: &str, root: &Path, key: &str) -> Result<HostWriter, String> {
+    pub(crate) fn host_writer(
+        &self,
+        project_id: &str,
+        root: &Path,
+        key: &str,
+    ) -> Result<HostWriter, String> {
         let grant = crate::pipeline_files::sky_matrix::portrait_host_grant();
         let key = ikore_sky::tools::ExecutionId(key.to_owned());
         let app = crate::sky_host::app::sky_app(self.database_path());
@@ -2468,3 +2473,38 @@ fn record_proposals(
 #[cfg(test)]
 #[path = "portrait_tests.rs"]
 mod tests;
+
+impl HostWriter {
+    pub(crate) fn upsert_decision(
+        &mut self,
+        con: &ConstellationId,
+        text: &str,
+        existing: Option<&ikore_sky::observatory::Star>,
+    ) -> Result<(), String> {
+        let item = ProposeStarItem::Upsert {
+            key: format!("decision-{}", self.calls),
+            constellation: con.clone(),
+            heading: "Decision".into(),
+            kind: StarKind::Decision,
+            text: text.to_owned(),
+            coordinates: None,
+            also: Vec::new(),
+            lines: Vec::new(),
+            id: existing.map(|s| s.id.clone()),
+            base: existing.map(|s| s.base.clone()),
+        };
+        let response = self.call(
+            "propose_stars",
+            &serde_json::to_value(ProposeStarsRequest { items: vec![item] })
+                .map_err(|e| e.to_string())?,
+        )?;
+        if response
+            .get("rejected")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|r| !r.is_empty())
+        {
+            return Err(format!("Sky refused the proposed decision: {response}"));
+        }
+        Ok(())
+    }
+}

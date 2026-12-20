@@ -303,7 +303,7 @@ fn plan(with_gap: bool) -> String {
         "```json\n{}\n```",
         json!({
             "criteria": criteria,
-            "tasks": [{"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}],
+            "tasks": [{"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}],
             "foundation": false
         })
     )
@@ -775,6 +775,16 @@ fn a_developer_pipeline_for_create_feature_keeps_every_step_the_app_judges() {
             executable: "git".into(),
             args: Vec::new(),
         }];
+    let mut no_architecture = base.clone();
+    no_architecture
+        .artifact_types
+        .retain(|a| a.name != "architecture_context");
+    let mut no_ruptures = base.clone();
+    no_ruptures
+        .artifact_types
+        .retain(|a| a.name != "rupture_decisions");
+    let mut forged = base.clone();
+    forged.links[0].artifact = Some("architecture_context".into());
     let mut no_assessment = base.clone();
     no_assessment
         .artifact_types
@@ -848,6 +858,15 @@ fn a_developer_pipeline_for_create_feature_keeps_every_step_the_app_judges() {
     let mut brief_not_entry = base.clone();
     brief_not_entry.input.delivery = vec![brief_not_entry.agents[1].id.clone()];
     for (index, (variant, code)) in [
+        (
+            no_architecture,
+            "pipeline_file.create_feature_artifact_missing",
+        ),
+        (no_ruptures, "pipeline_file.create_feature_artifact_missing"),
+        (
+            forged,
+            "pipeline_file.create_feature_architecture_authority",
+        ),
         (writes, "pipeline_file.create_feature_writes"),
         (commands, "pipeline_file.create_feature_writes"),
         (
@@ -1590,9 +1609,9 @@ fn multi_task_cycle_and_exhausted_loop_open_loop_exhausted_checkpoint_and_recove
         json!({
             "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
             "tasks": [
-                {"id": "t1", "title": "Step one", "kind": "feature", "description": "Do step one.", "criteria": [{"id": "t1-1", "description": "Done."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t3"]},
-                {"id": "t2", "title": "Step two", "kind": "feature", "description": "Do step two.", "criteria": [{"id": "t2-1", "description": "Done."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
-                {"id": "t3", "title": "Step three", "kind": "feature", "description": "Do step three.", "criteria": [{"id": "t3-1", "description": "Done."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+                {"id": "t1", "title": "Step one", "kind": "feature", "description": "Do step one.", "criteria": [{"id": "t1-1", "description": "Done."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t3"]},
+                {"id": "t2", "title": "Step two", "kind": "feature", "description": "Do step two.", "criteria": [{"id": "t2-1", "description": "Done."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+                {"id": "t3", "title": "Step three", "kind": "feature", "description": "Do step three.", "criteria": [{"id": "t3-1", "description": "Done."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
             ],
             "foundation": false
         })
@@ -1875,8 +1894,7 @@ fn wave_rule_reads_forge_project_settings_respects_prerequisites_and_ice_tie_bre
     assert!(by_rule, "Now limit reached forces Next by rule");
 }
 
-#[test]
-fn pronto_recovers_after_crash_handles_concurrency_and_holds_both_listener_types_until_applied() {
+fn approval_listeners(project: &Project) {
     use crate::custom_pipelines::{
         AgentStep, CUSTOM_PIPELINE_SCHEMA_VERSION, CustomPipelineDefinitionV1, DomainEvent,
         PipelineStep, PipelineTrigger, SaveCustomPipelineRequest, StepAgent, StepOutput,
@@ -1885,7 +1903,6 @@ fn pronto_recovers_after_crash_handles_concurrency_and_holds_both_listener_types
     use crate::pipeline_files::registry::{
         SavePipelineDefinitionOutcome, SavePipelineDefinitionRequest,
     };
-    let project = project();
     // Register BOTH a legacy custom_pipeline listener and a YAML pipeline_files listener on
     // `FeatureApproved`.
     project
@@ -1951,6 +1968,12 @@ input: {delivery: [notifier], trigger: {kind: domain_event, event: feature_appro
             definition.content_sha256.as_deref().unwrap(),
         )
         .unwrap();
+}
+
+#[test]
+fn pronto_recovers_after_crash_handles_concurrency_and_holds_both_listener_types_until_applied() {
+    let project = project();
+    approval_listeners(&project);
 
     // Case 1: Disk conflict on the plan note path holds Pronto (`step = Ready`, `pause_reason`),
     // blocks BOTH listener types, and recovers cleanly once resolved!
@@ -2996,7 +3019,7 @@ fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why()
     // Bad plan 1: vague criterion ("fast" without a measure).
     let vague_plan = json!({
         "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is fast.", "why": "UX.", "verify": "Check."}],
-        "tasks": [{"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []}],
+        "tasks": [{"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": []}],
         "foundation": false
     })
     .to_string();
@@ -3084,8 +3107,8 @@ fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why()
     let out_of_scope_plan = json!({
         "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."}],
         "tasks": [
-            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []},
-            {"id": "t2", "title": "Print thermal paper receipt", "kind": "feature", "description": "Print paper copies.", "criteria": [{"id": "t2-1", "description": "Prints."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []}
+            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Print thermal paper receipt", "kind": "feature", "description": "Print paper copies.", "criteria": [{"id": "t2-1", "description": "Prints."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": []}
         ],
         "foundation": false
     })
@@ -3177,7 +3200,7 @@ fn prumo_qualifies_known_bad_plans_enforces_n309_and_feeds_caveats_to_card_why()
     let overbatch_no_foundation = json!({
         "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "Orders are stored within 50 ms.", "why": "Core.", "verify": "Integration test."}],
         "tasks": [
-            {"id": "t1", "title": "Build full order engine", "kind": "feature", "description": "Implement complete order engine. ".repeat(120), "criteria": [{"id": "t1-1", "description": "Works."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []}
+            {"id": "t1", "title": "Build full order engine", "kind": "feature", "description": "Implement complete order engine. ".repeat(120), "criteria": [{"id": "t1-1", "description": "Works."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": []}
         ],
         "foundation": false
     })
@@ -3502,9 +3525,9 @@ fn ask_for_another_plan_sends_only_unsent_pertinent_card_notes_keeps_plan_v1_int
     let plan_v1 = json!({
         "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."}],
         "tasks": [
-            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []},
-            {"id": "t2", "title": "Deliver receipt email", "kind": "feature", "description": "Call mail relay.", "criteria": [{"id": "t2-1", "description": "Delivered."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
-            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Deliver receipt email", "kind": "feature", "description": "Call mail relay.", "criteria": [{"id": "t2-1", "description": "Delivered."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
         ],
         "foundation": false
     })
@@ -3574,9 +3597,9 @@ fn ask_for_another_plan_sends_only_unsent_pertinent_card_notes_keeps_plan_v1_int
     let plan_v2 = json!({
         "criteria": [{"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 30 seconds.", "why": "Proof.", "verify": "Integration test."}],
         "tasks": [
-            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": []},
-            {"id": "t2", "title": "Deliver receipt email with retry", "kind": "feature", "description": "Call mail relay with bounded retry.", "criteria": [{"id": "t2-1", "description": "Delivered once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
-            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
+            {"id": "t1", "title": "Format email template", "kind": "feature", "description": "Render receipt text.", "criteria": [{"id": "t1-1", "description": "Rendered."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": []},
+            {"id": "t2", "title": "Deliver receipt email with retry", "kind": "feature", "description": "Call mail relay with bounded retry.", "criteria": [{"id": "t2-1", "description": "Delivered once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t1"]},
+            {"id": "t3", "title": "Send extra analytics ping", "kind": "improvement", "description": "Track open rate.", "criteria": [{"id": "t3-1", "description": "Pinged."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "dependsOn": ["t2"]}
         ],
         "foundation": false
     })
@@ -3999,3 +4022,6 @@ fn prumo_adversarial_guards_cover_c1_c4_h2_h4_h6_m1_m2_m4_m6_and_l1_l2() {
 
 #[path = "create_feature_story_tests.rs"]
 mod story_tests;
+
+#[path = "create_feature_architecture_tests.rs"]
+mod architecture_tests;

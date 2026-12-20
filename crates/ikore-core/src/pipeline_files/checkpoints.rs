@@ -932,6 +932,24 @@ impl PersistenceService {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_text(self);
+        if !matches!(decision, CheckpointDecision::Stop)
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints cp
+              JOIN forge_creations c ON c.execution_id=cp.execution_id
+              JOIN forge_ruptures r ON r.creation_id=c.id
+              JOIN forge_creation_artifacts a ON a.creation_id=c.id AND a.kind='assessment'
+                AND a.execution_run=cp.node_run_id AND a.version=r.assessment_version
+              WHERE cp.id=?1 AND cp.kind='agent_review' AND cp.state='pending'
+                AND NOT EXISTS(SELECT 1 FROM pipeline_checkpoint_actions WHERE command_id=?2))",
+                params![checkpoint_id, command_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(CheckpointOutcome::Refused {
+                reason: "Review the architecture decisions and approve this assessment in Forge."
+                    .into(),
+            });
+        }
         let (outcome, processes) = self.resolve_non_loop_checkpoint_in(
             &tx,
             checkpoint_id,

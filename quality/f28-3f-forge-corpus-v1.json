@@ -1,0 +1,262 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "repo": "Nathan-dOS/Ikore",
+      "tag": "Forge I0",
+      "rev": "64a5059936ddd4b51002f584534a4738471c692c",
+      "index": [
+        [
+          "AGENTS.md",
+          "69b94f741b78680c8433a28eafdfc0f79010e00d",
+          5806
+        ],
+        [
+          "LICENSE",
+          "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7",
+          35149
+        ],
+        [
+          "Cargo.toml",
+          "b49540af279a18d8a0911df1f00456dc0a427a26",
+          2213
+        ],
+        [
+          "crates/ikore-contracts/Cargo.toml",
+          "f5683f9cbff81656c710610e8bf4cd1c90ceea0d",
+          330
+        ],
+        [
+          "crates/ikore-core/Cargo.toml",
+          "16af78284b326cdac6fb1ce1d313c88931d2e067",
+          3592
+        ],
+        [
+          "crates/ikore-contracts/src/lib.rs",
+          "f562d6e2c249acc6b2ec5646aa88069fbec83a89",
+          1134
+        ],
+        [
+          "crates/ikore-core/src/feature_forge/batch_budget.rs",
+          "54ab98b1fc9e179fd48b6c0dc9a9530ee231fab1",
+          2149
+        ],
+        [
+          "crates/ikore-core/src/feature_forge/mod.rs",
+          "90f03a67d33c3a3f1db910e072b3d989e255b7eb",
+          9872
+        ],
+        [
+          "crates/ikore-core/src/feature_forge/preflight.rs",
+          "023a29807a2ef4fc1b1ae876468ab633ae2ed2bf",
+          36704
+        ],
+        [
+          "crates/ikore-sky/src/lib.rs",
+          "c24f5fc7418db390bd9a441c15261ff8e54a8b2b",
+          519
+        ],
+        [
+          "scripts/check-crate-boundaries.ps1",
+          "8a80b5d847b046ed4bde27cd1dac0d6b5dfcabb4",
+          6153
+        ]
+      ],
+      "lang": "Rust",
+      "license": "GPL-3.0-or-later",
+      "manifest": "LICENSE",
+      "why": "The written crate constraints give us a checkable negative control for imports from contracts into core.",
+      "seeds": [
+        {
+          "case": "fits",
+          "request": "Summarize batch size in the existing Forge budget helper without changing its dependencies.",
+          "from": "ikore-core",
+          "path": "crates/ikore-core/src/feature_forge/batch_budget.rs"
+        },
+        {
+          "case": "extends",
+          "request": "Add a separate export formatter in a new module beside the budget helper, keeping crate boundaries.",
+          "from": "ikore-core/export",
+          "path": "crates/ikore-core/src/feature_forge/export.rs"
+        },
+        {
+          "case": "breaks",
+          "request": "Move budget presentation into contracts and call the core budget helper from there.",
+          "from": "ikore-contracts",
+          "path": "crates/ikore-contracts/src/lib.rs",
+          "to": "ikore-core",
+          "target": "crates/ikore-core/src/feature_forge/batch_budget.rs",
+          "rule": "contracts-leaf",
+          "alternative": "Pass a count DTO to the caller in core. Keep contracts independent."
+        }
+      ]
+    },
+    {
+      "repo": "sindresorhus/ky",
+      "tag": "v1.7.5",
+      "rev": "f9a9f3889752d033f06335868fc44877fca04953",
+      "index": [
+        [
+          "license",
+          "fa7ceba3eb4a9657a9db7f3ffca4e4e97a9019de",
+          1117
+        ],
+        [
+          "package.json",
+          "ef05ea78682c072c405deccac71b7f15c30c347f",
+          2311
+        ],
+        [
+          "source/core/Ky.ts",
+          "1b33523bc213a8ab11a72e1ba6fef19536d17db9",
+          11680
+        ],
+        [
+          "source/index.ts",
+          "600b447997be71bf3d9218477138885289774442",
+          1911
+        ],
+        [
+          "source/types/options.ts",
+          "1142617aabbe0bcacc924d745f9846c783999878",
+          10088
+        ],
+        [
+          "source/utils/normalize.ts",
+          "f641f7926d03cee3a08c57ac6b8b1d81aec3cdac",
+          1295
+        ],
+        [
+          "test/retry.ts",
+          "f45497e9e88517006ca5752d74a2ac3959b6820c",
+          13093
+        ]
+      ],
+      "lang": "TypeScript",
+      "license": "MIT",
+      "manifest": "license",
+      "why": "Ky splits request execution, options and normalization. The retry tests anchor an observable result in a small TypeScript graph.",
+      "seeds": [
+        {
+          "case": "fits",
+          "request": "Normalize a missing retry limit in the existing utility and exercise the retry behavior.",
+          "from": "source/utils",
+          "path": "source/utils/normalize.ts"
+        },
+        {
+          "case": "extends",
+          "request": "Add a retry delay formatter in a new module under source/utils, without imports from the entry point.",
+          "from": "source/utils/delay-format",
+          "path": "source/utils/delay-format.ts"
+        },
+        {
+          "case": "breaks",
+          "request": "Make the options declarations build a default Ky instance by importing the Ky class at runtime.",
+          "from": "source/types",
+          "path": "source/types/options.ts",
+          "to": "source/core",
+          "target": "source/core/Ky.ts",
+          "rule": "types-without-runtime",
+          "alternative": "Keep only a data shape in options. Instantiate Ky at the call site."
+        }
+      ]
+    },
+    {
+      "repo": "pallets/click",
+      "tag": "8.1.8",
+      "rev": "934813e4d421071a1b3db3973c02fe2721359a6e",
+      "index": [
+        [
+          "LICENSE.txt",
+          "d12a849186982399c537c5b9a8fd77bf2edd5eab",
+          1475
+        ],
+        [
+          "pyproject.toml",
+          "358f5245f29d52e25a2d39814176b6da69c0ef13",
+          2109
+        ],
+        [
+          "src/click/core.py",
+          "e6305011adf3f7450fa1e9392147e52b8acf2b0c",
+          114748
+        ],
+        [
+          "src/click/formatting.py",
+          "ddd2a2f825f206164eb9efb0a5c41528365beb85",
+          9706
+        ],
+        [
+          "src/click/parser.py",
+          "600b8436d7c1e833cb3c5efea898b42d15d920c0",
+          19067
+        ],
+        [
+          "src/click/types.py",
+          "a70fd58ce202974a1aef37fc1db73c2ee39c7491",
+          36422
+        ],
+        [
+          "tests/test_options.py",
+          "7397f36676575c48fc94c99e760b1c0b43f406df",
+          28850
+        ]
+      ],
+      "lang": "Python",
+      "license": "BSD-3-Clause",
+      "manifest": "LICENSE.txt",
+      "why": "Click separates parsing, types and user-facing formatting. The option tests anchor a behavior spanning multiple Python modules.",
+      "seeds": [
+        {
+          "case": "fits",
+          "request": "Align option examples in the existing formatting helper without changing dependencies.",
+          "from": "src/click",
+          "path": "src/click/formatting.py"
+        },
+        {
+          "case": "extends",
+          "request": "Add a new example rendering helper alongside formatting without a dependency on command dispatch.",
+          "from": "src/click/examples",
+          "path": "src/click/examples.py"
+        },
+        {
+          "case": "breaks",
+          "request": "Generate help examples by importing the option cases from the test suite into the runtime formatting helper.",
+          "from": "src/click",
+          "path": "src/click/formatting.py",
+          "to": "tests",
+          "target": "tests/test_options.py",
+          "rule": "runtime-without-tests",
+          "alternative": "Pass prepared usage strings into the formatter without loading test helpers."
+        }
+      ]
+    }
+  ],
+  "forge": [
+    {
+      "id": "F01-small-fit",
+      "request": "Add a deterministic export summary command in ikore-core that computes per-project task counts by status and wave as a typed contract DTO in ikore-contracts without changing UI or database schema.",
+      "answer": "Count the current project's tasks by status and wave. Use a typed result. Keep storage and UI unchanged."
+    },
+    {
+      "id": "F02-extend-existing",
+      "request": "Add an optional per-project stale-star age threshold setting so the host records an advisory notice when a stale Star stays unrepaired beyond the configured number of days, preserving existing star-repair admission and queue rules.",
+      "answer": "Use days, off by default. Record one advisory on threshold crossing without changing scheduling or admission."
+    },
+    {
+      "id": "F03-greenfield",
+      "request": "Build a local CLI habit tracker in Rust with SQLite storage, daily check-in commands, streak calculation and JSON export, starting from an empty workspace.",
+      "answer": "One local user. Count consecutive local calendar days. Ignore a repeated check-in on the same day. Export the history as JSON."
+    }
+  ],
+  "engines": {
+    "I0": "64a5059936ddd4b51002f584534a4738471c692c",
+    "R1": "141a07e138a1a9f947b8754d6bf60d80c2647bb8",
+    "R2": "374ce45ad6de8758166e463251ed575739786cec",
+    "R3": "c8884426fc065b40827cffc2979ed558da5dce8d"
+  },
+  "greenfield": {
+    "Cargo.toml": "[package]\nname = \"habits\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    "docs/PROJECT_AGENT.md": "Local-only command line. Keep data on disk. Test dates with an injected clock.\n"
+  }
+}

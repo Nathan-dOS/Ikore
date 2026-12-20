@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 #[path = "forge_stories.rs"]
 mod stories;
 pub use stories::*;
+#[path = "forge_architecture.rs"]
+mod architecture;
+pub use architecture::*;
 
 /// Version of the artifacts of this module.
 pub const FORGE_SCHEMA_VERSION: u32 = 1;
@@ -49,6 +52,10 @@ pub struct SuggestedPrerequisiteV1 {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeatureBriefV1 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement_options: Vec<PlacementOptionV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requested_breaks: Vec<RequestedBreakV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stories: Vec<BriefStoryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +121,10 @@ pub enum PlanTaskKindV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanTaskV1 {
+    #[serde(default)]
+    pub touched_modules: Vec<crate::architecture::FitUnitV1>,
+    #[serde(default)]
+    pub new_dependencies: Vec<crate::architecture::DeclaredDependencyV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub story_ids: Vec<String>,
     pub id: String,
@@ -828,6 +839,8 @@ pub struct AssessmentDependencyV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeatureAssessmentV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture_check: Option<String>,
     pub ice: IceV1,
     pub dimensions: AssessmentDimensionsV1,
     /// 0 foundation, 1 domain, 2 interface, 3 optimization.
@@ -971,6 +984,8 @@ mod tests {
 
     fn task(id: &str, links: &[&str], depends: &[&str]) -> PlanTaskV1 {
         PlanTaskV1 {
+            touched_modules: vec![],
+            new_dependencies: vec![],
             id: id.into(),
             title: format!("Task {id}"),
             kind: PlanTaskKindV1::Feature,
@@ -1065,6 +1080,7 @@ mod tests {
                 .is_err()
         );
         let assessment = FeatureAssessmentV1 {
+            architecture_check: None,
             ice: IceV1 {
                 impact: 6,
                 impact_why: "x".into(),

@@ -745,3 +745,248 @@ fn corrective_revision_reuses_the_approved_brief_on_the_worker_after_reopen() {
         before.brief
     );
 }
+
+#[test]
+fn raw_graph_is_delivered_by_the_cli_lane_without_persisting_observations() {
+    fn check_bytes(path: &Path, marker: &str) {
+        for item in std::fs::read_dir(path).unwrap() {
+            let entry = item.unwrap().path();
+            if entry.is_dir() {
+                check_bytes(&entry, marker);
+                continue;
+            }
+            let raw = std::fs::read(&entry).unwrap();
+            assert!(
+                !raw.windows(marker.len())
+                    .any(|slice| slice == marker.as_bytes()),
+                "raw observation in {entry:?}"
+            );
+        }
+    }
+    let _fixtures = Fixtures::install();
+    let mut h = Harness::start();
+    let marker = "ephemeralforge812";
+    let workspace = h.workspace.path();
+    std::fs::write(
+        workspace.join("Cargo.toml"),
+        format!("[package]\nname = \"{marker}\"\nversion=\"0.1.0\"\n"),
+    )
+    .unwrap();
+    let c = h
+        .service
+        .start_feature_creation(
+            &h.project,
+            CreationSeed::Text {
+                text: "Send receipts. [fixture:raw-graph]".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        c.architecture.as_ref().unwrap().context.base,
+        ikore_contracts::forge::ArchitectureBaseV1::C
+    );
+    assert!(
+        h.wait_checkpoint("compass", CheckpointKind::AgentReview)
+            .rounds
+            >= 1
+    );
+    h.service
+        .decide_creation_card(
+            &c.id,
+            CreationStep::Plan,
+            1,
+            "t1",
+            CardDecision::Accept,
+            None,
+        )
+        .unwrap();
+    h.service.answer_creation_plan(&c.id, 1, None).unwrap();
+    h.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+    h.service.approve_feature_creation(&c.id, 1, 1).unwrap();
+    let (wave, _) = h.service.suggest_creation_wave(&c.id).unwrap();
+    h.service.choose_creation_wave(&c.id, wave).unwrap();
+    h.service
+        .finish_feature_creation(&c.id, ReadyAction::LeaveInWave)
+        .unwrap();
+    h.reopen();
+    let result = h.service.feature_creation(&c.id).unwrap().unwrap();
+    assert_eq!(result.step, CreationStep::Done);
+    assert_eq!(
+        result.assessment.unwrap().1.architecture_check.as_deref(),
+        Some("not checked: project has no accepted rules")
+    );
+    assert_eq!(
+        h.service.forge_architecture_offers(&h.project).unwrap()[0].kind,
+        "save_patterns"
+    );
+    h.service.answer_creation_load_offer(&c.id, true).unwrap();
+    assert!(h.service.architecture_rules(&h.project).unwrap().is_empty());
+    h.shut_down();
+    assert!(!h.workspace.path().join("observatory").exists());
+    check_bytes(h.data.path(), marker);
+    check_bytes(&h.workspace.path().join("knowledge"), marker);
+}
+
+/// The ledger rehearsal also exercises the actual subprocess transport, both
+/// rupture routes and the publication barrier. The scratch rule is independent
+/// of the three public repositories. No measurement is inferred from this run.
+#[cfg(windows)]
+#[test]
+fn bb3_offline_cli_delivers_both_routes_and_retains_the_original_approval() {
+    use ikore_contracts::forge::{ApproveRuptureV1, FitMarkV1, RuptureDecisionV1};
+    use ikore_test_support::f28_bench::consumption::{Budget, CellStatus, Ledger, Next};
+    let _fixtures = Fixtures::install();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("offline.json");
+    let cells = vec![
+        ("fast".to_owned(), "bb3".to_owned()),
+        ("full".into(), "bb3".into()),
+    ];
+    let mut ledger = Ledger::new(
+        "bb3-cli-rehearsal-v1",
+        Budget {
+            total_tokens: 800_000,
+            per_group_tokens: Default::default(),
+        },
+        &cells,
+    );
+    for fast in [true, false] {
+        let Next::Run(id) = ledger.next_cell() else {
+            panic!("missing trial")
+        };
+        ledger.save(&journal).unwrap();
+        let start = Instant::now();
+        let h = Harness::start();
+        let root = h.workspace.path();
+        std::fs::create_dir_all(root.join("observatory")).unwrap();
+        std::fs::write(root.join("observatory/sky.toml"), "format_version = 1\n").unwrap();
+        git(root, &["add", "observatory/sky.toml"]);
+        git(root, &["commit", "-q", "-m", "Start Observatory"]);
+        h.index_sky();
+        let s = &h.service;
+        let db = Connection::open(s.database_path()).unwrap();
+        let map = serde_json::json!({"system":"Shop","parts":"Billing","modules":"Mail","startHere":"src"});
+        db.execute("INSERT INTO architecture_portraits(id,project_id,execution_id,branch_ref,head_oid,facts_json,map_json,backend,model,light,created_at)
+            VALUES('p1',?1,'e1','main','abc','{}',?2,'claude','haiku',1,'now')",rusqlite::params![h.project,map.to_string()]).unwrap();
+        db.execute("INSERT INTO architecture_proposals(id,portrait_id,project_id,rank,key,level,band,checker,origin,divergence,queue,decision_json,fingerprint,cases,exceptions_json,state)
+            VALUES('q1','p1',?1,1,'mail-only','modules','rule','app','observed',0,'queue','{}','f',5,'[]','accepted')",[&h.project]).unwrap();
+        let rule = serde_json::json!({"schemaVersion":1,"id":"R-09","statement":"Receipts belong in mail.","checker":"app",
+            "expression":{"fact":"location","pattern":"receipts.rs","within":["mail"]},"exceptions":[],"constellation":"con-1"});
+        db.execute(
+            "INSERT INTO architecture_rules(id,project_id,proposal_id,checker,rule_json,created_at)
+            VALUES('R-09',?1,'q1','app',?2,'now')",
+            rusqlite::params![h.project, rule.to_string()],
+        )
+        .unwrap();
+        let c = s
+            .start_feature_creation(
+                &h.project,
+                CreationSeed::Text {
+                    text: "Send receipts.".into(),
+                },
+            )
+            .unwrap();
+        h.wait_checkpoint("compass", CheckpointKind::AgentReview);
+        s.decide_creation_card(
+            &c.id,
+            CreationStep::Plan,
+            1,
+            "t1",
+            CardDecision::Accept,
+            None,
+        )
+        .unwrap();
+        s.answer_creation_plan(&c.id, 1, None).unwrap();
+        let k2 = h.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+        let view = || {
+            s.feature_creation(&c.id)
+                .unwrap()
+                .unwrap()
+                .architecture
+                .unwrap()
+        };
+        let a = view();
+        assert_eq!(a.fits[0].mark, FitMarkV1::Breaks);
+        assert_eq!(a.fits[0].broken_rules, ["R-09"]);
+        assert!(s.approve_feature_creation(&c.id, 1, 1).is_err());
+        let paths = vec!["src/receipts.rs".into()];
+        let decision = if fast {
+            RuptureDecisionV1::TemporaryException {
+                paths,
+                until: a.suggested_expiry,
+                condition: None,
+            }
+        } else {
+            s.request_rupture_analysis(&c.id, 1, "R-09").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                let analysis = view().ruptures.remove(0);
+                if analysis.state == "review" {
+                    assert_eq!(
+                        analysis.alternative.unwrap().tasks[0]
+                            .destination_hint
+                            .as_deref(),
+                        Some("mail/receipts.rs")
+                    );
+                    assert!(
+                        analysis
+                            .comparison
+                            .unwrap()
+                            .alternative_risk
+                            .contains("queue")
+                    );
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{analysis:?}");
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                h.wait_checkpoint("sextant", CheckpointKind::AgentReview).id,
+                k2.id
+            );
+            RuptureDecisionV1::Exception { paths }
+        };
+        s.approve_creation_rupture(
+            &c.id,
+            &ApproveRuptureV1 {
+                assessment_version: 1,
+                rule_id: "R-09".into(),
+                decision,
+                reason: "Deliver email receipts for this release.".into(),
+                break_now: fast,
+                migration: vec![],
+                link_larger_migration: false,
+            },
+        )
+        .unwrap();
+        s.approve_feature_creation(&c.id, 1, 1).unwrap();
+        let (wave, _) = s.suggest_creation_wave(&c.id).unwrap();
+        s.choose_creation_wave(&c.id, wave).unwrap();
+        let f = s
+            .finish_feature_creation(&c.id, ReadyAction::LeaveInWave)
+            .unwrap();
+        let published:i64=db.query_row("SELECT count(*) FROM forge_rupture_publications WHERE creation_id=?1 AND state='published'",[&c.id],|r|r.get(0)).unwrap();
+        assert_eq!(published, 1);
+        let rounds: i64 = db
+            .query_row(
+                "SELECT count(*) FROM forge_rupture_runs WHERE creation_id=?1",
+                [&c.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rounds, if fast { 0 } else { 2 });
+        assert_eq!(f.brief.tasks.len(), 1);
+        assert_eq!(
+            s.architecture_rules(&h.project).unwrap()[0].exceptions[0]
+                .expires_at
+                .is_some(),
+            fast
+        );
+        ledger.record(&id,CellStatus::Done{tokens:None,duration_ms:start.elapsed().as_millis() as u64,
+            result:serde_json::json!({"mode":"rehearsal","published":published,"turns":rounds,"fast":fast})}).unwrap();
+        ledger.save(&journal).unwrap();
+        ledger = Ledger::resume(&journal, "bb3-cli-rehearsal-v1", &cells).unwrap();
+    }
+    assert_eq!(ledger.next_cell(), Next::Finished);
+    assert!(ledger.missing().is_empty());
+}

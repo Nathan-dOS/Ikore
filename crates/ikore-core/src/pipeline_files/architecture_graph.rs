@@ -40,7 +40,7 @@ const ROOT_DOCUMENTS: [&str; 7] = [
 ];
 
 /// A file of the project, with the units it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileNode {
     pub(crate) part: String,
     pub(crate) region: String,
@@ -49,7 +49,7 @@ pub(crate) struct FileNode {
 }
 
 /// A package of the workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PartNode {
     pub(crate) name: String,
     pub(crate) dir: String,
@@ -58,7 +58,7 @@ pub(crate) struct PartNode {
 }
 
 /// The project's import graph by file, with its parts and Regions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProjectGraph {
     pub(crate) head: String,
     pub(crate) files: BTreeMap<String, FileNode>,
@@ -303,7 +303,7 @@ impl ProjectGraph {
 
     /// Groups of units that import one another in a circle (Tarjan's strongly connected
     /// components of more than one unit).
-    fn cycles(&self, scope: GraphScope) -> Vec<Vec<String>> {
+    pub(crate) fn cycles(&self, scope: GraphScope) -> Vec<Vec<String>> {
         let edges = self.unit_edges(scope);
         let mut nodes: BTreeSet<&str> = BTreeSet::new();
         let mut next: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
