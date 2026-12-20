@@ -1056,6 +1056,21 @@ fn find_receipt(value: &serde_json::Value) -> Option<String> {
 }
 
 fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
+    if stdin.contains("[fixture:raw-graph]") {
+        assert!(stdin.contains("Architecture base C"));
+        assert!(
+            !args.iter().any(|arg| arg == "--mcp-config"),
+            "no Sky session in C"
+        );
+        if stdin.contains("You are Amber, the Feature Agent of Ikore.") {
+            assert!(
+                stdin.contains("ephemeralforge812"),
+                "No observation at the CLI boundary."
+            );
+            // Provider diagnostics can echo the prompt, even on a successful turn.
+            eprintln!("ephemeralforge812");
+        }
+    }
     if stdin.contains("You are Amber, the Feature Agent of Ikore.") {
         if stdin.contains("[fixture:sky-mcp]") {
             exercise_create_feature_sky_mcp(args, "amber", false);
@@ -1072,6 +1087,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
         let mut decisions = vec!["Receipts go by email.".to_owned()];
         for marker in [
             "[fixture:sky-mcp]",
+            "[fixture:raw-graph]",
             "[fixture:compass-always-bad]",
             "[fixture:compass-bad-once]",
             "[fixture:prumo-flow]",
@@ -1101,6 +1117,11 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
             })
         );
     }
+    if stdin.contains("### Rupture analysis") && stdin.contains("alternativeCost") {
+        return serde_json::json!({"currentCost":"One module.","currentRisk":"Coupling.","alternativeCost":"Two modules.",
+            "alternativeRisk":"A queue timeout.","recommendation":"Keep mail isolated.","rationale":"Reuse delivery retries.",
+            "decisionText":"Allow this receipt adapter to send email."}).to_string();
+    }
     if stdin.contains("You are Compass, the Planner of Ikore.") {
         let is_retry = stdin.contains("## Your previous attempt was sent back");
         if stdin.contains("[fixture:sky-mcp]") {
@@ -1116,12 +1137,25 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                             {"id": "c2", "storyIds": ["s1"], "outcome": "The receipt lists every line item.", "why": "Clarity.", "verify": "Unit test."}
                         ],
                         "tasks": [
-                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                         ],
                         "foundation": false
                     })
                 );
             }
+        }
+        if stdin.contains("[fixture:raw-graph]") {
+            if !is_retry {
+                let line = stdin
+                    .lines()
+                    .find(|line| line.contains("ephemeralforge812"))
+                    .expect("no raw observation in Compass");
+                return format!("Invalid answer quoting {line}");
+            }
+            assert!(
+                stdin.contains("Do not quote temporary observations"),
+                "the rejection should explain the privacy constraint"
+            );
         }
         if stdin.contains("[fixture:compass-always-bad]") {
             let calls_path = env::current_exe()
@@ -1142,7 +1176,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                             {"id": "c2", "storyIds": ["s1"], "outcome": "Uncovered criterion.", "why": "Force loop exhaustion.", "verify": "Test."}
                         ],
                         "tasks": [
-                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                         ],
                         "foundation": false
                     })
@@ -1158,7 +1192,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                         {"id": "c2", "storyIds": ["s1"], "outcome": "Missing task criterion.", "why": "Return loop test.", "verify": "Test."}
                     ],
                     "tasks": [
-                        {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                     ],
                     "foundation": false
                 })
@@ -1174,7 +1208,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                         {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 30 seconds of the charge.", "why": "Customers want fast proof.", "verify": "An integration test checks delivery under 30 seconds."}
                     ],
                     "tasks": [
-                        {"id": "t1", "title": "Send the receipt email with retry", "kind": "feature", "description": "Send after charge with idempotent retry.", "criteria": [{"id": "t1-1", "description": "Sent once with retry."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        {"id": "t1", "title": "Send the receipt email with retry", "kind": "feature", "description": "Send after charge with idempotent retry.", "criteria": [{"id": "t1-1", "description": "Sent once with retry."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
                     ],
                     "foundation": false
                 })
@@ -1187,7 +1221,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                     {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}
                 ],
                 "tasks": [
-                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": if stdin.contains("### Rupture analysis"){"mail/receipts.rs"}else{"src/receipts.rs"}, "dependsOn": []}
                 ],
                 "foundation": false
             })

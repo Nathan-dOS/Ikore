@@ -54,6 +54,7 @@ pub(crate) fn blocking_finding(
             severity: ConflictSeverity::Blocking,
         }],
         blocking: 1,
+        can_explain: true,
         resolution: PreflightResolution::Pending,
         reason: None,
         proposal_feature_id: None,

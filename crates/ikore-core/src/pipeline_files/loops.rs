@@ -1121,6 +1121,15 @@ impl PersistenceService {
                 )?;
                 let is_create_feature =
                     pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE;
+                if is_create_feature
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM forge_rupture_runs WHERE run_id=?1)",
+                        [&node.id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    return Ok((LoopActionOutcome::Refused{reason:"Retry or stop the comparison. Its result cannot replace the original assessment or plan.".into()},Vec::new()));
+                }
                 let (final_output, plan_was_edited) = if is_create_feature {
                     match self.settle_edited_creation_in(
                         tx,

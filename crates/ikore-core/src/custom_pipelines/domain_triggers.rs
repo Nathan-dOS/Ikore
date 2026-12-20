@@ -96,6 +96,8 @@ impl PersistenceService {
                                    f.approved_revision
                                )
                                AND p.state = 'applied'
+                               AND NOT EXISTS(SELECT 1 FROM forge_rupture_publications s JOIN forge_creation_approvals a ON a.creation_id=s.creation_id
+                                   WHERE a.feature_id=p.feature_id AND a.revision=p.revision AND s.state<>'published')
                         )
                     )
                   ORDER BY o.created_at, o.id
@@ -270,7 +272,9 @@ fn approval_unpublished(
         let applied: bool = tx.query_row(
             "SELECT EXISTS(
                  SELECT 1 FROM forge_publications
-                  WHERE feature_id=?1 AND revision=?2 AND state='applied')",
+                  WHERE feature_id=?1 AND revision=?2 AND state='applied'
+                    AND NOT EXISTS(SELECT 1 FROM forge_rupture_publications s JOIN forge_creation_approvals a ON a.creation_id=s.creation_id
+                        WHERE a.feature_id=?1 AND a.revision=?2 AND s.state<>'published'))",
             params![feature_id, revision],
             |row| row.get(0),
         )?;

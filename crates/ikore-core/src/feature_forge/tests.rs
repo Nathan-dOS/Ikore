@@ -3798,7 +3798,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
                 &f.project,
                 &feature.id,
                 &finding.id,
-                PreflightAction::Dismiss {
+                PreflightAction::NotAConflict {
                     reason: "  ".into()
                 },
             )
@@ -3810,7 +3810,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::Dismiss {
+            PreflightAction::NotAConflict {
                 reason: "The helper runs only in the release script, not in the app.".into(),
             },
         )
@@ -3835,7 +3835,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
 }
 
 #[tokio::test]
-async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
+async fn a_legacy_finding_cannot_spawn_an_unrelated_feature_or_bypass_review() {
     let f = Fixture::new();
     f.decisions();
     let feature = f.feature("Export workflow");
@@ -3847,24 +3847,25 @@ async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
     .await;
     let finding = f.forge().snapshot(&f.project).unwrap().preflight[0].clone();
 
-    let proposed = f
+    let before = f.forge().snapshot(&f.project).unwrap().features.len();
+    let error = f
         .forge()
         .resolve_preflight(
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::ProposeAdr,
+            PreflightAction::BreakOnPurpose,
         )
-        .unwrap();
-    assert_eq!(proposed.resolution, PreflightResolution::AdrProposed);
-    let proposal_id = proposed.proposal_feature_id.clone().unwrap();
-    let proposal = f.forge().get(&f.project, &proposal_id).unwrap();
-    assert_eq!(proposal.state, FeatureState::Incubating);
-    assert!(proposal.title.contains("Export workflow"));
+        .unwrap_err();
+    assert!(error.to_string().contains("creation assessment"));
+    assert_eq!(
+        f.forge().snapshot(&f.project).unwrap().features.len(),
+        before
+    );
+    assert!(serde_json::from_str::<PreflightAction>(r#"{"kind":"propose_adr"}"#).is_err());
     assert!(
-        proposal
-            .original_idea
-            .contains("observatory/decisions/a-native.md")
+        serde_json::from_str::<PreflightAction>(r#"{"kind":"dismiss","reason":"Ignore."}"#)
+            .is_err()
     );
     assert!(
         f.forge()
@@ -3884,11 +3885,7 @@ async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
         )
         .unwrap();
     assert_eq!(adjusted.resolution, PreflightResolution::Adjusted);
-    assert_eq!(
-        adjusted.proposal_feature_id.as_deref(),
-        Some(proposal_id.as_str()),
-        "the proposal stays linked"
-    );
+    assert!(adjusted.proposal_feature_id.is_none());
     assert!(
         f.forge()
             .approve(&f.project, &feature.id, feature.revision)
@@ -3913,7 +3910,7 @@ async fn a_changed_decision_or_a_new_revision_needs_a_new_triage() {
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::Dismiss {
+            PreflightAction::NotAConflict {
                 reason: "Accepted for the release script only.".into(),
             },
         )
@@ -4269,7 +4266,7 @@ async fn a_dismissed_conflict_reaches_the_specification_brief_of_the_batch() {
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::Dismiss {
+            PreflightAction::NotAConflict {
                 reason: "The helper runs only in the release script, not in the app.".into(),
             },
         )

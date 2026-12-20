@@ -1553,6 +1553,177 @@ fn outcome_from_candidates(
     }
 }
 
+/// A single in-memory pass for Forge when indexing was never authorized (N276).
+/// Deliberately takes no database or Sky handle. The captured sources, their digests,
+/// symbols and resolution index drop before the caller even gets the graph.
+pub(crate) fn observed_graph(
+    root: &Path,
+    project: &str,
+    budget: crate::orchestration::CollectionBudget,
+) -> Result<super::architecture_graph::ProjectGraph, PersistenceServiceError> {
+    use super::architecture_graph::{FileNode, PartNode, ProjectGraph, ROOT_PART};
+    use crate::orchestration::{
+        CoverageState, SourceLanguage, StructuralParseStatus, TreeSitterExtractor,
+    };
+    use crate::repository_context::RepositoryContext;
+    let started = Instant::now();
+    let elapsed = || started.elapsed() >= Duration::from_millis(budget.max_duration_ms);
+    let unavailable = || {
+        PersistenceServiceError::Validation("The read-only project context is unavailable.".into())
+    };
+    budget.validate().map_err(|_| unavailable())?;
+    let cancel = CancellationToken::new();
+    let (snapshots, coverage) = RepositoryContext::new(root)
+        .map_err(|_| unavailable())?
+        .capture_code_sources(project, budget, &cancel)
+        .map_err(|_| unavailable())?;
+    let mut partial = coverage.truncated || coverage.state != CoverageState::Complete;
+    let mut index = ProjectIndex {
+        sources: HashMap::new(),
+        symbols: vec![],
+        symbols_by_source_name: HashMap::new(),
+        bindings: HashMap::new(),
+        exported_bindings: HashMap::new(),
+        manifests: ManifestModel::default(),
+    };
+    let mut n = 0u32;
+    for source in &snapshots {
+        if elapsed() {
+            partial = true;
+            break;
+        }
+        let path = source.revision().relative_path.as_str();
+        if path.starts_with("observatory/") {
+            continue;
+        }
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if matches!(name, "Cargo.toml" | "package.json" | "tsconfig.json") {
+            if n >= budget.max_package_files || source.content().len() as u64 > MAX_MANIFEST_BYTES {
+                partial = true;
+                continue;
+            }
+            n += 1;
+            let base = parent_path(path);
+            match name {
+                "Cargo.toml" => {
+                    parse_cargo_manifest(source.content(), &base, &mut index.manifests);
+                }
+                "package.json" => {
+                    parse_package_manifest(source.content(), &base, &mut index.manifests);
+                }
+                _ => parse_ts_config(source.content(), &base, &mut index.manifests),
+            }
+            continue;
+        }
+        let lang = SourceLanguage::detect(&source.revision().relative_path);
+        if lang == SourceLanguage::Unsupported && !path.ends_with(".py") {
+            continue;
+        }
+        index.sources.insert(
+            path.into(),
+            SourceRow {
+                path: path.into(),
+                revision: source.revision().content_sha256.as_str().into(),
+                language: lang.as_str().into(),
+                query_version: lang.query_version().into(),
+            },
+        );
+    }
+    let mut parts: Vec<_> = index
+        .manifests
+        .packages
+        .iter()
+        .map(|p| PartNode {
+            name: p.name.clone(),
+            dir: p.dir.clone(),
+            manifest: Some(p.manifest.clone()),
+            dependencies: p.dependencies.clone(),
+        })
+        .collect();
+    parts.sort_by_key(|p| std::cmp::Reverse(p.dir.len()));
+    let mut files = BTreeMap::new();
+    let mut edges = BTreeSet::new();
+    let mut unresolved = 0u32;
+    let mut examined = 0usize;
+    for source in &snapshots {
+        if elapsed() {
+            partial = true;
+            break;
+        }
+        let path = source.revision().relative_path.as_str();
+        let Some(row) = index.sources.get(path) else {
+            continue;
+        };
+        let part = parts
+            .iter()
+            .find(|p| {
+                p.dir.is_empty()
+                    || path
+                        .strip_prefix(&p.dir)
+                        .is_some_and(|s| s.starts_with('/'))
+            })
+            .map_or(ROOT_PART, |p| p.name.as_str())
+            .to_owned();
+        let region = path
+            .rsplit_once('/')
+            .map_or_else(|| part.clone(), |(r, _)| r.to_owned());
+        let mut measured = false;
+        if row.language != "unsupported"
+            && let Ok(facts) = TreeSitterExtractor.extract_source(source, &cancel)
+        {
+            measured = facts.status == StructuralParseStatus::Mapped;
+            for reference in facts.references {
+                let Some(ReferenceDescriptor::Module { specifier, .. }) = reference.descriptor
+                else {
+                    continue;
+                };
+                if examined >= MAX_RESOLUTION_EDGES || elapsed() {
+                    partial = true;
+                    break;
+                }
+                examined += 1;
+                match index.resolve_module(path, &specifier) {
+                    ResolutionOutcome::Resolved { target, .. } if target.path != path => {
+                        edges.insert((path.to_owned(), target.path));
+                    }
+                    ResolutionOutcome::Unresolved { .. } | ResolutionOutcome::Ambiguous { .. } => {
+                        unresolved += 1
+                    }
+                    _ => {}
+                }
+            }
+        }
+        partial |= !measured;
+        files.insert(
+            path.to_owned(),
+            FileNode {
+                part,
+                region,
+                measured,
+            },
+        );
+    }
+    if files.values().any(|f| f.part == ROOT_PART) {
+        parts.push(PartNode {
+            name: ROOT_PART.into(),
+            dir: String::new(),
+            manifest: None,
+            dependencies: vec![],
+        });
+    }
+    edges.retain(|(_, to)| files.contains_key(to));
+    let regions = files.values().map(|f| f.region.clone()).collect();
+    Ok(ProjectGraph {
+        head: String::new(),
+        files,
+        edges,
+        parts,
+        regions,
+        unresolved,
+        partial: partial || elapsed(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

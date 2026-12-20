@@ -40,8 +40,17 @@ use crate::pipeline_files::execution::{
 };
 use crate::pipeline_files::registry::{DefinitionStorage, RunnableDefinition};
 
+#[path = "create_feature_architecture.rs"]
+mod architecture;
+#[path = "create_feature_fit.rs"]
+mod fit;
+#[path = "create_feature_rupture.rs"]
+pub(crate) mod rupture;
+#[path = "create_feature_sky.rs"]
+pub(crate) mod sky;
 #[path = "create_feature_stories.rs"]
 mod stories;
+pub use sky::{ArchitectureOffer, MigrationSuggestion};
 pub use stories::StoryBatchSuggestion;
 
 /// Tokens one creation may spend before it asks for more (`N255`). Provisional until the
@@ -159,6 +168,8 @@ pub struct KnownTask {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreationView {
+    #[serde(default)]
+    pub architecture: Option<ikore_contracts::forge::ArchitectureViewV1>,
     pub id: String,
     pub feature_id: String,
     pub execution_id: String,
@@ -229,6 +240,23 @@ fn digest(
         artifact_type_diff: None,
         reviewer_opinion: None,
         truncated: false,
+    }
+}
+
+/// Reject a copied raw graph before question parsing, validation, artifacts or feedback.
+/// Keep only the correction. Neither the rejected answer nor its excerpt enters the loop.
+pub(crate) fn observation_echo(terminal: String) -> NodeAnswer {
+    NodeAnswer::Rejected {
+        trigger: LoopTrigger::HostCheckFailed,
+        digest: digest(
+            LoopTrigger::HostCheckFailed,
+            vec![check(
+                "architectureBase",
+                "Do not quote temporary observations. Supply only the requested result.",
+            )],
+            None,
+        ),
+        terminal_run_id: Some(terminal),
     }
 }
 
@@ -886,7 +914,11 @@ impl PersistenceService {
         let root = self.project_workspace_path(project_id)?;
         let branch = checkout_branch(&root);
         let revision = read_head_oid(&root);
-        let (inventory, greenfield) = repo_inventory(&root);
+        let rows = self.checkout_generation_rows(project_id)?;
+        let (mut inventory, greenfield) = repo_inventory(&root);
+        if rows.is_none() {
+            inventory.clear();
+        }
         let principles = read_principles(self.database_path(), project_id, &root);
         let title: String = seed_text
             .lines()
@@ -1022,6 +1054,15 @@ impl PersistenceService {
                 now
             ],
         )?;
+        architecture::prepare(
+            &tx,
+            &creation,
+            project_id,
+            &root,
+            (request.branch.as_deref().unwrap_or_default(), &seed_text),
+            &models,
+            rows.as_ref(),
+        )?;
         if let Some(source) = &correction {
             stories::reuse_brief(&tx, &creation, &execution_id, source, &now)?;
         }
@@ -1141,6 +1182,7 @@ impl PersistenceService {
             Vec::new()
         };
         Ok(Some(CreationView {
+            architecture: self.creation_architecture_view(&db, &row)?,
             suggested_batches,
             spent_tokens: spent_tokens(&db, &row.execution_id)?,
             id: row.id,
@@ -1174,16 +1216,26 @@ impl PersistenceService {
 
     /// What the host prepares for each agent of "Create feature": the frozen context, and the
     /// artifacts it reads, never the conversation of another agent (`N14`).
+    #[cfg(test)]
     pub(crate) fn create_feature_context(
         &self,
         claim: &NodeClaim,
+    ) -> Result<Option<String>, Error> {
+        self.prepare_creation_context(claim, &mut Vec::new())
+    }
+
+    pub(crate) fn prepare_creation_context(
+        &self,
+        claim: &NodeClaim,
+        transient: &mut Vec<String>,
     ) -> Result<Option<String>, Error> {
         let Some(creation) = self.creation_of(&claim.execution_id)? else {
             return Ok(None);
         };
         let db = self.connection()?;
         let frozen = &creation.frozen;
-        let mut text = String::new();
+        let mut text =
+            architecture::role_context(&db, &creation, claim.agent.id.as_str(), transient)?;
         let principles = || {
             let mut part = String::new();
             for file in &frozen.principles {
@@ -1379,6 +1431,11 @@ impl PersistenceService {
                 ));
             }
         }
+        text.push_str(&rupture::instructions(
+            &db,
+            &creation,
+            claim.agent.id.as_str(),
+        )?);
         Ok(Some(text))
     }
 
@@ -1522,12 +1579,16 @@ impl PersistenceService {
                 }
             }
         }
-        let judged = match claim.agent.id.as_str() {
-            AMBER => self.settle_brief(claim, &raw),
-            COMPASS => self.settle_plan(claim, &raw),
-            PRUMO => self.settle_plan_review(claim, &raw),
-            SEXTANT => self.settle_assessment(claim, &raw),
-            _ => Ok(SettleOutcome::Accepted(raw)),
+        let judged = match rupture::judge(self, claim, &raw) {
+            Ok(Some(outcome)) => Ok(outcome),
+            Err(e) => Err(e),
+            Ok(None) => match claim.agent.id.as_str() {
+                AMBER => self.settle_brief(claim, &raw),
+                COMPASS => self.settle_plan(claim, &raw),
+                PRUMO => self.settle_plan_review(claim, &raw),
+                SEXTANT => self.settle_assessment(claim, &raw),
+                _ => Ok(SettleOutcome::Accepted(raw)),
+            },
         };
         match judged {
             Ok(SettleOutcome::Accepted(canonical)) => NodeAnswer::Answered {
@@ -1630,6 +1691,7 @@ impl PersistenceService {
             ));
         }
         let mut failures = stories::brief_checks(&brief, creation.frozen.story_contract);
+        let placement = architecture::placement(self, tx, creation, &mut brief, &mut failures)?;
         if json(&brief)?.len() > crate::feature_forge::service::MAX_BRIEF_BYTES {
             failures.push(check(
                 "briefSize",
@@ -1787,6 +1849,25 @@ impl PersistenceService {
                 None,
             )));
         }
+        if let Some(question) = placement {
+            let previous:i64=tx.query_row("SELECT COALESCE(sum(max(1,coalesce(json_array_length(b.questions_json),1))),0)
+                 FROM pipeline_checkpoints c LEFT JOIN pipeline_question_batches b ON b.checkpoint_id=c.id
+                 JOIN pipeline_node_runs n ON n.id=c.node_run_id WHERE c.execution_id=?1 AND c.kind='question'
+                 AND c.state='answered' AND c.agent_id=?2 AND n.run_index>(SELECT coalesce(max(run_index),0)
+                 FROM pipeline_node_runs WHERE execution_id=?1 AND agent_id=?2 AND status IN ('completed','reused')
+                 AND coalesce(error,'')<>'Asked the developer.')",params![creation.execution_id,AMBER],|r|r.get(0))?;
+            if previous >= 3 {
+                return Ok(SettleOutcome::Rejected(digest(
+                    LoopTrigger::HostCheckFailed,
+                    vec![check(
+                        "placementOptions",
+                        "The conversation question budget is exhausted.",
+                    )],
+                    None,
+                )));
+            }
+            return Ok(SettleOutcome::Accepted(question));
+        }
         // A suggestion is advisory: a slip is repaired or dropped with a notice (ADR-016).
         let mut notices = Vec::new();
         let features: BTreeMap<&str, &str> = creation
@@ -1920,6 +2001,7 @@ impl PersistenceService {
             .ok_or_else(|| Error::Validation("A plan needs a frozen brief.".into()))?;
         let (story_findings, mut prose) = stories::plan_checks(tx, creation, &brief, &plan)?;
         findings.extend(story_findings);
+        architecture::validate_plan(tx, creation, &plan, &body, &mut prose)?;
         if plan.tasks.len() > 100 {
             prose.push(check("tasks", "A Plan may contain at most 100 tasks."));
         }
@@ -2035,6 +2117,7 @@ impl PersistenceService {
         let notices = self.plan_destinations_in(tx, creation, &plan)?;
         let canonical = json(&plan)?;
         let version = store_artifact(tx, &creation.id, "plan", &plan, &notices, node_run_id, now)?;
+        architecture::record_fits(self, tx, creation, version, &plan)?;
         store_artifact(
             tx,
             &creation.id,
@@ -2403,7 +2486,7 @@ impl PersistenceService {
         raw: &str,
         now: &str,
     ) -> Result<SettleOutcome, Error> {
-        let assessment = match parse_assessment_answer(raw) {
+        let mut assessment = match parse_assessment_answer(raw) {
             Ok(assessment) => assessment,
             Err(error) => {
                 return Ok(SettleOutcome::Rejected(digest(
@@ -2418,6 +2501,8 @@ impl PersistenceService {
             .into_iter()
             .map(|error| check("ranges", error))
             .collect();
+        let architecture_notes =
+            architecture::assessment_checks(tx, creation, &mut assessment, &mut failures)?;
         let canonical = json(&assessment)?;
         if holds_secret(&canonical) {
             failures.push(check(
@@ -2444,9 +2529,32 @@ impl PersistenceService {
                 },
             )
             .collect();
-        if let Err(error) =
-            crate::feature_forge::preflight::validate_conflicts(&conflicts, &decisions)
-        {
+        let arch = architecture::context(tx, &creation.id)?;
+        let rule_ids = arch
+            .iter()
+            .flat_map(|a| a.rules.iter().map(|r| r.id.as_str()))
+            .collect::<BTreeSet<_>>();
+        if arch.is_some() {
+            for conflict in assessment
+                .conflicts
+                .iter()
+                .filter(|f| f.severity == ConflictSeverityV1::Blocking)
+            {
+                let linked = if let Some(path) = decisions.handle_path(&conflict.decision_ref) {
+                    tx.query_row("SELECT r.id FROM architecture_rules r JOIN architecture_decision_paths p ON p.proposal_id=r.proposal_id
+                        WHERE r.project_id=?1 AND r.state='active' AND p.path=?2",params![creation.project_id,path],|r|r.get::<_,String>(0)).optional()?
+                        .is_some_and(|id|rule_ids.contains(id.as_str()))
+                } else {
+                    rule_ids.contains(conflict.decision_ref.as_str())
+                };
+                if !linked {
+                    failures.push(check("conflicts","Only an accepted architecture rule can block the plan. Report other evidence as advisory."));
+                }
+            }
+        }
+        if let Err(error) = crate::feature_forge::preflight::validate_delivered_conflicts(
+            &conflicts, &decisions, &rule_ids,
+        ) {
             failures.push(check(
                 "conflicts",
                 format!("{error}: cite only the decisions the input lists."),
@@ -2522,15 +2630,16 @@ impl PersistenceService {
                 &conflicts,
             )?;
         }
-        store_artifact(
+        let version = store_artifact(
             tx,
             &creation.id,
             "assessment",
             &assessment,
-            &[],
+            &architecture_notes,
             node_run_id,
             now,
         )?;
+        rupture::observe(self, tx, creation, version, &assessment, &decisions)?;
         set_step(tx, &creation.id, CreationStep::Assessment, now)?;
         let wrapped = json(&serde_json::json!({
             "message": { "assessment": canonical }
@@ -2639,7 +2748,41 @@ impl PersistenceService {
         step: CreationStep,
         note: &str,
     ) -> Result<(), Error> {
+        self.change_creation_with_base(creation_id, step, note, None)
+    }
+
+    /// An explicit human review refreshes just the architecture input and
+    /// invalidates the approval, without changing the frozen brief or models.
+    pub fn review_creation_architecture(
+        &self,
+        creation_id: &str,
+        plan_version: u32,
+    ) -> Result<(), Error> {
+        self.change_creation_with_base(
+            creation_id,
+            CreationStep::Plan,
+            "Review this plan against the current architecture.",
+            Some(plan_version),
+        )
+    }
+
+    fn change_creation_with_base(
+        &self,
+        creation_id: &str,
+        step: CreationStep,
+        note: &str,
+        refresh: Option<u32>,
+    ) -> Result<(), Error> {
         let note = note.trim();
+        let fresh = if let Some(expected) = refresh {
+            let c = creation_row(&*self.connection()?, "id", creation_id)?
+                .ok_or_else(|| Error::NotFound("No such creation.".into()))?;
+            let root = self.project_workspace_path(&c.project_id)?;
+            let rows = self.checkout_generation_rows(&c.project_id)?;
+            Some((expected, root, rows))
+        } else {
+            None
+        };
         if note.is_empty() {
             return Err(Error::Validation("Say what to change.".into()));
         }
@@ -2660,6 +2803,11 @@ impl PersistenceService {
         if creation.seed_kind == "revision" && step == CreationStep::Conversation {
             return Err(Error::Validation(
                 "Start at Plan to preserve the approved brief.".into(),
+            ));
+        }
+        if rupture::active(&tx, &creation.id)? {
+            return Err(Error::Validation(
+                "Finish the pending architecture comparison first.".into(),
             ));
         }
         // Once Pronto Phase 1 has committed the approved feature revision, no further step edits
@@ -2751,6 +2899,35 @@ impl PersistenceService {
             return Err(Error::Validation(
                 "An agent is still working: change it when it finishes.".into(),
             ));
+        }
+        if let Some((expected, root, rows)) = fresh {
+            if expected == 0
+                || latest_version(&tx, &creation.id, "plan")? != expected
+                || checkout_branch(&root) != creation.frozen.branch
+            {
+                return Err(Error::Validation(
+                    "Review the current plan and checkout first.".into(),
+                ));
+            }
+            if tx.execute("INSERT OR IGNORE INTO forge_prior_architecture(creation_id,plan_version,context_json)
+                SELECT creation_id,?2,context_json FROM forge_creation_architecture WHERE creation_id=?1",
+                params![creation.id,expected])?!=1{
+                return Err(Error::Validation("This plan is already being reviewed.".into()));
+            }
+            tx.execute(
+                "DELETE FROM forge_creation_architecture WHERE creation_id=?1",
+                [&creation.id],
+            )?;
+            architecture::prepare(
+                &tx,
+                &creation.id,
+                &creation.project_id,
+                &root,
+                (&creation.frozen.branch, &creation.seed_text),
+                &creation.models,
+                rows.as_ref(),
+            )?;
+            tx.execute("UPDATE forge_architecture_cards SET state='answered' WHERE project_id=?1 AND feature_id=?2 AND kind='review_plan'",params![creation.project_id,creation.feature_id])?;
         }
         let (_, kind) = step_of_agent(agents[0]).unwrap_or((step, "brief"));
         let after = latest_version(&tx, &creation.id, kind)?;
@@ -3350,7 +3527,7 @@ impl PersistenceService {
                 "The assessment is not waiting for you.".into(),
             ));
         }
-        creation_blockers_in(&tx, &creation, brief_version, plan_version)?;
+        creation_blockers_in(self, &tx, &creation, brief_version, plan_version)?;
         let checkpoint = Self::pending_checkpoint_in(&tx, &creation.execution_id, SEXTANT)?
             .ok_or_else(|| Error::Validation("The assessment is not waiting for you.".into()))?;
         let command_id = format!("creation-approve-{creation_id}-{}", Uuid::new_v4());
@@ -3606,7 +3783,16 @@ impl PersistenceService {
                 prereq_ids.insert(target.to_owned());
             }
         }
-        let mut floor: u8 = 0;
+        // A linked migration is still a draft when Ready creates it. Use the
+        // same floor as an existing prerequisite without an approved wave.
+        let mut floor: u8 = if sky::decisions(&tx, &creation.id)?
+            .iter()
+            .any(|r| r.link_larger_migration)
+        {
+            2
+        } else {
+            0
+        };
         for prereq_id in &prereq_ids {
             let row: Option<(String, Option<String>, u64, Option<u64>)> = tx
                 .query_row(
@@ -3780,7 +3966,7 @@ impl PersistenceService {
             let placed = if already_committed {
                 previous
             } else {
-                creation_blockers_in(&tx, &creation, brief_version, plan_version)?;
+                creation_blockers_in(self, &tx, &creation, brief_version, plan_version)?;
                 let (assessment_version, assessment, _) =
                     latest_artifact::<FeatureAssessmentV1>(&tx, &creation.id, "assessment")?
                         .ok_or_else(|| Error::Runtime("The Assessment is missing.".into()))?;
@@ -3823,9 +4009,10 @@ impl PersistenceService {
                 let brief = latest_artifact::<FeatureBriefV1>(&tx, &creation.id, "brief")?
                     .ok_or_else(|| Error::Runtime("The Brief is missing.".into()))?
                     .1;
-                let plan = latest_artifact::<FeaturePlanV1>(&tx, &creation.id, "plan")?
+                let mut plan = latest_artifact::<FeaturePlanV1>(&tx, &creation.id, "plan")?
                     .ok_or_else(|| Error::Runtime("The Plan is missing.".into()))?
                     .1;
+                sky::apply_migration(self, &tx, &creation, &brief, &mut plan, action)?;
                 let root_path: String = tx.query_row(
                     "SELECT workspace_path FROM projects WHERE id=?1",
                     [&creation.project_id],
@@ -3962,6 +4149,7 @@ impl PersistenceService {
                     current.revision,
                     creation.seed_kind != "revision",
                 )?;
+                sky::stage(self, &tx, &creation, &approved, &plan)?;
                 let ready_action_db = match action {
                     ReadyAction::LeaveInWave => "leave_in_wave",
                     ReadyAction::ImplementNow => "implement_now",
@@ -3999,6 +4187,10 @@ impl PersistenceService {
             .map(|(state, error)| (state.as_str(), error.as_deref()))
         {
             Some(("applied", _)) => {
+                if let Err(error) = sky::reconcile(self, &creation) {
+                    self.connection()?.execute("UPDATE forge_creations SET pause_reason='publication_conflict', updated_at=?2 WHERE id=?1 AND step='ready'",params![creation.id,now_text(self)])?;
+                    return Err(error);
+                }
                 self.notify_automation_wakeup();
             }
             Some(("conflict", error)) => {
@@ -4289,6 +4481,7 @@ pub(crate) fn sync_creation_pause_and_budget_in(
 }
 
 fn creation_blockers_in(
+    service: &PersistenceService,
     db: &Connection,
     creation: &CreationRow,
     brief_version: u32,
@@ -4330,8 +4523,9 @@ fn creation_blockers_in(
         .query_row(
             "SELECT id, status FROM pipeline_node_runs
               WHERE execution_id=?1 AND agent_id=?2
+              AND id NOT IN(SELECT run_id FROM forge_rupture_runs WHERE creation_id=?3)
               ORDER BY run_index DESC LIMIT 1",
-            params![creation.execution_id, SEXTANT],
+            params![creation.execution_id, SEXTANT, creation.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -4358,6 +4552,7 @@ fn creation_blockers_in(
     }
     let feature =
         crate::feature_forge::service::feature(db, &creation.project_id, &creation.feature_id)?;
+    rupture::ready(service, db, creation)?;
     let assessed_hash = if creation.seed_kind == "revision" {
         stories::missing(db, creation)?;
         Some(stories::draft_inputs_hash(db, creation, &sextant_run_id)?)
@@ -4367,7 +4562,7 @@ fn creation_blockers_in(
         if finding.blocking > 0
             && finding.resolution != crate::feature_forge::preflight::PreflightResolution::Dismissed
         {
-            return Err(Error::Validation("A blocking architecture conflict needs a decision first: adjust the feature, propose a decision or dismiss it with a reason.".into()));
+            return Err(Error::Validation("A blocking architecture conflict needs a decision first: adjust the feature, break on purpose or explain an agent finding.".into()));
         }
         Some(finding.inputs_sha256)
     } else {

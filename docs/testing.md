@@ -1341,3 +1341,19 @@ Run `cargo nt --profile strict --no-fail-fast -E 'test(forge_creation::) | test(
 - `f28_create_feature_e2e` drives the real production automation lane (`run_job_worker_until` + `TerminalService` + `cli_fixture`) through the 6 steps with reopen survival, Compass contract return loops, Prumo's independent session rejecting a greenfield plan without foundation and returning to Compass (including `LoopExhausted` + `"Proceed with warnings"` and `"Ask for another plan"` re-entering Prumo), automatic `FeatureApproved` listener dispatch after disk publication, and (on Windows, where the Sky MCP named-pipe bridge runs) live Sky MCP read-only grants and cross-round budget exhaustion for Amber, Compass, Prumo (3 read-only queries shared across rounds), and Sextant (`I76`).
 - `f28_create_feature_upgrade` builds a populated `V109` database (Forge features, revisions, human dependencies, pipeline executions), upgrades additively to `V110`, verifies reopen idempotency, and tests rollback and reapplication after an interrupted migration transaction.
 - `f28_create_feature_prumo_upgrade` builds a populated `V110` database containing an in-flight 3-agent creation (legacy `models_json` without `prumo`), upgrades additively to `V111`, verifies backward-compatible model deserialization, `"Mudar"` preserving the frozen 3-agent graph, reopen idempotency, and rollback/reapplication after an interrupted migration transaction.
+
+### Architecture in Create feature (F28 3F cut 4)
+
+[Cut 4](../quality/f28-3f-create-feature-r4-2026-12-19.md) combines the 3G rule engine with the four Forge roles. Run the tests from the repository root with a single Cargo build at a time. On Windows use the regular workspace target and four test threads.
+
+```powershell
+$env:NEXTEST_TEST_THREADS = '4'
+$f = 'test(forge_creation::) | test(forge::tests::) | binary(~f28_create_feature) | test(approve_feature) | test(apply_approval_is_idempotent) | test(triage_analysis_never_recreates_tasks) | test(f28_bench::forge::) | test(architecture_rules::tests::) | test(architecture_graph::tests::) | test(project_portrait::tests::) | test(preflight) | test(legacy_finding)'
+cargo nextest list --locked --workspace --lib --test f28_create_feature_e2e --test f28_create_feature_upgrade --test f28_create_feature_prumo_upgrade --test f28_create_feature_stories_upgrade -E $f
+cargo nextest run --locked --workspace --lib --test f28_create_feature_e2e --test f28_create_feature_upgrade --test f28_create_feature_prumo_upgrade --test f28_create_feature_stories_upgrade --profile strict --no-fail-fast -E $f
+```
+
+- `forge_creation::tests::architecture_tests` builds temporary checkouts with accepted rules, only Stars, or no indexing permission. It uses a manual clock, the production graph, real project databases, two writers racing at a barrier, interrupted turns, an interrupted Sky publication and a new service instance to verify recovery.
+- `f28_create_feature_e2e` drives the subprocess fixture. The no-Sky control supplies a marker in a package name, verifies its arrival, echoes it on stderr and in an invalid answer, then scans application data and notes after reopening. The Windows BB3 control uses a disposable ledger and checks both paths to approval.
+- `f28_create_feature_stories_upgrade` also tests V112 to V113. Check that the interrupted upgrade leaves the populated older journey valid and no fake architecture.
+- `f28_bench::forge::tests` rehearses [Forge and BB2](../quality/f28-3f-bb2-protocol-2026-12-19.md) and [BB3](../quality/f28-3f-bb3-protocol-2026-12-19.md). These tests exercise local accounting, resumption, pairing and scoring. Neither this filter nor the full suite authorizes a provider call.

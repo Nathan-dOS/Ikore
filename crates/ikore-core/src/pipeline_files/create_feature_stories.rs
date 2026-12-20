@@ -209,6 +209,8 @@ fn approved_brief(db: &Connection, f: &Feature) -> Result<FeatureBriefV1, Error>
     // A feature approved by the earlier Forge has no creation artifact. Preserve its known data.
     let b = &f.brief;
     Ok(FeatureBriefV1 {
+        placement_options: vec![],
+        requested_breaks: vec![],
         title: f.title.clone(),
         objective: b.objective.clone(),
         audience: b.audience.clone(),
@@ -446,6 +448,7 @@ impl PersistenceService {
             |r| r.get(0),
         )?;
         let (inputs, conflicts) = draft_assessment(&tx, &c, &run)?;
+        super::rupture::check_agent_findings(&tx, &c.project_id, &inputs, &conflicts)?;
         if !conflicts
             .iter()
             .any(|c| c.severity == ConflictSeverity::Blocking)
@@ -454,6 +457,26 @@ impl PersistenceService {
             return Err(Error::Validation(
                 "The current review needs a matching blocking model finding.".into(),
             ));
+        }
+        // New assessments have a per-rule decision as well as the versioned
+        // resolution. The old one-reason command is unambiguous for one finding only.
+        if super::architecture::context(&tx, id)?.is_some() {
+            let analyses = super::rupture::analyses(&tx, &c)?;
+            let [analysis] = analyses.as_slice() else {
+                return Err(Error::Validation(
+                    "Choose the specific rule to review.".into(),
+                ));
+            };
+            super::rupture::mark_non_conflict_in(
+                &tx,
+                id,
+                assessment_version,
+                &analysis.rule_id,
+                reason,
+                &now_text(self),
+            )?;
+            tx.commit()?;
+            return Ok(());
         }
         tx.execute("INSERT INTO forge_corrective_resolutions(creation_id,assessment_version,inputs_sha256,reason,resolved_at)
             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(creation_id,assessment_version) DO UPDATE SET

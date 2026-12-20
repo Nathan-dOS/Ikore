@@ -155,7 +155,7 @@ type Finding = (&'static str, Option<String>, String, String);
 
 /// The end of an exception's validity: a date (`YYYY-MM-DD`) ends at the end of that day in the
 /// developer's time zone; a time is taken as it is.
-fn expiry(value: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn expiry(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .map(|time| time.with_timezone(&Utc))
         .ok()
@@ -270,7 +270,10 @@ pub(crate) fn structural_changes(
     changes
 }
 
-fn rules_in(db: &Connection, project_id: &str) -> Result<Vec<ArchitectureRuleV1>, Error> {
+pub(crate) fn rules_in(
+    db: &Connection,
+    project_id: &str,
+) -> Result<Vec<ArchitectureRuleV1>, Error> {
     let rows: Vec<String> = db
         .prepare(
             "SELECT rule_json FROM architecture_rules WHERE project_id=?1 AND state='active'
@@ -402,7 +405,32 @@ impl PersistenceService {
     /// during a pulsation nor on a graph still being read.
     pub(crate) fn check_architecture(&self, project_id: &str) -> Result<bool, Error> {
         {
-            let db = self.connection()?;
+            let mut db = self.connection()?;
+            // A deadline is a property of an accepted decision, including
+            // agent rules, even when no importer currently violates it.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let now = now_text(self);
+            for rule in rules_in(&tx, project_id)? {
+                for ex in &rule.exceptions {
+                    if let Some(until) = &ex.expires_at
+                        && expiry(until).is_some_and(|date| date <= self.clock.now())
+                    {
+                        open_card(
+                            &tx,
+                            project_id,
+                            CardKind::ExceptionExpired,
+                            &format!("{}:{}:{until}", rule.id, ex.path),
+                            Some(&rule.id),
+                            Some(&ex.path),
+                            None,
+                            &serde_json::json!({"statement":rule.statement,"expiresAt":until,"condition":ex.condition}),
+                            true,
+                            &now,
+                        )?;
+                    }
+                }
+            }
+            tx.commit()?;
             if !consented_in(&db, project_id)? || pulsing_in(&db, project_id)? {
                 return Ok(false);
             }
@@ -515,35 +543,6 @@ impl PersistenceService {
                    violations_json=excluded.violations_json, checked_at=excluded.checked_at",
                 params![check.rule.id, graph.head, json(&check.violations)?, now],
             )?;
-            for path in &check.expired {
-                let exception = check
-                    .rule
-                    .exceptions
-                    .iter()
-                    .find(|exception| &exception.path == path);
-                open_card(
-                    &tx,
-                    project_id,
-                    CardKind::ExceptionExpired,
-                    &format!(
-                        "{}:{path}:{}",
-                        check.rule.id,
-                        exception
-                            .and_then(|exception| exception.expires_at.clone())
-                            .unwrap_or_default()
-                    ),
-                    Some(&check.rule.id),
-                    Some(path),
-                    None,
-                    &serde_json::json!({
-                        "statement": check.rule.statement,
-                        "expiresAt": exception.and_then(|exception| exception.expires_at.clone()),
-                        "condition": exception.and_then(|exception| exception.condition.clone()),
-                    }),
-                    true,
-                    &now,
-                )?;
-            }
         }
         // "Update the portrait" when the structure changed a lot since the latest full portrait.
         // A newer set of changes replaces the open offer.
@@ -801,6 +800,10 @@ impl PersistenceService {
                     | CardAnswer::RemoveException
                     | CardAnswer::ChangeRule
             );
+            if editing && tx.query_row("SELECT EXISTS(SELECT 1 FROM forge_rupture_publications WHERE rule_id=?1 AND state='pending')",
+                [rule_id],|row|row.get::<_,bool>(0))? {
+                return Err(Error::Validation("Finish publishing the approved architecture decision before editing this rule.".into()));
+            }
             let Some(rule_json) = rule_json else {
                 if editing {
                     return Err(Error::Validation(
@@ -1107,7 +1110,17 @@ impl PersistenceService {
         pulsation_id: &str,
         fit: &FitDeclarationV1,
     ) -> Result<(), Error> {
-        self.connection()?.execute(
+        self.record_task_fit_in(&*self.connection()?, project_id, pulsation_id, fit)
+    }
+
+    pub(crate) fn record_task_fit_in(
+        &self,
+        db: &Connection,
+        project_id: &str,
+        pulsation_id: &str,
+        fit: &FitDeclarationV1,
+    ) -> Result<(), Error> {
+        db.execute(
             "INSERT INTO architecture_task_fits(pulsation_id, project_id, fit_json, created_at)
              VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(pulsation_id) DO UPDATE SET fit_json=excluded.fit_json",
@@ -1131,8 +1144,8 @@ impl PersistenceService {
         let fit: Option<FitDeclarationV1> = self
             .connection()?
             .query_row(
-                "SELECT fit_json FROM architecture_task_fits WHERE pulsation_id=?1",
-                [pulsation_id],
+                "SELECT fit_json FROM architecture_task_fits WHERE pulsation_id=?1 AND project_id=?2",
+                params![pulsation_id,project_id],
                 |row| row.get::<_, String>(0),
             )
             .optional()?
@@ -1141,7 +1154,26 @@ impl PersistenceService {
             return Ok(CloseFindings::default());
         }
         // Rules to check and no graph: the review learns it, never a silent pass.
-        let Some(graph) = self.architecture_graph(project_id)? else {
+        let forge: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT base FROM forge_dispatched_fits WHERE pulsation_id=?1 AND project_id=?2",
+                params![pulsation_id, project_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let transient = forge.as_deref() == Some("C");
+        let graph = if matches!(forge.as_deref(), Some("B" | "C")) && rules.is_empty() {
+            let root = self.project_workspace_path(project_id)?;
+            Some(super::brownfield_resolution::observed_graph(
+                &root,
+                project_id,
+                crate::orchestration::CollectionBudget::default(),
+            )?)
+        } else {
+            self.architecture_graph(project_id)?
+        };
+        let Some(graph) = graph else {
             return Ok(CloseFindings {
                 findings: Vec::new(),
                 gaps: vec![
@@ -1202,7 +1234,12 @@ impl PersistenceService {
                 if !reached {
                     continue;
                 }
-                if broken.contains(&(check.rule.id.as_str(), subject.as_str())) {
+                // Before Forge kept publication receipts the 3G fit was the
+                // only record of a break. A Forge fit never outlives a rule edit.
+                if forge.is_none()
+                    && broken.contains(&(check.rule.id.as_str(), subject.as_str()))
+                    && !check.expired.contains(subject)
+                {
                     // Within the approved break: recorded, so it never becomes a card later.
                     found.push((
                         "within_exception",
@@ -1263,21 +1300,7 @@ impl PersistenceService {
                     format!("The delivery touched `{module}`, which its task did not declare."),
                 ));
             }
-            let known: BTreeSet<(String, String)> = latest_full_facts(&db, project_id)?
-                .map(|facts| {
-                    facts
-                        .part_edges
-                        .into_iter()
-                        .map(|edge| (edge.from, edge.to))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let declared_arrows: BTreeSet<(String, String)> = fit
-                .dependencies
-                .iter()
-                .filter(|dependency| dependency.scope == GraphScope::Parts)
-                .map(|dependency| (dependency.from.clone(), dependency.to.clone()))
-                .collect();
+            let facts = latest_full_facts(&db, project_id)?;
             let mut arrows: BTreeSet<(String, String)> = BTreeSet::new();
             for (from, to) in &graph.edges {
                 if !touched.contains(from) {
@@ -1287,12 +1310,28 @@ impl PersistenceService {
                 else {
                     continue;
                 };
-                let arrow = (source.part.clone(), target.part.clone());
-                if arrow.0 != arrow.1
-                    && !known.contains(&arrow)
-                    && !declared_arrows.contains(&arrow)
-                {
-                    arrows.insert(arrow);
+                for (scope, src, dst) in [
+                    (GraphScope::Parts, &source.part, &target.part),
+                    (GraphScope::Regions, &source.region, &target.region),
+                ] {
+                    if src == dst || !declared(scope, src) {
+                        continue;
+                    }
+                    let known = facts.as_ref().is_some_and(|facts| {
+                        let edges = match scope {
+                            GraphScope::Parts => &facts.part_edges,
+                            GraphScope::Regions => &facts.region_edges,
+                        };
+                        edges.iter().any(|e| e.from == *src && e.to == *dst)
+                    });
+                    if !known
+                        && !fit
+                            .dependencies
+                            .iter()
+                            .any(|d| d.scope == scope && d.from == *src && d.to == *dst)
+                    {
+                        arrows.insert((src.clone(), dst.clone()));
+                    }
                 }
             }
             for (from, to) in arrows {
@@ -1305,6 +1344,14 @@ impl PersistenceService {
                     ),
                 ));
             }
+        }
+        if transient {
+            // Report the discrepancy to the Integrator without disclosing the
+            // transient graph to the timeline or the persistent findings.
+            if !found.is_empty() {
+                result.findings.push("Architecture: delivery exceeded the task's declared modules or dependencies. Review the changed files.".into());
+            }
+            return Ok(result);
         }
         let now = now_text(self);
         for (kind, rule, subject, message) in &found {

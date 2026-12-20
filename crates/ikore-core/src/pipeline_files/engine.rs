@@ -479,8 +479,16 @@ impl PersistenceService {
         }
         let checkpoint: Option<String> = tx
             .query_row(
-                "SELECT agent_id FROM pipeline_checkpoints
-                  WHERE execution_id=?1 AND state='pending' LIMIT 1",
+                "SELECT cp.agent_id FROM pipeline_checkpoints cp
+                  WHERE cp.execution_id=?1 AND cp.state='pending'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM forge_creations c
+                      JOIN forge_rupture_jobs j ON j.creation_id=c.id
+                      JOIN forge_creation_artifacts a ON a.creation_id=c.id
+                        AND a.kind='assessment' AND a.version=j.assessment_version
+                      WHERE c.execution_id=cp.execution_id AND cp.kind='agent_review'
+                        AND c.step='assessment' AND a.execution_run=cp.node_run_id
+                    ) LIMIT 1",
                 [execution_id],
                 |row| row.get(0),
             )
@@ -526,6 +534,7 @@ impl PersistenceService {
                         now
                     ],
                 )?;
+                // V113 tags resumed analysis runs on insertion, including automatic returns.
                 // An interrupted round goes on as the same round (`N216`).
                 crate::persistence_service::pipeline_loops::inherit_round(
                     &tx, &node.id, &id, &now,
@@ -1608,6 +1617,7 @@ impl PersistenceService {
             user.push_str(&render_for_model(&item, title, &text).text);
         }
         // The app's defaults get the batch the host prepared: Stars, symbols and their code.
+        let mut transient_observations = Vec::new();
         let prepared = match claim.pipeline_id.as_str() {
             crate::persistence_service::pipeline_defaults::STAR_REPAIR => {
                 Some(("## Stars to repair", self.star_repair_context(claim)?))
@@ -1620,7 +1630,7 @@ impl PersistenceService {
             }
             crate::persistence_service::pipeline_defaults::CREATE_FEATURE => Some((
                 "## What the app froze for this creation",
-                self.create_feature_context(claim)?,
+                self.prepare_creation_context(claim, &mut transient_observations)?,
             )),
             crate::persistence_service::pipeline_defaults::ARCHITECTURE_PORTRAIT => Some((
                 "## The project's facts, summaries and documents",
@@ -1682,6 +1692,7 @@ impl PersistenceService {
             claim.agent.id.as_str(),
         )?;
         Ok(NodeContext {
+            transient_observations,
             protected,
             elapsed_ms,
             system,
@@ -1815,9 +1826,16 @@ impl PersistenceService {
                     ),
                     allow_cli_subagents: policy.allow_cli_subagents,
                 };
-                let needs_session = claim.agent.permissions.sky.is_some()
-                    || has_toolbox_scope(&context.permissions);
-                let completion = if needs_session {
+                let raw_creation=claim.pipeline_id==crate::persistence_service::pipeline_defaults::CREATE_FEATURE
+                    && self.connection().and_then(|db|Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM forge_creation_architecture a JOIN forge_creations c ON c.id=a.creation_id WHERE c.execution_id=?1 AND a.base='C')",[&claim.execution_id],|r|r.get::<_,bool>(0))?)).unwrap_or(true);
+                let needs_session = !raw_creation
+                    && (claim.agent.permissions.sky.is_some()
+                        || has_toolbox_scope(&context.permissions));
+                let completion = if raw_creation {
+                    terminals
+                        .execute_transient_automation_step(request, token)
+                        .await
+                } else if needs_session {
                     let grant = claim.agent.permissions.sky.clone().unwrap_or_default();
                     // Every round of an agent shares one Sky budget (`N217`, `N226`); for Amber in
                     // "Create feature", the 3-query budget resets per developer message turn while
@@ -1936,6 +1954,16 @@ impl PersistenceService {
                         .await
                 };
                 match completion {
+                    Ok(completion)
+                        if context
+                            .transient_observations
+                            .iter()
+                            .any(|line| completion.raw_output.contains(line)) =>
+                    {
+                        crate::persistence_service::forge_creation::observation_echo(
+                            completion.terminal_run_id,
+                        )
+                    }
                     Ok(completion) => NodeAnswer::Answered {
                         raw: completion.raw_output,
                         terminal_run_id: Some(completion.terminal_run_id),
@@ -1962,6 +1990,16 @@ impl PersistenceService {
     ) -> Result<(), Error> {
         use crate::persistence_service::pipeline_loops as loops;
         use ikore_contracts::loop_contract::LoopTrigger;
+        if !stopping
+            && claim.pipeline_id == crate::persistence_service::pipeline_defaults::CREATE_FEATURE
+            && let NodeAnswer::Answered {
+                raw,
+                terminal_run_id,
+            } = &answer
+            && self.finish_rupture_node(claim, raw, terminal_run_id.as_deref())?
+        {
+            return Ok(());
+        }
         // An agent that calls another pipeline ends its turn there (`N111`): its run frees its
         // slot and hands nothing on, and its next run waits for the answer without a slot.
         if !claim.agent.calls.is_empty()
@@ -2677,6 +2715,8 @@ struct ExecutionRow {
 }
 
 pub(crate) struct NodeContext {
+    /// The exact observation lines supplied to this single CLI invocation. Never serialized.
+    transient_observations: Vec<String>,
     pub(crate) system: String,
     pub(crate) user: String,
     pub(crate) workspace: PathBuf,

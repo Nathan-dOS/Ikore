@@ -1,4 +1,4 @@
-//! Populated V111 -> V112 upgrade and interruption, including legacy brief and plan data.
+//! Populated V111 -> V112 and V112 -> V113 upgrades with legacy brief and plan data.
 #![allow(
     clippy::unwrap_used,
     reason = "Upgrade fixtures build fixed databases and assert exact rows."
@@ -13,7 +13,7 @@ mod v112_migrations {
     embed_migrations!("../ikore-core/migrations");
 }
 
-fn populated_v111_database() -> (tempfile::TempDir, std::path::PathBuf, String) {
+fn populated_database(version: i32) -> (tempfile::TempDir, std::path::PathBuf, String) {
     let data = tempfile::tempdir().unwrap();
     let workspace = data.path().join("repo");
     fs::create_dir_all(workspace.join("src")).unwrap();
@@ -25,7 +25,7 @@ fn populated_v111_database() -> (tempfile::TempDir, std::path::PathBuf, String) 
     let path = data.path().join("ikore.db");
     let mut db = Connection::open(&path).unwrap();
     v112_migrations::migrations::runner()
-        .set_target(refinery::Target::Version(111))
+        .set_target(refinery::Target::Version(version))
         .run(&mut db)
         .unwrap();
     let ws = workspace.to_string_lossy().into_owned();
@@ -105,7 +105,7 @@ fn table_sql(path: &str) -> Vec<(String, String)> {
 
 #[test]
 fn populated_v111_upgrade_preserves_legacy_approvals_and_rollback_reopens_once() {
-    let (data, _root, path) = populated_v111_database();
+    let (data, _root, path) = populated_database(111);
     let before = table_sql(&path);
     {
         let mut db = Connection::open(&path).unwrap();
@@ -158,4 +158,68 @@ fn populated_v111_upgrade_preserves_legacy_approvals_and_rollback_reopens_once()
     }
     let after = table_sql(&path);
     assert!(before.iter().all(|table| after.contains(table)));
+}
+
+#[test]
+fn interrupted_v113_does_not_invent_architecture_or_invalidate_existing_work() {
+    let (data, _root, path) = populated_database(112);
+    let before = table_sql(&path);
+    {
+        let mut db = Connection::open(&path).unwrap();
+        db.execute("UPDATE forge_creations SET approved_plan_version=1,approved_brief_version=1 WHERE id='cre-v111'",[]).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(include_str!(
+            "../../ikore-core/migrations/V113__forge_architecture.sql"
+        ))
+        .unwrap();
+        assert!(
+            tx.prepare("SELECT * FROM forge_creation_architecture")
+                .is_ok()
+        );
+        assert!(
+            tx.prepare("SELECT * FROM forge_rupture_publications")
+                .is_ok()
+        );
+        drop(tx);
+    }
+    assert_eq!(before, table_sql(&path));
+    for _ in 0..2 {
+        let s = PersistenceService::initialize(data.path()).unwrap();
+        let c = s.feature_creation("cre-v111").unwrap().unwrap();
+        assert_eq!(c.approved_versions, Some((1, 1)));
+        assert!(c.architecture.is_none());
+        let plan = c.plan.unwrap().1;
+        assert!(plan.tasks[0].touched_modules.is_empty());
+        assert!(plan.tasks[0].new_dependencies.is_empty());
+        assert_eq!(plan.tasks[0].title, "Send email");
+        let db = Connection::open(&path).unwrap();
+        for (q, want) in [
+            ("PRAGMA user_version", 1),
+            (
+                "SELECT count(*) FROM refinery_schema_history WHERE version=113",
+                1,
+            ),
+            ("SELECT count(*) FROM forge_creation_architecture", 0),
+            ("SELECT count(*) FROM forge_ruptures", 0),
+            ("SELECT count(*) FROM forge_approved_fits", 0),
+            ("SELECT count(*) FROM forge_rupture_publications", 0),
+        ] {
+            assert_eq!(
+                db.query_row(q, [], |r| r.get::<_, i32>(0)).unwrap(),
+                want,
+                "{q}"
+            );
+        }
+        assert_eq!(
+            db.query_row(
+                "SELECT status FROM pipeline_executions WHERE id='exec-v111'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "running"
+        );
+    }
+    let after = table_sql(&path);
+    assert!(before.iter().all(|t| after.contains(t)));
 }

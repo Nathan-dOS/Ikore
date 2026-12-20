@@ -453,8 +453,7 @@ impl FeatureForgeService {
         Ok(result)
     }
     /// ADR-034 M6: the developer's decision on a blocking pre-flight finding
-    /// of the feature's current revision. Adjust and Propose ADR keep the
-    /// approval blocked; only a dismissal with a reason releases it.
+    /// of the current revision. Changing a rule requires a creation assessment.
     pub fn resolve_preflight(
         &self,
         project: &str,
@@ -478,60 +477,92 @@ impl FeatureForgeService {
         if finding.resolution == PreflightResolution::Dismissed {
             return Err(invalid("This finding was already dismissed"));
         }
-        let (resolution, reason, proposal) = match action {
-            PreflightAction::Adjust => (PreflightResolution::Adjusted, None, None),
-            PreflightAction::ProposeAdr => {
-                let mut idea = format!(
-                    "Proposed from the triage of \"{}\" (revision {}). The feature conflicts with these accepted decisions:\n",
-                    f.title, f.revision
-                );
-                for conflict in &finding.conflicts {
-                    idea.push_str(&format!(
-                        "- {} ({:?}): {}\n",
-                        finding
-                            .decision_path(conflict)
-                            .unwrap_or(&conflict.decision_ref),
-                        conflict.severity,
-                        conflict.conflict
+        // A legacy triage carries its model's evidence only. A creation finding also
+        // carries the exact run that must own every architecture decision.
+        let link = creation_assessment(&*self.persistence.connection()?, project, &finding)?;
+        if let Some((creation, version)) = &link {
+            let view = self
+                .persistence
+                .feature_creation(creation)?
+                .ok_or_else(|| invalid("Refresh this assessment."))?;
+            if view.step != crate::persistence_service::forge_creation::CreationStep::Assessment
+                || view.assessment.as_ref().map(|(v, _)| v) != Some(version)
+            {
+                return Err(invalid("Refresh this assessment."));
+            }
+            let mut open = view
+                .architecture
+                .into_iter()
+                .flat_map(|a| a.ruptures)
+                .filter(|r| matches!(r.state.as_str(), "open" | "review"));
+            if matches!(action, PreflightAction::Adjust) {
+                self.persistence.change_feature_creation(
+                    creation,
+                    crate::persistence_service::forge_creation::CreationStep::Plan,
+                    "Revise the plan to avoid the assessed architecture conflicts.",
+                )?;
+            } else if let Some(r) = open.next() {
+                if open.next().is_some() {
+                    return Err(invalid(
+                        "Choose one rule at a time in the current assessment.",
                     ));
                 }
-                idea.push_str("Decide whether the decision changes. Until then the original feature stays blocked.");
-                let title: String = format!("Architecture decision for {}", f.title)
-                    .chars()
-                    .take(200)
-                    .collect();
-                let proposal = self.create(CreateFeatureRequest {
-                    project_id: project.into(),
-                    request_id: format!("preflight-adr-{finding_id}"),
-                    title,
-                    idea,
-                })?;
-                (PreflightResolution::AdrProposed, None, Some(proposal.id))
+                match &action {
+                    PreflightAction::BreakOnPurpose => self
+                        .persistence
+                        .request_rupture_analysis(creation, *version, &r.rule_id)?,
+                    PreflightAction::NotAConflict { reason } => self
+                        .persistence
+                        .mark_creation_non_conflict(creation, *version, &r.rule_id, reason)?,
+                    PreflightAction::Adjust => return Err(invalid("Refresh the adjusted plan.")),
+                }
+                return preflight_finding_for(
+                    &*self.persistence.connection()?,
+                    feature_id,
+                    f.revision,
+                )?
+                .filter(|updated| updated.id == finding.id)
+                .ok_or_else(|| invalid("Refresh this assessment."));
+            } else {
+                return Err(invalid(
+                    "Wait for the comparison or refresh this assessment.",
+                ));
             }
-            PreflightAction::Dismiss { reason } => {
+        }
+        let (resolution, reason) = match action {
+            PreflightAction::Adjust => (PreflightResolution::Adjusted, None),
+            PreflightAction::BreakOnPurpose => {
+                return Err(invalid(
+                    "Open the current creation assessment and choose the accepted rule to break.",
+                ));
+            }
+            PreflightAction::NotAConflict { reason } => {
                 let reason = reason.trim().to_owned();
                 let chars = reason.chars().count();
                 if chars == 0 || chars > preflight::MAX_REASON_CHARS {
                     return Err(invalid(format!(
-                        "Dismissing a blocking conflict needs a reason of 1 to {} characters",
+                        "Not a conflict needs a reason of 1 to {} characters",
                         preflight::MAX_REASON_CHARS
                     )));
                 }
-                (PreflightResolution::Dismissed, Some(reason), None)
+                (PreflightResolution::Dismissed, Some(reason))
             }
         };
         let mut db = self.persistence.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if resolution == PreflightResolution::Dismissed {
+            crate::persistence_service::forge_creation::rupture::check_agent_findings(
+                &tx,
+                project,
+                &finding.inputs,
+                &finding.conflicts,
+            )?;
+        }
         let changed = tx.execute(
-            "UPDATE forge_preflight_findings SET resolution=?2,reason=?3,proposal_feature_id=COALESCE(?4,proposal_feature_id),resolved_at=?5 WHERE id=?1 AND resolution=?6",
-            params![
-                finding_id,
-                resolution.as_str(),
-                reason,
-                proposal,
-                now(),
-                finding.resolution.as_str()
-            ],
+            "UPDATE forge_preflight_findings SET resolution=?2,reason=?3,resolved_at=?4
+              WHERE id=?1 AND resolution=?5 AND feature_revision=(SELECT revision FROM forge_features WHERE id=?6)
+              AND id=(SELECT id FROM forge_preflight_findings WHERE feature_id=?6 ORDER BY created_at DESC,rowid DESC LIMIT 1)",
+            params![finding_id,resolution.as_str(),reason,now(),finding.resolution.as_str(),feature_id],
         )?;
         if changed != 1 {
             return Err(invalid(
@@ -880,7 +911,8 @@ pub(crate) fn creation_publication_ready(db: &Connection, f: &Feature) -> Result
         LEFT JOIN forge_creation_approvals a ON a.creation_id=c.id
         WHERE c.project_id=?1 AND c.step='ready'
             AND ((a.feature_id=?2 AND a.revision=?3) OR (a.creation_id IS NULL AND c.feature_id=?2))
-            AND NOT EXISTS(SELECT 1 FROM forge_publications p WHERE p.feature_id=?2 AND p.revision=?3 AND p.state='applied')
+            AND (NOT EXISTS(SELECT 1 FROM forge_publications p WHERE p.feature_id=?2 AND p.revision=?3 AND p.state='applied')
+            OR EXISTS(SELECT 1 FROM forge_rupture_publications s WHERE s.creation_id=c.id AND s.state<>'published'))
     )",params![f.project_id,f.id,f.revision],|row|row.get(0))?)
 }
 
@@ -1162,6 +1194,7 @@ fn map_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<PreflightFinding> {
         inputs_sha256: row.get(4)?,
         conflicts: serde_json::from_str(&conflicts).map_err(|e| json_error(5, e))?,
         blocking: row.get(6)?,
+        can_explain: false,
         resolution: PreflightResolution::parse(&resolution).unwrap_or(PreflightResolution::Pending),
         reason: row.get(8)?,
         proposal_feature_id: row.get(9)?,
@@ -1171,19 +1204,47 @@ fn map_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<PreflightFinding> {
 
 const FINDING_COLUMNS: &str = "id,feature_id,feature_revision,inputs_json,inputs_sha256,conflicts_json,blocking,resolution,reason,proposal_feature_id,created_at";
 
+fn creation_assessment(
+    db: &Connection,
+    project: &str,
+    finding: &PreflightFinding,
+) -> Result<Option<(String, u32)>, Error> {
+    Ok(db.query_row(
+        "SELECT c.id,a.version FROM forge_preflight_findings f
+         JOIN forge_creation_artifacts a ON a.execution_run=f.turn_id AND a.kind='assessment'
+         JOIN forge_creations c ON c.id=a.creation_id AND c.feature_id=f.feature_id AND c.project_id=f.project_id
+         JOIN forge_creation_architecture v ON v.creation_id=c.id
+         WHERE f.id=?1 AND f.feature_revision=?2 AND f.project_id=?3",
+        params![finding.id,finding.feature_revision,project],|r|Ok((r.get(0)?,r.get(1)?))
+    ).optional()?)
+}
+
 /// The latest pre-flight finding of every feature of `project`.
 fn latest_preflight_findings(
     db: &Connection,
     project: &str,
 ) -> Result<Vec<PreflightFinding>, Error> {
-    Ok(db
+    let mut findings=db
         .prepare(&format!(
             "SELECT {FINDING_COLUMNS} FROM forge_preflight_findings f WHERE f.project_id=?1
              AND f.rowid=(SELECT g.rowid FROM forge_preflight_findings g WHERE g.feature_id=f.feature_id ORDER BY g.created_at DESC,g.rowid DESC LIMIT 1)
              ORDER BY f.feature_id"
         ))?
         .query_map([project], map_finding)?
-        .collect::<Result<Vec<_>, _>>()?)
+        .collect::<Result<Vec<_>, _>>()?;
+    for finding in &mut findings {
+        use crate::persistence_service::forge_creation::rupture;
+        if finding.blocking > 0 && finding.resolution == PreflightResolution::Pending {
+            finding.can_explain = match creation_assessment(db, project, finding)? {
+                Some((id, version)) => rupture::can_explain_single(db, &id, version)?,
+                None => {
+                    rupture::check_agent_findings(db, project, &finding.inputs, &finding.conflicts)
+                        .is_ok()
+                }
+            };
+        }
+    }
+    Ok(findings)
 }
 
 /// The latest finding of one feature revision, if a triage recorded one.
@@ -1229,6 +1290,7 @@ pub(crate) fn insert_preflight_finding(
         inputs_sha256: inputs.sha256(),
         conflicts: conflicts.to_vec(),
         blocking,
+        can_explain: false,
         resolution,
         reason: None,
         proposal_feature_id: None,
@@ -1279,7 +1341,7 @@ pub(crate) fn admit_preflight(
     };
     if finding.blocking > 0 && !finding.resolution.allows_approval() {
         return Err(invalid(
-            "preflight_conflict_unresolved: a blocking architecture conflict needs a decision: adjust the feature, propose a decision or dismiss the warning with a reason",
+            "preflight_conflict_unresolved: a blocking architecture conflict needs a decision: adjust the feature, break on purpose or explain an agent finding",
         ));
     }
     let root: String = db.query_row(
