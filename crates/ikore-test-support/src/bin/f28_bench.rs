@@ -303,6 +303,17 @@ mod windows_runner {
     }
 
     pub(super) fn run() -> ExitCode {
+        if std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            })
+            .as_deref()
+            == Some("codex")
+        {
+            return ikore_test_support::f28_bench::live_codex::run_codex_shim();
+        }
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(first) = args.first().cloned() else {
             eprintln!(
@@ -342,6 +353,79 @@ mod windows_runner {
                 }
                 Err(error) => {
                     eprintln!("M4 host failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-bb1" {
+            let state_dir = flags
+                .get("state-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("target").join("f28-live-bench"));
+            let max_cells = flags.get("max-cells").and_then(|v| v.parse::<usize>().ok());
+            return match ikore_test_support::f28_bench::live_codex::run_live_bb1(
+                &repo_root(),
+                &state_dir,
+                max_cells,
+            ) {
+                Ok((ledger, ledger_path)) => {
+                    println!(
+                        "live-bb1 finished: ledger={} stopped={:?} missing={:?}",
+                        ledger_path.display(),
+                        ledger.stopped,
+                        ledger.missing()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-bb1 failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-forge" {
+            let state_dir = flags
+                .get("state-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("target").join("f28-live-bench"));
+            let max_cells = flags.get("max-cells").and_then(|v| v.parse::<usize>().ok());
+            return match ikore_test_support::f28_bench::live_forge::run_live_forge(
+                &repo_root(),
+                &state_dir,
+                max_cells,
+            ) {
+                Ok((ledger, ledger_path)) => {
+                    println!(
+                        "live-forge finished: ledger={} stopped={:?} missing={:?}",
+                        ledger_path.display(),
+                        ledger.stopped,
+                        ledger.missing()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-forge failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-q49" {
+            let state_dir = flags
+                .get("state-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("target").join("f28-live-bench"));
+            return match ikore_test_support::f28_bench::live_codex::run_live_q49(&state_dir) {
+                Ok((ledger, ledger_path)) => {
+                    println!(
+                        "live-q49 finished: ledger={} stopped={:?} missing={:?}",
+                        ledger_path.display(),
+                        ledger.stopped,
+                        ledger.missing()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-q49 failed: {error}");
                     ExitCode::FAILURE
                 }
             };
