@@ -3381,6 +3381,383 @@ async fn codex_turn_context_mismatch_rejects_the_item_before_output() {
     );
 }
 
+#[test]
+fn codex_primary_account_resolves_sessions_root_and_extra_account_stays_strictly_isolated() {
+    let data = tempfile::tempdir().unwrap();
+    let base_spec = || CliProcessSpec {
+        executable: "codex".into(),
+        args: vec!["exec".into(), "--json".into()],
+        stdin_payload: Vec::new(),
+        environment: Vec::new(),
+        resume_session_id: None,
+    };
+
+    // 1. Primary account without CODEX_HOME env: RunDirectory omits CODEX_HOME so child inherits
+    //    host USERPROFILE/HOME, and provenance MUST resolve `<home>/.codex/sessions`.
+    let primary_dir = isolation::RunDirectory::new(data.path(), None).unwrap();
+    assert!(!primary_dir.is_extra_account());
+    let mut primary_spec = base_spec();
+    isolation::harden(
+        &primary_dir,
+        CliBackend::Codex,
+        Hardening::Pipeline,
+        &mut primary_spec,
+    )
+    .unwrap();
+    assert!(
+        !primary_spec
+            .environment
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("CODEX_HOME")),
+        "primary Codex launch must inherit login root rather than overriding CODEX_HOME"
+    );
+    let default_env = |name: &str| match name {
+        "USERPROFILE" => Some(std::ffi::OsString::from("D:/primary-home")),
+        "HOME" => Some(std::ffi::OsString::from("D:/fallback-home")),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_codex_sessions_root_with_env(
+            &primary_spec,
+            primary_dir.is_extra_account(),
+            &default_env
+        ),
+        Some(
+            PathBuf::from("D:/primary-home")
+                .join(".codex")
+                .join("sessions")
+        ),
+        "primary account without CODEX_HOME must resolve <USERPROFILE>/.codex/sessions"
+    );
+
+    // 2. Primary account WITH CODEX_HOME env: honors effective CODEX_HOME over ~/.codex.
+    let env_with_codex_home = |name: &str| match name {
+        "CODEX_HOME" => Some(std::ffi::OsString::from("D:/custom-codex-home")),
+        "USERPROFILE" => Some(std::ffi::OsString::from("D:/primary-home")),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_codex_sessions_root_with_env(
+            &primary_spec,
+            primary_dir.is_extra_account(),
+            &env_with_codex_home,
+        ),
+        Some(PathBuf::from("D:/custom-codex-home").join("sessions")),
+        "primary account with CODEX_HOME env must resolve <CODEX_HOME>/sessions"
+    );
+
+    // 3. Extra account WITH CODEX_HOME set by isolation: resolves ONLY its own isolated root.
+    let extra_id = Uuid::new_v4();
+    let extra_dir = isolation::RunDirectory::new(data.path(), Some(extra_id)).unwrap();
+    assert!(extra_dir.is_extra_account());
+    let mut extra_spec = base_spec();
+    isolation::harden(
+        &extra_dir,
+        CliBackend::Codex,
+        Hardening::Pipeline,
+        &mut extra_spec,
+    )
+    .unwrap();
+    let expected_extra = extra_dir
+        .profile(CliBackend::Codex)
+        .unwrap()
+        .join("sessions");
+    assert_eq!(
+        resolve_codex_sessions_root_with_env(
+            &extra_spec,
+            extra_dir.is_extra_account(),
+            &env_with_codex_home,
+        ),
+        Some(expected_extra),
+        "extra account must use only its own isolated CODEX_HOME/sessions"
+    );
+
+    // 4. Extra account WITHOUT CODEX_HOME in spec (missing root): NEVER falls back to primary!
+    let extra_without_root = base_spec();
+    assert_eq!(
+        resolve_codex_sessions_root_with_env(&extra_without_root, true, &env_with_codex_home),
+        None,
+        "extra account missing CODEX_HOME must return None and never touch primary home"
+    );
+    let mut extra_empty_root = base_spec();
+    extra_empty_root
+        .environment
+        .push(("CODEX_HOME".into(), "   ".into()));
+    assert_eq!(
+        resolve_codex_sessions_root_with_env(&extra_empty_root, true, &env_with_codex_home),
+        None,
+        "extra account with blank CODEX_HOME must return None"
+    );
+}
+
+#[tokio::test]
+async fn codex_primary_account_provenance_rejects_unverified_edge_cases_and_accepts_correlated_turn()
+ {
+    // Helper running coordinate_process_events_blocking with a given resolved sessions root and
+    // requested model `gpt-6-luna` (assistant text claiming the model MUST NOT serve as proof).
+    async fn run_case(
+        sessions_root: Option<PathBuf>,
+        session_id: &str,
+        assistant_text: &str,
+    ) -> (
+        tempfile::TempDir,
+        Result<ProcessEventSummary, TerminalError>,
+        TerminalRepository,
+        String,
+    ) {
+        let (data, repository, mut run) = audit_test_run();
+        run.model = Some("gpt-6-luna".into());
+        let run_id = run.id.clone();
+        let (sender, receiver) = mpsc::channel(8);
+        for frame in [
+            serde_json::json!({"type":"thread.started","thread_id":session_id}),
+            serde_json::json!({"type":"turn.started"}),
+            serde_json::json!({"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":assistant_text}}),
+            serde_json::json!({"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":30}}),
+        ] {
+            sender
+                .send(ProcessStreamItem::Frame {
+                    stream: "stdout",
+                    bytes: frame.to_string().into_bytes(),
+                    received_at: Instant::now(),
+                })
+                .await
+                .unwrap();
+        }
+        drop(sender);
+        let repo_clone = repository.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            coordinate_process_events_blocking(
+                repo_clone,
+                Arc::new(CollectTerminalEvents::default()),
+                run,
+                CliBackend::Codex,
+                receiver,
+                CancellationToken::new(),
+                Arc::new(Mutex::new(None)),
+                sessions_root,
+                None,
+            )
+        })
+        .await
+        .unwrap();
+        (data, result, repository, run_id)
+    }
+
+    let primary_home = tempfile::tempdir().unwrap();
+    let sessions_dir = primary_home
+        .path()
+        .join(".codex")
+        .join("sessions")
+        .join("2026/12/21");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let primary_env = |name: &str| {
+        (name == "USERPROFILE").then(|| primary_home.path().as_os_str().to_os_string())
+    };
+    let primary_spec = CliProcessSpec {
+        executable: "codex".into(),
+        args: vec!["exec".into(), "--json".into()],
+        stdin_payload: Vec::new(),
+        environment: Vec::new(),
+        resume_session_id: None,
+    };
+
+    // Case A: Primary account valid rollout -> Verified via `codex_turn_context`.
+    // Note: `audit_test_run` initializes a fresh SQLite DB (~4-5s), so timestamps for valid
+    // turns must be >= `run.created_at` (we use +60s for valid turns and -60s for stale-turn test).
+    let sid_ok = Uuid::new_v4().to_string();
+    let tid_ok = Uuid::new_v4().to_string();
+    let now_ok = (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
+    let stale_ts = (Utc::now() - chrono::Duration::seconds(60)).to_rfc3339();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T08-01-52-{sid_ok}.jsonl")),
+        [
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_ok}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_ok}}),
+            serde_json::json!({"timestamp":now_ok,"type":"turn_context","payload":{"turn_id":tid_ok,"model":"gpt-6-luna","effort":"low"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let resolved_primary = resolve_codex_sessions_root_with_env(&primary_spec, false, &primary_env);
+    let (_data_ok, res_ok, repo_ok, run_ok) =
+        run_case(resolved_primary.clone(), &sid_ok, "charted-ok").await;
+    let summary_ok = res_ok.expect("primary account rollout must verify gpt-6-luna");
+    assert_eq!(summary_ok.raw_output, "charted-ok");
+    assert_eq!(summary_ok.verified_model_generation_count, 1);
+    let obs: (Option<String>, String) = repo_ok
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT model_id, evidence_source FROM terminal_model_observations WHERE run_id=?1 AND is_generation=1",
+            [&run_ok],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        obs,
+        (Some("gpt-6-luna".into()), "codex_turn_context".into())
+    );
+
+    // Case B: Extra account with missing root -> MUST fail model_unverified even when primary
+    //         home holds a valid rollout for the exact same session ID!
+    let extra_missing_root =
+        resolve_codex_sessions_root_with_env(&primary_spec, true, &primary_env);
+    assert!(extra_missing_root.is_none());
+    let (_d_extra, res_extra, _, _) = run_case(
+        extra_missing_root,
+        &sid_ok,
+        r#"{"model":"gpt-6-luna","proof":"self-asserted-text-must-not-verify"}"#,
+    )
+    .await;
+    assert_eq!(res_extra.unwrap_err().code(), "model_unverified");
+
+    // Case C: Missing directory -> model_unverified.
+    let missing_dir = primary_home.path().join("does-not-exist/sessions");
+    let (_d_missing, res_missing, _, _) =
+        run_case(Some(missing_dir), &sid_ok, "model=gpt-6-luna").await;
+    assert_eq!(res_missing.unwrap_err().code(), "model_unverified");
+
+    // Case D: Incomplete/truncated rollout line -> model_unverified.
+    let sid_trunc = Uuid::new_v4().to_string();
+    let tid_trunc = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T08-02-00-{sid_trunc}.jsonl")),
+        format!(
+            "{}\n{}\n{{\"type\":\"turn_context\",\"payload\":{{\"turn_id\":\"{tid_trunc}\"",
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_trunc}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_trunc}}),
+        ),
+    )
+    .unwrap();
+    let (_d_trunc, res_trunc, _, _) = run_case(resolved_primary.clone(), &sid_trunc, "text").await;
+    assert_eq!(res_trunc.unwrap_err().code(), "model_unverified");
+
+    // Case E: Session collision (rollout filename carries sid_col, but session_meta.id belongs
+    //         to another session) -> model_unverified.
+    let sid_col = Uuid::new_v4().to_string();
+    let other_sid = Uuid::new_v4().to_string();
+    let tid_col = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T08-03-00-{sid_col}.jsonl")),
+        [
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":other_sid}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_col}}),
+            serde_json::json!({"timestamp":now_ok,"type":"turn_context","payload":{"turn_id":tid_col,"model":"gpt-6-luna"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let (_d_col, res_col, _, _) = run_case(resolved_primary.clone(), &sid_col, "text").await;
+    assert_eq!(res_col.unwrap_err().code(), "model_unverified");
+
+    // Case F: Delayed/missing turn_context (only session_meta + task_started, no turn_context)
+    //         -> model_unverified; AND delayed write that lands during the bounded probe succeeds.
+    let sid_no_tc = Uuid::new_v4().to_string();
+    let tid_no_tc = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T08-04-00-{sid_no_tc}.jsonl")),
+        [
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_no_tc}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_no_tc}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let (_d_no_tc, res_no_tc, _, _) = run_case(resolved_primary.clone(), &sid_no_tc, "text").await;
+    assert_eq!(res_no_tc.unwrap_err().code(), "model_unverified");
+
+    // Case G: Divergent model in turn_context (requested gpt-6-luna, rollout reports gpt-5.4)
+    //         -> model_mismatch, output withheld.
+    let sid_div = Uuid::new_v4().to_string();
+    let tid_div = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T08-05-00-{sid_div}.jsonl")),
+        [
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_div}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_div}}),
+            serde_json::json!({"timestamp":now_ok,"type":"turn_context","payload":{"turn_id":tid_div,"model":"gpt-5.4"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let (_d_div, res_div, repo_div, run_div) =
+        run_case(resolved_primary.clone(), &sid_div, "secret-must-not-leak").await;
+    assert_eq!(res_div.unwrap_err().code(), "model_mismatch");
+    assert!(
+        !repo_div
+            .list_events(&run_div, 0, 100)
+            .unwrap()
+            .iter()
+            .any(|e| e.content.contains("secret-must-not-leak"))
+    );
+
+    // Case H: Delayed turn_context written after item.completed within probe window -> Verified!
+    let sid_delay = Uuid::new_v4().to_string();
+    let tid_delay = Uuid::new_v4().to_string();
+    let delay_path = sessions_dir.join(format!("rollout-2026-12-21T08-06-00-{sid_delay}.jsonl"));
+    let head = [
+        serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_delay}}),
+        serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_delay}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(&delay_path, format!("{head}\n")).unwrap();
+    let tail_line = serde_json::json!({"timestamp":now_ok,"type":"turn_context","payload":{"turn_id":tid_delay,"model":"gpt-6-luna"}}).to_string();
+    let delay_writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&delay_path)
+            .unwrap();
+        writeln!(f, "{tail_line}").unwrap();
+    });
+    let (_d_delay, res_delay, _, _) =
+        run_case(resolved_primary.clone(), &sid_delay, "delayed-ok").await;
+    delay_writer.join().unwrap();
+    assert_eq!(
+        res_delay
+            .expect("delayed turn_context within probe window must verify")
+            .raw_output,
+        "delayed-ok"
+    );
+
+    // Case I: Stale task_started (timestamp < run.created_at) -> model_unverified.
+    let sid_stale = Uuid::new_v4().to_string();
+    let tid_stale = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T07-00-00-{sid_stale}.jsonl")),
+        [
+            serde_json::json!({"timestamp":stale_ts,"type":"session_meta","payload":{"id":sid_stale}}),
+            serde_json::json!({"timestamp":stale_ts,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_stale}}),
+            serde_json::json!({"timestamp":stale_ts,"type":"turn_context","payload":{"turn_id":tid_stale,"model":"gpt-6-luna"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let (_d_stale, res_stale, _, _) =
+        run_case(resolved_primary, &sid_stale, "stale-must-fail").await;
+    assert_eq!(res_stale.unwrap_err().code(), "model_unverified");
+}
+
 #[tokio::test]
 async fn audit_waits_for_sqlite_without_blocking_runtime_or_replaying_heartbeats() {
     let (_data, repository, run) = audit_test_run();

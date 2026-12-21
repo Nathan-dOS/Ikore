@@ -51,6 +51,10 @@ impl RunDirectory {
             .unwrap_or_else(|| "primary".into())
     }
 
+    pub(super) fn is_extra_account(&self) -> bool {
+        self.account.is_some()
+    }
+
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
