@@ -62,6 +62,14 @@ use SettingsPage as P;
 pub(crate) static ENTRIES: &[SettingsEntry] = &[
     // General
     entry(
+        "theme-mode",
+        P::General,
+        "Appearance",
+        "Theme",
+        "Switch between Dark and Light colour palettes across the desktop shell, title bar, and canvas.",
+        "dark light theme appearance color palette contrast",
+    ),
+    entry(
         "auto-open-review",
         P::General,
         "Workflow",
@@ -82,8 +90,8 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         P::General,
         "Agent console",
         "Show the agent console",
-        "A bottom panel that shows what the running agent is doing on every view except Agents.",
-        "dock terminal bottom panel ctrl-j",
+        "A bottom panel that shows what the running agent is doing.",
+        "dock terminal bottom panel ctrl-` backtick",
     ),
     entry(
         "agent-console-follow",
@@ -98,8 +106,8 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         P::General,
         "Accessibility",
         "Reduced motion",
-        "Follows the Windows animation effects setting; pulses and fades are skipped when Windows turns animations off.",
-        "animation motion accessibility fade",
+        "Follows the Windows animation effects setting or forces reduced motion inside Ikore so transitions fade directly and icon animations pause.",
+        "animation motion accessibility fade reduced",
     ),
     // Usage
     entry(

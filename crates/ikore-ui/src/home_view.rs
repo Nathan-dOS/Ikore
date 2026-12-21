@@ -194,25 +194,18 @@ fn next_steps(steps: Vec<NextStep>, cx: &mut Context<AppModel>) -> AnyElement {
                 .py_3()
                 .rounded_lg()
                 .bg(theme::accent())
-                .text_color(theme::canvas())
+                .text_color(theme::on_accent())
                 .cursor_pointer()
                 .tab_index(0)
                 .hover(|style| style.opacity(theme::HOVER_OPACITY))
                 .on_click(cx.listener(move |model, _, window, cx| {
                     model.run_next_step(target.clone(), window, cx);
                 }))
-                .child(icon(primary.icon, ICON_SIZE, theme::canvas()))
+                .child(icon(primary.icon, ICON_SIZE, theme::on_accent()))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(primary.label.clone()),
-                )
-                .child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_xs()
-                        .opacity(0.8)
-                        .child("ctrl-enter"),
                 ),
         )
         .children(steps.map(|step| {
@@ -288,14 +281,14 @@ fn open_project(steps: Vec<NextStep>, cx: &mut Context<AppModel>) -> AnyElement 
                 .py_2()
                 .rounded_md()
                 .bg(theme::accent())
-                .text_color(theme::canvas())
+                .text_color(theme::on_accent())
                 .cursor_pointer()
                 .tab_index(0)
                 .hover(|style| style.opacity(theme::HOVER_OPACITY))
                 .on_click(cx.listener(move |model, _, window, cx| {
                     model.run_next_step(target.clone(), window, cx);
                 }))
-                .child(icon(Icon::FolderOpen, ICON_SIZE, theme::canvas()))
+                .child(icon(Icon::FolderOpen, ICON_SIZE, theme::on_accent()))
                 .child("Open project"),
         )
         .into_any_element()

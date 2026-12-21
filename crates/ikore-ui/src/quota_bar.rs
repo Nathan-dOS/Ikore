@@ -875,7 +875,7 @@ pub(crate) fn popover(
                         .child(crate::widgets::icon_button(
                             "quota-close",
                             Icon::X,
-                            crate::widgets::Tooltip::new("Close").with_shortcut("escape"),
+                            crate::widgets::Tooltip::new("Close"),
                             false,
                             None,
                             true,

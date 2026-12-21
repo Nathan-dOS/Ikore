@@ -88,12 +88,13 @@ pub enum AppView {
     Notes,
     Canvas,
     Agents,
+    Learning,
     Settings,
     Logs,
 }
 
 impl AppView {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Home,
         Self::Forge,
         Self::Workspace,
@@ -103,6 +104,7 @@ impl AppView {
         Self::Notes,
         Self::Canvas,
         Self::Agents,
+        Self::Learning,
         Self::Settings,
         Self::Logs,
     ];
@@ -118,6 +120,7 @@ impl AppView {
             Self::Notes => "notes",
             Self::Canvas => "canvas",
             Self::Agents => "agents",
+            Self::Learning => "learning",
             Self::Settings => "settings",
             Self::Logs => "logs",
         }
@@ -129,11 +132,12 @@ impl AppView {
             Self::Workspace => "Workspace & HITL",
             Self::Pulsations => "Pulsations & Pipeline",
             Self::Forge => "Forge — Tasks & Features",
-            Self::Vault => "Vault & Graph",
+            Self::Vault => "Observatory & Vault",
             Self::Chat => "Chat / Companion",
             Self::Notes => "Notes / Scribe",
             Self::Canvas => "Canvas / Architecture",
-            Self::Agents => "Agents & Terminais",
+            Self::Agents => "Pipelines & Agents",
+            Self::Learning => "Learning — Feature 14",
             Self::Settings => "Settings & AI Runtime",
             Self::Logs => "Logs & Observability",
         }
@@ -145,17 +149,18 @@ impl AppView {
             Self::Workspace => "Workspace",
             Self::Pulsations => "Pulsations",
             Self::Forge => "Forge",
-            Self::Vault => "Vault",
+            Self::Vault => "Observatory",
             Self::Chat => "Companion",
             Self::Notes => "Notes",
             Self::Canvas => "Canvas",
-            Self::Agents => "Agents",
+            Self::Agents => "Pipelines",
+            Self::Learning => "Learning",
             Self::Settings => "Settings",
             Self::Logs => "Logs",
         }
     }
 
-    /// Rail / tooltip glyph for the view.
+    /// Rail / tooltip glyph for the view (unified Proposta B Pulso icons).
     pub(crate) const fn icon(self) -> Icon {
         match self {
             Self::Home => Icon::House,
@@ -166,7 +171,8 @@ impl AppView {
             Self::Chat => Icon::MessageSquare,
             Self::Notes => Icon::NotebookPen,
             Self::Canvas => Icon::Network,
-            Self::Agents => Icon::Bot,
+            Self::Agents => Icon::Workflow,
+            Self::Learning => Icon::BookOpen,
             Self::Settings => Icon::Settings,
             Self::Logs => Icon::ScrollText,
         }
@@ -178,22 +184,24 @@ impl AppView {
             Self::Workspace => "Files, tabs, editor, preview, and HITL review",
             Self::Pulsations => "Executions, checkpoints, and human decisions",
             Self::Forge => "Task backlog, discovery, and feature planning",
-            Self::Vault => "Markdown notes, links, and workspace context",
+            Self::Vault => "Codebase map, notes, and Sky semantic index",
             Self::Chat => "Conversation, streaming, and read-only tools",
             Self::Notes => "Loose ideas the Notes Scribe turns into structured notes",
             Self::Canvas => "Native diagrams, connected shapes, and project drawings",
-            Self::Agents => "CLI/API execution of the seven canonical agents",
-            Self::Settings => "Providers, LLM routing, and local preferences",
+            Self::Agents => "Pipelines, agents, terminals, and live execution graph",
+            Self::Learning => "Self-improvement memory and retrospectives (Feature 14)",
+            Self::Settings => "Providers, LLM routing, appearance, and keyboard shortcuts",
             Self::Logs => "Typed events and runtime diagnostics",
         }
     }
 
-    /// `"tasks"` and `"feature-forge"` are the pre-consolidation ids (see the UI flow plan Part
-    /// 1.1); sessions persisted before the merge still restore correctly through the unified Forge
-    /// view.
+    /// Resolves persisted and alias view IDs (`"tasks"`, `"feature-forge"`, `"observatory"`,
+    /// `"pipelines"`, `"learning"`).
     pub fn from_id(id: &str) -> Self {
         match id {
             "tasks" | "feature-forge" => Self::Forge,
+            "observatory" => Self::Vault,
+            "pipelines" => Self::Agents,
             _ => Self::ALL
                 .into_iter()
                 .find(|view| view.id() == id)
@@ -220,14 +228,9 @@ impl AppTab {
 
     pub const fn sub_views(self) -> &'static [AppView] {
         match self {
-            Self::Agent => &[AppView::Agents, AppView::Logs],
             Self::Engine => &[AppView::Forge, AppView::Pulsations, AppView::Vault],
-            Self::Companion => &[
-                AppView::Chat,
-                AppView::Notes,
-                AppView::Canvas,
-                AppView::Workspace,
-            ],
+            Self::Agent => &[AppView::Agents, AppView::Logs, AppView::Learning],
+            Self::Companion => &[AppView::Chat, AppView::Notes, AppView::Workspace],
         }
     }
 
@@ -257,7 +260,7 @@ impl AppTab {
 }
 
 #[derive(Debug)]
-struct LoadedTab {
+pub(crate) struct LoadedTab {
     relative_path: String,
     content: String,
     base_content: String,
@@ -269,14 +272,14 @@ struct LoadedTab {
     load_error: Option<String>,
 }
 
-struct RestoredSession {
-    project_id: String,
-    root_path: String,
-    tree: Vec<FileNode>,
-    session: Option<UiSessionState>,
-    tabs: Vec<LoadedTab>,
-    notice: Option<String>,
-    brownfield_status: Option<BrownfieldOnboardingStatus>,
+pub(crate) struct RestoredSession {
+    pub(crate) project_id: String,
+    pub(crate) root_path: String,
+    pub(crate) tree: Vec<FileNode>,
+    pub(crate) session: Option<UiSessionState>,
+    pub(crate) tabs: Vec<LoadedTab>,
+    pub(crate) notice: Option<String>,
+    pub(crate) brownfield_status: Option<BrownfieldOnboardingStatus>,
 }
 
 /// Repeated Forge/watcher events inside this window collapse into one activity line.
@@ -585,6 +588,22 @@ pub struct AppModel {
     /// appears, instead of only surfacing the "review(s) waiting" notice. See the UI flow plan
     /// Part 4.3; toggled from Settings > Runtime.
     pub(crate) auto_open_review: bool,
+    /// Active Dark/Light theme mode (`ui.theme`).
+    pub(crate) theme_mode: crate::theme::ThemeMode,
+    /// App-level reduced motion override (`ui.reduced_motion`).
+    pub(crate) app_reduced_motion: bool,
+    /// `Ctrl+K` Command Palette (`OV12`).
+    pub(crate) command_palette: crate::command_palette::CommandPaletteState,
+    /// Single-page shell transition & `g`-chord state (`N200`, `N201`, `N238`).
+    pub(crate) shell_motion: crate::shell_commands::ShellMotionState,
+    /// Optional read-only branch currently being inspected (`N304`, sidebar branches).
+    pub(crate) inspected_branch: Option<String>,
+    /// Per-project remembered place (`UF8`).
+    pub(crate) project_places: HashMap<String, crate::shell_commands::ProjectPlaceState>,
+    /// Recent named command receipts (`N157`).
+    pub(crate) command_history: Vec<crate::shell_commands::UiCommandReceipt>,
+    /// Env-gated offline visual QA driver (`4A.5`).
+    pub(crate) visual_qa: Option<crate::visual_qa::VisualQaSession>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -632,7 +651,9 @@ impl AppModel {
         cx.on_app_quit(|model, cx| model.flush_pending_session(cx))
             .detach();
         model.restore_last_session(cx);
+        model.hydrate_ui_preferences();
         model.performance_probe = crate::performance::start_probe();
+        model.visual_qa = crate::visual_qa::VisualQaSession::from_environment();
         model
     }
 
@@ -851,7 +872,12 @@ impl AppModel {
             cx.new(|_| crate::split_pane::SplitPaneState::new(264.0, 200.0, 420.0, 486.0));
         let vault_detail_split =
             cx.new(|_| crate::split_pane::SplitPaneState::proportional(0.62, 260.0, 220.0));
+        let command_palette = crate::command_palette::CommandPaletteState::new(cx);
         let mut subscriptions = vec![
+            cx.observe(&command_palette.input, |model, _, cx| {
+                model.command_palette.selected_index = 0;
+                cx.notify();
+            }),
             cx.observe(&agents_split, |_, _, cx| cx.notify()),
             cx.observe(&pulsations_split, |_, _, cx| cx.notify()),
             cx.observe(&workspace_tree_split, |_, _, cx| cx.notify()),
@@ -1148,6 +1174,14 @@ impl AppModel {
             active_dropdown: None,
             choice_menu: None,
             auto_open_review: false,
+            theme_mode: crate::theme::mode(),
+            app_reduced_motion: crate::motion::app_reduced_motion(),
+            command_palette,
+            shell_motion: crate::shell_commands::ShellMotionState::default(),
+            inspected_branch: None,
+            project_places: HashMap::new(),
+            command_history: Vec::new(),
+            visual_qa: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1274,7 +1308,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_agents_canvas);
-            let updates = if agents_canvas {
+            let shell_single_page = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_shell_single_page);
+            let updates = if shell_single_page {
+                crate::performance_shell::apply(self, frame, cx)
+            } else if agents_canvas {
                 crate::performance_agents_canvas::apply(self, frame, cx)
             } else if agent_dock {
                 crate::performance_agent_dock::apply(self, frame, cx)
@@ -1492,9 +1532,15 @@ impl AppModel {
     }
 
     pub fn set_context_rail_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let was_collapsed = self.navigation.read(cx).context_rail_collapsed;
         self.navigation.update(cx, |navigation, _| {
             navigation.context_rail_collapsed = collapsed;
         });
+        if collapsed && !was_collapsed {
+            self.shell_motion.panel_collapsed_at = Some(std::time::Instant::now());
+        } else if !collapsed {
+            self.shell_motion.panel_collapsed_at = None;
+        }
         self.schedule_session_persistence(cx);
         cx.notify();
     }
@@ -9024,7 +9070,11 @@ impl AppModel {
         cx.notify();
     }
 
-    fn apply_restored_session(&mut self, restored: RestoredSession, cx: &mut Context<Self>) {
+    pub(crate) fn apply_restored_session(
+        &mut self,
+        restored: RestoredSession,
+        cx: &mut Context<Self>,
+    ) {
         self.brownfield_task.take();
         self.brownfield_generation = self.brownfield_generation.saturating_add(1);
         self.hydrating = true;
@@ -9132,7 +9182,15 @@ impl AppModel {
             session.and_then(|value| value.active_chat_conversation_id.clone());
         self.hydrate_chat_project(restored.project_id.clone(), restored_chat_conversation, cx);
         self.sync_voice_project(cx);
+        self.inspected_branch = None;
         self.active_view = active_view;
+        self.restore_project_place_for_session(&restored.project_id, session.is_none(), cx);
+        if self.core.is_some() && !self.projects_sidebar.user_toggled {
+            self.projects_sidebar.open =
+                crate::projects_sidebar::ProjectsSidebar::default_open_for_view(self.active_view);
+        }
+        self.apply_pending_sidebar_session(&restored.project_id, cx);
+        let active_view = self.active_view;
         self.needs_resync = false;
         self.session_dirty = false;
         self.status = format!(
@@ -10613,14 +10671,16 @@ mod tests {
             .iter()
             .flat_map(|tab| tab.sub_views().iter().copied())
             .collect();
+        // Home, Settings (modal), and transitional Canvas (merged into Pipelines in 4B) are not
+        // listed in `AppTab::RAIL_ORDER`.
         assert_eq!(
             grouped.len(),
-            AppView::ALL.len() - 2,
-            "Home and Settings are ungrouped"
+            AppView::ALL.len() - 3,
+            "Home, Settings, and transitional Canvas are ungrouped"
         );
         grouped.sort_by_key(|view| view.id());
         grouped.dedup_by_key(|view| view.id());
-        assert_eq!(grouped.len(), AppView::ALL.len() - 2);
+        assert_eq!(grouped.len(), AppView::ALL.len() - 3);
         assert_eq!(AppTab::from_view(AppView::Home), None);
         assert_eq!(AppTab::from_view(AppView::Settings), None);
         assert_eq!(AppView::from_id("home"), AppView::Home);
@@ -10922,12 +10982,12 @@ mod tests {
         // Choosing the open tab again saves nothing.
         choose(visual, WorkPanelTab::Files);
         assert!(take().is_empty());
-        // Run is kept: the agent it shows comes back with the dock's session
-        // (ADR-042, item 6).
-        choose(visual, WorkPanelTab::Run);
+        // History is persisted cleanly alongside Files and Search (`N181`: legacy `"run"` and
+        // `"general"` fall back to `Execution`).
+        choose(visual, WorkPanelTab::History);
         let saved = take();
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].work_panel_tab.as_deref(), Some("run"));
+        assert_eq!(saved[0].work_panel_tab.as_deref(), Some("history"));
         // Diff compares what lives in memory: the session keeps the tab saved
         // before it, and no session opens on it (PD6).
         choose(visual, WorkPanelTab::Diff);
@@ -10936,7 +10996,15 @@ mod tests {
         assert_eq!(saved[0].work_panel_tab, None);
         assert_eq!(WorkPanelTab::from_id("diff"), None);
         assert_eq!(WorkPanelTab::from_id("files"), Some(WorkPanelTab::Files));
-        assert_eq!(WorkPanelTab::from_id("run"), Some(WorkPanelTab::Run));
+        assert_eq!(
+            WorkPanelTab::from_id("history"),
+            Some(WorkPanelTab::History)
+        );
+        assert_eq!(WorkPanelTab::from_id("run"), Some(WorkPanelTab::Execution));
+        assert_eq!(
+            WorkPanelTab::from_id("general"),
+            Some(WorkPanelTab::Execution)
+        );
     }
 
     #[gpui::test]
@@ -11095,7 +11163,7 @@ mod tests {
             assert!(!model.pulsations.read(cx).diff_expanded);
             assert_eq!(
                 model.work_panel.tab,
-                crate::work_panel::WorkPanelTab::General
+                crate::work_panel::WorkPanelTab::Execution
             );
         });
     }

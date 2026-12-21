@@ -18,6 +18,9 @@ enum BenchmarkScenario {
     /// Feature 25 M1: the Agents canvas with twenty nodes, one dragged by
     /// script, and three runs streaming.
     AgentsCanvas,
+    /// Feature 28 Sublayer 4A (`ADR-039`): single-page shell transitions with
+    /// 3 projects / 15 executions alternating state in the Projects sidebar.
+    ShellSinglePage,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -27,6 +30,7 @@ impl BenchmarkScenario {
             "dock-three-streams" => Some(Self::ThreeStreams),
             "agent-dock-streams" => Some(Self::AgentDock),
             "agents-canvas-physics" => Some(Self::AgentsCanvas),
+            "shell-single-page" => Some(Self::ShellSinglePage),
             _ => None,
         }
     }
@@ -37,6 +41,7 @@ impl BenchmarkScenario {
             Self::ThreeStreams => "dock-three-streams",
             Self::AgentDock => "agent-dock-streams",
             Self::AgentsCanvas => "agents-canvas-physics",
+            Self::ShellSinglePage => "shell-single-page",
         }
     }
 
@@ -44,7 +49,7 @@ impl BenchmarkScenario {
     fn streams(self) -> bool {
         matches!(
             self,
-            Self::ThreeStreams | Self::AgentDock | Self::AgentsCanvas
+            Self::ThreeStreams | Self::AgentDock | Self::AgentsCanvas | Self::ShellSinglePage
         )
     }
 }
@@ -160,6 +165,11 @@ impl FrameLatencyProbe {
     /// The workload drives the Agents canvas (feature 25, M1).
     pub(crate) fn drives_agents_canvas(&self) -> bool {
         self.scenario == BenchmarkScenario::AgentsCanvas
+    }
+
+    /// The workload drives the v4 single-page shell + 3 projects / 15 executions (`4A`).
+    pub(crate) fn drives_shell_single_page(&self) -> bool {
+        self.scenario == BenchmarkScenario::ShellSinglePage
     }
 
     pub(crate) fn fixture_frame(&mut self) -> Option<u64> {
@@ -316,6 +326,11 @@ mod tests {
             Some(BenchmarkScenario::AgentsCanvas)
         );
         assert!(BenchmarkScenario::AgentsCanvas.streams());
+        assert_eq!(
+            BenchmarkScenario::parse("shell-single-page"),
+            Some(BenchmarkScenario::ShellSinglePage)
+        );
+        assert!(BenchmarkScenario::ShellSinglePage.streams());
         assert!(!BenchmarkScenario::Closed.streams());
         assert_eq!(BenchmarkScenario::parse("arbitrary"), None);
     }

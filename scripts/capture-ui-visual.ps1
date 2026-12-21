@@ -1,0 +1,384 @@
+﻿<#
+.SYNOPSIS
+Captures deterministic offline GPUI screenshots of Ikore across themes, motion modes, and window sizes.
+
+.DESCRIPTION
+Feature 28 Layer 4 visual QA driver (`01-4A` §5, `F28-C4-D01`).
+Launches `ikore.exe` against a disposable `IKORE_DATA_DIR`, drives env-gated offline scenarios
+without touching production data or external LLM providers, waits for the GPUI ready handshake,
+captures the real rendered window via Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`, validates
+that the captured PNG is non-blank, and writes a manifest JSON next to the images.
+#>
+[CmdletBinding()]
+param(
+    [string]$BinaryPath = '',
+    [string]$Sublayer = '4A',
+    [string[]]$Scenarios = @('4a-shell', '4a-learning', '4a-palette', '4a-collapsed'),
+    [string[]]$WindowSizes = @('1440x900', '1280x800'),
+    [ValidateSet('all', 'dark-normal', 'dark-reduced', 'light-normal', 'light-reduced')]
+    [string[]]$Quadrants = @('all'),
+    [string]$OutputDir = '',
+    [string]$PrototypeHtml = '',
+    [ValidateRange(5, 120)]
+    [int]$TimeoutSeconds = 25
+)
+
+$ErrorActionPreference = 'Stop'
+$repositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+if ([string]::IsNullOrWhiteSpace($BinaryPath)) {
+    $releaseBin = Join-Path $repositoryRoot 'target\release\ikore.exe'
+    $debugBin = Join-Path $repositoryRoot 'target\debug\ikore.exe'
+    $BinaryPath = if (Test-Path -LiteralPath $releaseBin) { $releaseBin } else { $debugBin }
+}
+$resolvedBinary = (Resolve-Path -LiteralPath $BinaryPath).Path
+
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $OutputDir = Join-Path $repositoryRoot ("target\visual-qa\{0}" -f $Sublayer)
+}
+New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+$resolvedOutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
+
+$quadrantSpecs = @(
+    @{ Name = 'dark-normal';   Theme = 'dark';  Reduced = '0' },
+    @{ Name = 'dark-reduced';  Theme = 'dark';  Reduced = '1' },
+    @{ Name = 'light-normal';  Theme = 'light'; Reduced = '0' },
+    @{ Name = 'light-reduced'; Theme = 'light'; Reduced = '1' }
+)
+if ($Quadrants -notcontains 'all') {
+    $quadrantSpecs = @($quadrantSpecs | Where-Object { $Quadrants -contains $_.Name })
+}
+
+Add-Type -AssemblyName System.Drawing
+if ($null -eq ('IkoreVisualQa.Capture' -as [type])) {
+    Add-Type -ReferencedAssemblies @('System.Drawing') -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace IkoreVisualQa
+{
+    public static class Capture
+    {
+        private delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out RECT rect);
+        [DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmFlush();
+
+        private static bool _dpiInit = false;
+
+        public static void EnsureDpiAware()
+        {
+            if (_dpiInit) { return; }
+            _dpiInit = true;
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (IntPtr)(-4)
+                if (!SetProcessDpiAwarenessContext(new IntPtr(-4)))
+                {
+                    SetProcessDPIAware();
+                }
+            }
+            catch
+            {
+                try { SetProcessDPIAware(); } catch { }
+            }
+        }
+
+        public static IntPtr FindVisibleWindow(uint processId)
+        {
+            EnsureDpiAware();
+            IntPtr found = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr hwnd, IntPtr param)
+            {
+                uint owner;
+                GetWindowThreadProcessId(hwnd, out owner);
+                if (owner == processId && IsWindowVisible(hwnd))
+                {
+                    RECT r;
+                    if (GetWindowRect(hwnd, out r) && (r.Right - r.Left) >= 400 && (r.Bottom - r.Top) >= 300)
+                    {
+                        found = hwnd;
+                        return false;
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public static int[] CaptureWindowPng(IntPtr hwnd, string outputPath)
+        {
+            EnsureDpiAware();
+            SetForegroundWindow(hwnd);
+            try { DwmFlush(); } catch { }
+            RECT rect;
+            if (!GetWindowRect(hwnd, out rect))
+            {
+                throw new InvalidOperationException("GetWindowRect failed.");
+            }
+            int width = Math.Max(1, rect.Right - rect.Left);
+            int height = Math.Max(1, rect.Bottom - rect.Top);
+            using (Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        // PW_RENDERFULLCONTENT (0x00000002) captures DirectComposition/D3D GPUI surfaces.
+                        const uint PW_RENDERFULLCONTENT = 0x00000002;
+                        bool ok = PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT);
+                        if (!ok)
+                        {
+                            PrintWindow(hwnd, hdc, 0);
+                        }
+                    }
+                    finally
+                    {
+                        g.ReleaseHdc(hdc);
+                    }
+                }
+                // Check visual variance across sampled pixels so a solid blank capture fails fast.
+                Color first = bmp.GetPixel(width / 2, height / 2);
+                int distinct = 0;
+                for (int y = 24; y < height - 24; y += Math.Max(1, height / 24))
+                {
+                    for (int x = 24; x < width - 24; x += Math.Max(1, width / 24))
+                    {
+                        Color c = bmp.GetPixel(x, y);
+                        if (Math.Abs(c.R - first.R) + Math.Abs(c.G - first.G) + Math.Abs(c.B - first.B) > 12)
+                        {
+                            distinct++;
+                        }
+                    }
+                }
+                bmp.Save(outputPath, ImageFormat.Png);
+                return new int[] { width, height, distinct };
+            }
+        }
+
+        public static bool RequestClose(IntPtr hwnd)
+        {
+            const uint WM_CLOSE = 0x0010;
+            return PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+}
+'@
+}
+
+$runtimeRoot = Join-Path $repositoryRoot 'target\visual-qa\.runtime'
+New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
+
+$envKeys = @(
+    'IKORE_DATA_DIR', 'HVC_DATA_DIR',
+    'IKORE_VISUAL_QA_SCENARIO', 'IKORE_VISUAL_QA_THEME',
+    'IKORE_VISUAL_QA_REDUCED_MOTION', 'IKORE_VISUAL_QA_WINDOW_SIZE',
+    'IKORE_VISUAL_QA_READY_FILE', 'IKORE_VISUAL_QA_EXIT_AFTER_MS'
+)
+$savedEnv = @{}
+foreach ($k in $envKeys) {
+    $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+}
+
+$results = [System.Collections.Generic.List[object]]::new()
+
+try {
+    foreach ($scenario in $Scenarios) {
+        foreach ($winSize in $WindowSizes) {
+            foreach ($quad in $quadrantSpecs) {
+                $runId = [guid]::NewGuid().ToString('N')
+                $dataDir = Join-Path $runtimeRoot $runId
+                New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+                $readyFile = Join-Path $dataDir 'ready.json'
+                $pngName = "{0}-{1}-{2}.png" -f $scenario, $winSize, $quad.Name
+                $pngPath = Join-Path $resolvedOutputDir $pngName
+                Remove-Item -LiteralPath $pngPath -Force -ErrorAction SilentlyContinue
+
+                $proc = $null
+                try {
+                    $env:IKORE_DATA_DIR = $dataDir
+                    $env:HVC_DATA_DIR = $dataDir
+                    $env:IKORE_VISUAL_QA_SCENARIO = $scenario
+                    $env:IKORE_VISUAL_QA_THEME = $quad.Theme
+                    $env:IKORE_VISUAL_QA_REDUCED_MOTION = $quad.Reduced
+                    $env:IKORE_VISUAL_QA_WINDOW_SIZE = $winSize
+                    $env:IKORE_VISUAL_QA_READY_FILE = $readyFile
+                    $env:IKORE_VISUAL_QA_EXIT_AFTER_MS = (($TimeoutSeconds + 5) * 1000).ToString()
+
+                    $proc = Start-Process -FilePath $resolvedBinary -PassThru -WindowStyle Normal
+                    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+                    $readyPayload = $null
+                    while ([DateTime]::UtcNow -lt $deadline) {
+                        Start-Sleep -Milliseconds 120
+                        $proc.Refresh()
+                        if ($proc.HasExited) {
+                            throw "ikore.exe exited prematurely (code $($proc.ExitCode)) during $pngName"
+                        }
+                        if (Test-Path -LiteralPath $readyFile -PathType Leaf) {
+                            try {
+                                $readyPayload = Get-Content -LiteralPath $readyFile -Raw | ConvertFrom-Json
+                                if ($readyPayload.status -eq 'ready') {
+                                    break
+                                }
+                            } catch { }
+                        }
+                    }
+                    if ($null -eq $readyPayload) {
+                        throw "Timed out waiting for GPUI ready handshake for $pngName"
+                    }
+                    # Allow one extra compositor flush after GPUI settles.
+                    Start-Sleep -Milliseconds 220
+                    $hwnd = [IkoreVisualQa.Capture]::FindVisibleWindow([uint32]$proc.Id)
+                    if ($hwnd -eq [IntPtr]::Zero) {
+                        throw "Could not find visible GPUI window for PID $($proc.Id) ($pngName)"
+                    }
+                    $dims = [IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, $pngPath)
+                    [void][IkoreVisualQa.Capture]::RequestClose($hwnd)
+                    if (-not $proc.WaitForExit(5000)) {
+                        Stop-Process -Id $proc.Id -Force
+                        $proc.WaitForExit()
+                    }
+                    $nonBlank = ($dims[2] -ge 15)
+                    $entry = [pscustomobject]@{
+                        scenario        = $scenario
+                        windowSize      = $winSize
+                        quadrant        = $quad.Name
+                        theme           = $quad.Theme
+                        reducedMotion   = ($quad.Reduced -eq '1')
+                        capturedWidth   = $dims[0]
+                        capturedHeight  = $dims[1]
+                        distinctSamples = $dims[2]
+                        nonBlank        = $nonBlank
+                        file            = $pngPath
+                    }
+                    $results.Add($entry)
+                    Write-Host ("[visual-qa] {0} ({1}x{2}, variance={3}) -> {4}" -f $pngName, $dims[0], $dims[1], $dims[2], $(if ($nonBlank) { 'OK' } else { 'WARN-LOW-VARIANCE' }))
+                }
+                finally {
+                    if ($null -ne $proc -and -not $proc.HasExited) {
+                        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                        $proc.WaitForExit(3000) | Out-Null
+                    }
+                    if (Test-Path -LiteralPath $dataDir) {
+                        Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+    }
+
+    $prototypeCaptures = [System.Collections.Generic.List[object]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($PrototypeHtml) -and (Test-Path -LiteralPath $PrototypeHtml -PathType Leaf)) {
+        $resolvedProto = (Resolve-Path -LiteralPath $PrototypeHtml).Path
+        $protoStem = [System.IO.Path]::GetFileNameWithoutExtension($resolvedProto)
+        $browserBin = @(
+            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Google\Chrome\Application\chrome.exe',
+            'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'
+        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if ($browserBin) {
+            $protoSource = Get-Content -LiteralPath $resolvedProto -Raw -Encoding utf8
+            foreach ($winSize in $WindowSizes) {
+                $parts = $winSize -split '[xX]'
+                if ($parts.Length -ne 2) { continue }
+                foreach ($theme in @('dark', 'light')) {
+                    $tmpHtml = Join-Path $runtimeRoot ("proto-{0}-{1}.html" -f ([guid]::NewGuid().ToString('N')), $theme)
+                    $htmlBody = if ($theme -eq 'light') {
+                        $protoSource -replace '<html([^>]*)>', '<html$1 data-theme="light">'
+                    } else {
+                        $protoSource
+                    }
+                    Set-Content -LiteralPath $tmpHtml -Value $htmlBody -Encoding utf8
+                    $protoPngName = "prototype-{0}-{1}-{2}.png" -f $protoStem, $winSize, $theme
+                    $protoPngPath = Join-Path $resolvedOutputDir $protoPngName
+                    Remove-Item -LiteralPath $protoPngPath -Force -ErrorAction SilentlyContinue
+                    $fileUri = ([System.Uri]$tmpHtml).AbsoluteUri
+                    $argsList = @(
+                        '--headless=new',
+                        '--disable-gpu',
+                        '--hide-scrollbars',
+                        '--force-device-scale-factor=1',
+                        '--virtual-time-budget=2500',
+                        ("--window-size={0},{1}" -f $parts[0], $parts[1]),
+                        ("--screenshot={0}" -f $protoPngPath),
+                        $fileUri
+                    )
+                    $bProc = Start-Process -FilePath $browserBin -ArgumentList $argsList -PassThru -WindowStyle Hidden
+                    [void]$bProc.WaitForExit(20000)
+                    if (-not $bProc.HasExited) {
+                        Stop-Process -Id $bProc.Id -Force -ErrorAction SilentlyContinue
+                    }
+                    Remove-Item -LiteralPath $tmpHtml -Force -ErrorAction SilentlyContinue
+                    if (Test-Path -LiteralPath $protoPngPath -PathType Leaf) {
+                        $prototypeCaptures.Add([pscustomobject]@{
+                            prototype  = $protoStem
+                            windowSize = $winSize
+                            theme      = $theme
+                            file       = $protoPngPath
+                        })
+                        Write-Host ("[visual-qa] prototype {0} -> OK" -f $protoPngName)
+                    }
+                }
+            }
+        } else {
+            Write-Warning "[visual-qa] No local Edge/Chrome found; skipping HTML prototype reference capture."
+        }
+    }
+
+    $manifestPath = Join-Path $resolvedOutputDir 'manifest.json'
+    $manifest = [pscustomobject]@{
+        schemaVersion     = 1
+        sublayer          = $Sublayer
+        binary            = $resolvedBinary
+        generatedAt       = [DateTime]::UtcNow.ToString('o')
+        totalCaptures     = $results.Count
+        allNonBlank       = (@($results | Where-Object { -not $_.nonBlank }).Count -eq 0)
+        captures          = $results
+        prototypeCaptures = $prototypeCaptures
+    }
+    $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+    Write-Host ("[visual-qa] Manifest written to {0} ({1} captures)" -f $manifestPath, $results.Count)
+    if (-not $manifest.allNonBlank) {
+        throw "One or more visual QA captures appeared blank (low pixel variance)."
+    }
+}
+finally {
+    foreach ($k in $envKeys) {
+        $v = $savedEnv[$k]
+        if ($null -eq $v) {
+            Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item "Env:$k" $v
+        }
+    }
+}

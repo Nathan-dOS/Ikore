@@ -378,7 +378,7 @@ pub(crate) fn pulsations_panel(model: &AppModel, cx: &mut Context<AppModel>) -> 
                                     .w_full()
                                     .max_w(px(PULSATION_READING_MAX))
                                     .flex_shrink_0()
-                                    .mb_4()
+                                    .mb_2()
                                     .child(pulsation_detail_header(
                                         active.clone(),
                                         runtime_loading,
@@ -424,7 +424,8 @@ pub(crate) fn pulsations_panel(model: &AppModel, cx: &mut Context<AppModel>) -> 
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .p_4()
+        .px_4()
+        .py_2()
         .overflow_hidden()
         .child(if hide_pulsation_list {
             detail

@@ -1977,6 +1977,7 @@ fn nav_rail_selects_every_view_and_pins_settings_at_the_bottom(cx: &mut TestAppC
                 AppView::Vault => "rail-nav-vault",
                 AppView::Agents => "rail-nav-agents",
                 AppView::Logs => "rail-nav-logs",
+                AppView::Learning => "rail-nav-learning",
                 AppView::Chat => "rail-nav-chat",
                 AppView::Notes => "rail-nav-notes",
                 AppView::Canvas => "rail-nav-canvas",
@@ -2127,16 +2128,16 @@ fn keyboard_shortcuts_follow_rail_order(cx: &mut TestAppContext) {
             "{keys} did not select {view:?}"
         );
     }
-    // Existing shortcuts keep their keys; the Notes view took the next free one.
+    // Existing shortcuts keep their keys; Learning takes `ctrl-0` on the v4 rail (`F28-C4-D06`).
     assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Workspace, "ctrl-8")));
     assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Notes, "ctrl-9")));
-    assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Canvas, "ctrl-0")));
+    assert!(crate::shell::RAIL_SHORTCUTS.contains(&(AppView::Learning, "ctrl-0")));
     visual.simulate_keystrokes("ctrl-,");
     visual.run_until_parked();
     assert!(model.read_with(visual, |model, _| model.settings_modal.open));
     assert_eq!(
         model.read_with(visual, |model, _| model.active_view()),
-        AppView::Canvas
+        AppView::Learning
     );
     visual.simulate_keystrokes("ctrl-shift-]");
     visual.run_until_parked();
@@ -3213,23 +3214,13 @@ fn context_rail_auto_collapses_at_the_minimum_width(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     select(&model, visual, AppView::Pulsations);
 
+    // `N211`: At minimum width the right panel hides completely (no 48px collapsed strip)
+    // and the top breadcrumb line shows a disabled `"Show panel"` button.
     visual.simulate_resize(size(px(960.0), px(640.0)));
     visual.run_until_parked();
-    let rail = visual.debug_bounds("context-rail").unwrap();
-    assert_eq!(rail.size.width, crate::sizing::CONTEXT_RAIL_COLLAPSED_WIDTH);
-    for selector in [
-        "rail-strip-pipeline",
-        "rail-strip-waiting",
-        "rail-strip-health",
-    ] {
-        let item = visual.debug_bounds(selector).unwrap();
-        assert!(
-            item.left() >= rail.left() && item.right() <= rail.right(),
-            "{selector}"
-        );
-    }
-    // Forced by the window width: the toggle is inert.
-    click(visual, "context-rail-toggle");
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
+    // Forced by the window width: clicking `"Show panel"` is inert.
+    click(visual, "topline-show-panel");
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
     // The centre column keeps every split above its minimum width.
     let columns = visual.debug_bounds("pulsations-columns").unwrap();
@@ -3243,32 +3234,31 @@ fn context_rail_auto_collapses_at_the_minimum_width(cx: &mut TestAppContext) {
     );
     click(visual, "context-rail-toggle");
     assert!(model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
-    assert_eq!(
-        visual.debug_bounds("context-rail").unwrap().size.width,
-        crate::sizing::CONTEXT_RAIL_COLLAPSED_WIDTH
-    );
-    // (The fold is persisted through the session's `sidebar_collapsed` column; see
-    // `persists_layout_and_domain_selections_with_debounce`.)
-    click(visual, "context-rail-toggle");
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
+    // Reopening from the top breadcrumb line restores the panel cleanly (`N211`).
+    click(visual, "topline-show-panel");
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
     assert_eq!(
         visual.debug_bounds("context-rail").unwrap().size.width,
         crate::sizing::CONTEXT_RAIL_WIDTH
     );
-    // Folded again on a view without split panes, the cards are gone (second window: see the
-    // note in `context_rail_is_absent_on_home_and_present_on_workbench_views`).
+    // Collapsed on a view without split panes, both the panel and its cards are genuinely absent
+    // from the render tree (`assert_absent` opens a fresh window so cached debug bounds cannot
+    // mask presence).
     select(&model, visual, AppView::Vault);
     model.update(visual, |m, cx| m.set_context_rail_collapsed(true, cx));
     visual.run_until_parked();
+    assert_absent(&model, visual, "context-rail");
     assert_absent(&model, visual, "rail-card-pipeline");
 }
 
 #[gpui::test]
 fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Vault);
-    // Planning pulsation: primary = Follow pipeline.
+    // Planning pulsation: primary = Follow pipeline (`UF9` Next Step strip + NEXT card).
     click(visual, "rail-step-flow-follow-pipeline");
     assert_eq!(
         model.read_with(visual, |m, _| m.active_view()),
@@ -3293,11 +3283,11 @@ fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
         model.read_with(visual, |m, cx| m.pulsations.read(cx).detail_section),
         PulsationDetailSection::Review
     );
-    // Folded, the strip's action icon runs the same primary step.
+    // Collapsed (`N211`), the `UF9` / `N180` header `"Needs you"` pill & `Ctrl+J` run the jump.
     select(&model, visual, AppView::Vault);
     model.update(visual, |m, cx| m.set_context_rail_collapsed(true, cx));
     visual.run_until_parked();
-    click(visual, "rail-strip-actions");
+    click(visual, "header-needs-you");
     assert_eq!(
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Pulsations
@@ -4086,10 +4076,12 @@ fn agent_dock_starts_by_window_height_and_shows_on_agents(cx: &mut TestAppContex
     assert!(model.read_with(visual, |m, _| m.agent_dock_inset()) > px(0.0));
 }
 
-/// ADR-040 M3: `Ctrl+J` hides and brings the dock back while an input keeps
-/// the focus; the strip's own controls and the status bar item do the same.
+/// `N180` + ADR-040 M3: `` Ctrl+` `` hides and brings the dock back while an input keeps
+/// the focus (`Ctrl+J` now jumps to Next that needs you); the strip and status bar item toggle too.
 #[gpui::test]
-fn ctrl_j_and_the_status_item_toggle_the_dock_without_moving_the_focus(cx: &mut TestAppContext) {
+fn ctrl_backtick_and_the_status_item_toggle_the_dock_without_moving_the_focus(
+    cx: &mut TestAppContext,
+) {
     use crate::agent_dock::DockMode;
 
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
@@ -4104,14 +4096,14 @@ fn ctrl_j_and_the_status_item_toggle_the_dock_without_moving_the_focus(cx: &mut 
         })
     };
     assert!(focused(visual));
-    visual.simulate_keystrokes("ctrl-j");
+    visual.simulate_keystrokes("ctrl-`");
     visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.agent_dock.mode),
         Some(DockMode::Hidden)
     );
     assert!(focused(visual), "hiding keeps the focus");
-    visual.simulate_keystrokes("ctrl-j");
+    visual.simulate_keystrokes("ctrl-`");
     visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.agent_dock.mode),
@@ -5066,10 +5058,10 @@ fn a_stage_run_lists_its_changes_and_opens_them_in_the_diff_tab(cx: &mut TestApp
     let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
     assert!(toggle.right() <= panel.right(), "{toggle:?} {panel:?}");
     for tab in [
-        "work-tab:general",
+        "work-tab:execution",
+        "work-tab:history",
         "work-tab:files",
         "work-tab:search",
-        "work-tab:run",
         "work-tab:diff",
     ] {
         let bounds = visual.debug_bounds(tab).unwrap();
@@ -5101,220 +5093,55 @@ fn a_stage_run_lists_its_changes_and_opens_them_in_the_diff_tab(cx: &mut TestApp
     });
 }
 
-/// ADR-042, item 6: the work panel's Run tab shows the run the dock follows,
-/// in the panel's column. It shows the dock's agent and resumes following
-/// with it, keeps its own place in the console, holds a switch back while
-/// the developer reads it with the dock hidden, and opens from the folded
-/// strip; a run that starts never opens it (item 7).
+/// Feature 28 4A (`N174`, `N181`, `N211`): the right panel removes the legacy Run tab,
+/// provides Execution and History, accumulates closeable Agent inspector tabs without closing
+/// earlier ones, and hides completely when collapsed (exposing `topline-show-panel`).
 #[gpui::test]
-fn the_run_tab_shows_the_run_the_dock_follows(cx: &mut TestAppContext) {
-    use crate::agent_console::follow::FollowInput;
-    use crate::agent_dock::{DOCK_SURFACE, DockMode};
-    use crate::run_tab::RUN_TAB_SURFACE;
+fn work_panel_v4_accumulates_agent_tabs_and_removes_run_tab(cx: &mut TestAppContext) {
     use crate::work_panel::WorkPanelTab;
-    use ikore_core::terminals::{
-        EventDetailV1, ExecutionOrigin, TerminalEvent, TerminalEventEnvelope, TerminalEventKind,
-        TerminalRun, TerminalRunStatus, ToolKind,
-    };
-    use std::time::{Duration, Instant};
 
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Workspace);
-    // Actions of `run`, as `handle_event` delivers them: rows enough to scroll.
-    let deliver = |visual: &mut VisualTestContext,
-                   run: &TerminalRun,
-                   sequences: std::ops::RangeInclusive<u64>| {
-        model.update(visual, |model, cx| {
-            for sequence in sequences {
-                let envelope = TerminalEventEnvelope {
-                    protocol_version: 2,
-                    project_id: "layout-project".into(),
-                    agent_role: run.agent_role,
-                    run_id: run.id.clone(),
-                    sequence,
-                    run: run.clone(),
-                    event: TerminalEvent {
-                        id: format!("{}-{sequence}", run.id),
-                        run_id: run.id.clone(),
-                        sequence,
-                        kind: TerminalEventKind::ToolUse,
-                        stream: None,
-                        content: format!("Read · src/file_{sequence}.rs"),
-                        redaction_count: 0,
-                        redaction_categories: vec![],
-                        created_at: "2026-11-15T10:00:00Z".into(),
-                        detail: Some(EventDetailV1::ActionCall {
-                            v: 1,
-                            ordinal: u32::try_from(sequence).unwrap(),
-                            kind: ToolKind::Read,
-                            name: "Read".into(),
-                        }),
-                        observed_at: None,
-                    },
-                };
-                model.note_agent_dock_run(&envelope, cx);
-                model
-                    .agents
-                    .update(cx, |agents, _| agents.record_event(envelope));
-            }
-            cx.notify();
-        });
-        visual.run_until_parked();
-    };
-    let spec = AgentIdentifier::Canonical(AgentRole::TaskSpecifier);
-    let backend = AgentIdentifier::Canonical(AgentRole::BackendAgent);
 
-    // Before any run, the tab says what it will show; a run that starts leaves the
-    // panel on the tab the developer chose.
-    click(visual, "work-tab:run");
-    assert!(visual.debug_bounds("work-run").is_some());
-    assert!(visual.debug_bounds("run-tab-agent").is_none());
-    click(visual, "work-tab:general");
-    let spec_run = dock_run(
-        AgentRole::TaskSpecifier,
-        "spec-run",
-        ExecutionOrigin::Manual,
-        TerminalRunStatus::Running,
-    );
-    deliver(visual, &spec_run, 1..=60);
+    // `N181`: Run tab no longer exists; Execution and History do.
+    assert!(visual.debug_bounds("work-tab:run").is_none());
+    assert!(visual.debug_bounds("work-tab:execution").is_some());
+    assert!(visual.debug_bounds("work-tab:history").is_some());
+
+    click(visual, "work-tab:history");
     assert_eq!(
         model.read_with(visual, |m, _| m.work_panel.tab),
-        WorkPanelTab::General
+        WorkPanelTab::History
     );
+    assert!(visual.debug_bounds("work-history").is_some());
 
-    // The dock's agent and its console, inside the panel: the console's controls go
-    // under its summary, and the tabs keep clear of the fold button.
-    click(visual, "work-tab:run");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.shown()),
-        Some(spec.clone())
-    );
-    let panel = visual.debug_bounds("context-rail").unwrap();
-    let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
-    // Four tabs keep one row, clear of the fold button.
-    let row = visual.debug_bounds("work-tab:general").unwrap().top();
-    for tab in [
-        "work-tab:general",
-        "work-tab:files",
-        "work-tab:search",
-        "work-tab:run",
-    ] {
-        let bounds = visual.debug_bounds(tab).unwrap();
-        assert!(
-            bounds.left() >= panel.left() && bounds.right() <= toggle.left() && bounds.top() == row,
-            "{tab} {bounds:?} leaves the row or overlaps the toggle {toggle:?}"
-        );
-    }
-    for element in [
-        "work-run",
-        "run-tab-agent",
-        "run-tab-follow",
-        "run-tab-now",
-        "agent-console:run-tab",
-        "agent-console-filter:run-tab",
-        "agent-console-follow:run-tab",
-    ] {
-        let bounds = visual
-            .debug_bounds(element)
-            .unwrap_or_else(|| panic!("missing {element}"));
-        assert!(
-            bounds.left() >= panel.left() && bounds.right() <= panel.right(),
-            "{element} {bounds:?} leaves {panel:?}"
-        );
-    }
-    assert_readable(visual, "run-tab-agent", 60.0, 24.0);
-
-    // Its own place: reading earlier rows here leaves the dock's console at the end.
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.mode),
-        None,
-        "the dock is expanded by the window's height"
-    );
-    let console = visual.debug_bounds("agent-console:run-tab").unwrap();
-    let scroll_up = |visual: &mut VisualTestContext| {
-        visual.simulate_event(ScrollWheelEvent {
-            position: console.center(),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(2000.0))),
-            ..Default::default()
+    // `N174`: Opening two agents accumulates both tabs in the right panel.
+    visual.update(|window, cx| {
+        model.update(cx, |m, cx| {
+            m.open_work_panel_agent_tab("architect".into(), "Architect".into(), window, cx);
+            m.open_work_panel_agent_tab("reviewer".into(), "Reviewer".into(), window, cx);
         });
-        visual.run_until_parked();
-    };
-    scroll_up(visual);
-    let following = |visual: &mut VisualTestContext, key: &'static str| {
-        model.read_with(visual, |m, cx| m.agents.read(cx).consoles.following(key))
-    };
-    assert!(!following(visual, RUN_TAB_SURFACE));
-    assert!(following(visual, DOCK_SURFACE));
-    click(visual, "agent-console-follow:run-tab");
-    assert!(following(visual, RUN_TAB_SURFACE));
-
-    // Reading the tab holds a switch back with the dock hidden: the tab's chip offers it.
-    model.update(visual, |m, cx| m.set_agent_dock_mode(DockMode::Hidden, cx));
-    visual.run_until_parked();
-    assert!(!model.read_with(visual, |m, _| m.agent_dock.follow.scrolled_up));
-    scroll_up(visual);
-    assert!(model.read_with(visual, |m, _| m.agent_dock.follow.scrolled_up));
-    // Only the reading holds it: the clicks above set the touch guard.
-    model.update(visual, |m, _| m.agent_dock.follow.guard_until = None);
-    let code_run = dock_run(
-        AgentRole::BackendAgent,
-        "code-run",
-        ExecutionOrigin::Pipeline,
-        TerminalRunStatus::Running,
-    );
-    deliver(visual, &code_run, 1..=1);
-    // A pipeline stage outranks the manual run once its wait is over.
-    let switched = model.update(visual, |m, cx| {
-        let follow = &mut m.agent_dock.follow;
-        let (candidate, _) = follow.pending.clone().expect("Code waits to take the dock");
-        follow.pending = Some((candidate, Instant::now() - Duration::from_secs(3)));
-        let switched = follow.apply(FollowInput::Tick(Instant::now()));
-        cx.notify();
-        switched
     });
     visual.run_until_parked();
-    assert!(!switched, "no switch while the developer reads the tab");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.shown()),
-        Some(spec.clone())
-    );
-    click(visual, "run-tab-switch-chip");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.agent_dock.shown()),
-        Some(backend.clone())
-    );
+    assert!(visual.debug_bounds("work-tab:agent:architect").is_some());
+    assert!(visual.debug_bounds("work-tab:agent:reviewer").is_some());
+    assert!(visual.debug_bounds("work-agent-inspector").is_some());
 
-    // Pinned with the dock, and back to following from the tab.
-    model.update(visual, |m, cx| m.pin_agent_dock(spec.clone(), cx));
-    visual.run_until_parked();
-    click(visual, "run-tab-follow");
+    // Closing one agent tab keeps the other open and active.
+    click(visual, "work-tab:agent-close:reviewer");
+    assert!(!model.read_with(visual, |m, _| {
+        m.work_panel.agent_tabs.iter().any(|t| t.key == "reviewer")
+    }));
+    assert!(visual.debug_bounds("work-tab:agent:architect").is_some());
     assert_eq!(
-        model.read_with(visual, |m, _| (
-            m.agent_dock.follow.pinned(),
-            m.agent_dock.shown()
-        )),
-        (false, Some(backend.clone()))
+        model.read_with(visual, |m, _| m.work_panel.tab),
+        WorkPanelTab::Agent
     );
-    // Touching the tab holds a switch back for a moment, as touching the dock does.
-    model.update(visual, |m, _| m.agent_dock.follow.guard_until = None);
-    click(visual, "run-tab-now");
-    assert!(model.read_with(visual, |m, _| m.agent_dock.follow.guard_until.is_some()));
-
-    // Folded, the strip opens the panel on the tab.
-    model.update(visual, |m, cx| {
-        m.work_panel.tab = WorkPanelTab::General;
-        m.set_context_rail_collapsed(true, cx);
-    });
-    visual.run_until_parked();
-    click(visual, "rail-strip-run");
-    assert_eq!(
-        model.read_with(visual, |m, cx| (
-            m.context_rail_collapsed(cx),
-            m.work_panel.tab
-        )),
-        (false, WorkPanelTab::Run)
-    );
+    // Switch to a non-split view before checking fresh-window absence (split-pane views
+    // cannot render concurrently in two windows of different widths).
+    select(&model, visual, AppView::Learning);
+    assert_absent(&model, visual, "work-tab:agent:reviewer");
 }
 
 /// ADR-043: Settings › MCP servers lists each server with its tools; only a
@@ -8065,7 +7892,7 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
     );
     assert_eq!(
         visual.debug_bounds("context-rail").unwrap().size.width,
-        px(256.0)
+        crate::sizing::CONTEXT_RAIL_WIDTH
     );
 
     model.update(visual, |m, cx| {
@@ -8118,7 +7945,7 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
     // This window has room for both side panels.
     assert_eq!(
         visual.debug_bounds("context-rail").unwrap().size.width,
-        px(256.0)
+        crate::sizing::CONTEXT_RAIL_WIDTH
     );
     // The open project shows its work; the other one is folded, marked and can be opened.
     assert!(visual.debug_bounds("sidebar-session:pulse-a").is_some());
@@ -8170,13 +7997,11 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Pulsations
     );
-    // In a narrower window the context rail folds first, and the sidebar stays.
+    // In a narrower window the context rail hides first (`N211`: no 48px strip, `"Show panel"`
+    // appears on the top breadcrumb line), and the sidebar stays.
     visual.simulate_resize(size(px(1280.0), px(800.0)));
     visual.run_until_parked();
-    assert_eq!(
-        visual.debug_bounds("context-rail").unwrap().size.width,
-        px(48.0)
-    );
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
     let sidebar = visual.debug_bounds("projects-sidebar").unwrap();
     let center = visual.debug_bounds("shell-center").unwrap();
     assert_eq!(center.left(), sidebar.right());
@@ -8248,11 +8073,16 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         cx.notify();
     });
     visual.run_until_parked();
-    // General is the panel as it was: the context cards, under the tabs.
+    // Execution is the default panel tab: Next Step + context cards, under the tabs.
     let panel = visual.debug_bounds("context-rail").unwrap();
     assert_eq!(panel.size.width, crate::sizing::CONTEXT_RAIL_WIDTH);
     let toggle = visual.debug_bounds("context-rail-toggle").unwrap();
-    for tab in ["work-tab:general", "work-tab:files", "work-tab:search"] {
+    for tab in [
+        "work-tab:execution",
+        "work-tab:history",
+        "work-tab:files",
+        "work-tab:search",
+    ] {
         let bounds = visual.debug_bounds(tab).unwrap();
         assert!(
             bounds.left() >= panel.left() && bounds.right() <= toggle.left(),
@@ -8331,12 +8161,13 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         (AppView::Workspace, Some("src/beta.rs".to_string()))
     );
 
-    // Folded, the strip opens the panel on a tab, and the focus stays in the shell: the
-    // shortcut that folded the panel unfolds it again.
+    // Hidden (`N211`), the top breadcrumb line exposes `"Show panel"`, and focus stays in the shell.
     visual.simulate_keystrokes("ctrl-b");
     visual.run_until_parked();
     assert!(model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
-    click(visual, "rail-strip-files");
+    assert!(visual.debug_bounds("topline-show-panel").is_some());
+    click(visual, "topline-show-panel");
+    click(visual, "work-tab:files");
     assert_eq!(
         model.read_with(visual, |m, cx| (
             m.context_rail_collapsed(cx),
@@ -8363,14 +8194,14 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
     visual.simulate_resize(size(px(960.0), px(640.0)));
     visual.run_until_parked();
     model.update(visual, |m, cx| {
-        m.work_panel.tab = crate::work_panel::WorkPanelTab::General;
+        m.work_panel.tab = crate::work_panel::WorkPanelTab::Execution;
         cx.notify();
     });
     visual.simulate_keystrokes("ctrl-shift-f");
     visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.work_panel.tab),
-        crate::work_panel::WorkPanelTab::General
+        crate::work_panel::WorkPanelTab::Execution
     );
     assert!(
         model

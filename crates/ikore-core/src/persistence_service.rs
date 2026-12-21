@@ -2080,6 +2080,26 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// Reads a namespaced desktop UI preference (`ui.*`) from `runtime_settings`.
+    pub fn get_ui_preference(&self, key: &str) -> Result<Option<String>, PersistenceServiceError> {
+        if !key.starts_with("ui.") {
+            return Err(PersistenceServiceError::Validation(format!(
+                "UI preference key must start with `ui.`: {key}"
+            )));
+        }
+        Self::read_runtime_setting(&*self.connection()?, key)
+    }
+
+    /// Writes a namespaced desktop UI preference (`ui.*`) into `runtime_settings`.
+    pub fn set_ui_preference(&self, key: &str, value: &str) -> Result<(), PersistenceServiceError> {
+        if !key.starts_with("ui.") {
+            return Err(PersistenceServiceError::Validation(format!(
+                "UI preference key must start with `ui.`: {key}"
+            )));
+        }
+        Self::upsert_runtime_setting(&*self.connection()?, key, value)
+    }
+
     fn load_runtime_config(&self) -> Result<AgentRuntimeConfig, PersistenceServiceError> {
         Self::runtime_config_from(&*self.connection()?)
     }

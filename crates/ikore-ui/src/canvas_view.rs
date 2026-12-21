@@ -94,7 +94,7 @@ fn tool_control(
     } else {
         theme::text_muted()
     };
-    let tooltip = crate::widgets::Tooltip::new(name).with_shortcut(shortcut);
+    let tooltip = crate::widgets::Tooltip::new(name);
     crate::widgets::button_frame(
         div().id(id).debug_selector(move || debug_id.to_string()),
         if selected {

@@ -13,6 +13,7 @@ mod core_harness;
 mod doubles;
 #[cfg(windows)]
 pub mod f28_bench;
+pub mod f28_visual_fixtures;
 mod http_fixture;
 mod parity;
 pub mod prompt_inventory;

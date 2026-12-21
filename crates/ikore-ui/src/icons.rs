@@ -1,6 +1,12 @@
-//! The shell's icon vocabulary. One variant per vector glyph the UI uses; `path()` is the asset
-//! key served by `assets::IkoreAssets`. Rendered through `widgets::icon` / `widgets::icon_button`.
+//! The shell's icon vocabulary (Proposta B Pulso unified set).
+//!
+//! One variant per vector glyph the UI uses; `path()` is the asset key served by
+//! `assets::IkoreAssets`. Every static icon and animated keyframe shares a single visual
+//! grammar: `24x24` viewBox, `1.7` stroke weight, round caps and joins, monochrome
+//! `currentColor` (`fill="none"`). Rendered through `widgets::icon` / `widgets::icon_button`
+//! and `animated_icon::AnimatedIcon`.
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Icon {
     /// Home view.
@@ -158,11 +164,39 @@ pub(crate) enum Icon {
     Lock,
     /// Return to selection after drawing.
     LockOpen,
+    /// Repository / project marker in the top breadcrumb and project tree.
+    Repo,
+    /// Learning anchor screen (Feature 14 placeholder).
+    BookOpen,
+    /// Command palette trigger (`Ctrl+K`).
+    Command,
+    /// Terminal tab and docked CLI terminal.
+    Terminal,
+    /// Light theme toggle glyph.
+    Sun,
+    /// Dark theme toggle glyph.
+    Moon,
+    /// Completed / healthy circle status glyph.
+    CheckCircle,
+    /// Failed / error circle status glyph.
+    XCircle,
+    /// Paused / waiting quota circle status glyph.
+    PauseCircle,
+    /// Inter-pipeline / evidence handoff link.
+    Link,
+    /// Bounded review loop indicator (`N220`).
+    Loop,
+    /// Solid parallel indicator ("will run in parallel").
+    Parallel,
+    /// Dashed parallel indicator ("may run in parallel").
+    ParallelMaybe,
+    /// Grid / overview layout toggle.
+    Grid,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 77] = [
+    pub(crate) const ALL: [Self; 91] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -240,6 +274,20 @@ impl Icon {
         Self::Eraser,
         Self::Lock,
         Self::LockOpen,
+        Self::Repo,
+        Self::BookOpen,
+        Self::Command,
+        Self::Terminal,
+        Self::Sun,
+        Self::Moon,
+        Self::CheckCircle,
+        Self::XCircle,
+        Self::PauseCircle,
+        Self::Link,
+        Self::Loop,
+        Self::Parallel,
+        Self::ParallelMaybe,
+        Self::Grid,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -322,6 +370,20 @@ impl Icon {
             Self::Eraser => "icons/canvas-eraser.svg",
             Self::Lock => "icons/canvas-lock.svg",
             Self::LockOpen => "icons/canvas-lock-open.svg",
+            Self::Repo => "icons/repo.svg",
+            Self::BookOpen => "icons/book-open.svg",
+            Self::Command => "icons/command.svg",
+            Self::Terminal => "icons/terminal.svg",
+            Self::Sun => "icons/sun.svg",
+            Self::Moon => "icons/moon.svg",
+            Self::CheckCircle => "icons/check-circle.svg",
+            Self::XCircle => "icons/x-circle.svg",
+            Self::PauseCircle => "icons/pause-circle.svg",
+            Self::Link => "icons/link.svg",
+            Self::Loop => "icons/loop.svg",
+            Self::Parallel => "icons/parallel.svg",
+            Self::ParallelMaybe => "icons/parallel-maybe.svg",
+            Self::Grid => "icons/grid.svg",
         }
     }
 }

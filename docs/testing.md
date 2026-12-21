@@ -1367,3 +1367,11 @@ cargo nextest run --locked --workspace --lib --test f28_create_feature_e2e --tes
 - `f28_create_feature_e2e` drives the subprocess fixture. The no-Sky control supplies a marker in a package name, verifies its arrival, echoes it on stderr and in an invalid answer, then scans application data and notes after reopening. The Windows BB3 control uses a disposable ledger and checks both paths to approval.
 - `f28_create_feature_stories_upgrade` also tests V112 to V113. Check that the interrupted upgrade leaves the populated older journey valid and no fake architecture.
 - `f28_bench::forge::tests` rehearses [Forge and BB2](../quality/f28-3f-bb2-protocol-2026-12-19.md) and [BB3](../quality/f28-3f-bb3-protocol-2026-12-19.md). These tests exercise local accounting, resumption, pairing and scoring. Neither this filter nor the full suite authorizes a provider call.
+
+## Feature 28 Layer 4A common shell, themes, motion, and visual QA
+
+Run `cargo nextest run --locked --workspace -E 'package(ikore-ui)' --retries 0` for the UI suite, including `shell_v4_tests`, `command_palette`, `motion`, `theme`, `projects_sidebar`, `work_panel`, and `shell_commands`.
+
+- **Offline Visual QA Driver ([scripts/capture-ui-visual.ps1](../scripts/capture-ui-visual.ps1))**: Launches a compiled `ikore.exe` against a disposable `IKORE_DATA_DIR` with env-gated offline scenarios (`4a-shell`, `4a-learning`, `4a-palette`, `4a-collapsed`, `4a-home`), zero external LLM/provider calls, and Per-Monitor DPI-aware Win32 window capture across all 4 quadrants (`dark-normal`, `dark-reduced`, `light-normal`, `light-reduced`) and target sizes (`1440x900`, `1280x800`). Pass `-PrototypeHtml <path>` to capture matching Dark/Light headless browser reference PNGs alongside the GPUI captures.
+- **`ADR-039` Single-Page Shell Benchmark (`shell-single-page`)**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario shell-single-page -OutputPath target/stage6/ui-latency-4a.json` alongside `-Scenario idle` to compare frame callback latency (`P50`/`P95`/`P99`) and process memory against the monitor's native refresh baseline on the same run.
+- Evidence record: [Feature 28 Sublayer 4A validation](../quality/f28-4a-validation-2026-12-21.md).
