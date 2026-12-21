@@ -549,6 +549,17 @@ impl AgentSkySession {
         request: &LlmRequest,
         cancellation: &CancellationToken,
     ) -> Result<Option<CliCompletion>, TerminalError> {
+        self.run_llm_with_session(terminal, request, cancellation, None)
+            .await
+    }
+
+    pub(crate) async fn run_llm_with_session(
+        &self,
+        terminal: &Arc<TerminalService>,
+        request: &LlmRequest,
+        cancellation: &CancellationToken,
+        author: Option<&(String, String)>,
+    ) -> Result<Option<CliCompletion>, TerminalError> {
         let Some(role) = request.target.agent_role() else {
             return Ok(None);
         };
@@ -577,7 +588,15 @@ impl AgentSkySession {
                     native_resume,
                 },
                 &request.generation_id.0,
-                |turn| terminal.execute_llm_sky_turn(request, cancellation, turn),
+                |mut turn| {
+                    if request.dispatch.unit.is_some() && turn.parent_run_id.is_none() {
+                        // A composed correction can resume only its own unit. A repairer
+                        // and a model reserve start fresh. Path C links subsequent turns.
+                        turn.resume_session_id = author.map(|(session, _)| session.clone());
+                        turn.parent_run_id = author.map(|(_, parent)| parent.clone());
+                    }
+                    terminal.execute_llm_sky_turn(request, cancellation, turn)
+                },
             )
             .await;
         if let Ok(Some(ref completion)) = result
@@ -606,6 +625,16 @@ impl AgentSkySession {
         Call: FnMut(SkyCliTurn) -> Fut,
         Fut: Future<Output = Result<Option<C>, TerminalError>>,
     {
+        let external =
+            self.definition.is_some() && !self.toolbox_permissions.external_mcp.is_empty();
+        let unavailable = || {
+            TerminalError::Process(
+                "External MCP requires the authenticated Ikore CLI bridge.".to_string(),
+            )
+        };
+        if external && !capabilities.supports_mcp {
+            return Err(unavailable());
+        }
         if !capabilities.supports_mcp && !capabilities.native_resume {
             eprintln!(
                 "{}: transport_unavailable: {}",
@@ -632,18 +661,27 @@ impl AgentSkySession {
                     "{}: Sky is unavailable: {}",
                     self.execution.0, error.error.message
                 );
+                if external {
+                    return Err(unavailable());
+                }
                 return call(SkyCliTurn::default()).await;
             }
         };
-        let effective_permissions = self
-            .service
-            .resolve_effective_agent_permissions(
-                &self.project,
-                &self.agent_id,
-                &self.toolbox_permissions,
-            )
-            .unwrap_or_else(|_| self.toolbox_permissions.clone());
-        let has_toolbox_scope = !effective_permissions.read_files.folders.is_empty()
+        // For file pipelines the engine already froze the node's permissions after applying
+        // local overrides and the ceiling. Reapplying overrides here would reopen removed tools.
+        let effective_permissions = if self.definition.is_some() {
+            self.toolbox_permissions.clone()
+        } else {
+            self.service
+                .resolve_effective_agent_permissions(
+                    &self.project,
+                    &self.agent_id,
+                    &self.toolbox_permissions,
+                )
+                .unwrap_or_else(|_| self.toolbox_permissions.clone())
+        };
+        let has_toolbox_scope = external
+            || !effective_permissions.read_files.folders.is_empty()
             || !effective_permissions.write_files.folders.is_empty()
             || !effective_permissions.run_commands.is_empty();
         if has_toolbox_scope {
@@ -667,6 +705,9 @@ impl AgentSkySession {
             bridge.is_none(),
             bridge.unwrap_or_default(),
         );
+        if external && !matches!(decision, CliTransportDecision::Mcp { .. }) {
+            return Err(unavailable());
+        }
         if let CliTransportDecision::Disabled { red_alert, .. } = &decision {
             eprintln!("transport_unavailable: {red_alert}");
             let package = match self.app.initial_feature_package(&step) {
@@ -693,7 +734,7 @@ impl AgentSkySession {
         // install the resolved toolbox grant (`N9` overrides included) for this authenticated
         // execution, and guarantee revocation on every exit path via RAII drop guard.
         // Strictly additive: default native CLI tools are not disabled (`F28-Q32`).
-        let _toolbox_guard = if has_toolbox_scope {
+        let toolbox_guard = if has_toolbox_scope {
             let (writer_execution, writer_version) = self
                 .writer
                 .clone()
@@ -713,6 +754,13 @@ impl AgentSkySession {
                 &writer_version,
             ))
             .with_agent(&self.agent_id, &self.agent_label);
+            let toolbox_grant = if external {
+                toolbox_grant
+                    .with_external_servers(&writer_execution, &effective_permissions.external_mcp)
+                    .map_err(|msg| TerminalError::Process(msg.into()))?
+            } else {
+                toolbox_grant
+            };
             self.app
                 .transport()
                 .grant_tools(&issued.plaintext_token, toolbox_grant)
@@ -723,6 +771,9 @@ impl AgentSkySession {
         } else {
             None
         };
+        if external && toolbox_guard.is_none() {
+            return Err(unavailable());
+        }
         let package = self
             .app
             .initial_feature_package(&step)
@@ -756,6 +807,10 @@ impl AgentSkySession {
             let _ = bridge_binary;
             decision =
                 negotiate_cli_transport_with_bridge(&capabilities, policy, true, PathBuf::new());
+        }
+        // No Path C fallback can provide the authenticated toolbox.
+        if external {
+            return Err(unavailable());
         }
         match decision {
             CliTransportDecision::PathC {

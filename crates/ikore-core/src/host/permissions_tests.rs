@@ -750,3 +750,67 @@ async fn listener_queue_timeout_waits_for_slot_and_refuses_sky_busy_on_expiry() 
     write_half.shutdown().await.expect("shutdown");
     served.await.expect("served");
 }
+
+#[test]
+fn external_mcp_startup_counts_towards_the_cap_and_same_key_agents_share_one_launch() {
+    use std::sync::Barrier;
+
+    let config = ExternalMcpServerConfig {
+        id: "docs".into(),
+        name: "Local fixture".into(),
+        command: "fixture".into(),
+        args: vec![],
+        env_var_refs: vec![],
+        active_by_default: false,
+    };
+    let launches = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let pool = ExternalMcpPool::with_connector(1, Duration::from_secs(2), {
+        let launches = launches.clone();
+        let entered = entered.clone();
+        let release = release.clone();
+        Arc::new(move |_| {
+            if launches.fetch_add(1, Ordering::SeqCst) == 0 {
+                entered.wait();
+                release.wait();
+            }
+            Ok(spawn_fake_jsonrpc_server("docs".into(), None))
+        })
+    });
+    thread::scope(|scope| {
+        let first = scope.spawn(|| pool.open_session("A", "first", &config));
+        entered.wait();
+        let at_cap = pool.open_session("B", "other", &config);
+        let ready = Barrier::new(5);
+        thread::scope(|others| {
+            let waiting: Vec<_> = (0..4)
+                .map(|_| {
+                    others.spawn(|| {
+                        ready.wait();
+                        pool.open_session("A", "same", &config).unwrap()
+                    })
+                })
+                .collect();
+            ready.wait();
+            release.wait();
+            assert!(
+                matches!(
+                    at_cap,
+                    Err(ExternalMcpPoolError::ProcessLimitReached { limit: 1 })
+                ),
+                "another project started before the pending handshake released its slot"
+            );
+            let owner = first.join().unwrap().unwrap();
+            for job in waiting {
+                let other = job.join().unwrap();
+                assert_eq!(other.shared_process_id(), owner.shared_process_id());
+                assert_ne!(other.session_id(), owner.session_id());
+            }
+            assert_eq!(launches.load(Ordering::SeqCst), 1);
+        });
+    });
+    assert_eq!(pool.active_process_count(), 0);
+    pool.open_session("B", "now free", &config).unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 2);
+}

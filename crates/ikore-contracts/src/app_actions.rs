@@ -194,6 +194,9 @@ pub struct InboundMessageV1 {
     fields: BTreeMap<String, Value>,
 }
 
+/// Maximum compact JSON on one pipeline edge, including the host origin (F28-Q49).
+pub const MAX_INBOUND_MESSAGE_BYTES: usize = 64 * 1024;
+
 impl InboundMessageV1 {
     /// Constructs an immutable inbound message with host-owned `origin` and payload `fields`.
     pub fn new(origin: OriginEnvelopeV1, fields: BTreeMap<String, Value>) -> Self {
@@ -210,9 +213,18 @@ impl InboundMessageV1 {
         &self.fields
     }
 
-    /// Validates key count and key syntax against `N98` bounds.
+    /// Validates key count and syntax (N98) and the entire wire envelope (F28-Q49).
     pub fn validate(&self) -> Vec<ContractViolation> {
         let mut violations = Vec::new();
+        if !crate::validation::fits_json_budget(self, MAX_INBOUND_MESSAGE_BYTES) {
+            violations.push(ContractViolation::new(
+                "app_actions.message_too_large",
+                "fields",
+                format!(
+                    "The message with its origin exceeds {MAX_INBOUND_MESSAGE_BYTES} JSON bytes."
+                ),
+            ));
+        }
         if self.fields.len() > MAX_LIST_ITEMS {
             violations.push(ContractViolation::new(
                 "app_actions.fields_too_many",
@@ -523,8 +535,26 @@ mod tests {
         let mut long_key = BTreeMap::new();
         long_key.insert("k".repeat(MAX_TEXT_BYTES + 1), json!(1));
         let violations = InboundMessageV1::new(sample_origin(), long_key).validate();
+        assert_eq!(violations.len(), 2);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.code == "app_actions.message_too_large" && v.path == "fields")
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.code == "app_actions.field_key_too_long" && v.path == "fields")
+        );
+
+        let mut oversized = BTreeMap::new();
+        oversized.insert(
+            "body".to_owned(),
+            json!("x".repeat(super::MAX_INBOUND_MESSAGE_BYTES)),
+        );
+        let violations = InboundMessageV1::new(sample_origin(), oversized).validate();
         assert_eq!(violations.len(), 1);
-        assert_eq!(violations[0].code, "app_actions.field_key_too_long");
+        assert_eq!(violations[0].code, "app_actions.message_too_large");
         assert_eq!(violations[0].path, "fields");
     }
 

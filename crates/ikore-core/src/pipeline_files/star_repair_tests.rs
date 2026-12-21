@@ -898,3 +898,191 @@ fn a_failure_of_the_repair_queue_never_undoes_skys_events() {
         .unwrap();
     assert_eq!(kept, 1);
 }
+
+#[test]
+fn q49_star_repair_schedules_the_default_batch_and_retains_one_overflow_item() {
+    for count in [7, 8, 9] {
+        let repo = setup();
+        let path = repo.root.join("observatory/billing/order.md");
+        let mut note = std::fs::read_to_string(&path).unwrap();
+        let ids: Vec<_> = (0..count)
+            .map(|n| format!("star_01JDXK3M9Q7Z4V8B2N6C5T1R2{n}"))
+            .collect();
+        for id in &ids {
+            let block = star(
+                id,
+                "behavior",
+                "Shipping belongs in the total.",
+                "billing.order.Order.total",
+                "return subtotal + shipping",
+            );
+            note = note.replace("## Human notes", &format!("{block}\n\n## Human notes"));
+        }
+        std::fs::write(&path, note).unwrap();
+        let events: Vec<_> = ids.iter().map(|id| (id.as_str(), ORDER)).collect();
+        repo.stale(&events, 1);
+        let selected = count.min(8);
+        let queued = repo.items();
+        assert_eq!(
+            queued
+                .iter()
+                .filter(|item| item.state == "in_round")
+                .count(),
+            selected
+        );
+        assert_eq!(
+            queued.iter().filter(|item| item.state == "pending").count(),
+            count - selected
+        );
+        let claim = repo.claim();
+        let mut samples = [0u128; 9];
+        let mut prompt = String::new();
+        for elapsed in &mut samples {
+            let start = std::time::Instant::now();
+            prompt = repo.service.star_repair_context(&claim).unwrap().unwrap();
+            *elapsed = start.elapsed().as_nanos();
+        }
+        samples.sort_unstable();
+        let wire = serde_json::to_vec(&prompt).unwrap();
+        eprintln!(
+            "Q49 stars target={count} selected={selected} bytes={} capacity={} prompt_capacity={} median_ns={} ns_per_star={}",
+            wire.len(),
+            wire.capacity(),
+            prompt.capacity(),
+            samples[4],
+            samples[4] / selected as u128
+        );
+        assert_eq!(prompt.matches("### Star ").count(), selected);
+        assert_eq!(
+            prompt.matches("Shipping belongs in the total.").count(),
+            selected
+        );
+        assert!(prompt.contains("return subtotal + shipping"));
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(prompt.contains(id), i < selected);
+        }
+    }
+}
+
+#[test]
+fn q49_star_repair_excerpt_keeps_the_cut_marker_within_the_byte_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    for bytes in [6143, 6144, 6145] {
+        // Two numbered lines, 8 prefix bytes and 1 newline each.
+        let source = format!("{}\n{}\n", "a".repeat(6123), "b".repeat(bytes - 6123 - 18));
+        std::fs::write(dir.path().join("test.rs"), source).unwrap();
+        let excerpt = code_excerpt(dir.path(), "test.rs", None, 6144);
+        eprintln!(
+            "Q49 code target={bytes} bytes={} capacity={} cut={}",
+            excerpt.len(),
+            excerpt.capacity(),
+            excerpt.contains("(cut)")
+        );
+        assert!(excerpt.len() <= 6144);
+        assert_eq!(excerpt.contains("(cut)"), bytes > 6144);
+        if bytes <= 6144 {
+            assert_eq!(excerpt.len(), bytes);
+        }
+    }
+}
+
+#[test]
+fn q49_only_unresolved_stars_go_back_and_a_conflict_survives_the_next_answer() {
+    let repo = setup();
+    repo.stale(&[(AGENT, ORDER), (BAD, ORDER)], 1);
+    let first = repo.claim();
+    let answer = repo.service.star_repair_settle(
+        &first,
+        format!("{AGENT}: conflict: preserve the carrier rule."),
+        None,
+    );
+    assert_eq!(digest_names(&answer), [BAD]);
+    repo.finish(&first, answer);
+    let next = repo.claim();
+    let prompt = repo.service.node_context(&next).unwrap().user;
+    assert!(prompt.contains(BAD) && !prompt.contains(AGENT), "{prompt}");
+    let answer =
+        repo.service
+            .star_repair_settle(&next, format!("{BAD}: conflict: confirm shipping."), None);
+    assert!(matches!(answer, NodeAnswer::Answered { .. }));
+    repo.finish(&next, answer);
+    let reopened = PersistenceService::initialize(repo._dir.path()).unwrap();
+    let approvals = reopened.star_repair_approvals(&repo.project).unwrap();
+    assert_eq!(approvals.len(), 2);
+    assert!(approvals.iter().any(|a| {
+        a.item["conflict"]
+            .as_str()
+            .is_some_and(|s| s.contains("carrier rule"))
+    }));
+    assert_eq!(repo.state_of(AGENT), "parked");
+    assert_eq!(repo.state_of(BAD), "parked");
+}
+
+#[test]
+fn q49_large_repair_batch_bounds_the_digest_before_saving_a_return_round() {
+    let repo = setup();
+    PersistenceService::upsert_runtime_setting(
+        &repo.service.connection().unwrap(),
+        MAX_STARS_SETTING,
+        "64",
+    )
+    .unwrap();
+    let ids: Vec<_> = (0..64)
+        .map(|n| format!("star_01JDXK3M9Q7Z4V8B2N6C5T1R{n:02}"))
+        .collect();
+    let events: Vec<_> = ids.iter().map(|s| (s.as_str(), ORDER)).collect();
+    repo.stale(&events, 1);
+    let first = repo.claim();
+    assert_eq!(
+        repo.items()
+            .iter()
+            .filter(|i| i.state == "in_round")
+            .count(),
+        64
+    );
+    let answer = repo
+        .service
+        .star_repair_settle(&first, "No proposals.".into(), None);
+    repo.finish(&first, answer);
+    let next = repo.claim();
+    let digest = crate::persistence_service::pipeline_loops::round_of(
+        &repo.service.connection().unwrap(),
+        &next.node_run_id,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        digest.truncated && digest.failed_tests.len() <= 20,
+        "{} checks",
+        digest.failed_tests.len()
+    );
+    assert!(digest.line_count() <= 80);
+    assert!(serde_json::to_vec(&digest).unwrap().len() <= 16 * 1024);
+    let prompt = repo.service.node_context(&next).unwrap().user;
+    assert!(prompt.contains("Excerpt shortened"));
+    assert_eq!(
+        prompt.matches("### Star ").count(),
+        64,
+        "the batch is independent of the excerpt"
+    );
+}
+
+#[test]
+fn q49_star_repair_excerpt_only_reads_bounded_regular_project_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    for path in ["../outside.rs", ".env", "large.rs"] {
+        let data = if path == "large.rs" {
+            format!("private-probe{}", "x".repeat(3 * 1024 * 1024))
+        } else {
+            "private-probe".into()
+        };
+        std::fs::write(root.join(path), data).unwrap();
+        let text = code_excerpt(&root, path, None, 64);
+        assert!(
+            !text.contains("private-probe") && text.len() <= 64,
+            "{path}: {text}"
+        );
+    }
+}

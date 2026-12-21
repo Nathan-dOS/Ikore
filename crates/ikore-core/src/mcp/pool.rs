@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -208,15 +208,34 @@ fn spawn_real_stdio_process(
     })
 }
 
-type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ExternalMcpPoolError>>>>>;
+type Reply = Result<Value, ExternalMcpPoolError>;
+enum Waiter {
+    Handshake(mpsc::Sender<Reply>),
+    Request(oneshot::Sender<Reply>),
+}
+impl Waiter {
+    fn deliver(self, result: Reply) {
+        match self {
+            Self::Handshake(tx) => {
+                let _ = tx.send(result);
+            }
+            Self::Request(tx) => {
+                let _ = tx.send(result);
+            }
+        }
+    }
+}
+type PendingMap = Arc<Mutex<HashMap<u64, Waiter>>>;
 
 struct SharedProcess {
     process_id: u64,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    writer: Mutex<Option<mpsc::SyncSender<String>>>,
     pending: PendingMap,
     next_wire_id: AtomicU64,
     closed: Arc<AtomicBool>,
     child: Mutex<Option<Child>>,
+    #[cfg(test)]
+    closing: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl SharedProcess {
@@ -227,15 +246,39 @@ impl SharedProcess {
     ) -> Result<Arc<Self>, ExternalMcpPoolError> {
         let pending: PendingMap = Arc::default();
         let closed = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel::<String>(16);
         let process = Arc::new(Self {
             process_id,
-            writer: Mutex::new(Some(connected.writer)),
+            writer: Mutex::new(Some(tx)),
             pending: Arc::clone(&pending),
             next_wire_id: AtomicU64::new(1),
             closed: Arc::clone(&closed),
             child: Mutex::new(connected.child),
+            #[cfg(test)]
+            closing: Mutex::default(),
         });
 
+        // A child that stops reading stdin must not block a Tokio worker or its own kill.
+        let mut writer = connected.writer;
+        let writer_closed = Arc::clone(&closed);
+        thread::Builder::new()
+            .name(format!("ext-mcp-writer-{process_id}"))
+            .spawn(move || {
+                for line in rx {
+                    if writer_closed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if writer
+                        .write_all(line.as_bytes())
+                        .and_then(|()| writer.flush())
+                        .is_err()
+                    {
+                        writer_closed.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| ExternalMcpPoolError::SpawnFailed(error.to_string()))?;
         let reader = connected.reader;
         thread::Builder::new()
             .name(format!("ext-mcp-reader-{process_id}"))
@@ -258,7 +301,7 @@ impl SharedProcess {
             process.terminate();
             return Err(error);
         }
-        let _ = process.send_notification("notifications/initialized", json!({}));
+        process.send_notification("notifications/initialized", json!({}))?;
         Ok(process)
     }
 
@@ -278,13 +321,11 @@ impl SharedProcess {
     fn write_frame(&self, frame: &Value) -> Result<(), ExternalMcpPoolError> {
         let mut line = frame.to_string();
         line.push('\n');
-        let mut guard = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(writer) = guard.as_mut() else {
-            return Err(ExternalMcpPoolError::Closed);
-        };
-        writer
-            .write_all(line.as_bytes())
-            .and_then(|()| writer.flush())
+        let guard = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .ok_or(ExternalMcpPoolError::Closed)?
+            .try_send(line)
             .map_err(|_| ExternalMcpPoolError::Closed)
     }
 
@@ -298,11 +339,11 @@ impl SharedProcess {
             return Err(ExternalMcpPoolError::Closed);
         }
         let wire_id = self.next_wire_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = mpsc::channel();
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(wire_id, tx);
+            .insert(wire_id, Waiter::Handshake(tx));
         let frame = json!({
             "jsonrpc": "2.0",
             "id": wire_id,
@@ -316,31 +357,16 @@ impl SharedProcess {
                 .remove(&wire_id);
             return Err(error);
         }
-        // Use a small condvar-free wait via std thread / poll when called outside async context.
-        let deadline = std::time::Instant::now() + timeout;
-        let mut rx = rx;
-        loop {
-            match rx.try_recv() {
-                Ok(result) => return result,
-                Err(oneshot::error::TryRecvError::Closed) => {
-                    return Err(ExternalMcpPoolError::Closed);
-                }
-                Err(oneshot::error::TryRecvError::Empty) => {
-                    if std::time::Instant::now() >= deadline {
-                        self.pending
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .remove(&wire_id);
-                        return Err(ExternalMcpPoolError::Timeout);
-                    }
-                    thread::sleep(Duration::from_millis(2));
-                }
-            }
-        }
+        rx.recv_timeout(timeout).unwrap_or_else(|error| {
+            Err(match error {
+                mpsc::RecvTimeoutError::Timeout => ExternalMcpPoolError::Timeout,
+                mpsc::RecvTimeoutError::Disconnected => ExternalMcpPoolError::Closed,
+            })
+        })
     }
 
     async fn request_async(
-        &self,
+        self: &Arc<Self>,
         method: &str,
         params: Value,
         timeout: Duration,
@@ -353,7 +379,7 @@ impl SharedProcess {
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(wire_id, tx);
+            .insert(wire_id, Waiter::Request(tx));
         let frame = json!({
             "jsonrpc": "2.0",
             "id": wire_id,
@@ -371,10 +397,9 @@ impl SharedProcess {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ExternalMcpPoolError::Closed),
             Err(_) => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&wire_id);
+                self.closed.store(true, Ordering::Release);
+                let process = Arc::clone(self);
+                tokio::task::spawn_blocking(move || process.terminate());
                 Err(ExternalMcpPoolError::Timeout)
             }
         }
@@ -382,12 +407,22 @@ impl SharedProcess {
 
     fn terminate(&self) {
         self.closed.store(true, Ordering::Release);
-        // Dropping stdin signals EOF to the server before force-killing.
+        // Drop the writer channel first so the writer thread exits and closes child stdin.
         let _ = self
             .writer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        #[cfg(test)]
+        if let Some((started, release)) = self
+            .closing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = started.send(());
+            let _ = release.recv_timeout(Duration::from_secs(10));
+        }
         if let Some(mut child) = self
             .child
             .lock()
@@ -404,7 +439,7 @@ impl SharedProcess {
             .drain()
             .collect();
         for (_, sender) in waiters {
-            let _ = sender.send(Err(ExternalMcpPoolError::Closed));
+            sender.deliver(Err(ExternalMcpPoolError::Closed));
         }
     }
 }
@@ -459,7 +494,7 @@ fn reader_loop(reader: Box<dyn Read + Send>, pending: PendingMap, closed: Arc<At
                             "response missing both result and error".into(),
                         ))
                     };
-                    let _ = sender.send(outcome);
+                    sender.deliver(outcome);
                 }
             }
         }
@@ -471,7 +506,7 @@ fn reader_loop(reader: Box<dyn Read + Send>, pending: PendingMap, closed: Arc<At
         .drain()
         .collect();
     for (_, sender) in waiters {
-        let _ = sender.send(Err(ExternalMcpPoolError::Closed));
+        sender.deliver(Err(ExternalMcpPoolError::Closed));
     }
 }
 
@@ -480,13 +515,22 @@ struct PoolEntry {
     active_sessions: usize,
 }
 
+enum Slot {
+    // Count startup and termination towards the same hard limit. The ticket also
+    // prevents a stale initializer publishing into a slot reused after shutdown.
+    Reserved(u64),
+    Stopping(u64),
+    Live(PoolEntry),
+}
+
 struct PoolInner {
     max_processes: usize,
     init_timeout: Duration,
     connector: ExternalMcpConnector,
     next_process_id: AtomicU64,
     next_session_id: AtomicU64,
-    entries: Mutex<HashMap<ExternalMcpPoolKey, PoolEntry>>,
+    entries: Mutex<HashMap<ExternalMcpPoolKey, Slot>>,
+    changed: Condvar,
 }
 
 /// Process pool for external MCP servers shared strictly within `(project_id, server_id, config_hash)`.
@@ -532,6 +576,7 @@ impl ExternalMcpPool {
                 next_process_id: AtomicU64::new(1),
                 next_session_id: AtomicU64::new(1),
                 entries: Mutex::new(HashMap::new()),
+                changed: Condvar::new(),
             }),
         }
     }
@@ -545,13 +590,13 @@ impl ExternalMcpPool {
     /// Number of currently live external MCP processes in the pool.
     #[must_use]
     pub fn active_process_count(&self) -> usize {
-        let mut entries = self
-            .inner
+        self.inner
             .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|_, entry| entry.process.is_alive() && entry.active_sessions > 0);
-        entries.len()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|slot| matches!(slot,Slot::Live(entry) if entry.process.is_alive()))
+            .count()
     }
 
     /// Opens an isolated per-agent session on the shared process keyed by
@@ -570,108 +615,217 @@ impl ExternalMcpPool {
             .map_err(|error| ExternalMcpPoolError::InvalidConfig(error.to_string()))?;
         let key = ExternalMcpPoolKey::from_config(project_id, config);
 
-        // Fast path: reuse an existing healthy process for this exact `(project, server, hash)`.
-        {
-            let mut entries = self
-                .inner
-                .entries
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            entries.retain(|_, entry| entry.process.is_alive() && entry.active_sessions > 0);
-            if let Some(entry) = entries.get_mut(&key) {
-                entry.active_sessions += 1;
-                let session_id = self.inner.next_session_id.fetch_add(1, Ordering::Relaxed);
-                return Ok(ExternalMcpSession {
-                    pool: self.clone(),
-                    key,
-                    agent_id: agent_id.to_owned(),
-                    session_id,
-                    process: Arc::clone(&entry.process),
-                });
-            }
-            if entries.len() >= self.inner.max_processes {
-                return Err(ExternalMcpPoolError::ProcessLimitReached {
-                    limit: self.inner.max_processes,
-                });
-            }
-        }
-
-        // Spawn & initialize outside the entries mutex so slow or hung servers never block other
-        // projects or Sky tool execution.
-        let process_id = self.inner.next_process_id.fetch_add(1, Ordering::Relaxed);
-        let connected = (self.inner.connector)(config)?;
-        let spawned = SharedProcess::start(process_id, connected, self.inner.init_timeout)?;
-
         let mut entries = self
             .inner
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|_, entry| entry.process.is_alive() && entry.active_sessions > 0);
-        if let Some(existing) = entries.get_mut(&key) {
-            // Another concurrent caller raced and won; shut down our duplicate and share theirs.
-            existing.active_sessions += 1;
-            let process = Arc::clone(&existing.process);
-            drop(entries);
-            spawned.terminate();
-            let session_id = self.inner.next_session_id.fetch_add(1, Ordering::Relaxed);
-            return Ok(ExternalMcpSession {
-                pool: self.clone(),
-                key,
-                agent_id: agent_id.to_owned(),
-                session_id,
-                process,
-            });
-        }
-        if entries.len() >= self.inner.max_processes {
-            drop(entries);
-            spawned.terminate();
-            return Err(ExternalMcpPoolError::ProcessLimitReached {
-                limit: self.inner.max_processes,
-            });
-        }
-        entries.insert(
-            key.clone(),
-            PoolEntry {
-                process: Arc::clone(&spawned),
-                active_sessions: 1,
-            },
-        );
-        let session_id = self.inner.next_session_id.fetch_add(1, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let process = loop {
+            match entries.get_mut(&key) {
+                Some(Slot::Live(entry)) if entry.process.is_alive() => {
+                    entry.active_sessions += 1;
+                    break Arc::clone(&entry.process);
+                }
+                Some(Slot::Live(entry)) => {
+                    // Reap this key's own dead child while holding its slot so no duplicate starts.
+                    let process = Arc::clone(&entry.process);
+                    entries.insert(key.clone(), Slot::Stopping(process.process_id));
+                    drop(entries);
+                    self.finish_stop(key.clone(), process);
+                    entries = self
+                        .inner
+                        .entries
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                Some(Slot::Reserved(_) | Slot::Stopping(_)) => {
+                    let remaining = self
+                        .inner
+                        .init_timeout
+                        .checked_sub(started.elapsed())
+                        .ok_or(ExternalMcpPoolError::Timeout)?;
+                    (entries, _) = self
+                        .inner
+                        .changed
+                        .wait_timeout(entries, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                None => {
+                    if entries.len() >= self.inner.max_processes {
+                        // Only reap an unrelated key's dead child when capacity is needed, and
+                        // offload termination so unrelated projects never block synchronously.
+                        if let Some((dead, process)) =
+                            entries.iter().find_map(|(k, slot)| match slot {
+                                Slot::Live(entry) if !entry.process.is_alive() => {
+                                    Some((k.clone(), Arc::clone(&entry.process)))
+                                }
+                                _ => None,
+                            })
+                        {
+                            entries.insert(dead.clone(), Slot::Stopping(process.process_id));
+                            drop(entries);
+                            self.spawn_stop(dead, process);
+                            entries = self
+                                .inner
+                                .entries
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            let remaining = self
+                                .inner
+                                .init_timeout
+                                .checked_sub(started.elapsed())
+                                .ok_or(ExternalMcpPoolError::Timeout)?;
+                            (entries, _) = self
+                                .inner
+                                .changed
+                                .wait_timeout(entries, remaining)
+                                .unwrap_or_else(PoisonError::into_inner);
+                            continue;
+                        }
+                        return Err(ExternalMcpPoolError::ProcessLimitReached {
+                            limit: self.inner.max_processes,
+                        });
+                    }
+                    let ticket = self.inner.next_process_id.fetch_add(1, Ordering::Relaxed);
+                    entries.insert(key.clone(), Slot::Reserved(ticket));
+                    drop(entries);
+                    // Guard the reserved slot against panics in connector/handshake.
+                    struct ReservationGuard<'a> {
+                        pool: &'a ExternalMcpPool,
+                        key: &'a ExternalMcpPoolKey,
+                        ticket: u64,
+                        armed: bool,
+                    }
+                    impl Drop for ReservationGuard<'_> {
+                        fn drop(&mut self) {
+                            if self.armed {
+                                let mut entries = self
+                                    .pool
+                                    .inner
+                                    .entries
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                if matches!(entries.get(self.key), Some(Slot::Reserved(id)) if *id == self.ticket)
+                                {
+                                    entries.remove(self.key);
+                                    self.pool.inner.changed.notify_all();
+                                }
+                            }
+                        }
+                    }
+                    let mut guard = ReservationGuard {
+                        pool: self,
+                        key: &key,
+                        ticket,
+                        armed: true,
+                    };
+                    // Never hold the pool lock over process launch or the handshake.
+                    let result = (self.inner.connector)(config)
+                        .and_then(|io| SharedProcess::start(ticket, io, self.inner.init_timeout));
+                    entries = self
+                        .inner
+                        .entries
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    guard.armed = false;
+                    if !matches!(entries.get(&key),Some(Slot::Reserved(id)) if *id==ticket) {
+                        drop(entries);
+                        if let Ok(process) = result {
+                            process.terminate();
+                        }
+                        self.clear_stop(&key, ticket);
+                        return Err(ExternalMcpPoolError::Closed);
+                    }
+                    self.inner.changed.notify_all();
+                    match result {
+                        Err(error) => {
+                            entries.remove(&key);
+                            return Err(error);
+                        }
+                        Ok(process) => {
+                            entries.insert(
+                                key.clone(),
+                                Slot::Live(PoolEntry {
+                                    process: Arc::clone(&process),
+                                    active_sessions: 1,
+                                }),
+                            );
+                            break process;
+                        }
+                    }
+                }
+            }
+        };
         Ok(ExternalMcpSession {
             pool: self.clone(),
             key,
             agent_id: agent_id.to_owned(),
-            session_id,
-            process: spawned,
+            session_id: self.inner.next_session_id.fetch_add(1, Ordering::Relaxed),
+            process,
         })
     }
 
     fn release_session(&self, key: &ExternalMcpPoolKey, process_id: u64) {
-        let mut to_terminate = None;
+        let mut entries = self
+            .inner
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(Slot::Live(entry)) = entries.get_mut(key)
+            && entry.process.process_id == process_id
         {
-            let mut entries = self
-                .inner
-                .entries
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(entry) = entries.get_mut(key)
-                && entry.process.process_id == process_id
-            {
-                entry.active_sessions = entry.active_sessions.saturating_sub(1);
-                if entry.active_sessions == 0
-                    && let Some(removed) = entries.remove(key)
-                {
-                    to_terminate = Some(removed.process);
+            entry.active_sessions = entry.active_sessions.saturating_sub(1);
+            if entry.active_sessions == 0 {
+                let process = Arc::clone(&entry.process);
+                entries.insert(key.clone(), Slot::Stopping(process_id));
+                drop(entries);
+                let key = key.clone();
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let pool = self.clone();
+                    runtime.spawn_blocking(move || pool.finish_stop(key, process));
+                } else {
+                    self.finish_stop(key, process);
                 }
             }
         }
-        if let Some(process) = to_terminate {
-            process.terminate();
+    }
+
+    fn clear_stop(&self, key: &ExternalMcpPoolKey, id: u64) {
+        let mut entries = self
+            .inner
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(entries.get(key),Some(Slot::Stopping(ticket)) if *ticket==id) {
+            entries.remove(key);
+            self.inner.changed.notify_all();
         }
     }
 
-    /// Terminates all currently pooled external MCP processes.
+    fn spawn_stop(&self, key: ExternalMcpPoolKey, process: Arc<SharedProcess>) {
+        let pool = self.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || pool.finish_stop(key, process));
+        } else {
+            let thread_key = key.clone();
+            let thread_process = Arc::clone(&process);
+            if thread::Builder::new()
+                .name(format!("ext-mcp-reaper-{}", process.process_id))
+                .spawn(move || pool.finish_stop(thread_key, thread_process))
+                .is_err()
+            {
+                self.finish_stop(key, process);
+            }
+        }
+    }
+
+    fn finish_stop(&self, key: ExternalMcpPoolKey, process: Arc<SharedProcess>) {
+        process.terminate();
+        self.clear_stop(&key, process.process_id);
+    }
+
+    /// Terminate live children and revoke any handshake still in flight.
     pub fn shutdown_all(&self) {
         let drained: Vec<_> = {
             let mut entries = self
@@ -679,10 +833,24 @@ impl ExternalMcpPool {
                 .entries
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            entries.drain().map(|(_, entry)| entry.process).collect()
+            entries
+                .iter_mut()
+                .filter_map(|(key, slot)| match slot {
+                    Slot::Live(entry) => {
+                        let process = Arc::clone(&entry.process);
+                        *slot = Slot::Stopping(process.process_id);
+                        Some((key.clone(), process))
+                    }
+                    Slot::Reserved(id) => {
+                        *slot = Slot::Stopping(*id);
+                        None
+                    }
+                    Slot::Stopping(_) => None,
+                })
+                .collect()
         };
-        for process in drained {
-            process.terminate();
+        for (key, process) in drained {
+            self.finish_stop(key, process);
         }
     }
 }
@@ -821,16 +989,7 @@ impl PersistenceService {
         id: &str,
     ) -> Result<Option<ExternalMcpServerConfig>, Error> {
         let db = self.connection()?;
-        let row = db
-            .query_row(
-                "SELECT id, name, command, args_json, env_var_refs_json, active_by_default
-                 FROM external_mcp_servers
-                 WHERE id = ?1",
-                [id],
-                row_to_external_mcp_config,
-            )
-            .optional()?;
-        Ok(row)
+        external_server_in(&db, id)
     }
 
     /// Deletes a registered external MCP server by `id`.
@@ -852,17 +1011,163 @@ impl PersistenceService {
     }
 }
 
+pub(crate) fn external_server_in(
+    db: &rusqlite::Connection,
+    id: &str,
+) -> Result<Option<ExternalMcpServerConfig>, Error> {
+    let row = db
+        .query_row(
+            "SELECT id, name, command, args_json, env_var_refs_json, active_by_default
+                 FROM external_mcp_servers
+                 WHERE id = ?1",
+            [id],
+            row_to_external_mcp_config,
+        )
+        .optional()?;
+    Ok(row)
+}
+
 fn row_to_external_mcp_config(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<ExternalMcpServerConfig> {
     let args_raw: String = row.get(3)?;
     let env_raw: String = row.get(4)?;
+    let strings = |raw: &str, i| {
+        serde_json::from_str::<Vec<String>>(raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+        })
+    };
     Ok(ExternalMcpServerConfig {
         id: row.get(0)?,
         name: row.get(1)?,
         command: row.get(2)?,
-        args: serde_json::from_str(&args_raw).unwrap_or_default(),
-        env_var_refs: serde_json::from_str(&env_raw).unwrap_or_default(),
+        args: strings(&args_raw, 3)?,
+        env_var_refs: strings(&env_raw, 4)?,
         active_by_default: row.get::<_, i32>(5)? != 0,
     })
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "A deterministic blocked process reaper is released before joining each thread."
+)]
+mod termination_tests {
+    use super::*;
+
+    fn fake_pool() -> (ExternalMcpPool, ExternalMcpServerConfig) {
+        let config = ExternalMcpServerConfig {
+            id: "test".into(),
+            name: "Test".into(),
+            command: "stub".into(),
+            args: vec![],
+            env_var_refs: vec![],
+            active_by_default: false,
+        };
+        let pool = ExternalMcpPool::with_connector(
+            2,
+            Duration::from_secs(5),
+            Arc::new(|_| Err(ExternalMcpPoolError::Closed)),
+        );
+        let mut entries = pool.inner.entries.lock().unwrap();
+        for (id, project) in [(80, "A"), (81, "B")] {
+            let process = Arc::new(SharedProcess {
+                process_id: id,
+                writer: Mutex::new(Some(mpsc::sync_channel(1).0)),
+                pending: Arc::default(),
+                next_wire_id: AtomicU64::new(1),
+                closed: Arc::new(AtomicBool::new(false)),
+                child: Mutex::default(),
+                closing: Mutex::default(),
+            });
+            entries.insert(
+                ExternalMcpPoolKey::from_config(project, &config),
+                Slot::Live(PoolEntry {
+                    process,
+                    active_sessions: 1,
+                }),
+            );
+        }
+        drop(entries);
+        (pool, config)
+    }
+
+    #[test]
+    fn external_mcp_reaping_a_dead_process_keeps_its_slot_without_holding_other_keys() {
+        let (pool, config) = fake_pool();
+        let session = pool.open_session("A", "a", &config).unwrap();
+        let (start, started) = mpsc::channel();
+        let (release, finish) = mpsc::channel();
+        *session.process.closing.lock().unwrap() = Some((start, finish));
+        session.process.closed.store(true, Ordering::Release);
+        thread::scope(|scope| {
+            let reaper = scope.spawn(|| pool.open_session("A", "retry", &config).is_err());
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let pool = &pool;
+            let config = &config;
+            scope.spawn(move || {
+                let shared = pool.open_session("B", "b", config).unwrap();
+                let limited = matches!(
+                    pool.open_session("C", "c", config),
+                    Err(ExternalMcpPoolError::ProcessLimitReached { limit: 2 })
+                );
+                let _ = tx.send((shared.shared_process_id(), limited));
+            });
+            let progress = rx.recv_timeout(Duration::from_secs(2));
+            release.send(()).unwrap();
+            assert!(reaper.join().unwrap());
+            assert_eq!(progress.unwrap(), (81, true));
+        });
+        assert_eq!(pool.inner.entries.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn external_mcp_dead_project_a_does_not_block_live_project_b_and_panic_releases_reserved_slot()
+    {
+        let (pool, config) = fake_pool();
+        let (start, started) = mpsc::channel();
+        let (release, finish) = mpsc::channel();
+        {
+            let entries = pool.inner.entries.lock().unwrap();
+            let key_a = ExternalMcpPoolKey::from_config("A", &config);
+            let Slot::Live(entry_a) = entries.get(&key_a).unwrap() else {
+                panic!("expected live entry for A");
+            };
+            *entry_a.process.closing.lock().unwrap() = Some((start, finish));
+            entry_a.process.closed.store(true, Ordering::Release);
+        }
+        // Project B reuses its live session immediately without triggering or blocking on A's reaper.
+        let shared = pool.open_session("B", "b", &config).unwrap();
+        assert_eq!(shared.shared_process_id(), 81);
+        assert!(
+            started.try_recv().is_err(),
+            "opening B must not synchronously reap unrelated dead project A"
+        );
+        // Clean up the test hook on A so pool drop never blocks.
+        {
+            let entries = pool.inner.entries.lock().unwrap();
+            let key_a = ExternalMcpPoolKey::from_config("A", &config);
+            if let Some(Slot::Live(entry_a)) = entries.get(&key_a) {
+                entry_a.process.closing.lock().unwrap().take();
+            }
+        }
+        drop(release);
+        drop(shared);
+
+        // A panicking connector must unwind its Slot::Reserved instead of leaking capacity.
+        let panic_pool = ExternalMcpPool::with_connector(
+            1,
+            Duration::from_secs(2),
+            Arc::new(|_| panic!("simulated connector panic")),
+        );
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = panic_pool.open_session("P", "agent", &config);
+        }));
+        assert!(caught.is_err());
+        assert!(
+            panic_pool.inner.entries.lock().unwrap().is_empty(),
+            "reserved slot must be cleaned up on unwind"
+        );
+    }
 }

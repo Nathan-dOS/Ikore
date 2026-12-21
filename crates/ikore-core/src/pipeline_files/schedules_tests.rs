@@ -445,3 +445,211 @@ fn a_schedule_with_a_bad_time_or_tolerance_is_refused_at_validation() {
         );
     }
 }
+
+#[test]
+fn a_restart_racing_the_wake_dispatch_keeps_one_execution_and_one_notification() {
+    let f = fixture(
+        &yaml("09:00", ", toleranceMinutes: 30"),
+        sao_paulo(1, 10, 0),
+    );
+    assert!(f.tick().is_empty());
+    f.at(sao_paulo(2, 9, 30));
+    let due = f.tick().pop().unwrap();
+    let restarted = open(f.dir.path(), Arc::clone(&f.clock));
+    let recovered = restarted
+        .left_over_schedule_occurrences()
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(recovered, due);
+    let gate = Barrier::new(2);
+    let dispatch = |service: &PersistenceService, due| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        gate.wait();
+        runtime.block_on(service.run_schedule_occurrence(due));
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| dispatch(&f.service, due));
+        let second = scope.spawn(|| dispatch(&restarted, recovered));
+        first.join().unwrap();
+        second.join().unwrap();
+    });
+    assert!(f.tick().is_empty());
+    assert!(
+        restarted
+            .left_over_schedule_occurrences()
+            .unwrap()
+            .is_empty()
+    );
+    let runs = f
+        .service
+        .pipeline_executions(&f.project, "nightly")
+        .unwrap();
+    let events = f.events();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].execution_id.as_deref(), Some(runs[0].id.as_str()));
+    assert_eq!(events[0].outcome, "started");
+    assert_eq!(events[0].occurrence_utc, sao_paulo(2, 9, 0).to_rfc3339());
+}
+
+#[tokio::test]
+async fn restart_after_the_tolerance_recovers_an_existing_run_instead_of_reporting_a_miss() {
+    let f = fixture(
+        &yaml("09:00", ", toleranceMinutes: 30"),
+        sao_paulo(1, 10, 0),
+    );
+    f.tick();
+    f.at(sao_paulo(2, 9, 1));
+    let due = f.tick().pop().unwrap();
+    f.service.run_schedule_occurrence(due).await;
+    let prior = f.events().remove(0);
+    assert!(prior.execution_id.is_some());
+    // Simulate a process exit after the execution committed and before recording the notification.
+    f.service.connection().unwrap().execute(
+        "UPDATE pipeline_schedule_events SET outcome='due', execution_id=NULL,detail=NULL WHERE id=?1",
+        [prior.id],
+    ).unwrap();
+    f.at(sao_paulo(2, 10, 1));
+    drop(f.service);
+    let reopened = open(f.dir.path(), Arc::clone(&f.clock));
+    assert!(
+        reopened
+            .left_over_schedule_occurrences()
+            .unwrap()
+            .is_empty()
+    );
+    let events = reopened.pipeline_schedule_events(&f.project).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].outcome, "started",
+        "a committed execution outranks a late restart"
+    );
+    assert_eq!(events[0].execution_id, prior.execution_id);
+    assert_eq!(
+        reopened
+            .pipeline_executions(&f.project, "nightly")
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_stale_dispatch_cannot_start_a_skipped_occurrence() {
+    let f = fixture(&yaml("09:00", ""), sao_paulo(1, 10, 0));
+    f.tick();
+    f.at(sao_paulo(2, 9, 0));
+    let due = f.tick().pop().unwrap();
+    f.service
+        .finish_schedule_occurrence(&due, "skipped", None, Some("Already checked."))
+        .unwrap();
+    f.service.run_schedule_occurrence(due).await;
+    assert!(
+        f.service
+            .pipeline_executions(&f.project, "nightly")
+            .unwrap()
+            .is_empty(),
+        "a stale dispatcher must respect a settled decision"
+    );
+    assert_eq!(f.events()[0].outcome, "skipped");
+}
+
+#[test]
+fn only_the_scheduler_can_reserve_an_occurrence_key() {
+    use crate::pipeline_files::execution::{ExecutionTrigger, StartPipelineRequest};
+    let f = fixture(&yaml("09:00", ""), sao_paulo(1, 10, 0));
+    f.tick();
+    f.at(sao_paulo(2, 9, 0));
+    let due = f.tick().pop().unwrap();
+    let forged = f.service.start_pipeline_execution(StartPipelineRequest {
+        project_id: f.project.clone(),
+        pipeline_id: due.pipeline_id,
+        branch: None,
+        trigger: ExecutionTrigger::DomainEvent {
+            key: format!("schedule:{}", due.occurrence_utc),
+            payload: "{}".into(),
+        },
+        origin: crate::host::policy::JobOrigin::Background,
+        input: Some("foreign".into()),
+    });
+    assert!(matches!(forged, Err(Error::Validation(_))), "{forged:?}");
+}
+
+#[tokio::test]
+async fn a_stale_dispatch_refuses_a_changed_or_disabled_definition_before_approval() {
+    for case in ["disabled", "edited", "ceiling"] {
+        let f = fixture(
+            &yaml(
+                "09:00",
+                ", precheck: {command: {executable: checker}, timeoutSeconds: 1}",
+            ),
+            sao_paulo(1, 10, 0),
+        );
+        f.tick();
+        f.at(sao_paulo(2, 9, 0));
+        let due = f.tick().pop().unwrap();
+        match case {
+            "disabled" => {
+                f.service.disable_pipeline(&f.project, "nightly").unwrap();
+            }
+            "edited" => std::fs::write(
+                f.dir
+                    .path()
+                    .join("repo")
+                    .join(definition_relative_path("nightly")),
+                yaml("09:00", ""),
+            )
+            .unwrap(),
+            _ => {
+                f.service
+                    .set_project_access_ceiling(
+                        &f.project,
+                        crate::pipeline_files::registry::ProjectAccessCeiling {
+                            run_commands: false,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        f.service.run_schedule_occurrence(due).await;
+        assert_eq!(f.events()[0].outcome, "refused", "{case}: {:?}", f.events());
+    }
+}
+
+#[tokio::test]
+async fn a_stale_dispatch_rejects_a_conflicting_trigger_on_restart() {
+    let f = fixture(&yaml("09:00", ""), sao_paulo(1, 10, 0));
+    f.tick();
+    f.at(sao_paulo(2, 9, 0));
+    let due = f.tick().pop().unwrap();
+    f.service.run_schedule_occurrence(due).await;
+    let event = f.events().remove(0);
+    let db = f.service.connection().unwrap();
+    db.execute(
+        "UPDATE pipeline_executions SET input_text='foreign' WHERE id=?1",
+        [event.execution_id.unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE pipeline_schedule_events SET outcome='due',execution_id=NULL WHERE id=?1",
+        [event.id],
+    )
+    .unwrap();
+    drop(db);
+    drop(f.service);
+    let reopened = open(f.dir.path(), Arc::clone(&f.clock));
+    for due in reopened.left_over_schedule_occurrences().unwrap() {
+        reopened.run_schedule_occurrence(due).await;
+    }
+    let recovered = reopened
+        .pipeline_schedule_events(&f.project)
+        .unwrap()
+        .remove(0);
+    assert_eq!(recovered.outcome, "refused", "{recovered:?}");
+    assert!(recovered.execution_id.is_none());
+}

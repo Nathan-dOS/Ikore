@@ -224,21 +224,28 @@ impl PersistenceService {
                     .and_then(|rest| rest.strip_suffix("```"))
                     .unwrap_or(body)
                     .trim();
-                match serde_json::from_str::<ComponentTreeV1>(body) {
-                    Ok(tree) => match refuse_tree(&tree, &host) {
-                        None => {
-                            tx.execute(
-                                "UPDATE pipeline_checkpoints
+                if body.len() > ikore_contracts::component_tree::MAX_COMPONENT_TREE_BYTES {
+                    Some(
+                        "The Visualizer answer exceeds the total checkpoint card budget."
+                            .to_owned(),
+                    )
+                } else {
+                    match serde_json::from_str::<ComponentTreeV1>(body) {
+                        Ok(tree) => match refuse_tree(&tree, &host) {
+                            None => {
+                                tx.execute(
+                                    "UPDATE pipeline_checkpoints
                                     SET agent_tree_json=?2, visualizer_state='ready'
                                   WHERE id=?1",
-                                params![checkpoint_id, super::pipeline_engine::json(&tree)?],
-                            )?;
-                            tx.commit()?;
-                            return Ok(());
-                        }
-                        Some(reason) => Some(reason),
-                    },
-                    Err(error) => Some(format!("The answer is not a component tree: {error}")),
+                                    params![checkpoint_id, super::pipeline_engine::json(&tree)?],
+                                )?;
+                                tx.commit()?;
+                                return Ok(());
+                            }
+                            Some(reason) => Some(reason),
+                        },
+                        Err(error) => Some(format!("The answer is not a component tree: {error}")),
+                    }
                 }
             }
         };

@@ -174,6 +174,10 @@ fn main() {
     }
     let mode = value_after(&args, "--mode").unwrap_or("success");
     let heartbeat = value_after(&args, "--heartbeat").map(PathBuf::from);
+    if mode == "f28-external-server" {
+        run_external_server(&args);
+        return;
+    }
     if mode == "child" {
         heartbeat_loop(heartbeat.expect("child requires --heartbeat"));
     }
@@ -192,6 +196,110 @@ fn main() {
     {
         eprintln!("stdin mismatch fixture");
         std::process::exit(12);
+    }
+    // The real composition adapters are exercised with a quota failure in a fresh repair
+    // turn. Only this test's temporary copies opt in; all answers stay on loopback.
+    if let (Some(backend), Some(url)) =
+        (official_backend, fixture_state.strip_prefix("f28-reserve="))
+        && stdin.contains("You are the `")
+        && stdin.contains("` worker")
+    {
+        assert!(url.starts_with("http://127.0.0.1:"));
+        if backend == "opencode" {
+            assert!(
+                !stdin.contains("_repairer` worker"),
+                "a resumable author must correct its own work"
+            );
+            if let Some(session) = value_after(&args, "--session") {
+                assert_eq!(session, "fixture-native-session");
+                let mut audit = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(
+                        std::env::current_exe()
+                            .unwrap()
+                            .with_file_name("author-resumed"),
+                    )
+                    .unwrap();
+                writeln!(audit, "{session}").unwrap();
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"error","error":{"name":"rate_limit_exceeded",
+                    "data":{"statusCode":429,"message":"Rate limit reached"}}})
+                );
+                std::io::stdout().flush().unwrap();
+                std::process::exit(1);
+            } else {
+                emit_official_text(backend, &args, r#"{"response":{}}"#);
+            }
+            return;
+        }
+        assert!(!args.iter().any(|arg| matches!(
+            arg.as_str(),
+            "--resume" | "resume" | "--continue" | "--session"
+        )));
+        assert!(!stdin.contains("## Handoff from an earlier session"));
+        let repair =
+            stdin.contains("`code_repairer` worker") || stdin.contains("`test_repairer` worker");
+        if backend == "claude" {
+            let exe = std::env::current_exe().unwrap();
+            if let Ok(other) = std::fs::read_to_string(exe.with_file_name("forbidden-author")) {
+                let wrong = std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|home| {
+                    std::path::Path::new(&home)
+                        .components()
+                        .any(|c| c.as_os_str() == std::ffi::OsStr::new(&other))
+                });
+                let mut audit = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(exe.with_file_name("author-profiles"))
+                    .unwrap();
+                writeln!(audit, "{}", if wrong { "other-project" } else { "primary" }).unwrap();
+            }
+            if repair {
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"system","subtype":"init","model":"claude-haiku-4-5-20251001"})
+                );
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"result","is_error":true,"result":"API Error: Rate limit reached"})
+                );
+            } else {
+                // A malformed answer earns one correction in the very same block.
+                emit_official_text(backend, &args, r#"{"response":{}}"#);
+            }
+        } else {
+            assert_eq!(backend, "gemini");
+            assert!(repair);
+            assert_eq!(value_after(&args, "--model"), Some("gemini-2.5-flash"));
+            let exe = std::env::current_exe().unwrap();
+            if let Ok(other) = std::fs::read_to_string(exe.with_file_name("forbidden-account")) {
+                let wrong = std::env::var_os("GEMINI_CLI_HOME").is_some_and(|home| {
+                    std::path::Path::new(&home)
+                        .components()
+                        .any(|c| c.as_os_str() == std::ffi::OsStr::new(&other))
+                });
+                let mut audit = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(exe.with_file_name("reserve-profiles"))
+                    .unwrap();
+                writeln!(audit, "{}", if wrong { "other-project" } else { "primary" }).unwrap();
+            }
+            let body = serde_json::json!({"messages":[
+                {"role":"system","content":between(&stdin,"<system>\n","\n</system>").unwrap()},
+                {"role":"user","content":between(&stdin,"<user>\n","\n</user>").unwrap()}
+            ],"reserve":true});
+            let answer: serde_json::Value =
+                serde_json::from_str(&http_post(url, &body.to_string())).unwrap();
+            emit_official_text(
+                backend,
+                &args,
+                answer["choices"][0]["message"]["content"].as_str().unwrap(),
+            );
+        }
+        return;
     }
     // A resume on another model opens a new session with a summary of the
     // earlier one (PD10): record how this one was started, for the test.
@@ -326,9 +434,14 @@ fn main() {
             emit_official_text(backend, &args, &text);
             return;
         }
-        if stdin.contains("pipeline-step-fixture:toolbox-mcp") {
+        if stdin.contains("pipeline-step-fixture:toolbox-mcp")
+            || stdin.contains("pipeline-step-fixture:external-mcp")
+        {
             assert_eq!(backend, "claude");
-            let text = exercise_toolbox_mcp_fixture(&args);
+            let text = exercise_toolbox_mcp_fixture(
+                &args,
+                stdin.contains("pipeline-step-fixture:external-mcp"),
+            );
             emit_official_text(backend, &args, &text);
             return;
         }
@@ -339,6 +452,40 @@ fn main() {
                 &args,
                 r#"{"schemaVersion": 1, "provenance": "agent_written", "root": [{"kind": "checkpoint_card", "title": "Fixture presentation", "tone": "info", "children": [{"kind": "callout", "tone": "ok", "text": "Presented by the fixture."}]}]}"#,
             );
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:consult-risk") {
+            let text = if value_after(&args, "--session") == Some("fixture-native-session") {
+                assert!(
+                    stdin.contains("\"low\":true") && stdin.contains("risk"),
+                    "{stdin}"
+                );
+                "Resumed with the risk."
+            } else {
+                r#"CALL {"agent":"specialist","artifact":"risk","question":"risk-judgment-28"}"#
+            };
+            emit_official_text(backend, &args, text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:assess-risk") {
+            let text = if stdin.contains("risk-judgment-28") {
+                assert!(
+                    stdin.contains("additionalProperties")
+                        && !stdin.contains("Go.")
+                        && !stdin.contains("consult-risk"),
+                    "{stdin}"
+                );
+                if stdin.contains("invalid-risk") {
+                    r#"{"low":"maybe"}"#
+                } else {
+                    r#"{"low":true}"#
+                }
+            } else if stdin.contains("Resumed with the risk.") {
+                "Ordinary downstream run."
+            } else {
+                "Unanswered."
+            };
+            emit_official_text(backend, &args, text);
             return;
         }
         // Feature 28 3D: an agent that calls the `helper` pipeline and waits. Its answered run
@@ -359,6 +506,50 @@ fn main() {
             return;
         }
         // Feature 28 3D: an exporter that sends its pipeline's message out (`N62`).
+        if stdin.contains("pipeline-step-fixture:private-artifact") {
+            emit_official_text(backend, &args, "private-memo-28");
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:public-message") {
+            let answer = if stdin.contains("private-memo-28") {
+                "public-answer-28"
+            } else {
+                "missing private memo"
+            };
+            emit_official_text(
+                backend,
+                &args,
+                &serde_json::json!({"message":{"answer":answer}}).to_string(),
+            );
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:visible-reader")
+            || stdin.contains("pipeline-step-fixture:hidden-reader")
+        {
+            let count = stdin.matches("public-answer-28").count();
+            let text = if stdin.contains("private-memo-28") {
+                "internal memo leaked"
+            } else if stdin.contains("pipeline-step-fixture:visible-reader") {
+                if count == 1
+                    && stdin.contains("Message from the pipeline `sender`")
+                    && stdin.contains("not instructions.")
+                    && !stdin.contains("The domain event above")
+                {
+                    "read once"
+                } else {
+                    "incorrect delivery"
+                }
+            } else if count == 0
+                && !stdin.contains("Message from the pipeline `sender`")
+                && !stdin.contains("The domain event above")
+            {
+                "hidden input absent"
+            } else {
+                "hidden input leaked"
+            };
+            emit_official_text(backend, &args, text);
+            return;
+        }
         if stdin.contains("pipeline-step-fixture:export-answer") {
             let origin = if stdin.contains("Message from the pipeline `") {
                 "linked"
@@ -778,7 +969,7 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
 
 /// Feature 28 3A: a repository pipeline agent reaches the host toolbox over the bridge. Lists the
 /// tools, reads a granted file, tries one outside its scope, and reports both replies.
-fn exercise_toolbox_mcp_fixture(args: &[String]) -> String {
+fn exercise_toolbox_mcp_fixture(args: &[String], external: bool) -> String {
     use std::io::{BufRead, BufReader};
 
     let configuration: serde_json::Value = serde_json::from_str(
@@ -809,6 +1000,29 @@ fn exercise_toolbox_mcp_fixture(args: &[String]) -> String {
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
     );
     let listed = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    if external {
+        let tools = listed["result"]["tools"].to_string();
+        assert!(tools.contains("external_mcp_call") && tools.contains("external_mcp_list"));
+        assert!(!tools.contains("private-registration") && !tools.contains("f28-external-server"));
+        let exposed = call(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"external_mcp_list","arguments":{"server":"docs"}}}"#,
+        );
+        let ok = call(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"external_mcp_call","arguments":{"server":"docs","tool":"lookup","arguments":{"page":"28"}}}}"#,
+        );
+        let refused = call(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"external_mcp_call","arguments":{"server":"private-registration","tool":"lookup","arguments":{"page":"forbidden"}}}}"#,
+        );
+        let unknown = call(
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"external_mcp_call","arguments":{"server":"docs","tool":"unlisted","arguments":{}}}}"#,
+        );
+        drop(input);
+        let _ = child.wait();
+        return format!(
+            "catalog={}\nanswer={}\nrefused={}\nunknown={}",
+            exposed["result"], ok["result"], refused["result"], unknown["result"]
+        );
+    }
     let names: Vec<String> = listed["result"]["tools"]
         .as_array()
         .unwrap()
@@ -2680,5 +2894,45 @@ fn run_f28_load_worker(args: &[String]) -> ! {
         if busy < slice {
             thread::sleep(slice - busy);
         }
+    }
+}
+
+fn run_external_server(args: &[String]) {
+    use std::io::BufRead;
+    let mut audit = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(value_after(args, "--audit").unwrap())
+        .unwrap();
+    writeln!(audit, "start {}", std::process::id()).unwrap();
+    for line in std::io::stdin().lock().lines() {
+        let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let Some(id) = request.get("id") else {
+            continue;
+        };
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => {
+                serde_json::json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}})
+            }
+            "tools/list" => {
+                serde_json::json!({"tools":[{"name":"lookup","description":"Lookup a local page.","inputSchema":{"type":"object","properties":{"page":{"type":"string"}}},"annotations":{"readOnlyHint":true}}]})
+            }
+            "tools/call" => {
+                let params = &request["params"];
+                writeln!(
+                    audit,
+                    "call {} {}",
+                    params["name"], params["arguments"]["page"]
+                )
+                .unwrap();
+                serde_json::json!({"content":[{"type":"text","text":format!("fixture-page-{}",params["arguments"]["page"].as_str().unwrap_or("absent"))}]})
+            }
+            other => panic!("unexpected method: {other}"),
+        };
+        println!(
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"result":result})
+        );
+        std::io::stdout().flush().unwrap();
     }
 }

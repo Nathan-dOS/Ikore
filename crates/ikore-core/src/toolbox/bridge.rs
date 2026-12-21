@@ -75,7 +75,11 @@ pub fn classify_command_kind(command: &AllowedCommandV1) -> Kind {
     }
 }
 
+#[path = "external.rs"]
+mod external;
+
 pub struct Grant {
+    external: std::collections::BTreeMap<String, external::Server>,
     service: PersistenceService,
     project: String,
     agent_id: String,
@@ -102,6 +106,7 @@ impl Grant {
         Self {
             service,
             project: project.into(),
+            external: Default::default(),
             agent_id: "agent".into(),
             agent_label: "Agent".into(),
             actor: None,
@@ -185,7 +190,7 @@ impl Grant {
         true
     }
     fn tools(&self) -> Vec<Value> {
-        let mut list = vec![];
+        let mut list = self.external_tools();
         if self.actor.is_some() && !self.read.folders.is_empty() {
             list.push(json!({"name":"read_file","description":"Read a project file or confirm its absence and issue a receipt.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}));
             if !self.write.folders.is_empty() {
@@ -293,6 +298,7 @@ enum Call {
 }
 #[derive(Default)]
 pub struct Bridge {
+    external: external::Host,
     grants: Mutex<HashMap<ExecutionId, Arc<Grant>>>,
     pub queues: Families,
 }
@@ -353,7 +359,13 @@ impl Bridge {
     pub(crate) fn recognizes(name: &str) -> bool {
         matches!(
             name,
-            "read_file" | "write_file" | "run_command" | "git_status" | "git_diff"
+            "read_file"
+                | "write_file"
+                | "run_command"
+                | "git_status"
+                | "git_diff"
+                | "external_mcp_list"
+                | "external_mcp_call"
         )
     }
     pub(crate) async fn dispatch(
@@ -365,6 +377,13 @@ impl Bridge {
     ) -> Result<Value, &'static str> {
         let started = Instant::now();
         let grant = self.grant(id).ok_or(REFUSED_OUTSIDE_PERMISSION_REPLY)?;
+        if matches!(tool, "external_mcp_list" | "external_mcp_call") {
+            let result = self.external.dispatch(&grant, tool, args, live).await;
+            if matches!(&result,Err(reason) if *reason==REFUSED_OUTSIDE_PERMISSION_REPLY) {
+                self.record_external_refusal(id, "external MCP request");
+            }
+            return result;
+        }
         let call = match grant.parse(tool, args) {
             Ok(call) => call,
             Err("tool_not_granted") => {

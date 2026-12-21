@@ -40,6 +40,15 @@ pub trait TerminalUsageRecorder: Send + Sync {
 
 /// Application services required by the CLI subsystem; no callback runs with raw output in logs.
 pub trait TerminalHost: Debug + Send + Sync {
+    /// An alternate CLI is denied unless the host proves this exact compositional attempt
+    /// has a prior quota refusal, an approved reserve and a live dispatch permit.
+    fn quota_retry_account(
+        &self,
+        _db: &rusqlite::Connection,
+        _retry: QuotaRetry<'_>,
+    ) -> Option<ApprovedAccount> {
+        None
+    }
     fn redact_context(&self, text: &str) -> Result<ContextRedaction, String>;
     fn redact_secrets(&self, text: &str) -> Result<RedactionResult, String>;
     fn sanitize_model_text_counted(&self, text: &str) -> Result<RedactionResult, String>;
@@ -209,4 +218,28 @@ pub struct SnapshotPreparation {
     pub categories: Vec<String>,
     pub applied_exceptions: Vec<String>,
     pub original_bytes: usize,
+}
+
+/// Identities of a single fresh repair attempt (or its Path C in-turn continuation)
+/// under a different CLI model.
+pub struct QuotaRetry<'a> {
+    pub project: &'a str,
+    pub pulse: &'a str,
+    pub role: &'a str,
+    pub agent_run: Option<&'a str>,
+    pub llm_execution: Option<&'a str>,
+    pub job: Option<&'a str>,
+    pub parent_run: Option<&'a str>,
+    pub from_backend: Option<&'a str>,
+    pub from_model: Option<&'a str>,
+    pub backend: Option<&'a str>,
+    pub model: Option<&'a str>,
+}
+
+/// Project-scoped account sealed by the approved mandate. A primary account
+/// must not be resolved again through the last globally selected CLI profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovedAccount {
+    Primary,
+    Extra(uuid::Uuid),
 }

@@ -56,6 +56,9 @@ pub struct ApprovedAccessV1 {
     /// Exported message fields; `None` when the pipeline exports nothing.
     pub exported_fields: Option<Vec<String>>,
     pub agents: BTreeMap<String, AgentAccessV1>,
+    /// Fingerprints of the host registrations seen at approval, never credentials.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_servers: BTreeMap<String, String>,
     /// Steps the host runs for the pipeline: commit, push and pull request, checks (`N46`).
     #[serde(default)]
     pub actions: Vec<ActionNodeV1>,
@@ -157,6 +160,7 @@ impl ApprovedAccessV1 {
                     .collect()
             }),
             agents,
+            external_servers: BTreeMap::new(),
             actions: file.actions.clone(),
         }
     }

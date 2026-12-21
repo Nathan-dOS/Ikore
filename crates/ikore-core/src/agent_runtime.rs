@@ -403,8 +403,32 @@ pub(crate) async fn dispatch_llm(
     cancellation: &CancellationToken,
     sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
 ) -> Result<LlmCallOutput, AgentRuntimeError> {
+    dispatch_with_session(gateway, terminals, request, cancellation, sky, None).await
+}
+
+pub(crate) async fn dispatch_with_session(
+    gateway: &dyn LlmGateway,
+    terminals: Option<&std::sync::Arc<TerminalService>>,
+    request: &LlmRequest,
+    cancellation: &CancellationToken,
+    sky: Option<&crate::sky_host::agent_session::AgentSkySession>,
+    author: Option<&(String, String)>,
+) -> Result<LlmCallOutput, AgentRuntimeError> {
     let completion = match (terminals, sky) {
-        (Some(terminals), Some(sky)) => sky.run_llm_cli(terminals, request, cancellation).await,
+        (Some(terminals), Some(sky)) => {
+            sky.run_llm_with_session(terminals, request, cancellation, author)
+                .await
+        }
+        (Some(terminals), None) if author.is_some() => {
+            let mut turn = ikore_terminal::sky_mcp::SkyCliTurn::default();
+            if let Some((session, run)) = author {
+                turn.resume_session_id = Some(session.clone());
+                turn.parent_run_id = Some(run.clone());
+            }
+            terminals
+                .execute_llm_sky_turn(request, cancellation, turn)
+                .await
+        }
         (Some(terminals), None) => terminals.execute_llm_request(request, cancellation).await,
         (None, _) => Ok(None),
     }
@@ -454,6 +478,11 @@ pub(crate) async fn dispatch_llm(
             execution_id: Some(completion.terminal_run_id),
             estimated_cost_usd: None,
         });
+    }
+    if author.is_some() {
+        return Err(AgentRuntimeError::Schema(
+            "The original author session is unavailable.".into(),
+        ));
     }
     if sky.is_some() || request.pulsation_id.is_some() {
         crate::sky_host::agent_session::unavailable_api_route();

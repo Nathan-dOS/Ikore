@@ -223,3 +223,61 @@ fn interrupted_v113_does_not_invent_architecture_or_invalidate_existing_work() {
     let after = table_sql(&path);
     assert!(before.iter().all(|t| after.contains(t)));
 }
+
+#[test]
+fn v114_adds_authority_records_without_inventing_grants_for_old_runs() {
+    let (data, _root, path) = populated_database(113);
+    Connection::open(&path).unwrap().execute("UPDATE forge_creations SET approved_plan_version=1,approved_brief_version=1 WHERE id='cre-v111'",[]).unwrap();
+    let before = table_sql(&path);
+    let tables = [
+        "pipeline_execution_servers",
+        "pipeline_schedule_revisions",
+        "pipeline_join_revisions",
+        "pipeline_terminal_accounts",
+        "star_repair_conflicts",
+    ];
+    {
+        let mut db = Connection::open(&path).unwrap();
+        let tx = db.transaction().unwrap();
+        let sql = fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../ikore-core/migrations/V114__pipeline_execution_authority.sql"),
+        )
+        .unwrap();
+        tx.execute_batch(&sql).unwrap();
+        for table in tables {
+            tx.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        }
+        drop(tx);
+    }
+    assert_eq!(before, table_sql(&path));
+    for _ in 0..2 {
+        let service = PersistenceService::initialize(data.path()).unwrap();
+        assert_eq!(
+            service
+                .feature_creation("cre-v111")
+                .unwrap()
+                .unwrap()
+                .approved_versions,
+            Some((1, 1))
+        );
+        let db = Connection::open(&path).unwrap();
+        for key in [
+            "PRAGMA user_version",
+            "SELECT count(*) FROM refinery_schema_history WHERE version=114",
+            "SELECT count(*) FROM pipeline_executions WHERE id='exec-v111' AND status='running'",
+        ] {
+            assert_eq!(db.query_row(key, [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        }
+        for table in tables {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+    let after = table_sql(&path);
+    assert!(before.iter().all(|t| after.contains(t)));
+}

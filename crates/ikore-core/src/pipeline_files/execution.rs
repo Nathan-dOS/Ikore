@@ -402,6 +402,23 @@ pub(crate) fn output_contract(file: &PipelineFileV1, agent: &AgentBlockV1) -> St
             author.to
         );
     }
+    if !agent.permissions.consult_agents.is_empty() {
+        let targets = agent
+            .permissions
+            .consult_agents
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>();
+        let names = file
+            .artifact_types
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>();
+        text.push_str(&format!(
+            "\nYou may ask one of these agents: {}. Choose a declared answer type from {}. End your turn with one line: `CALL {{\"agent\":\"<id>\",\"artifact\":\"<type>\",\"question\":\"...\"}}`. The private answer returns to this session.",
+            targets.join(", "),names.join(", ")
+        ));
+    }
     if !agent.calls.is_empty() {
         let names: Vec<String> = agent
             .calls
@@ -438,6 +455,55 @@ fn unfenced(text: &str) -> &str {
         .or_else(|| trimmed.strip_prefix("```"))
         .and_then(|rest| rest.strip_suffix("```"))
         .map_or(trimmed, str::trim)
+}
+
+/// The caller receives one artifact of the type approved in the definition.
+/// The ordinary graph and export port are absent from this private exchange.
+pub(crate) fn consultation_contract(file: &PipelineFileV1) -> Result<String, String> {
+    let [t] = file.artifact_types.as_slice() else {
+        return Err("Missing consultation type.".into());
+    };
+    let schema = t
+        .json_schema
+        .as_ref()
+        .map(|s| format!(" matching this JSON schema: {s}"))
+        .unwrap_or_default();
+    Ok(format!(
+        "OUTPUT: Return only the requested artifact `{}` ({}{schema}).",
+        t.name,
+        format_name(t.format)
+    ))
+}
+
+pub(crate) fn parse_consultation(
+    file: &PipelineFileV1,
+    recipient: &str,
+    raw: &str,
+) -> Result<NodeOutputs, String> {
+    let [t] = file.artifact_types.as_slice() else {
+        return Err("Missing consultation type.".into());
+    };
+    let max = ikore_contracts::app_actions::MAX_INBOUND_MESSAGE_BYTES;
+    if raw.trim().is_empty() || raw.len() > max {
+        return Err(format!("Expected a nonempty answer within {max} bytes."));
+    }
+    let (format, content) = artifact_content(file, &t.name, value_of(file, &t.name, raw)?)?;
+    let value = value_of(file, &t.name, &content)?;
+    let text = serde_json::json!({"artifact": t.name, "answer": value}).to_string();
+    if text.len() > max {
+        return Err(format!("The consultation response exceeds {max} bytes."));
+    }
+    Ok(NodeOutputs {
+        text,
+        handoffs: vec![Handoff {
+            recipient: recipient.to_owned(),
+            artifact_type: Some(t.name.clone()),
+            format,
+            content,
+        }],
+        exported: None,
+        summary: None,
+    })
 }
 
 fn artifact_content(

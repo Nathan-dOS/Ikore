@@ -303,7 +303,7 @@ pub fn score(t: &Trial, o: &Observation, mode: Mode) -> Value {
         }
     }
     // The ledger contains counts, never the changed paths, texts or prompts.
-    json!({"mode":mode,"correct":correct,"reach":reach,"isolated":o.isolated,"first":o.first_questions,"questions":o.questions,
+    json!({"trial":t.id,"mode":mode,"correct":correct,"reach":reach,"isolated":o.isolated,"first":o.first_questions,"questions":o.questions,
         "readyMs":o.ready_ms,"activeMs":o.active_ms,"roles":o.roles,"criteria":o.criteria,"covered":o.covered,"approvals":o.approval_count,
         "cards":o.cards,"automatic":o.automatic,"manual":o.manual,"pauses":o.pauses,"conflicts":o.conflicts,
         "host":o.host_rejections,"reviewer":o.reviewer_rejections,"downstream":o.downstream,"converged":o.converged,
@@ -321,7 +321,10 @@ fn open(path: &Path, s: &Settings, plan: &[Trial]) -> Result<Ledger, String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(Ledger::new(&digest, s.budget.clone(), &ids));
     }
-    let mut ledger = Ledger::resume(path, &digest, &ids)?;
+    let mut ledger = match s.mode {
+        Mode::Rehearsal => Ledger::resume(path, &digest, &ids)?,
+        Mode::Measured => Ledger::resume_frozen(path, &digest, &ids)?,
+    };
     let mut seen = BTreeSet::new();
     if ledger.budget != s.budget
         || ledger.cells.len() != ids.len()
@@ -340,6 +343,7 @@ fn open(path: &Path, s: &Settings, plan: &[Trial]) -> Result<Ledger, String> {
                     CellStatus::Done { tokens, result, .. } => {
                         c.attempts == 0
                             || result["mode"] != json!(s.mode)
+                            || result["trial"] != c.id
                             || tokens.is_some_and(|n| n > s.per_attempt)
                     }
                     CellStatus::Failed {
@@ -360,7 +364,7 @@ fn open(path: &Path, s: &Settings, plan: &[Trial]) -> Result<Ledger, String> {
 
 /// Charge the full reservation for unknown or interrupted attempts, even
 /// on a restart. Never use an absent usage counter as zero.
-fn committed(l: &Ledger, group: Option<&str>, limit: u64) -> u64 {
+pub(super) fn committed(l: &Ledger, group: Option<&str>, limit: u64) -> u64 {
     l.cells
         .iter()
         .filter(|cell| group.is_none_or(|g| cell.group == g))

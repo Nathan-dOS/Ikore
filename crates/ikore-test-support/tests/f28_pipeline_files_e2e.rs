@@ -305,6 +305,7 @@ fn a_saved_yaml_runs_through_the_production_lane_and_hands_each_answer_on() {
     harness.shut_down();
 }
 
+#[cfg(windows)]
 const TOOLBOX: &str = "\
 schemaVersion: 1
 name: Docs reader
@@ -361,4 +362,158 @@ fn a_repository_agent_reaches_its_granted_tools_and_is_refused_outside_them() {
         .unwrap();
     assert!(refusals >= 1, "the refusal is recorded");
     harness.shut_down();
+}
+
+#[cfg(windows)]
+#[test]
+fn only_a_granted_registered_server_crosses_the_host_bridge_and_the_ceiling_can_revoke_it() {
+    use ikore_core::mcp::pool::ExternalMcpServerConfig;
+    use ikore_core::pipeline_files::registry::ProjectAccessCeiling;
+    let _fixtures = Fixtures::install();
+    let mut h = Harness::start();
+    std::fs::create_dir_all(h.root().join("observatory")).unwrap();
+    std::fs::write(
+        h.root().join("observatory/sky.toml"),
+        "format_version = 1\n",
+    )
+    .unwrap();
+    let yaml = TOOLBOX
+        .replace(
+            "pipeline-step-fixture:toolbox-mcp",
+            "pipeline-step-fixture:external-mcp",
+        )
+        .replace("readFiles: {folders: [docs]}", "externalMcp: [docs]");
+    let sha = h.save("external", &yaml, None);
+    h.service
+        .activate_pipeline(&h.project, "external", &sha)
+        .unwrap();
+    let run = || {
+        let id = h.start_manual("external", "Read it.");
+        h.wait_finished(&id)
+    };
+    let unknown = run();
+    assert_eq!(unknown.status, ExecutionStatus::Failed);
+    assert!(
+        unknown
+            .node("reader")
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("not registered"),
+        "{unknown:?}"
+    );
+    let audit = tempfile::tempdir().unwrap();
+    for id in ["docs", "private-registration"] {
+        h.service
+            .save_external_mcp_server(&ExternalMcpServerConfig {
+                id: id.into(),
+                name: id.into(),
+                command: env!("CARGO_BIN_EXE_cli_fixture").into(),
+                args: vec![
+                    "--mode".into(),
+                    "f28-external-server".into(),
+                    "--audit".into(),
+                    audit.path().join(id).to_string_lossy().into_owned(),
+                ],
+                env_var_refs: vec![],
+                active_by_default: true,
+            })
+            .unwrap();
+    }
+    let blocked = || {
+        let state = h
+            .service
+            .resolve_runnable_pipeline(&h.project, "external")
+            .unwrap();
+        assert!(state.is_err(), "a new server destination must be confirmed");
+    };
+    let approve = || {
+        h.service
+            .activate_pipeline(&h.project, "external", &sha)
+            .unwrap();
+    };
+    blocked();
+    approve();
+    let good = run();
+    assert_eq!(good.status, ExecutionStatus::Completed, "{good:?}");
+    let text = good.node("reader").unwrap().output_text.as_deref().unwrap();
+    assert!(
+        text.contains("lookup") && text.contains("fixture-page-28"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches(ikore_core::host::permissions::REFUSED_OUTSIDE_PERMISSION_REPLY)
+            .count(),
+        2,
+        "{text}"
+    );
+    assert!(!audit.path().join("private-registration").exists());
+    let calls = std::fs::read_to_string(audit.path().join("docs")).unwrap();
+    assert_eq!(
+        calls.lines().filter(|s| s.starts_with("start ")).count(),
+        1,
+        "one shared session for list and call"
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|s| s.starts_with("call "))
+            .collect::<Vec<_>>(),
+        [r#"call "lookup" "28""#]
+    );
+    let refused:i64=rusqlite::Connection::open(h.service.database_path()).unwrap().query_row(
+        "SELECT COUNT(*) FROM permission_refusal_events WHERE project_id=?1 AND agent_id='reader'",
+        [&h.project],|r|r.get(0)
+    ).unwrap();
+    assert!(refused >= 2);
+    let mut server = h.service.get_external_mcp_server("docs").unwrap().unwrap();
+    let changed = audit.path().join("changed");
+    server.args[3] = changed.to_string_lossy().into_owned();
+    h.service.save_external_mcp_server(&server).unwrap();
+    blocked();
+    assert!(!changed.exists());
+    approve();
+    let replay = h.service.rerun_pipeline_execution(&good.id, None).unwrap();
+    let refused = h.wait_finished(&replay);
+    assert_ne!(
+        refused.status,
+        ExecutionStatus::Completed,
+        "an old grant cannot reach a replacement"
+    );
+    assert!(!changed.exists());
+    assert_eq!(run().status, ExecutionStatus::Completed);
+    assert!(changed.exists());
+    h.service.delete_external_mcp_server("docs").unwrap();
+    server.args[3] = audit.path().join("new").to_string_lossy().into_owned();
+    h.service.save_external_mcp_server(&server).unwrap();
+    blocked();
+    assert!(!audit.path().join("new").exists());
+    approve();
+    h.service
+        .set_project_access_ceiling(
+            &h.project,
+            ProjectAccessCeiling {
+                external_mcp: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let denied = run();
+    assert_eq!(denied.status, ExecutionStatus::Failed, "{denied:?}");
+    assert!(
+        denied
+            .node("reader")
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("project ceiling"),
+        "{denied:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(audit.path().join("docs")).unwrap(),
+        calls
+    );
+    h.shut_down();
 }

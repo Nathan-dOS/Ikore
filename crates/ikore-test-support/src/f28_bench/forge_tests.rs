@@ -294,3 +294,37 @@ fn a_live_attempt_cannot_be_replayed_by_a_second_executor() {
         assert_eq!(resumed.cells, ledger.cells);
     });
 }
+
+#[test]
+fn q49_measured_recovery_cannot_recreate_a_missing_reservation() {
+    // No measured result is produced. Simulate a truncated journal before dispatch.
+    let dir = tempdir().unwrap();
+    let p = dir.path().join("unsafe.json");
+    let mut s = run_settings();
+    s.mode = Mode::Measured;
+    let mut l = open(&p, &s, &plan(&s).unwrap()).unwrap();
+    assert!(matches!(l.next_cell(), Next::Run(_)));
+    l.cells.remove(0);
+    l.save(&p).unwrap();
+    let bytes = std::fs::read(&p).unwrap();
+    assert!(
+        execute(&p, &s, |_, _| panic!(
+            "lost reservation was treated as available"
+        ))
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+}
+
+#[test]
+fn q49_forge_refuses_the_receipt_of_a_different_repetition() {
+    let dir = tempdir().unwrap();
+    let p = dir.path().join("paired.json");
+    let s = run_settings();
+    let mut l = execute(&p, &s, deliver).unwrap();
+    let receipt = l.cells[1].status.clone();
+    assert_ne!(l.cells[0].id, l.cells[1].id);
+    l.cells[0].status = receipt;
+    l.save(&p).unwrap();
+    assert!(execute(&p, &s, |_, _| panic!("misattributed receipt")).is_err());
+}

@@ -2076,6 +2076,26 @@ impl TerminalRepository {
             if let Some((frozen_backend, frozen_model)) = frozen
                 && (frozen_backend.as_deref() != request.backend.map(CliBackend::as_str)
                     || frozen_model.as_deref() != request.model.as_deref())
+                && !(slot_kind == "ephemeral"
+                    && self
+                        .host
+                        .quota_retry_account(
+                            &transaction,
+                            crate::host::QuotaRetry {
+                                project: &request.project_id,
+                                pulse: pulsation_id,
+                                role: role.as_str(),
+                                agent_run: request.agent_run_id.as_deref(),
+                                llm_execution: request.llm_execution_id.as_deref(),
+                                job: request.job_id.as_deref(),
+                                parent_run: request.parent_run_id.as_deref(),
+                                from_backend: frozen_backend.as_deref(),
+                                from_model: frozen_model.as_deref(),
+                                backend: request.backend.map(CliBackend::as_str),
+                                model: request.model.as_deref(),
+                            },
+                        )
+                        .is_some())
             {
                 return Err(TerminalError::ModelMismatch {
                     expected: format!(
@@ -5301,6 +5321,44 @@ fn resolve_cli_account_id(
         .transpose()
 }
 
+// Composition and file pipelines bind a project account. Never inherit a global
+// interactive selection from some other project (N107).
+fn pipeline_directory(
+    db_path: &Path,
+    project: &str,
+    backend: CliBackend,
+) -> Result<isolation::RunDirectory, TerminalError> {
+    let db = crate::history::open(db_path)?;
+    let selected: Option<String> = db
+        .query_row(
+            "SELECT account_id FROM project_cli_accounts
+        WHERE project_id=?1 AND backend=?2",
+            params![project, backend.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let account = match selected.as_deref() {
+        Some(id) if id != "primary" => {
+            let registered: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cli_accounts WHERE id=?1 AND backend=?2)",
+                params![id, backend.as_str()],
+                |r| r.get(0),
+            )?;
+            if !registered {
+                return Err(TerminalError::Validation(
+                    "The selected CLI account is unavailable.".into(),
+                ));
+            }
+            Some(uuid::Uuid::parse_str(id).map_err(|e| TerminalError::Validation(e.to_string()))?)
+        }
+        _ => None,
+    };
+    Ok(isolation::RunDirectory::new(
+        db_path.parent().unwrap_or(Path::new(".")),
+        account,
+    )?)
+}
+
 fn profile_directory_for_project(
     db_path: &Path,
     project_id: Option<&str>,
@@ -5352,6 +5410,28 @@ impl TerminalService {
     ) -> Result<Self, TerminalError> {
         let db_path = db_path.into();
         let quota = Arc::new(crate::quota::QuotaMeter::new(db_path.clone()));
+        Self::new_with_quota(db_path, runtime, event_sink, host, quota)
+    }
+
+    /// Isolated constructor whose quota meter never touches host CLI sessions or credentials.
+    pub fn new_with_offline_quota(
+        db_path: impl Into<PathBuf>,
+        runtime: Handle,
+        event_sink: Arc<dyn TerminalEventSink>,
+        host: Arc<dyn TerminalHost>,
+    ) -> Result<Self, TerminalError> {
+        let db_path = db_path.into();
+        let quota = Arc::new(crate::quota::QuotaMeter::offline(db_path.clone()));
+        Self::new_with_quota(db_path, runtime, event_sink, host, quota)
+    }
+
+    fn new_with_quota(
+        db_path: PathBuf,
+        runtime: Handle,
+        event_sink: Arc<dyn TerminalEventSink>,
+        host: Arc<dyn TerminalHost>,
+        quota: Arc<crate::quota::QuotaMeter>,
+    ) -> Result<Self, TerminalError> {
         let repository =
             TerminalRepository::new(db_path.clone(), host.clone()).with_quota_meter(quota.clone());
         repository.recover_interrupted_runs()?;
@@ -5760,6 +5840,25 @@ impl TerminalService {
     where
         F: std::future::Future<Output = Vec<CliAvailability>>,
     {
+        let runtime = self.runtime.clone();
+        let host = self.host.clone();
+        let db_path = self.repository.db_path.clone();
+        self.discovery_for_launch_with_background(backend, discover, move || {
+            scan_cli_discovery(runtime, host, db_path)
+        })
+        .await
+    }
+
+    async fn discovery_for_launch_with_background<F, B>(
+        &self,
+        backend: CliBackend,
+        discover: impl FnOnce() -> F,
+        background_discover: impl FnOnce() -> B + Send + 'static,
+    ) -> Vec<CliAvailability>
+    where
+        F: std::future::Future<Output = Vec<CliAvailability>>,
+        B: std::future::Future<Output = Vec<CliAvailability>> + Send + 'static,
+    {
         let snapshot = self
             .discovery_cache
             .lock()
@@ -5778,7 +5877,7 @@ impl TerminalService {
                 }) =>
             {
                 if !fresh {
-                    self.refresh_discovery_in_background();
+                    self.refresh_discovery_in_background_with(background_discover);
                 }
                 items
             }
@@ -5804,18 +5903,18 @@ impl TerminalService {
         }
     }
 
-    fn refresh_discovery_in_background(&self) {
+    fn refresh_discovery_in_background_with<B>(&self, discover: impl FnOnce() -> B + Send + 'static)
+    where
+        B: std::future::Future<Output = Vec<CliAvailability>> + Send + 'static,
+    {
         use std::sync::atomic::Ordering;
         if self.discovery_refreshing.swap(true, Ordering::SeqCst) {
             return;
         }
         let cache = self.discovery_cache.clone();
         let refreshing = self.discovery_refreshing.clone();
-        let runtime = self.runtime.clone();
-        let host = self.host.clone();
-        let db_path = self.repository.db_path.clone();
         self.runtime.spawn(async move {
-            let items = scan_cli_discovery(runtime, host, db_path).await;
+            let items = discover().await;
             store_cli_discovery(&cache, items);
             refreshing.store(false, Ordering::SeqCst);
         });
@@ -6762,8 +6861,36 @@ impl TerminalService {
         let executable = availability
             .executable_path
             .ok_or_else(|| TerminalError::NotFound(format!("{} CLI", request.backend.label())))?;
-        let hardening_guard =
-            self.launch_directory_for_project(&request.project_id, request.backend)?;
+        let pipeline = request.slot_id.starts_with("pipeline:");
+        let hardening_guard = if pipeline {
+            pipeline_directory(
+                &self.repository.db_path,
+                &request.project_id,
+                request.backend,
+            )?
+        } else {
+            self.launch_directory_for_project(&request.project_id, request.backend)?
+        };
+        if pipeline && let Some(parent) = sky.parent_run_id.as_deref() {
+            let authorized:bool=self.repository.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM terminal_runs t JOIN pipeline_terminal_accounts a
+                  ON a.terminal_run_id=t.id WHERE t.id=?1 AND a.account_id=?2 AND t.project_id=?3
+                  AND t.slot_id=?4 AND t.backend=?5 AND t.model IS ?6 AND t.native_session_id=?7
+                  AND t.detected_cli_version=?8 AND t.adapter_contract_version=1 AND t.status='completed')",
+                params![parent,hardening_guard.account_id(),request.project_id,request.slot_id,request.backend.as_str(),
+                    request.model,sky.resume_session_id,availability.version],|r|r.get(0))?;
+            // A Path C follow-up delivers a tool result within one CLI turn. It
+            // still needs the same parent, account, adapter, slot and workspace.
+            // Cross-pipeline calls also require a persisted session at placement.
+            if !authorized
+                || (!sky.path_c && !resume_capability(request.backend).can_resume_pipeline_session)
+            {
+                return Err(TerminalError::Validation(
+                    "The original CLI session, account or adapter changed. The call cannot resume."
+                        .into(),
+                ));
+            }
+        }
         let mut schema_guard = None;
         let schema_file = match (&request.schema, request.backend) {
             (Some(schema), CliBackend::Codex) => {
@@ -6858,6 +6985,12 @@ impl TerminalService {
         let run = self
             .repository
             .set_adapter_metadata(&run.id, availability.version.as_deref())?;
+        if pipeline {
+            self.repository.connection()?.execute(
+                "INSERT INTO pipeline_terminal_accounts(terminal_run_id,account_id) VALUES(?1,?2)",
+                params![run.id, hardening_guard.account_id()],
+            )?;
+        }
         if request.allow_cli_subagents
             && let Ok(conn) = self.repository.connection()
         {
@@ -7035,7 +7168,44 @@ impl TerminalService {
         // Specialty overrides may change effort only; a stale or conflicting
         // transport/model override is a structural host failure.
         let mut config = config;
+        let mut reserve_account = None;
         if let Some(unit) = &request.dispatch.unit {
+            if unit.frozen_transport == "cli"
+                && config.execution_mode == AgentExecutionMode::CliProcess
+                && let Some(pulse) = request.pulsation_id.as_deref()
+                && let Some(backend) = unit.frozen_backend.as_deref().and_then(CliBackend::parse)
+                && backend != config.backend
+                && matches!(
+                    &request.target,
+                    ikore_contracts::AgentExecutionTarget::Ephemeral { .. }
+                )
+                && (sky.parent_run_id.is_none() || sky.path_c)
+                && let Some(authorized_account) = host.quota_retry_account(
+                    &self.repository.connection()?,
+                    crate::host::QuotaRetry {
+                        project: &request.project_id,
+                        pulse,
+                        role: agent_role.as_str(),
+                        agent_run: request.agent_run_id.as_deref(),
+                        llm_execution: Some(request.execution_id.0.as_str()),
+                        job: request.job_id.as_deref(),
+                        parent_run: sky.parent_run_id.as_deref(),
+                        from_backend: Some(config.backend.as_str()),
+                        from_model: config.model.as_deref(),
+                        backend: Some(backend.as_str()),
+                        model: Some(unit.frozen_model.as_str()),
+                    },
+                )
+            {
+                reserve_account = Some(authorized_account);
+                config.backend = backend;
+                config.model = Some(unit.frozen_model.clone());
+                config.model_profile = None;
+                config.thinking_level = ThinkingLevel::Default;
+                config.custom_executable = None;
+                config.custom_args.clear();
+                config.custom_risk_ack = false;
+            }
             let selected_transport = if config.execution_mode == AgentExecutionMode::CliProcess {
                 "cli"
             } else {
@@ -7062,7 +7232,8 @@ impl TerminalService {
                 });
             }
         }
-        if let Some(unit) = &request.dispatch.unit
+        if reserve_account.is_none()
+            && let Some(unit) = &request.dispatch.unit
             && let Some(specialty) = self
                 .repository
                 .specialty_override(&request.project_id, &unit.executor_kind)?
@@ -7209,8 +7380,43 @@ impl TerminalService {
                 )
             }
         };
-        let hardening_guard =
-            self.launch_directory_for_project(&request.project_id, config.backend)?;
+        let hardening_guard = if let Some(authorized) = reserve_account {
+            // Use the exact account the host approved. Global selection can change
+            // while the CLI is being discovered, even from an unrelated project.
+            let account = match authorized {
+                crate::host::ApprovedAccount::Primary => None,
+                crate::host::ApprovedAccount::Extra(id) => Some(id),
+            };
+            isolation::RunDirectory::new(
+                self.repository.db_path.parent().unwrap_or(Path::new(".")),
+                account,
+            )?
+        } else if request.dispatch.unit.is_some() {
+            pipeline_directory(
+                &self.repository.db_path,
+                &request.project_id,
+                config.backend,
+            )?
+        } else {
+            self.launch_directory_for_project(&request.project_id, config.backend)?
+        };
+        if let Some(unit) = &request.dispatch.unit
+            && let Some(parent) = sky.parent_run_id.as_deref()
+        {
+            let permitted:bool=self.repository.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM terminal_runs t JOIN pipeline_terminal_accounts p ON p.terminal_run_id=t.id
+                  WHERE t.id=?1 AND t.slot_kind='ephemeral' AND t.slot_id=?2 AND t.project_id=?3 AND t.pulsation_id=?4
+                    AND t.backend=?5 AND t.model IS ?6 AND t.native_session_id=?7 AND t.status='completed'
+                    AND t.detected_cli_version=?8 AND t.adapter_contract_version=1 AND p.account_id=?9)",
+                params![parent,format!("ephemeral:{}:{}",unit.stage_execution_id,unit.unit_id),request.project_id,
+                    request.pulsation_id,config.backend.as_str(),config.model,sky.resume_session_id,detected_version,
+                    hardening_guard.account_id()],|r|r.get(0))?;
+            if !permitted {
+                return Err(TerminalError::Validation(
+                    "This unit cannot resume the selected session.".into(),
+                ));
+            }
+        }
         let mut schema_guard = None;
         let schema = match &request.response_format {
             ResponseFormat::JsonSchema { schema, .. } if !sky.path_c => {
@@ -7386,6 +7592,12 @@ impl TerminalService {
         let run = self
             .repository
             .set_adapter_metadata(&run.id, detected_version.as_deref())?;
+        if request.dispatch.unit.is_some() {
+            self.repository.connection()?.execute(
+                "INSERT INTO pipeline_terminal_accounts(terminal_run_id,account_id) VALUES(?1,?2)",
+                params![run.id, hardening_guard.account_id()],
+            )?;
+        }
         if request.dispatch.allow_cli_subagents
             && let Ok(conn) = self.repository.connection()
         {

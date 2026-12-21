@@ -386,16 +386,45 @@ pub(crate) fn host_tree(
         CheckpointKind::Question => (format!("`{label}` asks you"), Tone::Info),
         CheckpointKind::LoopExhausted => (format!("`{label}` needs your decision"), Tone::Warning),
     };
-    ComponentTreeV1 {
+    let mut tree = ComponentTreeV1 {
         schema_version: COMPONENT_TREE_SCHEMA_VERSION,
         provenance: TreeProvenance::Host,
         root: vec![ComponentV1::CheckpointCard {
-            title,
+            title: clip(&title),
             summary: None,
             tone,
             children,
         }],
+    };
+    // The card is only a projection. Keep the question/answers, output and history intact.
+    // Never offer a partial set of choices as though it were complete.
+    let incomplete = question.is_some_and(|q| {
+        q.options.len() > ikore_contracts::validation::MAX_LIST_ITEMS
+            || q.options
+                .iter()
+                .any(|o| o.label.trim().is_empty() || clip(&o.label) != o.label)
+    });
+    if incomplete
+        || !tree.within_byte_budget()
+        || !tree
+            .validate(ikore_contracts::component_tree::TreeProfile::CheckpointReview)
+            .is_empty()
+    {
+        tree.root = vec![ComponentV1::CheckpointCard {
+            title: "Checkpoint details".into(),
+            tone,
+            summary: Some(
+                "This preview exceeded its limits or has invalid choices. Review the full details before answering."
+                    .into(),
+            ),
+            children: vec![ComponentV1::Metric {
+                label: "Return rounds".into(),
+                value: rounds.to_string(),
+                unit: None,
+            }],
+        }];
     }
+    tree
 }
 
 /// Keeps a text within the tree's text ceiling, on a character boundary.

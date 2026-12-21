@@ -108,6 +108,7 @@ pub fn derive_issued(inputs: &IssueInputs<'_>) -> Result<ExecutionMandateV1, Str
         capabilities: MandateCapabilities {
             executors: executor_capabilities(),
             transports,
+            model_reserves: Vec::new(),
             recipe_policy_sha256: recipe_policy_sha256()
                 .map_err(|error| error.message)?
                 .as_str()
@@ -135,6 +136,9 @@ pub fn amend_transport(
     next.capabilities
         .transports
         .retain(|existing| existing.role != transport.role);
+    next.capabilities
+        .model_reserves
+        .retain(|item| item.role != transport.role);
     next.capabilities.transports.push(transport);
     next.capabilities
         .transports

@@ -486,7 +486,7 @@ fn read_app(
     Ok(reads)
 }
 
-fn ceiling_in(db: &Connection, project_id: &str) -> Result<ProjectAccessCeiling, Error> {
+pub(crate) fn ceiling_in(db: &Connection, project_id: &str) -> Result<ProjectAccessCeiling, Error> {
     Ok(db
         .query_row(
             "SELECT repository_edit, run_commands, internet, external_mcp
@@ -612,6 +612,79 @@ fn sync_in(
     Ok(())
 }
 
+fn access_in(db: &Connection, file: &PipelineFileV1) -> Result<ApprovedAccessV1, Error> {
+    let mut access = ApprovedAccessV1::of(file);
+    for id in access.agents.values().flat_map(|agent| &agent.external_mcp) {
+        if !access.external_servers.contains_key(id) {
+            let hash = crate::mcp::pool::external_server_in(db, id)?
+                .filter(|config| config.validate().is_ok())
+                .map(|config| config.config_hash())
+                .unwrap_or_default();
+            access.external_servers.insert(id.clone(), hash);
+        }
+    }
+    Ok(access)
+}
+
+fn approved_access(activation: &Activation) -> Result<ApprovedAccessV1, Error> {
+    serde_json::from_str(&activation.approved_access)
+        .map_err(|error| Error::Runtime(format!("Approved access is unreadable: {error}")))
+}
+
+/// Check again inside the execution transaction, including for linked and queued work.
+pub(crate) fn approved_in(
+    db: &Connection,
+    project: &str,
+    definition: &RunnableDefinition,
+) -> Result<bool, Error> {
+    let Some(activation) = activation_in(db, project, &definition.pipeline_id)? else {
+        return Ok(false);
+    };
+    Ok(activation.state == "active"
+        && activation.approved_sha == definition.content_sha256
+        && approved_access(&activation)?.external_servers
+            == access_in(db, &definition.file)?.external_servers)
+}
+
+pub(crate) fn pin_servers_in(
+    db: &Connection,
+    execution: &str,
+    file: &PipelineFileV1,
+) -> Result<(), Error> {
+    for agent in &file.agents {
+        for id in &agent.permissions.external_mcp {
+            if let Some(config) = crate::mcp::pool::external_server_in(db, id)? {
+                db.execute("INSERT OR IGNORE INTO pipeline_execution_servers(execution_id,agent_id,server_id,config_hash)
+                     VALUES(?1,?2,?3,?4)",params![execution,agent.id.as_str(),id,config.config_hash()])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn servers_match_in(
+    db: &Connection,
+    execution: &str,
+    agent: &str,
+    ids: &[String],
+) -> Result<bool, Error> {
+    for id in ids {
+        let Some(config) = crate::mcp::pool::external_server_in(db, id)? else {
+            return Ok(false);
+        };
+        let pinned: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pipeline_execution_servers
+             WHERE execution_id=?1 AND agent_id=?2 AND server_id=?3 AND config_hash=?4)",
+            params![execution, agent, id, config.config_hash()],
+            |r| r.get(0),
+        )?;
+        if !pinned {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn rejudge_activation(
     db: &Connection,
     project_id: &str,
@@ -625,7 +698,11 @@ fn rejudge_activation(
     if activation.state == "disabled" {
         return Ok(());
     }
-    if parsed.content_sha256 == activation.approved_sha {
+    let approved = approved_access(&activation)?;
+    let current = access_in(db, &parsed.file)?;
+    if parsed.content_sha256 == activation.approved_sha
+        && current.external_servers == approved.external_servers
+    {
         db.execute(
             "UPDATE pipeline_activations
                 SET state='active', pending_sha256=NULL, pending_changes_json=NULL, updated_at=?3
@@ -634,10 +711,22 @@ fn rejudge_activation(
         )?;
         return Ok(());
     }
-    let approved: ApprovedAccessV1 = serde_json::from_str(&activation.approved_access)
-        .map_err(|error| Error::Runtime(format!("Approved access is unreadable: {error}")))?;
-    let current = ApprovedAccessV1::of(&parsed.file);
     let mut changes = access_changes(&approved, &current);
+    for (id, hash) in &current.external_servers {
+        if approved.external_servers.get(id) != Some(hash) {
+            changes.push(AccessChange {
+                agent: None,
+                what: format!("externalMcp registration: {id}"),
+                before: approved
+                    .external_servers
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default(),
+                after: hash.clone(),
+                widening: true,
+            });
+        }
+    }
     // A revision that would close a cycle of pipelines never runs unconfirmed (`§11.2`); the
     // confirmation itself refuses it until the cycle is gone.
     if let Some(cycle) = crate::persistence_service::pipeline_calls::pipeline_cycle_in(
@@ -706,7 +795,7 @@ fn approve_in(
             project_id,
             pipeline_id,
             parsed.content_sha256,
-            json(&ApprovedAccessV1::of(&parsed.file))?,
+            json(&access_in(db, &parsed.file)?)?,
             now
         ],
     )?;
@@ -1069,12 +1158,16 @@ impl PersistenceService {
         // Only an approved pipeline takes the developer's own save as approval (`F28-Q53`). A
         // revision still waiting for confirmation keeps waiting: an unrelated save must not
         // approve a widening the developer never saw as a diff (`F28-Q47`).
-        let was_active = matches!(
-            activation_in(&tx, &request.project_id, &pipeline_id)?
-                .map(|a| a.state)
-                .as_deref(),
-            Some("active")
-        );
+        let was_active = match activation_in(&tx, &request.project_id, &pipeline_id)? {
+            Some(a) if a.state == "active" => {
+                let old = approved_access(&a)?;
+                access_in(&tx, &parsed.file)?
+                    .external_servers
+                    .iter()
+                    .all(|(id, hash)| old.external_servers.get(id) == Some(hash))
+            }
+            _ => false,
+        };
         sync_in(
             &tx,
             &request.project_id,

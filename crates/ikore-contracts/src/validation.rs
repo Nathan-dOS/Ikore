@@ -119,6 +119,25 @@ pub(crate) fn relative_path_problems(entry: &str) -> Vec<RelativePathProblem> {
     problems
 }
 
+/// Count compact JSON, including escaping and envelope fields, without allocating a
+/// second copy of the payload. Stop as soon as the caller's budget is exhausted.
+pub(crate) fn fits_json_budget(value: &impl serde::Serialize, limit: usize) -> bool {
+    struct Budget(usize);
+    impl std::io::Write for Budget {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(buf.len())
+                .ok_or_else(|| std::io::Error::other("JSON budget exceeded"))?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(limit), value).is_ok()
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

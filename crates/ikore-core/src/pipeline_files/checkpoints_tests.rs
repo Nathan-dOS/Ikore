@@ -961,3 +961,71 @@ fn recommended_option_comes_first_concurrent_answers_pick_one_winner_and_six_tur
     assert!(ctx7.user.contains("Turn 2?"));
     assert!(ctx7.user.contains("Turn 7?"));
 }
+
+#[test]
+fn q49_host_tree_marks_an_oversize_preview_without_offering_partial_choices() {
+    let question = CheckpointQuestion {
+        prompt: "Choose a policy".into(),
+        options: (0..6)
+            .map(|i| QuestionChoice {
+                label: format!("{i}{}", "🛠".repeat(15_000)),
+                recommended: i == 4,
+            })
+            .collect(),
+    };
+    let tree = host_tree(
+        CheckpointKind::Question,
+        "review",
+        3,
+        vec![],
+        None,
+        Some(&question),
+        None,
+    );
+    let wire = serde_json::to_string(&tree).unwrap();
+    assert!(wire.len() <= 262_144);
+    assert!(wire.contains("preview exceeded") && !wire.contains("question_card"));
+    assert_eq!(question.options.len(), 6);
+}
+
+#[test]
+fn q49_question_previews_never_hide_an_option_or_publish_an_invalid_label() {
+    let f = fixture(&REVIEWED.replacen(
+        "    checkpoint: {}\n",
+        "    permissions: {askDeveloper: true}\n",
+        1,
+    ));
+    f.started();
+    let writer = f.claim().unwrap();
+    let options: Vec<_> = (0..257)
+        .map(|n| serde_json::json!({"label":format!("Choice {n}")}))
+        .collect();
+    let first = serde_json::json!({"prompt":"Which one?","options":options});
+    let second = serde_json::json!({"prompt":"Alternative?","options":[{"label":" "}]});
+    f.answer(&writer, &format!("ASK {first}\nASK {second}"));
+    for (index, n) in [257, 1].into_iter().enumerate() {
+        let card = f.pending().remove(0);
+        assert_eq!(card.question.as_ref().unwrap().options.len(), n);
+        let tree = &card.host_tree;
+        assert!(
+            tree.validate(ikore_contracts::component_tree::TreeProfile::CheckpointReview)
+                .is_empty()
+        );
+        let wire = serde_json::to_string(tree).unwrap();
+        assert!(
+            wire.contains("full details") && !wire.contains("question_card"),
+            "invalid preview at {index}"
+        );
+        assert!(matches!(
+            f.service
+                .answer_pipeline_question(
+                    &card.id,
+                    index as _,
+                    Some("free text"),
+                    &format!("c{index}")
+                )
+                .unwrap(),
+            CheckpointOutcome::Applied
+        ));
+    }
+}
