@@ -108,17 +108,7 @@ impl Harness {
         let workspace = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
         std::fs::write(workspace.path().join("docs/guide.md"), "# Guide\n").unwrap();
-        let deps = ikore_core::AppCoreDependencies::default();
-        let service = PersistenceService::initialize_with_dependencies(
-            data.path(),
-            Arc::new(SilentEvents),
-            Arc::new(MemoryCredentialStore::default()),
-            Arc::new(FixedEmbeddingGateway::default()),
-            deps.clock,
-            deps.jitter,
-            deps.http_client,
-        )
-        .unwrap();
+        let service = Self::open(data.path());
         let project = service
             .create_project(CreateProjectRequest {
                 workspace_path: workspace.path().to_string_lossy().into_owned(),
@@ -127,6 +117,29 @@ impl Harness {
             .unwrap()
             .project
             .id;
+        Self::launch(data, workspace, project, service)
+    }
+
+    fn open(data: &Path) -> PersistenceService {
+        let deps = ikore_core::AppCoreDependencies::default();
+        PersistenceService::initialize_with_dependencies(
+            data,
+            Arc::new(SilentEvents),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(FixedEmbeddingGateway::default()),
+            deps.clock,
+            deps.jitter,
+            deps.http_client,
+        )
+        .unwrap()
+    }
+
+    fn launch(
+        data: tempfile::TempDir,
+        workspace: tempfile::TempDir,
+        project: String,
+        service: PersistenceService,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -365,6 +378,7 @@ fn a_rejecting_reviewer_returns_its_opinion_to_the_author_until_it_passes() {
 /// Trigger 1 and `I53`: a check the host runs after the delivery fails; on the round the agent
 /// tries to weaken the protected test through the bridge and fixes the code. The attempt is
 /// refused, recorded and fails the round; the next round passes with the test intact.
+#[cfg(windows)]
 const FIXER: &str = "\
 schemaVersion: 1
 name: Fixer
@@ -448,6 +462,7 @@ fn a_failed_check_returns_and_weakening_a_protected_test_fails_the_round() {
 /// `I53` by an indirect path: on its round the agent fixes the code and runs an approved command
 /// that rewrites the protected test outside the bridge. The change fails the round, the original
 /// test goes back, and the round's version is kept in the app's data, not lost.
+#[cfg(windows)]
 const FIXER_INDIRECT: &str = "\
 schemaVersion: 1
 name: Fixer
@@ -535,6 +550,7 @@ fn a_test_rewritten_by_a_command_during_a_round_is_put_back_and_kept_aside() {
     harness.shut_down();
 }
 
+#[cfg(windows)]
 fn walk(root: std::path::PathBuf) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let mut stack = vec![root];
@@ -622,4 +638,283 @@ fn a_checkpoint_waits_for_the_developer_and_its_visualizer_never_holds_it() {
     let view = harness.wait_finished(&execution);
     assert_eq!(view.status, ExecutionStatus::Completed, "{view:#?}");
     harness.shut_down();
+}
+
+/// Journey 1: one execution of a repository definition all the way to a separate consumer. The
+/// developer opens a future-node edit while the first checkpoint pins the rest of the graph,
+/// refuses a new command, triggers a protected-file refusal, reopens before resolving the second
+/// checkpoint, and verifies version history and single exported delivery.
+#[cfg(windows)]
+#[test]
+fn integrated_repository_pipeline_recovers_the_edited_check_and_delivers_only_its_export() {
+    use ikore_contracts::pipeline_file::AllowedCommandV1;
+    use ikore_core::persistence_service::{
+        CheckpointDecision, CheckpointOutcome, NodeEditSaved, NodeEditStart,
+    };
+    use ikore_core::pipeline_files::registry::{ActivationState, definition_relative_path};
+    use ikore_core::toolbox::approval::{Decision, Declaration, Kind};
+
+    fn observe<T>(label: &str, mut read: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(100);
+        loop {
+            if let Some(value) = read() {
+                return value;
+            }
+            assert!(Instant::now() < end, "missing {label}");
+            std::thread::yield_now();
+        }
+    }
+    let fixtures = Fixtures::install();
+    let mut h = Harness::start();
+    for dir in ["src", "tests", "observatory"] {
+        std::fs::create_dir_all(h.root().join(dir)).unwrap();
+    }
+    std::fs::write(h.root().join("tests/check.txt"), "assert fixed").unwrap();
+    std::fs::write(
+        h.root().join("observatory/sky.toml"),
+        "format_version = 1\n",
+    )
+    .unwrap();
+    let checker = Declaration {
+        kind: Kind::Test,
+        command: AllowedCommandV1 {
+            executable: "checker".into(),
+            args: vec![],
+        },
+    };
+    h.service.save_local_command(&h.project, &checker).unwrap();
+    let path = h.root().join(definition_relative_path("sender"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"schemaVersion: 1
+name: Checked delivery
+artifactTypes:
+  - {name: memo, format: markdown}
+agents:
+  - id: intake
+    instructions: Read the request. pipeline-step-fixture:text
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+    checkpoint: {}
+  - id: fixer
+    instructions: Old instructions. pipeline-step-fixture:text
+    agent: {transport: cli, backend: claude, model: haiku}
+    permissions:
+      readFiles: {folders: [src, tests]}
+      writeFiles: {folders: [src, tests]}
+    loop:
+      enabled: true
+      sessionMode: new_session
+      checks: [{executable: checker}]
+      protectedFiles: {patterns: ['tests/**']}
+    checkpoint: {}
+  - id: author
+    instructions: Write. pipeline-step-fixture:private-artifact
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+  - id: exporter
+    instructions: Export. pipeline-step-fixture:public-message
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+links:
+  - {from: intake, to: fixer, kind: forward}
+  - {from: fixer, to: author, kind: forward}
+  - {from: author, to: exporter, kind: forward, artifact: memo}
+input: {delivery: [intake], trigger: {kind: manual}}
+output:
+  exporters: [exporter]
+  message: {fields: [{name: answer, kind: text, required: true}]}
+"#,
+    )
+    .unwrap();
+    let def = h
+        .service
+        .scan_pipeline_definitions(&h.project)
+        .unwrap()
+        .into_iter()
+        .find(|v| v.pipeline_id == "sender")
+        .unwrap();
+    assert_eq!(def.activation, ActivationState::Inactive, "{def:?}");
+    assert!(def.problems.is_empty(), "{def:?}");
+    let sha = def.content_sha256.unwrap();
+    assert_eq!(
+        h.service
+            .activate_pipeline(&h.project, "sender", &sha)
+            .unwrap(),
+        DefinitionChangeOutcome::Applied
+    );
+    activate(
+        &h,
+        "receiver",
+        r#"schemaVersion: 1
+name: Verify delivery
+agents:
+  - id: reader
+    instructions: Read. pipeline-step-fixture:visible-reader
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+input: {delivery: [reader], trigger: {kind: pipelines, sources: [sender]}}
+"#,
+    );
+    let id = h.start_manual("sender", "Correct the failing check.");
+    let checkpoint = |host: &Harness, agent: &str| {
+        observe(agent, || {
+            host.service
+                .pending_pipeline_checkpoints(&host.project)
+                .unwrap()
+                .into_iter()
+                .find(|v| v.execution_id == id && v.agent_id == agent)
+        })
+    };
+    let intake = checkpoint(&h, "intake");
+    let before = h.service.pipeline_execution(&id).unwrap().unwrap();
+    let original = before.node("fixer").unwrap().agent_version.clone();
+    assert_eq!(
+        h.service.begin_node_edit(&id, "fixer").unwrap(),
+        NodeEditStart::ThisExecution
+    );
+    let mut edit = def
+        .file
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|v| v.id.as_str() == "fixer")
+        .unwrap();
+    edit.instructions = "Revised instructions. pipeline-step-fixture:loop-fix-journey".into();
+    let command = AllowedCommandV1 {
+        executable: "weakener".into(),
+        args: vec![],
+    };
+    edit.permissions.run_commands.push(command.clone());
+    let NodeEditSaved::ThisExecution { agent_version } =
+        h.service.save_node_edit(&id, edit).unwrap()
+    else {
+        panic!("expected a future edit");
+    };
+    assert_ne!(agent_version, original);
+    assert_eq!(
+        h.service
+            .resolve_pipeline_checkpoint(&intake.id, CheckpointDecision::Approve, "accept-intake")
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    let question = observe("new command", || h.service.host().commands.current());
+    assert_eq!(question.project, h.project);
+    assert!(question.text.contains("weakener"), "{question:?}");
+    assert!(
+        h.service
+            .host()
+            .commands
+            .answer(question.id, Decision::Refuse)
+    );
+    let final_check = checkpoint(&h, "fixer");
+    assert_eq!(final_check.rounds, 2, "{final_check:?}");
+    assert_eq!(
+        std::fs::read_to_string(h.root().join("tests/check.txt")).unwrap(),
+        "assert fixed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.root().join("src/fixed.txt")).unwrap(),
+        "fixed"
+    );
+    assert!(!h.root().join("weakener-ran").exists());
+    assert!(fixtures.log("claude").contains("Revised instructions."));
+    assert!(
+        h.service
+            .pipeline_executions(&h.project, "receiver")
+            .unwrap()
+            .is_empty()
+    );
+    h.shut_down();
+    let Harness {
+        _data: data,
+        workspace,
+        project,
+        service,
+        ..
+    } = h;
+    drop(service);
+    let service = Harness::open(data.path());
+    let mut reopened = Harness::launch(data, workspace, project, service);
+    let pending = checkpoint(&reopened, "fixer");
+    assert_eq!(pending.id, final_check.id);
+    let s = &reopened.service;
+    assert!(
+        !s.command_approved(
+            &reopened.project,
+            &Declaration {
+                kind: ikore_core::toolbox::bridge::classify_command_kind(&command),
+                command,
+            }
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        s.resolve_pipeline_checkpoint(&pending.id, CheckpointDecision::Approve, "accept-fix")
+            .unwrap(),
+        CheckpointOutcome::Applied
+    );
+    assert!(matches!(
+        s.resolve_pipeline_checkpoint(&pending.id, CheckpointDecision::Approve, "accept-fix")
+            .unwrap(),
+        CheckpointOutcome::Duplicate { .. }
+    ));
+    let source = observe("source completion", || {
+        let v = s.pipeline_execution(&id).unwrap().unwrap();
+        (!v.status.is_active()).then_some(v)
+    });
+    assert_eq!(source.status, ExecutionStatus::Completed, "{source:?}");
+    assert_eq!(source.content_sha256, sha);
+    assert_eq!(source.node("fixer").unwrap().agent_version, agent_version);
+    assert_eq!(source.node("fixer").unwrap().run_index, 3);
+    assert_eq!(
+        source.node("intake").unwrap().agent_version,
+        before.node("intake").unwrap().agent_version
+    );
+    let db = rusqlite::Connection::open(s.database_path()).unwrap();
+    let versions: Vec<String> = db
+        .prepare(
+            "SELECT agent_version FROM pipeline_node_runs WHERE execution_id=?1 AND agent_id='fixer' ORDER BY run_index",
+        )
+        .unwrap()
+        .query_map([&id], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(versions, vec![agent_version.clone(); 3]);
+    let edits: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pipeline_node_edits WHERE execution_id=?1 AND agent_version=?2 AND state='saved' AND applies_to='this_execution'",
+            [&id, &agent_version],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(edits, 1);
+    let refusals: i64 = db
+        .query_row(
+            "SELECT count(*) FROM permission_refusal_events WHERE agent_id='fixer' AND action LIKE '%tests/check.txt) to a protected check file'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(refusals, 1);
+    let child = observe("consumer completion", || {
+        let mut runs = s
+            .pipeline_executions(&reopened.project, "receiver")
+            .unwrap();
+        assert!(runs.len() <= 1);
+        runs.pop().filter(|v| !v.status.is_active())
+    });
+    assert_eq!(child.status, ExecutionStatus::Completed, "{child:?}");
+    assert_eq!(
+        child.node("reader").unwrap().output_text.as_deref(),
+        Some("read once")
+    );
+    let parent: String = db
+        .query_row(
+            "SELECT parent_execution_id FROM pipeline_execution_links WHERE execution_id=?1",
+            [&child.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(parent, id);
+    assert!(!std::fs::read_to_string(path).unwrap().contains("weakener"));
+    reopened.shut_down();
 }

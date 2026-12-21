@@ -69,6 +69,14 @@ pub(crate) struct ProjectGraph {
     /// Imports of measured files the resolution could not place.
     pub(crate) unresolved: u32,
     pub(crate) partial: bool,
+    /// Regular files touched by a delivery outside any existing part/region, checked by
+    /// `Location` rules without introducing synthetic unmeasured units into `AllowedDependencies`.
+    #[serde(skip)]
+    pub(crate) unindexed_locations: BTreeSet<String>,
+    /// Touched files with a measured source extension whose on-disk bytes are missing from or
+    /// differ from `brownfield_source_cache` (so import-based rules emit a gap, never a silent pass).
+    #[serde(skip)]
+    pub(crate) stale_measured_files: BTreeSet<String>,
 }
 
 /// What a fact counts: its cases and the units or files that break it.
@@ -87,6 +95,52 @@ fn measured_extension(path: &str) -> bool {
 
 fn under(path: &str, dir: &str) -> bool {
     dir.is_empty() || dir == "." || path == dir || path.starts_with(&format!("{dir}/"))
+}
+
+/// Validates and normalizes a relative path under `root`, rejecting absolute paths, `..`, and any
+/// symlink component along the path. Returns `(normalized_relative_path, exists_as_regular_file)`.
+fn safe_touched_file(root: &Path, raw: &str) -> Option<(String, bool)> {
+    use std::io::ErrorKind;
+    use std::path::Component;
+    let slash = raw.replace('\\', "/");
+    let mut parts: Vec<String> = Vec::new();
+    for component in Path::new(&slash).components() {
+        match component {
+            Component::Normal(segment) => {
+                let text = segment.to_str()?;
+                if text.is_empty() {
+                    return None;
+                }
+                parts.push(text.to_owned());
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let normalized = parts.join("/");
+    let mut cursor = root.to_path_buf();
+    for (idx, segment) in parts.iter().enumerate() {
+        cursor.push(segment);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                if idx + 1 == parts.len() {
+                    return Some((normalized, meta.file_type().is_file()));
+                }
+                if !meta.file_type().is_dir() {
+                    return Some((normalized, false));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => return Some((normalized, false)),
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// A file name matches a pattern with at most one `*`.
@@ -238,6 +292,8 @@ impl ProjectGraph {
             regions,
             unresolved,
             partial: resolution.as_deref() != Some("complete") || unread,
+            unindexed_locations: BTreeSet::new(),
+            stale_measured_files: BTreeSet::new(),
         })
     }
 
@@ -299,6 +355,83 @@ impl ProjectGraph {
                 files: count(files.len()),
             })
             .collect()
+    }
+
+    /// Reconciles `self` with files created, modified, or deleted by a delivery before close
+    /// evaluation (`architecture_close_findings`):
+    /// - strictly normalizes relative paths and rejects absolute paths, `..`, and symlinks;
+    /// - removes already-indexed files that were deleted on disk and prunes incident edges;
+    /// - records new/modified measured source files whose on-disk SHA-256 differs from
+    ///   `cached_hashes` (`brownfield_source_cache`) in `stale_measured_files` (never silent pass);
+    /// - adds new files under an already-known part to `self.files` without inventing unmeasured
+    ///   units that would poison unrelated `AllowedDependencies` rules (files outside all existing
+    ///   parts go into `unindexed_locations` for `Location` checks only).
+    pub(crate) fn include_touched(
+        &mut self,
+        root: &Path,
+        touched: &BTreeSet<String>,
+        cached_hashes: &BTreeMap<String, String>,
+    ) {
+        for raw in touched {
+            let Some((normalized, is_file)) = safe_touched_file(root, raw) else {
+                continue;
+            };
+            if !is_file {
+                self.files.remove(&normalized);
+                self.unindexed_locations.remove(&normalized);
+                self.edges
+                    .retain(|(from, to)| from != &normalized && to != &normalized);
+                continue;
+            }
+            if measured_extension(&normalized) {
+                let stale = match std::fs::read(root.join(&normalized)) {
+                    Ok(bytes) => {
+                        let disk_sha = crate::orchestration::ContentSha256::of(&bytes);
+                        cached_hashes.get(&normalized).map(String::as_str)
+                            != Some(disk_sha.as_str())
+                    }
+                    Err(_) => true,
+                };
+                if stale {
+                    self.stale_measured_files.insert(normalized.clone());
+                    self.partial = true;
+                }
+            }
+            if self.files.contains_key(&normalized) {
+                continue;
+            }
+            let matched_part = self
+                .parts
+                .iter()
+                .filter(|part| under(&normalized, &part.dir))
+                .max_by_key(|part| part.dir.len())
+                .map(|part| part.name.clone());
+            if let Some(part) = matched_part
+                && self.files.values().any(|file| file.part == part)
+            {
+                let region = self
+                    .regions
+                    .iter()
+                    .filter(|region| under(&normalized, region))
+                    .max_by_key(|region| region.len())
+                    .cloned()
+                    .unwrap_or_else(|| part.clone());
+                if self.files.values().any(|file| file.region == region) {
+                    self.files.insert(
+                        normalized,
+                        FileNode {
+                            part,
+                            region,
+                            measured: false,
+                        },
+                    );
+                } else {
+                    self.unindexed_locations.insert(normalized);
+                }
+            } else {
+                self.unindexed_locations.insert(normalized);
+            }
+        }
     }
 
     /// Groups of units that import one another in a circle (Tarjan's strongly connected
@@ -396,6 +529,12 @@ impl ProjectGraph {
                 // An import into a unit without a graph is never seen: no claim about it holds.
                 self.measured(*scope, to)?;
                 let sources = self.measured(*scope, from)?;
+                if self.has_stale_in_unit(*scope, from) || self.has_stale_in_unit(*scope, to) {
+                    return Err(
+                        "The delivery modified source files whose import graph has not been refreshed yet."
+                            .to_owned(),
+                    );
+                }
                 let imports = self.imports(*scope);
                 Ok(Count {
                     cases: count(sources.len()),
@@ -428,6 +567,12 @@ impl ProjectGraph {
                     }
                 }
                 let sources = self.measured(*scope, from)?;
+                if !self.stale_measured_files.is_empty() {
+                    return Err(
+                        "The delivery modified source files whose import graph has not been refreshed yet."
+                            .to_owned(),
+                    );
+                }
                 let imports = self.imports(*scope);
                 Ok(Count {
                     cases: count(sources.len()),
@@ -454,6 +599,12 @@ impl ProjectGraph {
                 if units.is_empty() {
                     return Err(NOT_MEASURED.to_owned());
                 }
+                if !self.stale_measured_files.is_empty() {
+                    return Err(
+                        "The delivery modified source files whose import graph has not been refreshed yet."
+                            .to_owned(),
+                    );
+                }
                 Ok(Count {
                     cases: count(units.len()),
                     exceptions: self.cycles(*scope).into_iter().flatten().collect(),
@@ -465,9 +616,10 @@ impl ProjectGraph {
                         "The pattern `{pattern}` is a file name with at most one `*`."
                     ));
                 }
-                let matching: Vec<&String> = self
+                let matching: BTreeSet<&String> = self
                     .files
                     .keys()
+                    .chain(self.unindexed_locations.iter())
                     .filter(|path| name_matches(path, pattern))
                     .collect();
                 Ok(Count {
@@ -509,6 +661,14 @@ impl ProjectGraph {
                 })
             }
         }
+    }
+
+    fn has_stale_in_unit(&self, scope: GraphScope, unit: &str) -> bool {
+        self.stale_measured_files.iter().any(|path| {
+            self.files
+                .get(path)
+                .is_none_or(|file| self.unit(file, scope) == unit)
+        })
     }
 
     fn require(&self, scope: GraphScope, unit: &str) -> Result<(), String> {

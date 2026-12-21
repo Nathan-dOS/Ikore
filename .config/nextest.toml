@@ -60,7 +60,7 @@ store-success-output = false
 # run in the affected and full tiers. Regenerate the list with
 # scripts/update-slow-tests.ps1 after a complete run; do not edit it by hand.
 [profile.fast]
-# BEGIN generated slow tests (scripts/update-slow-tests.ps1, threshold 5 s, 85 tests)
+# BEGIN generated slow tests (scripts/update-slow-tests.ps1, threshold 5 s, 82 tests)
 default-filter = '''
 not (package(ikore-test-support) & kind(test))
 and not (
@@ -79,10 +79,8 @@ and not (
   | (binary_id(ikore-core) & test(=persistence_service::architecture_rules::tests::portraying_a_part_runs_the_teodolito_outside_a_charge_and_commits_the_hub))
   | (binary_id(ikore-core) & test(=persistence_service::attestation_persistence::tests::a_database_error_other_than_busy_leaves_the_queue))
   | (binary_id(ikore-core) & test(=persistence_service::custom_pipeline_tests::host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_git_operation))
-  | (binary_id(ikore-core) & test(=persistence_service::custom_pipeline_tests::host_tool_pull_step_ignores_its_own_automation_slot_and_fast_forwards))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::a_deterministic_break_requires_exact_approval_and_an_interrupted_sky_write_fences_consumers))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::a_larger_migration_is_a_linked_draft_only_after_the_developer_accepts_the_suggestion))
-  | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::a_light_planner_receives_related_and_global_rules_before_unrelated_decisions))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::a_light_team_sees_the_same_fit_and_one_allowed_upgrade_without_switching))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::a_review_condition_requires_the_full_path_and_reaches_sky_and_the_rule))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::agent_checked_expiry_creates_one_home_card_without_a_measured_violation))
@@ -90,13 +88,10 @@ and not (
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::an_expired_approval_cannot_cross_either_ready_boundary))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::changing_a_rule_updates_the_right_portrait_section_and_only_the_affected_near_plans))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::competing_creations_reserve_a_pending_rule_before_committing_either_revision))
-  | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::m6_compares_inside_the_creation_and_only_an_agent_rule_accepts_a_reason))
-  | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::placement_promotes_one_valid_choice_to_an_assumption_and_asks_for_two_before_compass))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::published_tasks_reach_the_real_close_and_a_dated_break_cannot_hide_other_files_or_expiry))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::architecture_tests::two_rules_share_one_map_and_recover_after_the_second_write))
   | (binary_id(ikore-core) & test(=persistence_service::forge_creation::tests::story_tests::corrective_conflict_requires_a_reason_for_the_exact_assessment_and_leaves_base_untouched))
   | (binary_id(ikore-core) & test(=persistence_service::pipeline_engine::tests::queue_and_cancel_previous_count_an_interrupted_execution))
-  | (binary_id(ikore-core) & test(=persistence_service::pipeline_engine::tests::simultaneous_triggers_follow_the_retrigger_policy))
   | (binary_id(ikore-core) & test(=persistence_service::pipeline_generics::tests::editing_the_generic_reaches_linked_pipelines_and_spares_the_one_edited_locally))
   | (binary_id(ikore-core) & test(=persistence_service::preparation::tests::completed_package_is_consumed_or_invalidated_by_body_and_candidate_changes))
   | (binary_id(ikore-core) & test(=persistence_service::project_charge::tests::a_layer_commits_only_what_the_charge_wrote))
@@ -114,7 +109,9 @@ and not (
   | (binary_id(ikore-core) & test(=persistence_service::project_portrait::tests::the_developer_adjusts_a_portrait_whose_hub_already_exists))
   | (binary_id(ikore-core) & test(=persistence_service::serial::tests::review_watcher::f21_physical_checkout_overflow_parks_a_pending_writer))
   | (binary_id(ikore-core) & test(=persistence_service::sqlite_runtime_tests::migrated_wal_databases_preserve_snapshots_rollback_and_reopen_at_page_size_limits))
+  | (binary_id(ikore-core) & test(=persistence_service::test_db_template::tests::a_seeded_database_has_the_schema_and_history_of_a_freshly_migrated_one))
   | (binary_id(ikore-core) & test(=persistence_service::tests::a_database_from_before_the_rename_is_adopted_with_its_data))
+  | (binary_id(ikore-core) & test(=persistence_service::tests::v82_adds_sky_events_without_changing_v81_project_settings))
   | (binary_id(ikore-core) & test(=pipeline_files::registry::tests::saving_writes_atomically_over_the_opened_revision_and_never_writes_invalid_text))
   | (binary_id(ikore-core) & test(=sky_host::branch::tests::branch_switch_blocks_new_writing_claims_until_switch_finishes_and_wakes_scheduler))
   | (binary_id(ikore-core) & test(=sky_host::branch::tests::branch_switch_emits_branch_switch_event_before_pruning_and_honors_live_vs_paused_pins))
@@ -131,7 +128,7 @@ and not (
   | (binary_id(ikore-core) & test(=toolbox::approval::tests::run_once_is_ephemeral))
   | (binary_id(ikore-core) & test(=toolbox::bridge::tests::f9_approval_does_not_hold_command_permits))
   | (binary_id(ikore-core) & test(=toolbox::bridge::tests::toolbox_dispatch_checks_grants))
-  | (binary_id(ikore-sky) & test(=search::ann::tests::recall_at_ten_against_the_exact_search_is_at_least_95_percent))
+  | (binary_id(ikore-core::sky_mcp_e2e) & test(=a_bridge_session_searches_the_index_and_follows_the_data))
   | (binary_id(ikore-terminal) & test(=terminals::actions_tests::corpus_runs_publish_actions_instead_of_protocol_lines))
   | (binary_id(ikore-terminal) & test(=terminals::actions_tests::finish_actions_only_for_each_withheld_reason))
   | (binary_id(ikore-terminal) & test(=terminals::activity_tests::pulse_strings_match_closed_grammar_and_bracket_the_run))

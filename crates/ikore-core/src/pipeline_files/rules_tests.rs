@@ -688,3 +688,165 @@ fn portraying_a_part_runs_the_teodolito_outside_a_charge_and_commits_the_hub() {
         "committed once"
     );
 }
+
+#[test]
+fn a_new_unindexed_file_touched_by_a_delivery_is_checked_against_location_rules_at_close() {
+    let project = project();
+    project.accept_rule(Vec::new());
+    // 1. Add an accepted Location rule alongside `r1` ("The api crate never imports the db crate.").
+    let db = project.service.connection().unwrap();
+    db.execute(
+        "INSERT INTO architecture_proposals(id, portrait_id, project_id, rank, key, level, band,
+             checker, origin, divergence, queue, decision_json, fingerprint, cases,
+             exceptions_json, state)
+         VALUES('q-loc', 'p1', ?1, 2, 'loc-auth', 'modules', 'rule', 'app', 'observed',
+                0, 'queue', '{}', 'f2', 5, '[]', 'accepted')",
+        [&project.id],
+    )
+    .unwrap();
+    let loc_rule = ikore_contracts::architecture::ArchitectureRuleV1 {
+        schema_version: 1,
+        id: "r-loc".into(),
+        statement: "Authentication checks stay in policy modules.".into(),
+        checker: ikore_contracts::architecture::RuleChecker::App,
+        expression: ikore_contracts::architecture::FactCitationV1::Location {
+            pattern: "*auth.rs".into(),
+            within: vec!["crates/api/src/policies".into()],
+        },
+        exceptions: Vec::new(),
+        constellation: "con-loc".into(),
+    };
+    db.execute(
+        "INSERT INTO architecture_rules(id, project_id, proposal_id, checker, rule_json, created_at)
+         VALUES('r-loc', ?1, 'q-loc', 'app', ?2, 'now')",
+        params![project.id, serde_json::to_string(&loc_rule).unwrap()],
+    )
+    .unwrap();
+    drop(db);
+
+    // 2. Touching a non-code root file produces no false gap on `r1` and no false findings.
+    write(&project.root, "README.md", "# Workspace\n");
+    let root_only = project
+        .service
+        .architecture_close_findings(&project.id, "pulse-root", &["README.md".into()])
+        .unwrap();
+    assert!(
+        root_only.gaps.is_empty(),
+        "root README must not produce a gap on NoDependency: {root_only:?}"
+    );
+    assert!(root_only.findings.is_empty(), "{root_only:?}");
+
+    // 3. Create a brand-new unindexed `.rs` file AND test traversal/absolute/missing paths:
+    //    Location catches `crates/api/src/auth.rs`, import rules emit an explicit gap (never a
+    //    silent pass on unrefreshed `.rs` edits), and traversal/missing paths are ignored.
+    write(&project.root, "crates/api/src/auth.rs", "pub fn ok() {}\n");
+    let abs = project
+        .root
+        .join("crates/api/src/auth.rs")
+        .to_string_lossy()
+        .into_owned();
+    let found = project
+        .service
+        .architecture_close_findings(
+            &project.id,
+            "pulse-new-file",
+            &[
+                "crates/api/src/auth.rs".into(),
+                "crates/api/src/deleted_auth.rs".into(),
+                "../outside_auth.rs".into(),
+                abs,
+            ],
+        )
+        .unwrap();
+    assert_eq!(found.findings.len(), 1, "{found:?}");
+    assert!(
+        found.findings[0].contains(
+            "Architecture: `crates/api/src/auth.rs` breaks the rule \"Authentication checks stay in policy modules.\""
+        ),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .gaps
+            .iter()
+            .any(|gap| gap.contains("The api crate never imports the db crate.")),
+        "unrefreshed `.rs` delivery must produce an explicit gap on import rules: {found:?}"
+    );
+
+    // 4. Delete an ALREADY-INDEXED file: once removed on disk, close evaluation removes it from
+    //    `graph.files` instead of falsely reporting a Location violation.
+    project.commit_by_hand("crates/api/src/auth.rs", "pub fn ok() {}\n");
+    std::fs::remove_file(project.root.join("crates/api/src/auth.rs")).unwrap();
+    let deleted = project
+        .service
+        .architecture_close_findings(
+            &project.id,
+            "pulse-del-indexed",
+            &["crates/api/src/auth.rs".into()],
+        )
+        .unwrap();
+    assert!(
+        deleted.findings.is_empty(),
+        "deleted already-indexed file must not produce a Location violation: {deleted:?}"
+    );
+}
+
+#[test]
+fn concurrent_card_answers_cannot_retire_a_rule_after_accept_exception_wins() {
+    let project = project();
+    project.accept_rule(Vec::new());
+    project.service.check_architecture(&project.id).unwrap();
+    project.commit_by_hand("crates/api/src/routes/r0.rs", BREAKS);
+    project.service.check_architecture(&project.id).unwrap();
+    let card = project.open(CardKind::ManualException).remove(0);
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let (r_accept, r_change) = std::thread::scope(|scope| {
+        let s1 = project.service.clone();
+        let b1 = barrier.clone();
+        let id1 = card.id.clone();
+        let t1 = scope.spawn(move || {
+            b1.wait();
+            s1.answer_architecture_card(
+                &id1,
+                CardAnswer::AcceptException {
+                    until: None,
+                    condition: None,
+                },
+            )
+        });
+        let s2 = project.service.clone();
+        let b2 = barrier.clone();
+        let id2 = card.id.clone();
+        let t2 = scope.spawn(move || {
+            b2.wait();
+            s2.answer_architecture_card(&id2, CardAnswer::ChangeRule)
+        });
+        (t1.join().unwrap(), t2.join().unwrap())
+    });
+
+    assert_ne!(
+        r_accept.is_ok(),
+        r_change.is_ok(),
+        "exactly one concurrent card answer must win: accept={r_accept:?}, change={r_change:?}"
+    );
+    let active_rules = project.service.architecture_rules(&project.id).unwrap();
+    if r_accept.is_ok() {
+        assert_eq!(
+            active_rules.len(),
+            1,
+            "rule must stay active when AcceptException won the race"
+        );
+        assert!(
+            active_rules[0]
+                .exceptions
+                .iter()
+                .any(|e| e.path == "crates/api/src/routes/r0.rs")
+        );
+    } else {
+        assert!(
+            active_rules.is_empty(),
+            "rule must be retired when ChangeRule won the race"
+        );
+    }
+}

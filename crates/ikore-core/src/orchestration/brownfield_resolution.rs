@@ -1721,6 +1721,8 @@ pub(crate) fn observed_graph(
         regions,
         unresolved,
         partial: partial || elapsed(),
+        unindexed_locations: BTreeSet::new(),
+        stale_measured_files: BTreeSet::new(),
     })
 }
 

@@ -706,8 +706,10 @@ impl ExternalMcpPool {
                                     .entries
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner);
-                                if matches!(entries.get(self.key), Some(Slot::Reserved(id)) if *id == self.ticket)
-                                {
+                                if matches!(
+                                    entries.get(self.key),
+                                    Some(Slot::Reserved(id) | Slot::Stopping(id)) if *id == self.ticket
+                                ) {
                                     entries.remove(self.key);
                                     self.pool.inner.changed.notify_all();
                                 }
@@ -1168,6 +1170,38 @@ mod termination_tests {
         assert!(
             panic_pool.inner.entries.lock().unwrap().is_empty(),
             "reserved slot must be cleaned up on unwind"
+        );
+
+        // If shutdown_all converts Slot::Reserved -> Slot::Stopping while connector panics,
+        // ReservationGuard must still clear Slot::Stopping instead of leaking capacity forever.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        let go_rx = Arc::new(Mutex::new(go_rx));
+        let shutdown_panic_pool = ExternalMcpPool::with_connector(
+            1,
+            Duration::from_secs(2),
+            Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = go_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                panic!("simulated panic after shutdown_all");
+            }),
+        );
+        thread::scope(|scope| {
+            let p = &shutdown_panic_pool;
+            let cfg = &config;
+            let worker = scope.spawn(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = p.open_session("P", "agent", cfg);
+                }))
+            });
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            shutdown_panic_pool.shutdown_all();
+            go_tx.send(()).unwrap();
+            assert!(worker.join().unwrap().is_err());
+        });
+        assert!(
+            shutdown_panic_pool.inner.entries.lock().unwrap().is_empty(),
+            "Slot::Stopping left by shutdown_all must be cleared on connector panic"
         );
     }
 }

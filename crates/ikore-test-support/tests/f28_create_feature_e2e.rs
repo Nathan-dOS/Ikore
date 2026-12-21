@@ -280,36 +280,7 @@ fn create_feature_runs_six_steps_end_to_end_on_production_lane_and_survives_reop
     let _fixtures = Fixtures::install();
     let mut harness = Harness::start();
 
-    // Activate a YAML listener on `FeatureApproved` to verify single delivery after Pronto.
-    let listener_yaml = "\
-schemaVersion: 1
-name: Approval observer
-agents:
-  - id: observer
-    instructions: Record approval. pipeline-step-fixture:text
-    agent: {transport: cli, backend: claude, model: haiku}
-input: {delivery: [observer], trigger: {kind: domain_event, event: feature_approved}}
-";
-    let SavePipelineDefinitionOutcome::Saved { definition } = harness
-        .service
-        .save_pipeline_definition(SavePipelineDefinitionRequest {
-            project_id: harness.project.clone(),
-            pipeline_id: "approval-observer".into(),
-            yaml: listener_yaml.into(),
-            expected_sha256: None,
-        })
-        .unwrap()
-    else {
-        panic!("listener should save");
-    };
-    harness
-        .service
-        .activate_pipeline(
-            &harness.project,
-            "approval-observer",
-            definition.content_sha256.as_deref().unwrap(),
-        )
-        .unwrap();
+    install_approval_listener(&harness);
 
     // Start from a Companion note with question round + Compass return loop (`I63`, `I65`, `I72`).
     let creation = harness
@@ -857,27 +828,9 @@ fn bb3_offline_cli_delivers_both_routes_and_retains_the_original_approval() {
         ledger.save(&journal).unwrap();
         let start = Instant::now();
         let h = Harness::start();
-        let root = h.workspace.path();
-        std::fs::create_dir_all(root.join("observatory")).unwrap();
-        std::fs::write(root.join("observatory/sky.toml"), "format_version = 1\n").unwrap();
-        git(root, &["add", "observatory/sky.toml"]);
-        git(root, &["commit", "-q", "-m", "Start Observatory"]);
-        h.index_sky();
+        install_receipt_rule(&h);
         let s = &h.service;
         let db = Connection::open(s.database_path()).unwrap();
-        let map = serde_json::json!({"system":"Shop","parts":"Billing","modules":"Mail","startHere":"src"});
-        db.execute("INSERT INTO architecture_portraits(id,project_id,execution_id,branch_ref,head_oid,facts_json,map_json,backend,model,light,created_at)
-            VALUES('p1',?1,'e1','main','abc','{}',?2,'claude','haiku',1,'now')",rusqlite::params![h.project,map.to_string()]).unwrap();
-        db.execute("INSERT INTO architecture_proposals(id,portrait_id,project_id,rank,key,level,band,checker,origin,divergence,queue,decision_json,fingerprint,cases,exceptions_json,state)
-            VALUES('q1','p1',?1,1,'mail-only','modules','rule','app','observed',0,'queue','{}','f',5,'[]','accepted')",[&h.project]).unwrap();
-        let rule = serde_json::json!({"schemaVersion":1,"id":"R-09","statement":"Receipts belong in mail.","checker":"app",
-            "expression":{"fact":"location","pattern":"receipts.rs","within":["mail"]},"exceptions":[],"constellation":"con-1"});
-        db.execute(
-            "INSERT INTO architecture_rules(id,project_id,proposal_id,checker,rule_json,created_at)
-            VALUES('R-09',?1,'q1','app',?2,'now')",
-            rusqlite::params![h.project, rule.to_string()],
-        )
-        .unwrap();
         let c = s
             .start_feature_creation(
                 &h.project,
@@ -989,4 +942,423 @@ fn bb3_offline_cli_delivers_both_routes_and_retains_the_original_approval() {
     }
     assert_eq!(ledger.next_cell(), Next::Finished);
     assert!(ledger.missing().is_empty());
+}
+
+fn install_approval_listener(harness: &Harness) {
+    // Activate a YAML listener on `FeatureApproved` to verify single delivery after Pronto.
+    let listener_yaml = "\
+schemaVersion: 1
+name: Approval observer
+agents:
+  - id: observer
+    instructions: Record approval. pipeline-step-fixture:text
+    agent: {transport: cli, backend: claude, model: haiku}
+input: {delivery: [observer], trigger: {kind: domain_event, event: feature_approved}}
+";
+    let SavePipelineDefinitionOutcome::Saved { definition } = harness
+        .service
+        .save_pipeline_definition(SavePipelineDefinitionRequest {
+            project_id: harness.project.clone(),
+            pipeline_id: "approval-observer".into(),
+            yaml: listener_yaml.into(),
+            expected_sha256: None,
+        })
+        .unwrap()
+    else {
+        panic!("listener should save");
+    };
+    harness
+        .service
+        .activate_pipeline(
+            &harness.project,
+            "approval-observer",
+            definition.content_sha256.as_deref().unwrap(),
+        )
+        .unwrap();
+}
+
+#[cfg(windows)]
+fn install_receipt_rule(h: &Harness) {
+    let root = h.workspace.path();
+    std::fs::create_dir_all(root.join("observatory")).unwrap();
+    std::fs::write(root.join("observatory/sky.toml"), "format_version = 1\n").unwrap();
+    git(root, &["add", "observatory/sky.toml"]);
+    git(root, &["commit", "-q", "-m", "Start Observatory"]);
+    h.index_sky();
+    let s = &h.service;
+    let db = Connection::open(s.database_path()).unwrap();
+    let map =
+        serde_json::json!({"system":"Shop","parts":"Billing","modules":"Mail","startHere":"src"});
+    db.execute(
+        "INSERT INTO architecture_portraits(id,project_id,execution_id,branch_ref,head_oid,facts_json,map_json,backend,model,light,created_at)
+        VALUES('p1',?1,'e1','main','abc','{}',?2,'claude','haiku',1,'now')",
+        rusqlite::params![h.project, map.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO architecture_proposals(id,portrait_id,project_id,rank,key,level,band,checker,origin,divergence,queue,decision_json,fingerprint,cases,exceptions_json,state)
+        VALUES('q1','p1',?1,1,'mail-only','modules','rule','app','observed',0,'queue','{}','f',5,'[]','accepted')",
+        [&h.project],
+    )
+    .unwrap();
+    let rule = serde_json::json!({"schemaVersion":1,"id":"R-09","statement":"Receipts belong in mail.","checker":"app",
+        "expression":{"fact":"location","pattern":"receipts.rs","within":["mail"]},"exceptions":[],"constellation":"con-1"});
+    db.execute(
+        "INSERT INTO architecture_rules(id,project_id,proposal_id,checker,rule_json,created_at)
+        VALUES('R-09',?1,'q1','app',?2,'now')",
+        rusqlite::params![h.project, rule.to_string()],
+    )
+    .unwrap();
+}
+
+/// Journey 3: Portuguese note saved before any model runs, feature creation from that note seed,
+/// Prumo rejection and return loop, human approval, change invalidating prior approval, M6/fit
+/// conflict, rupture decision, crash at Pronto before marking publication applied, reopen and
+/// reconcile, single `FeatureApproved` consumption, and real `start.rs` execution launch.
+#[cfg(windows)]
+#[test]
+fn integrated_note_to_implementation_fences_the_approval_event_across_restart() {
+    use ikore_contracts::forge::{
+        ApproveRuptureV1, ArchitectureBaseV1, FitMarkV1, RuptureDecisionV1,
+    };
+    use ikore_core::companion_notes::{
+        CaptureNoteRequest, CompanionNotesService, NoteScribeRuntime,
+    };
+    let _fixtures = Fixtures::install();
+    let mut h = Harness::start();
+    install_receipt_rule(&h);
+    install_approval_listener(&h);
+    let db = Connection::open(h.service.database_path()).unwrap();
+    let input = "Quero receber por e-mail o comprovante de cada cobrança. [fixture:journey-plan]";
+    let note = {
+        // A current-thread runtime that has not yet been polled cannot dispatch a model.
+        let idle = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let scribe = Arc::new(
+            NoteScribeRuntime::new(
+                h.service.clone(),
+                Arc::new(ikore_core::AppEventBus::default()),
+                idle.handle().clone(),
+            )
+            .unwrap(),
+        );
+        let submit = || {
+            scribe
+                .capture(CaptureNoteRequest {
+                    project_id: h.project.clone(),
+                    request_id: "capture-pt".into(),
+                    raw_input: input.into(),
+                    source_type: Default::default(),
+                })
+                .unwrap()
+        };
+        let saved = submit();
+        assert_eq!(submit().id, saved.id);
+        let raw: String = db
+            .query_row(
+                "SELECT raw_input FROM companion_notes WHERE id=?1",
+                [&saved.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, input);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM terminal_runs", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            0
+        );
+        saved.id
+    };
+    h.reopen();
+    h.index_sky();
+    let stored = CompanionNotesService::new(h.service.clone())
+        .get(&h.project, &note)
+        .unwrap();
+    assert_eq!(stored.raw_input, input);
+    let s = &h.service;
+    let c = s
+        .start_feature_creation(
+            &h.project,
+            CreationSeed::Note {
+                note_id: stored.id,
+                text: stored.raw_input,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        s.feature_links_for_note(&h.project, &note).unwrap(),
+        std::slice::from_ref(&c.feature_id)
+    );
+    assert_eq!(
+        c.architecture.as_ref().unwrap().context.base,
+        ArchitectureBaseV1::A
+    );
+    let plan = h.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    let current = || s.feature_creation(&c.id).unwrap().unwrap();
+    let view = current();
+    assert_eq!(view.plan_versions, [1, 2]);
+    let rejection = s.creation_plan_reviews(&c.id, 1).unwrap();
+    assert_eq!(rejection.len(), 1);
+    assert!(rejection[0].1.summary.contains("tighter error-handling"));
+    assert_eq!(s.creation_plan_reviews(&c.id, 2).unwrap().len(), 1);
+    let accept = |version| {
+        s.decide_creation_card(
+            &c.id,
+            CreationStep::Plan,
+            version,
+            "t1",
+            CardDecision::Accept,
+            None,
+        )
+        .unwrap();
+        s.answer_creation_plan(&c.id, version, None).unwrap();
+        h.wait_checkpoint("sextant", CheckpointKind::AgentReview)
+    };
+    let k2 = accept(2);
+    s.approve_feature_creation(&c.id, 1, 2).unwrap();
+    assert_eq!(current().approved_versions, Some((1, 2)));
+    s.change_feature_creation(
+        &c.id,
+        CreationStep::Plan,
+        "Place the delivery in src/receipts.rs.",
+    )
+    .unwrap();
+    assert!(current().approved_versions.is_none());
+    let revised = h.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    assert_ne!(revised.id, plan.id);
+    let newer = current().plan.unwrap().0;
+    assert!(newer > 2);
+    assert_ne!(accept(newer).id, k2.id);
+    let now = current();
+    let a = now.architecture.unwrap();
+    assert_eq!(a.fits[0].mark, FitMarkV1::Breaks);
+    assert_eq!(a.fits[0].broken_rules, ["R-09"]);
+    assert!(s.approve_feature_creation(&c.id, 1, 2).is_err());
+    assert!(s.approve_feature_creation(&c.id, 1, newer).is_err());
+    s.approve_creation_rupture(
+        &c.id,
+        &ApproveRuptureV1 {
+            assessment_version: now.assessment.unwrap().0,
+            rule_id: "R-09".into(),
+            decision: RuptureDecisionV1::TemporaryException {
+                paths: vec!["src/receipts.rs".into()],
+                until: a.suggested_expiry,
+                condition: None,
+            },
+            reason: "Ship the billing change before moving the mail adapter.".into(),
+            break_now: true,
+            migration: vec![],
+            link_larger_migration: false,
+        },
+    )
+    .unwrap();
+    s.approve_feature_creation(&c.id, 1, newer).unwrap();
+    assert_eq!(s.suggest_creation_wave(&c.id).unwrap().0, Wave::Current);
+    s.choose_creation_wave(&c.id, Wave::Current).unwrap();
+    db.execute_batch("CREATE TRIGGER journey_power_loss BEFORE UPDATE OF state ON forge_rupture_publications WHEN NEW.state='published' BEGIN SELECT RAISE(ABORT,'power loss after writing Sky'); END;").unwrap();
+    assert!(
+        s.finish_feature_creation(&c.id, ReadyAction::ImplementNow)
+            .is_err()
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM forge_rupture_publications WHERE creation_id=?1 AND state='pending'",
+            [&c.id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert!(
+        s.pipeline_executions(&h.project, "approval-observer")
+            .unwrap()
+            .is_empty()
+    );
+    let launches = || {
+        db.query_row(
+            "SELECT count(DISTINCT active_pulsation_id) FROM work_tasks WHERE feature_id=?1",
+            [&c.feature_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(launches(), 0);
+    h.shut_down();
+    db.execute_batch("DROP TRIGGER journey_power_loss").unwrap();
+    h.reopen();
+    h.index_sky();
+    let s = &h.service;
+    s.reconcile_pending_feature_creations(&h.project).unwrap();
+    assert_eq!(
+        s.reconcile_pending_feature_creations(&h.project).unwrap(),
+        0
+    );
+    assert_eq!(
+        s.feature_creation(&c.id).unwrap().unwrap().step,
+        CreationStep::Done
+    );
+    let replay = s
+        .finish_feature_creation(&c.id, ReadyAction::ImplementNow)
+        .unwrap();
+    assert_eq!(replay.id, c.feature_id);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM forge_rupture_publications WHERE creation_id=?1 AND state='published'",
+            [&c.id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM forge_commands WHERE kind='approve_and_start' AND request_id=?1",
+            [format!("creation-start-{}", c.id)],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM pulsations WHERE project_id=?1",
+            [&h.project],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(launches(), 1);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let runs = s
+            .pipeline_executions(&h.project, "approval-observer")
+            .unwrap();
+        assert!(runs.len() <= 1, "{runs:?}");
+        if let Some(run) = runs.first().filter(|v| !v.status.is_active()) {
+            assert_eq!(
+                run.status,
+                ikore_core::pipeline_files::execution::ExecutionStatus::Completed,
+                "{run:?}"
+            );
+            assert_eq!(run.node("observer").unwrap().run_index, 1);
+            assert!(run.node("observer").unwrap().terminal_run_id.is_some());
+            break;
+        }
+        assert!(Instant::now() < deadline, "{runs:?}");
+        std::thread::yield_now();
+    }
+    h.reopen();
+    assert_eq!(
+        h.service
+            .pipeline_executions(&h.project, "approval-observer")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(launches(), 1);
+}
+
+/// Journey 3 control (Scenario C): without Sky and without consent, feature creation still starts
+/// an eligible execution through `start.rs` while leaving zero Observatory files and zero
+/// persisted transient architecture observations in SQLite, logs, or `knowledge/`.
+#[cfg(windows)]
+#[test]
+fn integrated_without_sky_starts_a_task_without_saving_a_portrait() {
+    use ikore_contracts::forge::ArchitectureBaseV1;
+    fn check_bytes(path: &Path, marker: &str) {
+        if !path.exists() {
+            return;
+        }
+        for item in std::fs::read_dir(path).unwrap() {
+            let entry = item.unwrap().path();
+            if entry.is_dir() {
+                check_bytes(&entry, marker);
+                continue;
+            }
+            let raw = std::fs::read(&entry).unwrap();
+            assert!(
+                !raw.windows(marker.len())
+                    .any(|slice| slice == marker.as_bytes()),
+                "transient Scenario C observation persisted in {entry:?}"
+            );
+        }
+    }
+    let _fixtures = Fixtures::install();
+    let mut h = Harness::start();
+    let marker = "ephemeralforge812";
+    std::fs::write(
+        h.workspace.path().join("Cargo.toml"),
+        format!("[package]\nname = \"{marker}\"\nversion = \"0.1.0\"\n"),
+    )
+    .unwrap();
+    let s = &h.service;
+    let c = s
+        .start_feature_creation(
+            &h.project,
+            CreationSeed::Text {
+                text: "Send receipts. [fixture:raw-graph]".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(c.architecture.unwrap().context.base, ArchitectureBaseV1::C);
+    h.wait_checkpoint("compass", CheckpointKind::AgentReview);
+    s.decide_creation_card(
+        &c.id,
+        CreationStep::Plan,
+        1,
+        "t1",
+        CardDecision::Accept,
+        None,
+    )
+    .unwrap();
+    s.answer_creation_plan(&c.id, 1, None).unwrap();
+    h.wait_checkpoint("sextant", CheckpointKind::AgentReview);
+    s.approve_feature_creation(&c.id, 1, 1).unwrap();
+    s.suggest_creation_wave(&c.id).unwrap();
+    s.choose_creation_wave(&c.id, Wave::Current).unwrap();
+    let approved = s
+        .finish_feature_creation(&c.id, ReadyAction::ImplementNow)
+        .unwrap();
+    h.reopen();
+    let db = Connection::open(h.service.database_path()).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM architecture_portraits", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM architecture_proposals", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM architecture_rules", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(DISTINCT active_pulsation_id) FROM work_tasks WHERE feature_id=?1",
+            [approved.id],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    h.shut_down();
+    assert!(!h.workspace.path().join("observatory").exists());
+    check_bytes(h.data.path(), marker);
+    check_bytes(&h.workspace.path().join("knowledge"), marker);
 }
