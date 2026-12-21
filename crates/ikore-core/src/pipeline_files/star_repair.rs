@@ -360,6 +360,13 @@ fn conflicts(raw: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn stored_conflicts(db: &Connection, execution: &str) -> Result<BTreeMap<String, String>, Error> {
+    Ok(db
+        .prepare("SELECT star_id,reason FROM star_repair_conflicts WHERE execution_id=?1")?
+        .query_map([execution], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?)
+}
+
 /// The Star each prepared proposal touches.
 fn proposal_targets(prepared: &[PreparedProposal]) -> BTreeSet<String> {
     prepared
@@ -410,26 +417,54 @@ fn cause_text(cause_json: &str) -> String {
         .unwrap_or_else(|_| "the code changed".to_owned())
 }
 
+/// Cap the working input independently of the much smaller per-Star excerpt.
+const MAX_EXCERPT_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn excerpt_source(root: &Path, path: &str) -> Option<std::path::PathBuf> {
+    ikore_sky::coordinates::check_f5_forbidden_file(root, path).ok()?;
+    let file = root.join(path);
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    (meta.is_file() && meta.len() <= MAX_EXCERPT_SOURCE_BYTES).then_some(file)
+}
+
 /// The code a Coordinate points at, cut around its symbol.
 pub(crate) fn code_excerpt(root: &Path, path: &str, symbol: Option<&str>, limit: usize) -> String {
-    let full = root.join(path);
-    let Ok(text) = std::fs::read_to_string(&full) else {
-        return format!("(`{path}` cannot be read now: it may have moved or been deleted.)");
+    use std::io::Read;
+    let unavailable = || {
+        let notice = "(Source unavailable or outside the allowed limits.)";
+        notice[..limit.min(notice.len())].to_owned()
     };
-    let lines: Vec<&str> = text.lines().collect();
+    let Some(file) = excerpt_source(root, path).and_then(|full| std::fs::File::open(full).ok())
+    else {
+        return unavailable();
+    };
+    let mut text = String::new();
+    if file
+        .take(MAX_EXCERPT_SOURCE_BYTES + 1)
+        .read_to_string(&mut text)
+        .is_err()
+        || text.len() as u64 > MAX_EXCERPT_SOURCE_BYTES
+        || text.contains('\0')
+    {
+        return unavailable();
+    }
     let at = symbol
-        .and_then(|symbol| lines.iter().position(|line| line.contains(symbol)))
+        .and_then(|s| text.lines().position(|line| line.contains(s)))
         .unwrap_or(0);
     let start = at.saturating_sub(CODE_WINDOW_LINES / 4);
-    let end = (start + CODE_WINDOW_LINES).min(lines.len());
     let mut excerpt = String::new();
-    for (index, line) in lines[start..end].iter().enumerate() {
-        let numbered = format!("{:>5} | {line}\n", start + index + 1);
-        if excerpt.len() + numbered.len() > limit {
-            excerpt.push_str("      | (cut)\n");
+    for (index, line) in text.lines().skip(start).take(CODE_WINDOW_LINES).enumerate() {
+        let prefix = format!("{:>5} | ", start + index + 1);
+        if excerpt.len() + prefix.len() + line.len() >= limit {
+            const CUT: &str = "      | (cut)\n";
+            let marker = &CUT[..CUT.len().min(limit)];
+            excerpt.truncate(excerpt.floor_char_boundary(limit - marker.len()));
+            excerpt.push_str(marker);
             break;
         }
-        excerpt.push_str(&numbered);
+        excerpt.push_str(&prefix);
+        excerpt.push_str(line);
+        excerpt.push('\n');
     }
     excerpt
 }
@@ -454,9 +489,18 @@ impl PersistenceService {
     /// The section of the Star Repairer's prompt the host prepares: each Star of the round,
     /// why it went stale, its text, and the code its Coordinates point at now.
     pub(crate) fn star_repair_context(&self, claim: &NodeClaim) -> Result<Option<String>, Error> {
+        let key = agent_sky_key(&claim.execution_id, claim.agent.id.as_str());
+        let prepared = proposal_targets(&prepared_of(&key, self.database_path()));
         let items = {
             let db = self.connection()?;
-            round_items(&db, &claim.execution_id)?
+            let conflicts = stored_conflicts(&db, &claim.execution_id)?;
+            let mut items = round_items(&db, &claim.execution_id)?;
+            items.retain(|(id, _, attempts, _)| {
+                !prepared.contains(id)
+                    && !conflicts.contains_key(id)
+                    && *attempts < MAX_ATTEMPTS_PER_STAR
+            });
+            items
         };
         if items.is_empty() {
             return Ok(None);
@@ -493,6 +537,7 @@ impl PersistenceService {
                     .unwrap_or_default(),
                 star.text.trim()
             ));
+            let mut remaining = MAX_CODE_BYTES_PER_STAR;
             for spec in star.primary_coordinate.iter().chain(star.also.iter()) {
                 let CoordinateSpec::Concrete { path, symbol, fp } = spec else {
                     continue;
@@ -505,19 +550,21 @@ impl PersistenceService {
                         .unwrap_or_default()
                 ));
                 if let Some(symbol) = symbol.as_deref()
+                    && excerpt_source(&root, path).is_some()
                     && let Some(suggested) =
                         suggest_replacement_fp(&root, path, symbol, fp, &config)
                 {
                     text.push_str(&format!("- Suggested new fp: `{suggested}`\n"));
                 }
                 text.push_str("```\n");
-                text.push_str(&code_excerpt(
-                    &root,
-                    path,
-                    symbol.as_deref(),
-                    MAX_CODE_BYTES_PER_STAR,
-                ));
+                let excerpt = code_excerpt(&root, path, symbol.as_deref(), remaining);
+                let kept = excerpt.floor_char_boundary(remaining.min(excerpt.len()));
+                text.push_str(&excerpt[..kept]);
+                remaining -= kept;
                 text.push_str("```\n");
+                if remaining == 0 {
+                    break;
+                }
             }
             text.push('\n');
         }
@@ -553,7 +600,7 @@ impl PersistenceService {
                 digest,
                 terminal_run_id,
             },
-            Ok(None) => match self.publish_star_repair(claim, &raw) {
+            Ok(None) => match self.publish_star_repair(claim) {
                 Ok(()) => NodeAnswer::Answered {
                     raw,
                     terminal_run_id,
@@ -606,6 +653,18 @@ impl PersistenceService {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_text(self);
         let items = round_items(&tx, &claim.execution_id)?;
+        // A later round only speaks for unresolved Stars. Keep the original decision even
+        // after a restart or a later proposal for the same Star.
+        for (id, _, _, _) in &items {
+            if let Some(reason) = conflicted.get(id) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO star_repair_conflicts(execution_id,star_id,reason)
+                   VALUES(?1,?2,?3)",
+                    params![claim.execution_id, id, reason],
+                )?;
+            }
+        }
+        let conflicted = stored_conflicts(&tx, &claim.execution_id)?;
         let rounds_left = rounds_used(&tx, &claim.execution_id, claim.agent.id.as_str())?
             < u32::from(DEFAULT_LOOP_ROUNDS);
         let mut back = Vec::new();
@@ -645,7 +704,7 @@ impl PersistenceService {
 
     /// Publishes what the host may publish alone and parks the rest (`N222`), then records each
     /// Star's outcome. A Star left unsettled is quarantined with its reason.
-    fn publish_star_repair(&self, claim: &NodeClaim, raw: &str) -> Result<(), Error> {
+    fn publish_star_repair(&self, claim: &NodeClaim) -> Result<(), Error> {
         let key = agent_sky_key(&claim.execution_id, claim.agent.id.as_str());
         let root = self.project_workspace_path(&claim.project_id)?;
         let snapshot = load_observatory_snapshot(&root)
@@ -659,7 +718,10 @@ impl PersistenceService {
                 })
                 .collect()
         };
-        let conflicted = conflicts(raw);
+        let conflicted = {
+            let db = self.connection()?;
+            stored_conflicts(&db, &claim.execution_id)?
+        };
         let app = crate::sky_host::app::existing_sky_app(self.database_path());
         let prepared = app
             .as_ref()

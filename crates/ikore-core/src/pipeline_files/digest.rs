@@ -31,7 +31,7 @@ fn cut_line(line: &str) -> String {
     if line.len() <= MAX_DIGEST_LINE_BYTES {
         return line.to_owned();
     }
-    let mut end = MAX_DIGEST_LINE_BYTES;
+    let mut end = MAX_DIGEST_LINE_BYTES - '…'.len_utf8();
     while !line.is_char_boundary(end) {
         end -= 1;
     }
@@ -40,7 +40,7 @@ fn cut_line(line: &str) -> String {
 
 /// Failing tests of a `cargo test`/libtest style output, in the order they appear: the first
 /// [`MAX_DIGEST_TESTS`] with their message, then how many more failed.
-fn failing_tests(output: &str) -> Vec<FailedCheckV1> {
+fn failing_tests(output: &str, clipped: &mut bool) -> Vec<FailedCheckV1> {
     let lines: Vec<&str> = output.lines().collect();
     let mut names: Vec<&str> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -67,17 +67,21 @@ fn failing_tests(output: &str) -> Vec<FailedCheckV1> {
             let message = headers
                 .get(name)
                 .map(|&start| {
-                    lines[start + 1..]
+                    let mut kept = lines[start + 1..]
                         .iter()
                         .take_while(|line| {
                             let line = line.trim();
                             !line.starts_with("---- ") && line != "failures:"
                         })
                         .filter(|line| !line.trim().is_empty() && !line.contains("note: run with"))
-                        .take(6)
+                        .take(7)
                         .map(|line| cut_line(line))
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect::<Vec<_>>();
+                    if kept.len() > 6 {
+                        *clipped = true;
+                        kept.truncate(6);
+                    }
+                    kept.join("\n")
                 })
                 .unwrap_or_default();
             FailedCheckV1 {
@@ -91,8 +95,9 @@ fn failing_tests(output: &str) -> Vec<FailedCheckV1> {
         })
         .collect();
     if total > MAX_DIGEST_TESTS {
+        checks.truncate(MAX_DIGEST_TESTS - 1);
         checks.push(FailedCheckV1 {
-            name: format!("… and {} more failing tests", total - MAX_DIGEST_TESTS),
+            name: format!("… and {} more failing tests", total - checks.len()),
             message: "See the run's log for the complete list.".into(),
         });
     }
@@ -100,7 +105,7 @@ fn failing_tests(output: &str) -> Vec<FailedCheckV1> {
 }
 
 /// Compiler errors with their location lines; otherwise the last lines of the output.
-fn build_error(output: &str) -> Option<String> {
+fn build_error(output: &str, clipped: &mut bool) -> Option<String> {
     let lines: Vec<&str> = output.lines().collect();
     let mut picked: Vec<String> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -111,6 +116,9 @@ fn build_error(output: &str) -> Option<String> {
                 continue;
             }
             picked.push(entry);
+            if picked.len() > MAX_DIGEST_LINES {
+                break;
+            }
             if let Some(next) = lines.get(index + 1)
                 && next.trim_start().starts_with("-->")
             {
@@ -119,13 +127,17 @@ fn build_error(output: &str) -> Option<String> {
         }
     }
     if picked.is_empty() {
-        let tail: Vec<String> = lines
+        let mut tail: Vec<String> = lines
             .iter()
             .rev()
             .filter(|line| !line.trim().is_empty())
-            .take(12)
+            .take(13)
             .map(|line| cut_line(line))
             .collect();
+        if tail.len() > 12 {
+            *clipped = true;
+            tail.truncate(12);
+        }
         if tail.is_empty() {
             return None;
         }
@@ -135,7 +147,46 @@ fn build_error(output: &str) -> Option<String> {
 }
 
 /// Cuts a digest to the line and byte ceilings, always the same way for the same input.
-fn bounded(mut digest: LoopFailureDigestV1) -> LoopFailureDigestV1 {
+pub(crate) fn bounded(mut digest: LoopFailureDigestV1) -> LoopFailureDigestV1 {
+    fn fit(value: &mut String, lines: usize) -> bool {
+        let clean = redact(value);
+        let mut clipped = false;
+        let mut kept = Vec::new();
+        for (index, line) in clean.lines().enumerate() {
+            if index >= lines {
+                clipped = true;
+                break;
+            }
+            let cut = cut_line(line);
+            if cut != line {
+                clipped = true;
+            }
+            kept.push(cut);
+        }
+        *value = kept.join("\n");
+        clipped
+    }
+    // Several host judges construct a digest directly. Bound every field before counting
+    // bytes or removing lines, even for a configurable 64-Star batch.
+    digest.truncated |= digest.failed_tests.len() > MAX_DIGEST_TESTS;
+    digest.failed_tests.truncate(MAX_DIGEST_TESTS);
+    for check in &mut digest.failed_tests {
+        digest.truncated |= fit(&mut check.name, 1);
+        digest.truncated |= fit(&mut check.message, 6);
+    }
+    for value in [
+        digest.build_error.as_mut(),
+        digest.reviewer_opinion.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        digest.truncated |= fit(value, MAX_DIGEST_LINES);
+    }
+    if let Some(diff) = &mut digest.artifact_type_diff {
+        digest.truncated |= fit(&mut diff.expected, 1);
+        digest.truncated |= fit(&mut diff.found, 20);
+    }
     if digest
         .failed_tests
         .last()
@@ -179,6 +230,13 @@ fn bounded(mut digest: LoopFailureDigestV1) -> LoopFailureDigestV1 {
             shorten(&mut check.message, keep);
             continue;
         }
+        if let Some(diff) = digest.artifact_type_diff.as_mut()
+            && diff.found.lines().count() > 1
+        {
+            let keep = diff.found.lines().count() - 1;
+            shorten(&mut diff.found, keep);
+            continue;
+        }
         if digest.failed_tests.len() > 1 {
             digest.failed_tests.pop();
             continue;
@@ -206,10 +264,15 @@ fn bounded(mut digest: LoopFailureDigestV1) -> LoopFailureDigestV1 {
 /// The excerpt of a failed host check command.
 pub fn from_check_output(command: &str, output: &str) -> LoopFailureDigestV1 {
     let output = redact(output);
-    let tests = failing_tests(&output);
+    let mut clipped = false;
+    let tests = failing_tests(&output, &mut clipped);
+    clipped |= command.trim_end().len() > MAX_DIGEST_LINE_BYTES
+        || output
+            .lines()
+            .any(|line| line.trim_end().len() > MAX_DIGEST_LINE_BYTES);
     let build = tests.is_empty().then(|| {
         let command = cut_line(&redact(command));
-        match build_error(&output) {
+        match build_error(&output, &mut clipped) {
             Some(error) => format!("`{command}` failed:\n{error}"),
             None => format!("`{command}` failed."),
         }
@@ -220,7 +283,7 @@ pub fn from_check_output(command: &str, output: &str) -> LoopFailureDigestV1 {
         build_error: build,
         artifact_type_diff: None,
         reviewer_opinion: None,
-        truncated: false,
+        truncated: clipped,
     })
 }
 
@@ -228,6 +291,14 @@ pub fn from_check_output(command: &str, output: &str) -> LoopFailureDigestV1 {
 /// printed (`N126`, `OF7`).
 pub fn from_hook_failure(rule: &str, output: &str) -> LoopFailureDigestV1 {
     let output = redact(output);
+    let rule = redact(rule);
+    let clipped = rule.len() > MAX_DIGEST_LINE_BYTES
+        || rule.lines().count() > 1
+        || output.lines().count() > 40
+        || output
+            .lines()
+            .any(|line| line.trim_end().len() > MAX_DIGEST_LINE_BYTES);
+    let rule = cut_line(rule.lines().next().unwrap_or_default());
     let lines: Vec<String> = output.lines().take(40).map(cut_line).collect();
     bounded(LoopFailureDigestV1 {
         trigger: LoopTrigger::HostCheckFailed,
@@ -235,19 +306,27 @@ pub fn from_hook_failure(rule: &str, output: &str) -> LoopFailureDigestV1 {
         build_error: Some(format!("{rule}\n{}", lines.join("\n"))),
         artifact_type_diff: None,
         reviewer_opinion: None,
-        truncated: false,
+        truncated: clipped,
     })
 }
 
 /// The excerpt of an answer that broke its declared output contract.
 pub fn from_invalid_artifact(expected: &str, found: &str) -> LoopFailureDigestV1 {
+    let expected = redact(expected);
+    let found = redact(found);
+    let clipped = expected.len() > MAX_DIGEST_LINE_BYTES
+        || expected.lines().count() > 1
+        || found.lines().count() > 20
+        || found
+            .lines()
+            .any(|line| line.trim_end().len() > MAX_DIGEST_LINE_BYTES);
     bounded(LoopFailureDigestV1 {
         trigger: LoopTrigger::InvalidArtifact,
         failed_tests: Vec::new(),
         build_error: None,
         artifact_type_diff: Some(ArtifactTypeDiffV1 {
-            expected: cut_line(&redact(expected)),
-            found: redact(found)
+            expected: cut_line(expected.lines().next().unwrap_or_default()),
+            found: found
                 .lines()
                 .take(20)
                 .map(cut_line)
@@ -255,25 +334,31 @@ pub fn from_invalid_artifact(expected: &str, found: &str) -> LoopFailureDigestV1
                 .join("\n"),
         }),
         reviewer_opinion: None,
-        truncated: false,
+        truncated: clipped,
     })
 }
 
 /// The excerpt of a reviewer that sent the work back.
 pub fn from_reviewer(opinion: &str) -> LoopFailureDigestV1 {
+    let opinion = redact(opinion);
+    let clipped = opinion
+        .lines()
+        .take(MAX_DIGEST_LINES)
+        .any(|line| line.trim_end().len() > MAX_DIGEST_LINE_BYTES);
     bounded(LoopFailureDigestV1 {
         trigger: LoopTrigger::ReviewerRejected,
         failed_tests: Vec::new(),
         build_error: None,
         artifact_type_diff: None,
         reviewer_opinion: Some(
-            redact(opinion)
+            opinion
                 .lines()
+                .take(MAX_DIGEST_LINES + 1)
                 .map(cut_line)
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-        truncated: false,
+        truncated: clipped,
     })
 }
 
@@ -371,5 +456,24 @@ mod tests {
             "Use the key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF please",
         );
         assert!(!render(&digest).contains("abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    #[test]
+    fn bounded_does_not_flag_crlf_or_trailing_newline_as_truncated() {
+        let input = LoopFailureDigestV1 {
+            trigger: LoopTrigger::HostCheckFailed,
+            failed_tests: vec![FailedCheckV1 {
+                name: "check_a".into(),
+                message: "line one\r\nline two\r\n".into(),
+            }],
+            build_error: Some("err line\n".into()),
+            artifact_type_diff: None,
+            reviewer_opinion: Some("looks ok\r\n".into()),
+            truncated: false,
+        };
+        let out = bounded(input);
+        assert!(!out.truncated, "CRLF or trailing newline is not truncation");
+        assert_eq!(out.failed_tests[0].message, "line one\nline two");
+        assert_eq!(out.build_error.as_deref(), Some("err line"));
     }
 }

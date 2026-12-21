@@ -119,11 +119,12 @@ struct Harness {
 impl Harness {
     /// A project with `NIGHTLY` activated and `checker` approved, the worker not started yet.
     fn new(now: DateTime<Utc>) -> Self {
-        let data = tempfile::tempdir().unwrap();
-        let workspace = tempfile::tempdir().unwrap();
-        let clock = ManualClock::new(now);
-        let service = PersistenceService::initialize_with_dependencies(
-            data.path(),
+        Self::with_precheck(true, now)
+    }
+
+    fn open(data: &std::path::Path, clock: &ManualClock) -> PersistenceService {
+        PersistenceService::initialize_with_dependencies(
+            data,
             Arc::new(SilentEvents),
             Arc::new(MemoryCredentialStore::default()),
             Arc::new(FixedEmbeddingGateway::default()),
@@ -131,7 +132,30 @@ impl Harness {
             Arc::new(FixedJitter::new(1.0)),
             reqwest::Client::new(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn approve_checker(service: &PersistenceService, project: &str) {
+        // The developer approved the precheck command for this project (N100).
+        service
+            .save_local_command(
+                project,
+                &ikore_core::toolbox::approval::Declaration {
+                    kind: ikore_core::toolbox::approval::Kind::Test,
+                    command: ikore_contracts::pipeline_file::AllowedCommandV1 {
+                        executable: "checker".into(),
+                        args: Vec::new(),
+                    },
+                },
+            )
+            .unwrap();
+    }
+
+    fn with_precheck(approved: bool, now: DateTime<Utc>) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let clock = ManualClock::new(now);
+        let service = Self::open(data.path(), &clock);
         let project = service
             .create_project(CreateProjectRequest {
                 workspace_path: workspace.path().to_string_lossy().into_owned(),
@@ -152,19 +176,9 @@ impl Harness {
         )
         .unwrap();
         service.attach_terminal_service(Arc::new(terminals));
-        // The developer approved the precheck command for this project (N100).
-        service
-            .save_local_command(
-                &project,
-                &ikore_core::toolbox::approval::Declaration {
-                    kind: ikore_core::toolbox::approval::Kind::Test,
-                    command: ikore_contracts::pipeline_file::AllowedCommandV1 {
-                        executable: "checker".into(),
-                        args: Vec::new(),
-                    },
-                },
-            )
-            .unwrap();
+        if approved {
+            Self::approve_checker(&service, &project);
+        }
         let sha = match service
             .save_pipeline_definition(SavePipelineDefinitionRequest {
                 project_id: project.clone(),
@@ -312,11 +326,91 @@ fn a_scheduled_run_skips_while_its_precheck_fails_and_starts_once_it_passes() {
 #[test]
 fn an_occurrence_taken_before_the_app_closed_starts_when_it_opens_again() {
     let _fixtures = Fixtures::install();
-    let mut harness = Harness::new(sao_paulo(1, 10, 0));
+    let mut harness = Harness::with_precheck(false, sao_paulo(1, 10, 0));
     std::fs::create_dir_all(harness.workspace.path().join("src")).unwrap();
     std::fs::write(harness.workspace.path().join("src/fixed.txt"), "ok").unwrap();
     assert_eq!(harness.run_due(), 0);
     // The app took Tuesday's occurrence and closed before it started it.
+    harness.clock.advance(chrono::Duration::minutes(23 * 60));
+    // Stop the real scheduler after it has claimed the occurrence and before it
+    // has permission to launch the command. Only the database survives.
+    let prior = harness.service.clone();
+    let runtime = harness.runtime.as_ref().unwrap();
+    let due = runtime.spawn(async move { prior.run_due_pipeline_schedules().await });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while harness.service.host().commands.current().is_none() {
+        assert!(
+            !due.is_finished() && Instant::now() < deadline,
+            "no pending precheck: {:?}",
+            harness.events()
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(harness.events().len(), 1);
+    assert_eq!(harness.events()[0].outcome, "due");
+    assert_eq!(
+        harness.events()[0].occurrence_utc,
+        sao_paulo(2, 9, 0).to_rfc3339()
+    );
+    due.abort();
+    assert!(runtime.block_on(due).unwrap_err().is_cancelled());
+    harness.service = Harness::open(harness._data.path(), &harness.clock);
+    let terminals = TerminalService::new(
+        harness.service.database_path(),
+        runtime.handle().clone(),
+        Arc::new(SilentEvents),
+    )
+    .unwrap();
+    harness.service.attach_terminal_service(Arc::new(terminals));
+    Harness::approve_checker(&harness.service, &harness.project);
+    // It opens again ten minutes later, within the tolerance.
+    harness.clock.advance(chrono::Duration::minutes(10));
+    harness.start_worker();
+    let started = harness.settled(sao_paulo(2, 9, 0));
+    assert_eq!(started.outcome, "started", "{started:#?}");
+    assert_eq!(
+        harness.wait_finished(started.execution_id.as_deref().unwrap()),
+        ExecutionStatus::Completed
+    );
+}
+
+#[test]
+fn waking_at_the_tolerance_runs_once_and_waking_a_second_late_skips_the_next_day() {
+    let _fixtures = Fixtures::install();
+    let mut h = Harness::new(sao_paulo(1, 10, 0));
+    std::fs::create_dir_all(h.workspace.path().join("src")).unwrap();
+    std::fs::write(h.workspace.path().join("src/fixed.txt"), "ok").unwrap();
+    assert_eq!(h.run_due(), 0);
+    h.clock.advance(chrono::Duration::minutes(23 * 60 + 30));
+    assert_eq!(h.run_due(), 1);
+    assert_eq!(h.run_due(), 0);
+    h.start_worker();
+    let started = h.settled(sao_paulo(2, 9, 0));
+    assert_eq!(started.outcome, "started");
+    let id = started.execution_id.unwrap();
+    assert_eq!(h.wait_finished(&id), ExecutionStatus::Completed);
+    h.clock.advance(chrono::Duration::seconds(86_401));
+    assert_eq!(h.run_due(), 0);
+    let missed = h.settled(sao_paulo(3, 9, 0));
+    assert_eq!(missed.outcome, "missed");
+    assert!(missed.execution_id.is_none());
+    let executions = h
+        .service
+        .pipeline_executions(&h.project, "nightly")
+        .unwrap();
+    assert_eq!(executions.len(), 1);
+    assert_eq!(executions[0].id, id);
+    assert_eq!(h.events().len(), 2);
+}
+
+#[test]
+fn an_unbound_legacy_occurrence_cannot_inherit_the_current_command() {
+    let _fixtures = Fixtures::install();
+    let mut harness = Harness::new(sao_paulo(1, 10, 0));
+    std::fs::create_dir_all(harness.workspace.path().join("src")).unwrap();
+    std::fs::write(harness.workspace.path().join("src/fixed.txt"), "ok").unwrap();
+    assert_eq!(harness.run_due(), 0);
+    // A legacy row persisted before V114 has no evidence of the approved command.
     harness.clock.advance(chrono::Duration::minutes(23 * 60));
     let occurrence = sao_paulo(2, 9, 0).to_rfc3339();
     rusqlite::Connection::open(harness.service.database_path())
@@ -331,10 +425,14 @@ fn an_occurrence_taken_before_the_app_closed_starts_when_it_opens_again() {
     // It opens again ten minutes later, within the tolerance.
     harness.clock.advance(chrono::Duration::minutes(10));
     harness.start_worker();
-    let started = harness.settled(sao_paulo(2, 9, 0));
-    assert_eq!(started.outcome, "started", "{started:#?}");
-    assert_eq!(
-        harness.wait_finished(started.execution_id.as_deref().unwrap()),
-        ExecutionStatus::Completed
+    let stopped = harness.settled(sao_paulo(2, 9, 0));
+    assert_eq!(stopped.outcome, "refused", "{stopped:#?}");
+    assert!(stopped.execution_id.is_none());
+    assert!(
+        harness
+            .service
+            .pipeline_executions(&harness.project, "nightly")
+            .unwrap()
+            .is_empty()
     );
 }

@@ -318,6 +318,7 @@ impl PersistenceService {
             .then(|| RiskPolicyV1::effective(&settings.risk_policy).sha256());
         let config = Self::runtime_config_from(db)?;
         let mut transports = Vec::new();
+        let mut model_reserves = Vec::new();
         for (governed, kind) in GOVERNED_STAGES {
             let role = AgentRole::for_stage(governed.as_db_value());
             if transports
@@ -329,11 +330,25 @@ impl PersistenceService {
             let resolved =
                 Self::resolve_effective_profile(db, &project_id, pulsation_id, role, kind, &config);
             match resolved {
-                Ok(profile) => transports.push(TransportCapability {
-                    role: role.as_str().to_owned(),
-                    transport: profile.transport,
-                    backend: profile.backend,
-                }),
+                Ok(profile) => {
+                    if matches!(governed, PulsationStage::Code | PulsationStage::Test)
+                        && profile.transport == "cli"
+                        && let Some(backend) = profile.backend.as_deref()
+                    {
+                        model_reserves.extend(crate::host::fallback::approved_reserves_in(
+                            db,
+                            &project_id,
+                            role.as_str(),
+                            backend,
+                            &profile.requested_model,
+                        )?);
+                    }
+                    transports.push(TransportCapability {
+                        role: role.as_str().to_owned(),
+                        transport: profile.transport,
+                        backend: profile.backend,
+                    });
+                }
                 // A legacy pulsation records what it can; a v4 approval needs
                 // every governed role's transport.
                 Err(error) if enforced => {
@@ -370,7 +385,7 @@ impl PersistenceService {
             .iter()
             .map(|artifact| artifact.sha256.clone())
             .collect::<Vec<_>>();
-        mandate::derive_issued(&IssueInputs {
+        let mut issued = mandate::derive_issued(&IssueInputs {
             pulsation_id,
             project_id: &project_id,
             enforcement,
@@ -396,7 +411,9 @@ impl PersistenceService {
         })
         .map_err(|error| {
             PersistenceServiceError::Validation(format!("mandate_derivation_failed: {error}"))
-        })
+        })?;
+        issued.capabilities.model_reserves = model_reserves;
+        Ok(issued)
     }
 
     pub(super) fn insert_mandate(

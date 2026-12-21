@@ -8,7 +8,7 @@ pub(super) fn test_service(
     runtime: Handle,
     sink: Arc<dyn TerminalEventSink>,
 ) -> Result<TerminalService, TerminalError> {
-    TerminalService::new(path, runtime, sink, host())
+    TerminalService::new_with_offline_quota(path, runtime, sink, host())
 }
 
 struct FixtureEventBus {
@@ -4257,24 +4257,63 @@ async fn a_stale_snapshot_with_the_backend_available_launches_at_once_and_rescan
         CliBackend::Codex,
         CliAvailabilityState::Available,
     )]);
-    let served = service.discovery_for_launch(CliBackend::Codex).await;
+    let rescans = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let fresh_item = || {
+        let mut item = fixture_availability(CliBackend::Codex, CliAvailabilityState::Available);
+        item.version = Some("0.153.0-fresh".into());
+        vec![item]
+    };
+    let served = {
+        let rescans = Arc::clone(&rescans);
+        let gate = Arc::clone(&gate);
+        service
+            .discovery_for_launch_with_background(
+                CliBackend::Codex,
+                || async {
+                    unreachable!("stale available snapshot must not block on foreground scan")
+                },
+                move || async move {
+                    rescans.fetch_add(1, Ordering::SeqCst);
+                    gate.notified().await;
+                    fresh_item()
+                },
+            )
+            .await
+    };
     assert_eq!(
         served[0].version.as_deref(),
         Some("0.0.0-stale"),
         "the launch is not blocked behind a probe of every CLI"
     );
-    // Both launches finish before this runtime polls the queued rescan.
+    // Both launches finish before the background rescan is released.
     assert!(
         service
             .discovery_refreshing
             .load(std::sync::atomic::Ordering::SeqCst)
     );
-    let again = service.discovery_for_launch(CliBackend::Codex).await;
+    let again = {
+        let rescans = Arc::clone(&rescans);
+        service
+            .discovery_for_launch_with_background(
+                CliBackend::Codex,
+                || async {
+                    unreachable!("stale available snapshot must not block on foreground scan")
+                },
+                move || async move {
+                    rescans.fetch_add(1, Ordering::SeqCst);
+                    fresh_item()
+                },
+            )
+            .await
+    };
     assert_eq!(again[0].version.as_deref(), Some("0.0.0-stale"));
-    let deadline = Instant::now() + Duration::from_secs(60);
+    tokio::task::yield_now().await;
+    gate.notify_waiters();
+    let deadline = Instant::now() + Duration::from_secs(5);
     while discovered_at(&service) == stale_at {
         assert!(Instant::now() < deadline, "background rescan never landed");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     while service
         .discovery_refreshing
@@ -4284,8 +4323,13 @@ async fn a_stale_snapshot_with_the_backend_available_launches_at_once_and_rescan
             Instant::now() < deadline,
             "single-flight flag never cleared"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert_eq!(
+        rescans.load(Ordering::SeqCst),
+        1,
+        "concurrent stale launches must trigger only one background rescan"
+    );
     assert!(
         !service
             .discovery_cache
@@ -4306,7 +4350,15 @@ async fn a_stale_snapshot_without_the_backend_available_waits_for_a_fresh_scan()
         CliBackend::Codex,
         CliAvailabilityState::AuthRequired,
     )]);
-    let served = service.discovery_for_launch(CliBackend::Codex).await;
+    let mut refreshed = fixture_availability(CliBackend::Codex, CliAvailabilityState::Available);
+    refreshed.version = Some("0.153.0-fresh".into());
+    let served = service
+        .discovery_for_launch_with_background(
+            CliBackend::Codex,
+            || std::future::ready(vec![refreshed.clone()]),
+            || async { unreachable!("unhealthy snapshot must scan in foreground") },
+        )
+        .await;
     assert!(
         served
             .iter()

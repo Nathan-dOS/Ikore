@@ -286,7 +286,7 @@ pub fn validate_graph(file: &PipelineFileV1) -> Vec<ContractViolation> {
 
     // Calling and waiting needs a CLI that resumes its session (`N111`, `F28-Q45`).
     for (at, agent) in file.agents.iter().enumerate() {
-        if agent.calls.is_empty() {
+        if agent.calls.is_empty() && agent.permissions.consult_agents.is_empty() {
             continue;
         }
         let resumes = agent.agent.transport == ikore_contracts::custom_pipeline::StepTransport::Cli
@@ -299,11 +299,16 @@ pub fn validate_graph(file: &PipelineFileV1) -> Vec<ContractViolation> {
                     ikore_terminal::resume_capability(backend).can_resume_pipeline_session
                 });
         if !resumes {
+            let path = if agent.calls.is_empty() {
+                format!("agents[{at}].permissions.consultAgents")
+            } else {
+                format!("agents[{at}].calls")
+            };
             violations.push(ContractViolation::new(
                 "pipeline_file.call_needs_resume",
-                format!("agents[{at}].calls"),
+                path,
                 format!(
-                    "`{}` calls another pipeline and waits for it, but its CLI cannot resume its session there; choose a CLI that resumes sessions.",
+                    "`{}` waits for an answer but its CLI cannot resume the session. Choose a CLI that resumes sessions.",
                     agent.id
                 ),
             ));

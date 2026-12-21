@@ -345,65 +345,8 @@ impl PersistenceService {
                 let now = self.clock.now().to_rfc3339();
                 let mut db = self.connection()?;
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                tx.execute(
-                    "INSERT INTO agent_fallback_history(
-                        execution_id, project_id, agent_id,
-                        from_backend, from_model, from_account_id,
-                        to_backend, to_model, to_account_id, reason, created_at
-                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![
-                        request.execution_id,
-                        request.project_id,
-                        request.agent_id,
-                        request.current_backend.as_str(),
-                        request.current_model,
-                        current_account.account_id,
-                        chosen.backend.as_str(),
-                        chosen.model,
-                        chosen.account_id,
-                        request.trigger.as_str(),
-                        now
-                    ],
-                )?;
-                let history_id = tx.last_insert_rowid();
-                let notice = format!(
-                    "Switched {} from {} to reserve {} ({}) after {}.",
-                    request.agent_id,
-                    request.current_backend.label(),
-                    chosen.backend.label(),
-                    chosen.model,
-                    request.trigger.as_str()
-                );
-                let _ = super::timeline::append_host_event_in_tx(
-                    &tx,
-                    &super::timeline::TimelineEventInput {
-                        execution_id: request.execution_id.to_owned(),
-                        run_id: format!("host-fallback:{}", request.execution_id),
-                        project_id: request.project_id.to_owned(),
-                        agent_id: super::agent_names::coerce_agent_id(request.agent_id),
-                        agent_label_at_event: None,
-                        sequence: 0,
-                        kind: super::timeline::TimelineEventKind::FallbackSwitch,
-                        occurred_at: now,
-                        tokens: super::timeline::TimelineTokenUsage::default(),
-                        summary: notice.clone(),
-                        payload: serde_json::json!({
-                            "source": "host_fallback",
-                            "fromBackend": request.current_backend.as_str(),
-                            "fromModel": request.current_model,
-                            "fromAccountId": current_account.account_id,
-                            "toBackend": chosen.backend.as_str(),
-                            "toModel": chosen.model,
-                            "toAccountId": chosen.account_id,
-                            "reason": request.trigger.as_str(),
-                        }),
-                        identifiers: vec![
-                            request.agent_id.to_owned(),
-                            chosen.backend.as_str().to_owned(),
-                            chosen.model.clone(),
-                        ],
-                    },
-                )?;
+                let (history_id, notice) =
+                    record_switch_in(&tx, &request, &current_account.account_id, chosen, now)?;
                 tx.commit()?;
                 return Ok(FallbackEvaluation::Switched {
                     to_backend: chosen.backend,
@@ -642,4 +585,137 @@ impl PersistenceService {
         self.wake_scheduler();
         Ok(ReserveFallbackAttempt::Switched)
     }
+}
+
+/// Intersection used both when issuing a mandate and at dispatch. Resolving the
+/// configured account here must be read-only inside the caller's transaction.
+pub(crate) fn approved_reserves_in(
+    db: &rusqlite::Connection,
+    project: &str,
+    role: &str,
+    from: &str,
+    model: &str,
+) -> Result<Vec<crate::orchestration::mandate::ModelReserve>, Error> {
+    let json: Option<String> = db
+        .query_row(
+            "SELECT reserves_json FROM agent_fallback_configs
+          WHERE project_id=?1 AND pipeline_id=?2 AND agent_id=?3 AND enabled=1",
+            params![project, super::quota_runtime::DEFAULT_PIPELINE_ID, role],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(json) = json else {
+        return Ok(Vec::new());
+    };
+    let reserves: Vec<AgentFallbackReserveV1> = serde_json::from_str(&json)
+        .map_err(|_| Error::Validation("The fallback configuration is invalid.".into()))?;
+    let account = |backend: &str| -> Result<String, Error> {
+        Ok(db
+            .query_row(
+                "SELECT account_id FROM project_cli_accounts WHERE project_id=?1 AND backend=?2",
+                params![project, backend],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| super::accounts::PRIMARY_ACCOUNT_ID.into()))
+    };
+    let mut allowed = Vec::new();
+    for reserve in reserves {
+        let Some(backend) = CliBackend::parse(&reserve.backend) else {
+            continue;
+        };
+        if backend == CliBackend::Custom
+            || backend.as_str() == from
+            || reserve.model.trim().is_empty()
+        {
+            continue;
+        }
+        let permitted:bool=db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM project_allowed_models WHERE project_id=?1)
+               OR EXISTS(SELECT 1 FROM project_allowed_models WHERE project_id=?1 AND backend=?2 AND model=?3)",
+            params![project,backend.as_str(),reserve.model],|r|r.get(0)
+        )?;
+        if permitted {
+            allowed.push(crate::orchestration::mandate::ModelReserve {
+                role: role.to_owned(),
+                from_backend: from.to_owned(),
+                from_model: model.to_owned(),
+                from_account_id: account(from)?,
+                backend: backend.as_str().to_owned(),
+                model: reserve.model,
+                account_id: account(backend.as_str())?,
+            });
+        }
+    }
+    Ok(allowed)
+}
+
+/// Commit the election and timeline entry with the operation spending its permit.
+pub(crate) fn record_switch_in(
+    tx: &rusqlite::Connection,
+    request: &FallbackRequest<'_>,
+    account_id: &str,
+    chosen: &ReserveAlertOption,
+    now: String,
+) -> Result<(i64, String), Error> {
+    tx.execute(
+        "INSERT INTO agent_fallback_history(
+                        execution_id, project_id, agent_id,
+                        from_backend, from_model, from_account_id,
+                        to_backend, to_model, to_account_id, reason, created_at
+                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            request.execution_id,
+            request.project_id,
+            request.agent_id,
+            request.current_backend.as_str(),
+            request.current_model,
+            account_id,
+            chosen.backend.as_str(),
+            chosen.model,
+            chosen.account_id,
+            request.trigger.as_str(),
+            now
+        ],
+    )?;
+    let history_id = tx.last_insert_rowid();
+    let notice = format!(
+        "Switched {} from {} to reserve {} ({}) after {}.",
+        request.agent_id,
+        request.current_backend.label(),
+        chosen.backend.label(),
+        chosen.model,
+        request.trigger.as_str()
+    );
+    let _ = super::timeline::append_host_event_in_tx(
+        tx,
+        &super::timeline::TimelineEventInput {
+            execution_id: request.execution_id.to_owned(),
+            run_id: format!("host-fallback:{}", request.execution_id),
+            project_id: request.project_id.to_owned(),
+            agent_id: super::agent_names::coerce_agent_id(request.agent_id),
+            agent_label_at_event: None,
+            sequence: 0,
+            kind: super::timeline::TimelineEventKind::FallbackSwitch,
+            occurred_at: now,
+            tokens: super::timeline::TimelineTokenUsage::default(),
+            summary: notice.clone(),
+            payload: serde_json::json!({
+                "source": "host_fallback",
+                "fromBackend": request.current_backend.as_str(),
+                "fromModel": request.current_model,
+                "fromAccountId": account_id,
+                "toBackend": chosen.backend.as_str(),
+                "toModel": chosen.model,
+                "toAccountId": chosen.account_id,
+                "reason": request.trigger.as_str(),
+            }),
+            identifiers: vec![
+                request.agent_id.to_owned(),
+                chosen.backend.as_str().to_owned(),
+                chosen.model.clone(),
+            ],
+        },
+    )?;
+    Ok((history_id, notice))
 }

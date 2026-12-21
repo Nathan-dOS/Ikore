@@ -485,7 +485,14 @@ fn the_charge_samples_waits_for_the_developer_then_commits_the_four_layers() {
             }
             assert!(
                 Instant::now() < deadline && !charge.paused,
-                "the charge stopped at {charge:?}"
+                "the charge stopped at {charge:?}, admission and execution = {:?}",
+                charge.batches.last().map(|batch| (
+                    harness.service.admission_wait_reason(&batch.execution_id),
+                    harness
+                        .service
+                        .pipeline_execution(&batch.execution_id)
+                        .unwrap()
+                ))
             );
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -499,10 +506,47 @@ fn the_charge_samples_waits_for_the_developer_then_commits_the_four_layers() {
         4,
         "two batches, a tool call and an answer each"
     );
+    // Admission can hold a scheduled batch even after the first layer was committed.
+    // Change the resource input and observe the wait and recovery in the real lane.
+    let resources = harness.service.host().resources();
+    let probe = resources.probe();
+    resources.set_probe(Arc::new(ChargeMemory {
+        native: probe.clone(),
+        available: 64 * 1024 * 1024,
+    }));
     harness.service.confirm_project_charge(&charge.id).unwrap();
+    let end = Instant::now() + Duration::from_secs(90);
+    let held = loop {
+        let current = harness
+            .service
+            .project_charge(&harness.project)
+            .unwrap()
+            .unwrap();
+        if let Some(batch) = current.batches.get(2)
+            && matches!(
+                harness.service.admission_wait_reason(&batch.execution_id),
+                Some(ikore_core::host::admission::WaitReason::InsufficientFreeRam { .. })
+            )
+        {
+            assert_eq!(current.state, ChargeState::Layer2);
+            assert_eq!(current.batches.len(), 3);
+            assert_eq!(batch.state, "running");
+            assert_eq!(fixtures.default_calls(), 4);
+            break batch.execution_id.clone();
+        }
+        assert!(!current.paused && Instant::now() < end, "{current:?}");
+        std::thread::yield_now();
+    };
+    resources.set_probe(Arc::new(ChargeMemory {
+        native: probe,
+        available: 16 * 1024 * 1024 * 1024,
+    }));
     // Layer 1 (the tax Region's Constellation), layer 2 (the last Star), layer 3 (the tax
     // module's Purpose) and layer 4 (the portrait in the hub), one commit each.
     let charge = wait_for(ChargeState::Done);
+    assert_eq!(charge.batches[2].execution_id, held);
+    assert_eq!(charge.batches[2].state, "completed");
+    assert!(harness.service.admission_wait_reason(&held).is_none());
     assert_eq!(commits(), before + 4, "{charge:?}");
     for commit in &charge.commits {
         let sha = commit.commit_sha.clone().unwrap();
@@ -587,7 +631,14 @@ fn bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline() {
             }
             assert!(
                 Instant::now() < deadline && !charge.paused,
-                "the charge stopped at {charge:?}"
+                "the charge stopped at {charge:?}, admission and execution = {:?}",
+                charge.batches.last().map(|batch| (
+                    harness.service.admission_wait_reason(&batch.execution_id),
+                    harness
+                        .service
+                        .pipeline_execution(&batch.execution_id)
+                        .unwrap()
+                ))
             );
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -595,6 +646,18 @@ fn bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline() {
     let sampled = wait_for(ChargeState::AwaitingConfirmation);
     harness.service.confirm_project_charge(&sampled.id).unwrap();
     wait_for(ChargeState::Done);
+    let bound_followups:i64=Connection::open(harness.service.database_path()).unwrap().query_row(
+        "SELECT COUNT(*) FROM terminal_runs t JOIN terminal_runs parent ON parent.id=t.parent_run_id
+         JOIN pipeline_terminal_accounts a ON a.terminal_run_id=t.id
+         JOIN pipeline_terminal_accounts b ON b.terminal_run_id=parent.id
+         WHERE t.project_id=?1 AND t.status='completed' AND parent.status='completed'
+           AND t.slot_id=parent.slot_id AND a.account_id=b.account_id AND t.backend=parent.backend
+           AND parent.native_session_id IS NOT NULL",
+        [&harness.project],|r|r.get(0)).unwrap();
+    assert!(
+        bound_followups > 0,
+        "Path C tool results must reach the original session inside the turn"
+    );
     let tokens: i64 = Connection::open(harness.service.database_path())
         .unwrap()
         .query_row(
@@ -642,4 +705,45 @@ fn bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline() {
         Some(bb1::ikore_reference().len() as u64),
         "a project without the Ikore's crates finds none of its rules"
     );
+}
+
+/// Reuse the real process probe. Only the amount of available RAM is controlled.
+#[cfg(windows)]
+struct ChargeMemory {
+    native: Arc<dyn ikore_core::terminals::NativeResourceProbe>,
+    available: u64,
+}
+
+#[cfg(windows)]
+impl ikore_core::terminals::NativeResourceProbe for ChargeMemory {
+    fn logical_cores(&self) -> u32 {
+        self.native.logical_cores()
+    }
+    fn system_memory(&self) -> std::io::Result<ikore_core::terminals::SystemMemory> {
+        Ok(ikore_core::terminals::SystemMemory {
+            total_bytes: 32 * 1024 * 1024 * 1024,
+            available_bytes: self.available,
+        })
+    }
+    fn sample_job_light(
+        &self,
+        job: &ikore_core::terminals::ProcessTreeJob,
+    ) -> std::io::Result<ikore_core::terminals::JobLightSample> {
+        self.native.sample_job_light(job)
+    }
+    fn sample_job_detailed(
+        &self,
+        job: &ikore_core::terminals::ProcessTreeJob,
+    ) -> std::io::Result<ikore_core::terminals::JobDetailedSample> {
+        self.native.sample_job_detailed(job)
+    }
+    fn sample_process_table(&self) -> std::io::Result<Vec<ikore_core::terminals::RawProcessEntry>> {
+        self.native.sample_process_table()
+    }
+    fn read_process_identity(
+        &self,
+        pid: u32,
+    ) -> std::io::Result<Option<ikore_core::terminals::OsProcessIdentity>> {
+        self.native.read_process_identity(pid)
+    }
 }

@@ -851,3 +851,20 @@ async fn collectors_disabled_build_uses_local_sources_without_credentials_or_dis
     meter.refresh(&discovery(), Utc::now(), true).await;
     assert_eq!(collectors.calls(), [QuotaSource::CodexAppServer]);
 }
+
+#[tokio::test]
+async fn offline_quota_meter_never_reads_host_codex_rollout_or_credentials() {
+    let (_data, path) = database();
+    let meter = QuotaMeter::offline(path);
+    meter.set_foreground(true);
+    let overview = meter.refresh(&discovery(), Utc::now(), true).await;
+    for backend in [CliBackend::Codex, CliBackend::Claude] {
+        let item = quota(&overview, backend);
+        assert!(
+            item.snapshot.is_none(),
+            "offline meter must not observe host quota for {backend:?}: {:?}",
+            item.snapshot
+        );
+        assert!(item.disclosure.is_none());
+    }
+}

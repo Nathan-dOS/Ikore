@@ -522,6 +522,7 @@ pub(crate) fn schedule_round_in(
         params![execution_id, agent_id],
         |row| row.get(0),
     )?;
+    let digest = &digest::bounded(digest.clone());
     let digest_json = json(digest)?;
     if config.enabled && used < u32::from(config.max_auto_rounds) {
         insert_round(db, execution_id, agent_id, trigger, digest, false, now)?;

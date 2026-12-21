@@ -2,8 +2,8 @@
 //! F28-Q49): which cells of the plan ran, what each spent, and when the run must stop.
 //!
 //! The ledger is written after every cell, so an interrupted run resumes from it: a cell that was
-//! running when the run stopped runs again once, a finished cell never runs again, and a cell the
-//! plan gained since is added as pending. A quota error stops the whole run (an account is never
+//! running when the run stopped runs again once, a finished cell never runs again. Missing cells
+//! can be restored only in a rehearsal. Measured runs must use `resume_frozen`. A quota error stops the whole run (an account is never
 //! saturated to find a limit); a spent budget stops it before the next cell; an empty answer fails
 //! only its cell. A ledger of another plan is refused, never merged.
 
@@ -109,11 +109,10 @@ impl Ledger {
         }
     }
 
-    /// Reads the ledger of `plan`, adding the cells the plan gained; refuses another plan's.
-    pub fn resume(path: &Path, plan: &str, cells: &[(String, String)]) -> Result<Self, String> {
+    fn read(path: &Path, plan: &str) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path)
             .map_err(|error| format!("The ledger cannot be read: {error}"))?;
-        let mut ledger: Self = serde_json::from_str(&raw)
+        let ledger: Self = serde_json::from_str(&raw)
             .map_err(|error| format!("The ledger is not valid: {error}"))?;
         if ledger.schema_version != LEDGER_SCHEMA_VERSION {
             return Err(format!(
@@ -124,6 +123,32 @@ impl Ledger {
         if ledger.plan != plan {
             return Err("The ledger belongs to another plan: start a new one.".into());
         }
+        Ok(ledger)
+    }
+
+    /// A measured plan is fixed. A missing cell may have spent a reservation
+    /// before its receipt was lost. Never recreate it as unspent work.
+    pub fn resume_frozen(
+        path: &Path,
+        plan: &str,
+        cells: &[(String, String)],
+    ) -> Result<Self, String> {
+        let ledger = Self::read(path, plan)?;
+        if ledger.cells.len() != cells.len()
+            || ledger
+                .cells
+                .iter()
+                .zip(cells)
+                .any(|(c, (id, group))| &c.id != id || &c.group != group)
+        {
+            return Err("Incomplete or reordered measurement ledger. Reconcile the reservations before resuming.".into());
+        }
+        Ok(ledger)
+    }
+
+    /// Rehearsals may replace missing work with pending cells.
+    pub fn resume(path: &Path, plan: &str, cells: &[(String, String)]) -> Result<Self, String> {
+        let mut ledger = Self::read(path, plan)?;
         for (id, group) in cells {
             if !ledger.cells.iter().any(|cell| &cell.id == id) {
                 ledger.cells.push(Cell {
@@ -137,11 +162,25 @@ impl Ledger {
         Ok(ledger)
     }
 
+    fn parent_dir(path: &Path) -> &Path {
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
-        let temporary = path.with_extension("tmp");
-        std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+        use std::io::Write;
+        let parent = Self::parent_dir(path);
+        let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        temporary
+            .write_all(text.as_bytes())
+            .and_then(|()| temporary.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        temporary
+            .persist(path)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn spent(&self, group: Option<&str>) -> u64 {
@@ -152,7 +191,7 @@ impl Ledger {
                 CellStatus::Done { tokens, .. } => *tokens,
                 _ => None,
             })
-            .sum()
+            .fold(0_u64, u64::saturating_add)
     }
 
     /// The next cell, or why the run stops.
@@ -372,6 +411,33 @@ mod tests {
         let mut again = Ledger::resume(&path, "plan-a", &cells()).unwrap();
         assert_eq!(again.next_cell(), Next::Run("strong-1".into()));
         assert!(matches!(again.cells[1].status, CellStatus::Failed { .. }));
+    }
+    #[test]
+    fn q49_saving_a_receipt_preserves_adjacent_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.json");
+        let neighbor = dir.path().join("ledger.tmp");
+        std::fs::write(&neighbor, b"reserved by another run").unwrap();
+        Ledger::new("plan-a", budget(5), &cells())
+            .save(&path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&neighbor).unwrap(),
+            b"reserved by another run"
+        );
+        assert_eq!(Ledger::parent_dir(Path::new("ledger.json")), Path::new("."));
+        assert_eq!(
+            Ledger::parent_dir(Path::new("sub/ledger.json")),
+            Path::new("sub")
+        );
+    }
+
+    #[test]
+    fn q49_an_overflowing_total_cannot_reopen_spending() {
+        let mut ledger = Ledger::new("plan", budget(u64::MAX), &cells());
+        ledger.cells[0].status = done(u64::MAX - 1);
+        ledger.cells[1].status = done(2);
+        assert!(matches!(ledger.next_cell(), Next::Stop(_)));
     }
 
     #[test]

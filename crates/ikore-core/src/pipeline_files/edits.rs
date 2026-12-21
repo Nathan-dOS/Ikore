@@ -144,6 +144,11 @@ impl PersistenceService {
     ) -> Result<NodeEditStart, Error> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if super::pipeline_calls::consultation_recipient(&tx, execution_id)?.is_some() {
+            return Ok(NodeEditStart::Refused {
+                reason: "Edit the original pipeline to change a consultation.".into(),
+            });
+        }
         let status = execution_status(&tx, execution_id)?;
         if !(status.is_active() || status == ExecutionStatus::Interrupted) {
             return Ok(NodeEditStart::Refused {
@@ -263,6 +268,11 @@ impl PersistenceService {
     ) -> Result<String, Error> {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if super::pipeline_calls::consultation_recipient(&tx, execution_id)?.is_some() {
+            return Err(Error::Validation(
+                "Retry the consultation from the original call.".into(),
+            ));
+        }
         let status = execution_status(&tx, execution_id)?;
         if status.is_active() {
             return Err(Error::Validation(
@@ -372,6 +382,20 @@ impl PersistenceService {
                 now,
                 payload
             ],
+        )?;
+        // A rerun retains the message's provenance and hop count. It is not a new
+        // delivery and must not answer the original caller a second time.
+        tx.execute(
+            "INSERT INTO pipeline_execution_servers(execution_id,agent_id,server_id,config_hash)
+             SELECT ?1,agent_id,server_id,config_hash FROM pipeline_execution_servers WHERE execution_id=?2",
+            params![new_id,execution_id],
+        )?;
+        tx.execute(
+            "INSERT INTO pipeline_execution_links(execution_id,parent_execution_id,parent_node_run_id,
+                 kind,source_pipeline_id,hop_count,created_at)
+             SELECT ?1,parent_execution_id,parent_node_run_id,kind,source_pipeline_id,hop_count,created_at
+               FROM pipeline_execution_links WHERE execution_id=?2",
+            params![new_id,execution_id],
         )?;
         let mut reused_ids: HashMap<String, String> = HashMap::new();
         for (index, block) in crate::pipeline_files::execution::node_blocks(&file)

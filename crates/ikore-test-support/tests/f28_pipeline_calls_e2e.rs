@@ -496,7 +496,19 @@ fn a_join_waits_for_every_source_and_calls_the_developer_past_its_deadline() {
     harness.wait("left", || {
         harness.status(&left) == ExecutionStatus::Completed
     });
-    std::thread::sleep(Duration::from_millis(1500));
+    let db = rusqlite::Connection::open(harness.service.database_path()).unwrap();
+    let waiting: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pipeline_join_arrivals
+          WHERE receiver_pipeline_id='joined' AND source_execution_id=?1 AND state='waiting'",
+            [&left],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        waiting, 1,
+        "the arrival committed with the source execution"
+    );
     assert!(
         harness.executions("joined").is_empty(),
         "it waits for right"
@@ -544,6 +556,19 @@ fn a_join_waits_for_every_source_and_calls_the_developer_past_its_deadline() {
             .any(|text| text.contains("deadline passed"))
     });
     assert_eq!(harness.executions("joined").len(), 1);
+    let fresh_right = harness.run("right");
+    harness.wait("a new batch", || {
+        harness.status(&fresh_right) == ExecutionStatus::Completed
+    });
+    let state = |execution: &str| {
+        db.query_row(
+            "SELECT state FROM pipeline_join_arrivals WHERE source_execution_id=?1",
+            [execution],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(state(&fresh_right), "waiting");
     harness
         .service
         .resolve_pipeline_join(&harness.project, "joined", JoinDecision::StartWithArrived)
@@ -551,4 +576,446 @@ fn a_join_waits_for_every_source_and_calls_the_developer_past_its_deadline() {
     harness.wait("the join with what arrived", || {
         harness.executions("joined").len() == 2
     });
+    assert_eq!(state(&left), "used");
+    assert_eq!(
+        state(&fresh_right),
+        "waiting",
+        "a human decision only settles its expired batch"
+    );
+    let new_left = harness.run("left");
+    harness.wait("the next complete batch", || {
+        harness.status(&new_left) == ExecutionStatus::Completed
+    });
+    assert_eq!(state(&fresh_right), "used");
+    assert_eq!(state(&new_left), "used");
+    let expired = harness.run("left");
+    harness.wait("another partial batch", || {
+        harness.status(&expired) == ExecutionStatus::Completed
+    });
+    harness.clock.advance(chrono::Duration::minutes(31));
+    harness.wait("another timeout", || state(&expired) == "timed_out");
+    let last_left = harness.run("left");
+    harness.wait("a third batch", || {
+        harness.status(&last_left) == ExecutionStatus::Completed
+    });
+    let last_right = harness.run("right");
+    harness.wait("a third complete batch", || {
+        harness.status(&last_right) == ExecutionStatus::Completed
+    });
+    assert_eq!(
+        state(&expired),
+        "timed_out",
+        "a fresh batch cannot take a human decision"
+    );
+    assert_eq!(state(&last_left), "used");
+    assert_eq!(state(&last_right), "used");
+    let parent:String=db.query_row(
+        "SELECT parent_execution_id FROM pipeline_execution_links WHERE kind='join' ORDER BY rowid DESC LIMIT 1",[],|r|r.get(0)).unwrap();
+    assert_eq!(parent, last_left);
+    harness
+        .service
+        .resolve_pipeline_join(&harness.project, "joined", JoinDecision::Discard)
+        .unwrap();
+    assert_eq!(state(&expired), "discarded");
+}
+
+#[test]
+fn only_exported_fields_reach_the_visible_cli_once_even_after_a_rerun() {
+    let _fixtures = Fixtures::install();
+    let h = Harness::start();
+    h.activate(
+        "sender",
+        r#"schemaVersion: 1
+name: Sender
+artifactTypes:
+  - {name: memo, format: markdown}
+agents:
+  - id: author
+    instructions: Write. pipeline-step-fixture:private-artifact
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+  - id: exporter
+    instructions: Export. pipeline-step-fixture:public-message
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+links:
+  - {from: author, to: exporter, kind: forward, artifact: memo}
+input: {delivery: [author], trigger: {kind: manual}}
+output:
+  exporters: [exporter]
+  message: {fields: [{name: answer, kind: text, required: true}]}
+"#,
+    );
+    h.activate(
+        "receiver",
+        r#"schemaVersion: 1
+name: Receiver
+agents:
+  - id: reader
+    instructions: Read. pipeline-step-fixture:visible-reader
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+  - id: hidden
+    instructions: Check. pipeline-step-fixture:hidden-reader
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+links:
+  - {from: reader, to: hidden, kind: forward}
+input: {delivery: [reader], hiddenFrom: [hidden], trigger: {kind: pipelines, sources: [sender]}}
+"#,
+    );
+    let sent = h.run("sender");
+    h.wait("sender", || !h.status(&sent).is_active());
+    let source = h.service.pipeline_execution(&sent).unwrap().unwrap();
+    assert_eq!(source.status, ExecutionStatus::Completed, "{source:?}");
+    assert_eq!(source.artifacts.len(), 1);
+    assert_eq!(source.artifacts[0].recipient_agent, "exporter");
+    assert!(source.artifacts[0].content.contains("private-memo-28"));
+    let verify = |id: &str| {
+        h.wait("receiver", || !h.status(id).is_active());
+        let run = h.service.pipeline_execution(id).unwrap().unwrap();
+        assert_eq!(run.status, ExecutionStatus::Completed, "{run:?}");
+        assert_eq!(
+            run.node("reader").unwrap().output_text.as_deref(),
+            Some("read once"),
+            "the CLI receives exactly one untrusted copy"
+        );
+        assert_eq!(
+            run.node("hidden").unwrap().output_text.as_deref(),
+            Some("hidden input absent")
+        );
+        assert!(
+            run.artifacts
+                .iter()
+                .all(|v| !v.content.contains("private-memo-28"))
+        );
+        let db = rusqlite::Connection::open(h.service.database_path()).unwrap();
+        let (parent,hop,payload):(String,i64,String) = db.query_row(
+            "SELECT l.parent_execution_id,l.hop_count,e.trigger_payload FROM pipeline_executions e
+             JOIN pipeline_execution_links l ON e.id=l.execution_id WHERE e.id=?1", [id],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        ).unwrap();
+        assert_eq!(parent, sent);
+        assert_eq!(hop, 1);
+        let message: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(message["origin"]["executionId"], sent);
+        assert_eq!(message["origin"]["pipelineId"], "sender");
+        assert_eq!(message["origin"]["agentId"], "exporter");
+        assert_eq!(
+            message["fields"],
+            serde_json::json!({"answer":"public-answer-28"})
+        );
+    };
+    let first = h.executions("receiver").remove(0);
+    verify(&first.id);
+    let again = h.service.rerun_pipeline_execution(&first.id, None).unwrap();
+    verify(&again);
+    assert_eq!(h.executions("receiver").len(), 2);
+}
+
+#[test]
+fn a_join_waits_for_every_current_source_without_using_an_older_revision() {
+    let _fixtures = Fixtures::install();
+    let h = Harness::start();
+    for id in ["left", "right", "new"] {
+        h.activate(id, &exporter(id, "{kind: manual}"));
+    }
+    let receiver = |source: &str| {
+        exporter(
+            "Joined",
+            &format!(
+                "{{kind: pipelines, sources: [{source}, right], join: {{mode: all, deadlineMinutes: 30}}}}"
+            ),
+        )
+    };
+    h.activate("joined", &receiver("left"));
+    let send = |id: &str| {
+        let run = h.run(id);
+        h.wait("source delivery", || {
+            h.status(&run) == ExecutionStatus::Completed
+        });
+        run
+    };
+    send("left");
+    h.clock.advance(chrono::Duration::minutes(31));
+    h.wait("the deadline", || {
+        h.notifications()
+            .iter()
+            .any(|t| t.contains("deadline passed"))
+    });
+    send("left");
+    let old = h
+        .service
+        .pipeline_definition(&h.project, "joined")
+        .unwrap()
+        .unwrap();
+    let saved = h
+        .service
+        .save_pipeline_definition(SavePipelineDefinitionRequest {
+            project_id: h.project.clone(),
+            pipeline_id: "joined".into(),
+            yaml: receiver("new"),
+            expected_sha256: old.content_sha256,
+        })
+        .unwrap();
+    let SavePipelineDefinitionOutcome::Saved { definition } = saved else {
+        panic!("{saved:?}")
+    };
+    h.service
+        .activate_pipeline(
+            &h.project,
+            "joined",
+            definition.content_sha256.as_ref().unwrap(),
+        )
+        .unwrap();
+    assert!(
+        h.service
+            .resolve_pipeline_join(&h.project, "joined", JoinDecision::StartWithArrived)
+            .is_err()
+    );
+    let right = send("right");
+    assert!(h.executions("joined").is_empty());
+    send("new");
+    h.wait("new batch", || h.executions("joined").len() == 1);
+    let db = rusqlite::Connection::open(h.service.database_path()).unwrap();
+    let (parent, payload): (String, String) = db
+        .query_row(
+            "SELECT l.parent_execution_id,x.trigger_payload FROM pipeline_execution_links l
+         JOIN pipeline_executions x ON x.id=l.execution_id WHERE x.pipeline_id='joined'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(parent, right);
+    assert!(!payload.contains("left"), "{payload}");
+}
+
+#[test]
+fn n111_no_answer_is_sent_to_a_replacement_session_or_account() {
+    let _fixtures = Fixtures::install();
+    for change in ["missing", "account", "version"] {
+        let h = Harness::start();
+        let sha = h.save("helper", &helper(""));
+        h.activate("asker", &caller(&["first"], "continue"));
+        let execution = h.run("asker");
+        h.wait("helper unavailable", || {
+            h.status(&execution) == ExecutionStatus::Paused
+        });
+        let call = h.service.pipeline_calls(&execution).unwrap().remove(0);
+        let db = rusqlite::Connection::open(h.service.database_path()).unwrap();
+        let id: String = db
+            .query_row(
+                "SELECT terminal_run_id FROM pipeline_node_runs WHERE id=?1",
+                [&call.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let sql = match change {
+            "missing" => "UPDATE terminal_runs SET native_session_id=NULL WHERE id=?1",
+            "account" => {
+                "UPDATE pipeline_terminal_accounts SET account_id='another' WHERE terminal_run_id=?1"
+            }
+            _ => "UPDATE terminal_runs SET detected_cli_version='0.0.0' WHERE id=?1",
+        };
+        assert_eq!(db.execute(sql, [&id]).unwrap(), 1, "{change}");
+        h.service
+            .activate_pipeline(&h.project, "helper", &sha)
+            .unwrap();
+        h.service
+            .resolve_pipeline_call(&call.id, CallDecision::CallAgain)
+            .unwrap();
+        h.wait("helper answered", || {
+            h.service.pipeline_calls(&execution).unwrap()[0].state == "answered"
+        });
+        h.wait("caller paused", || {
+            h.status(&execution) != ExecutionStatus::Running
+        });
+        assert_eq!(h.status(&execution), ExecutionStatus::Paused, "{change}");
+        let attempts:i64=db.query_row("SELECT count(*) FROM terminal_runs WHERE slot_id=(SELECT slot_id FROM terminal_runs WHERE id=?1)",[id],|r|r.get(0)).unwrap();
+        assert_eq!(attempts, 1, "no CLI was sent the answer after {change}");
+    }
+}
+
+const CONSULTATION: &str = r#"
+schemaVersion: 1
+name: Consult
+retrigger: queue
+artifactTypes:
+  - name: risk
+    format: json
+    jsonSchema: {type: object, required: [low], properties: {low: {type: boolean}}, additionalProperties: false}
+agents:
+  - id: asker
+    instructions: Ask about the risk. pipeline-step-fixture:consult-risk
+    permissions: {consultAgents: [specialist]}
+    agent: {transport: cli, backend: opencode, model: opencode/fixture-model}
+  - id: specialist
+    instructions: Assess it. pipeline-step-fixture:assess-risk
+    permissions: {askDeveloper: true}
+    agent: {transport: cli, backend: codex, model: gpt-5.6-luna}
+links:
+  - {from: asker, to: specialist, kind: forward}
+input: {delivery: [asker], trigger: {kind: manual}}
+"#;
+
+#[test]
+fn n72_a_typed_consultation_releases_the_only_slot_without_advancing_the_graph() {
+    let _fixtures = Fixtures::install();
+    let h = Harness::start();
+    h.service
+        .set_project_cli_limit(&h.project, Some(1))
+        .unwrap();
+    h.activate("consult", CONSULTATION);
+    let id = h.run("consult");
+    h.wait("the original graph", || {
+        matches!(
+            h.status(&id),
+            ExecutionStatus::Completed | ExecutionStatus::Failed | ExecutionStatus::Paused
+        )
+    });
+    let calls = h.service.pipeline_calls(&id).unwrap();
+    assert_eq!(calls.len(), 1, "a call, not an ordinary answer");
+    assert_eq!(calls[0].state, "answered");
+    assert_eq!(calls[0].attempts, 1);
+    let child = calls[0].callee_execution_id.as_deref().unwrap();
+    assert_ne!(child, id);
+    let sub = h.service.pipeline_execution(child).unwrap().unwrap();
+    assert_eq!(sub.status, ExecutionStatus::Completed);
+    assert_eq!(sub.nodes.len(), 1);
+    assert!(
+        sub.definition.actions.is_empty()
+            && sub.definition.links.is_empty()
+            && sub.definition.output.is_none()
+    );
+    assert_eq!(sub.definition.agents[0].permissions, Default::default());
+    assert!(
+        sub.definition.agents[0].calls.is_empty() && sub.definition.agents[0].checkpoint.is_none()
+    );
+    assert_eq!(sub.nodes[0].agent_id, "specialist");
+    assert_eq!(sub.artifacts.len(), 1);
+    let a = &sub.artifacts[0];
+    assert_eq!(
+        (&*a.producer_agent, &*a.recipient_agent),
+        ("specialist", "asker")
+    );
+    assert_eq!(a.artifact_type.as_deref(), Some("risk"));
+    assert_eq!(a.content, r#"{"low":true}"#);
+    let parent = h.service.pipeline_execution(&id).unwrap().unwrap();
+    assert_eq!(parent.status, ExecutionStatus::Completed);
+    assert_eq!(parent.nodes.len(), 3);
+    assert_eq!(parent.artifacts.len(), 1);
+    assert_eq!(parent.artifacts[0].content, "Resumed with the risk.");
+    assert!(parent.nodes.iter().any(|n| n.agent_id == "specialist"
+        && n.output_text.as_deref() == Some("Ordinary downstream run.")));
+    assert!(h.service.rerun_pipeline_execution(child, None).is_err());
+    let db = rusqlite::Connection::open(h.service.database_path()).unwrap();
+    let exports: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pipeline_exports WHERE execution_id=?1",
+            [child],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(exports, 0);
+}
+
+#[test]
+fn n72_invalid_consultation_output_pauses_before_returning_to_the_caller() {
+    let _fixtures = Fixtures::install();
+    let h = Harness::start();
+    h.activate(
+        "consult",
+        &CONSULTATION.replace("Assess it.", "Assess it. invalid-risk"),
+    );
+    let id = h.run("consult");
+    h.wait("the invalid artifact", || {
+        let calls = h.service.pipeline_calls(&id).unwrap();
+        !h.status(&id).is_active()
+            || calls.iter().any(|c| {
+                c.callee_execution_id
+                    .as_ref()
+                    .is_some_and(|child| h.status(child) == ExecutionStatus::Paused)
+            })
+    });
+    let calls = h.service.pipeline_calls(&id).unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].state, "pending");
+    let child = calls[0].callee_execution_id.as_deref().unwrap();
+    let sub = h.service.pipeline_execution(child).unwrap().unwrap();
+    assert_eq!(sub.status, ExecutionStatus::Paused);
+    assert!(sub.artifacts.is_empty());
+    assert!(
+        format!("{sub:?}").contains("does not match its schema"),
+        "{sub:?}"
+    );
+    let parent = h.service.pipeline_execution(&id).unwrap().unwrap();
+    assert!(parent.artifacts.is_empty());
+    assert_eq!(
+        parent
+            .nodes
+            .iter()
+            .filter(|n| n.terminal_run_id.is_some())
+            .count(),
+        1
+    );
+    h.service.stop_pipeline_execution(child).unwrap();
+    assert_eq!(h.status(&id), ExecutionStatus::Paused);
+    let saved = h
+        .service
+        .save_pipeline_definition(SavePipelineDefinitionRequest {
+            project_id: h.project.clone(),
+            pipeline_id: "consult".into(),
+            expected_sha256: Some(parent.content_sha256),
+            yaml: CONSULTATION.into(),
+        })
+        .unwrap();
+    let SavePipelineDefinitionOutcome::Saved { definition } = saved else {
+        panic!("{saved:?}")
+    };
+    assert_eq!(
+        h.service
+            .activate_pipeline(
+                &h.project,
+                "consult",
+                definition.content_sha256.as_ref().unwrap()
+            )
+            .unwrap(),
+        DefinitionChangeOutcome::Applied
+    );
+    h.service
+        .resolve_pipeline_call(&calls[0].id, CallDecision::CallAgain)
+        .unwrap();
+    let attempts = h.service.pipeline_calls(&id).unwrap();
+    assert_eq!(attempts[0].attempts, 2);
+    assert_eq!(
+        attempts[0].state, "failed",
+        "a retry cannot redirect the original question to another revision"
+    );
+    assert_eq!(h.executions("consult").len(), 2);
+}
+
+#[test]
+fn n72_the_host_refuses_an_undeclared_consultant_type_or_hidden_input_recipient() {
+    let _fixtures = Fixtures::install();
+    let h = Harness::start();
+    for (name, yaml) in [
+        (
+            "unauthorized",
+            CONSULTATION.replace("consultAgents: [specialist]", "consultAgents: []"),
+        ),
+        (
+            "untyped",
+            CONSULTATION.replace("name: risk", "name: metric"),
+        ),
+        (
+            "hidden",
+            CONSULTATION.replace(
+                "delivery: [asker]",
+                "delivery: [asker], hiddenFrom: [specialist]",
+            ),
+        ),
+    ] {
+        h.activate(name, &yaml);
+        let id = h.run(name);
+        h.wait("refused consultation", || !h.status(&id).is_active());
+        assert_eq!(h.status(&id), ExecutionStatus::Failed, "{name}");
+        assert!(h.service.pipeline_calls(&id).unwrap().is_empty());
+        assert_eq!(h.executions(name).len(), 1);
+    }
 }

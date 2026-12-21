@@ -27,6 +27,8 @@ pub const COMPONENT_TREE_SCHEMA_VERSION: u32 = 1;
 /// This is a safety bound rather than a product tuning parameter (recorded for
 /// confirmation in Sublayer `3C`).
 pub const MAX_COMPONENT_TREE_DEPTH: usize = 8;
+/// Total compact JSON of all cards, including labels and nested components (F28-Q49).
+pub const MAX_COMPONENT_TREE_BYTES: usize = 256 * 1024;
 
 /// Origin of a [`ComponentTreeV1`] (`N228`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -219,6 +221,11 @@ pub struct ComponentTreeV1 {
 }
 
 impl ComponentTreeV1 {
+    /// Whether this complete host or agent projection fits the checkpoint wire budget.
+    pub fn within_byte_budget(&self) -> bool {
+        crate::validation::fits_json_budget(self, MAX_COMPONENT_TREE_BYTES)
+    }
+
     /// Validates schema version, depth ceiling, total node and list ceilings,
     /// required text, relative paths, `AgentWritten` profile restrictions, and
     /// component invariants (`N228`, `N98`).
@@ -258,6 +265,15 @@ impl ComponentTreeV1 {
             );
         }
 
+        if violations.is_empty() && !self.within_byte_budget() {
+            violations.push(ContractViolation::new(
+                "component_tree.too_large",
+                "root",
+                format!(
+                    "Checkpoint cards together cannot exceed {MAX_COMPONENT_TREE_BYTES} JSON bytes."
+                ),
+            ));
+        }
         if total_nodes > MAX_LIST_ITEMS {
             violations.push(ContractViolation::new(
                 "component_tree.too_many_nodes",

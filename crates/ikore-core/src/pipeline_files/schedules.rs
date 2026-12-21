@@ -127,10 +127,103 @@ pub(crate) fn schedule_trigger(
 /// The key prefix of a scheduled execution's trigger.
 pub const SCHEDULE_KEY_PREFIX: &str = "schedule:";
 
+pub(super) fn authorized_in(
+    db: &rusqlite::Connection,
+    project: &str,
+    definition: &crate::pipeline_files::registry::RunnableDefinition,
+    occurrence: &str,
+) -> Result<bool, Error> {
+    let Some(schedule) = schedule_of(&definition.file) else {
+        return Ok(false);
+    };
+    if schedule.precheck.is_some()
+        && !crate::pipeline_files::registry::ceiling_in(db, project)?.run_commands
+    {
+        return Ok(false);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pipeline_schedule_events e
+        JOIN pipeline_schedule_revisions b ON b.event_id=e.id
+        WHERE e.project_id=?1 AND e.pipeline_id=?2 AND e.occurrence_utc=?3 AND e.outcome='due'
+          AND b.content_sha256=?4)",
+        params![
+            project,
+            definition.pipeline_id,
+            occurrence,
+            definition.content_sha256
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+// After a crash, only a matching host execution can settle a pending occurrence.
+// A colliding public event from an earlier version is a refusal, never a notification.
+fn reconcile_in(db: &rusqlite::Connection, now: &str) -> Result<(), Error> {
+    db.execute(
+        "UPDATE pipeline_schedule_events AS e
+        SET outcome='started',execution_id=x.id,detail='The scheduled run started.',updated_at=?1
+        FROM pipeline_executions AS x
+        WHERE e.outcome='due' AND x.project_id=e.project_id AND x.pipeline_id=e.pipeline_id
+          AND x.trigger_key=?2 || e.occurrence_utc AND x.trigger_kind='domain_event'
+          AND x.origin='background' AND x.input_text IS NULL
+          AND x.trigger_payload=json_object('schedule',json_object('occurrence',e.occurrence_utc))
+          AND EXISTS(SELECT 1 FROM pipeline_schedule_revisions b
+              WHERE b.event_id=e.id AND b.content_sha256=x.content_sha256)",
+        params![now, SCHEDULE_KEY_PREFIX],
+    )?;
+    db.execute("UPDATE pipeline_schedule_events AS e
+        SET outcome='refused',execution_id=NULL,detail='The occurrence has no matching approved revision or event.',updated_at=?1
+        WHERE e.outcome='due' AND (NOT EXISTS(SELECT 1 FROM pipeline_schedule_revisions b WHERE b.event_id=e.id)
+            OR EXISTS(SELECT 1 FROM pipeline_executions x WHERE x.project_id=e.project_id
+                AND x.pipeline_id=e.pipeline_id AND x.trigger_key=?2 || e.occurrence_utc))",params![now,SCHEDULE_KEY_PREFIX])?;
+    Ok(())
+}
+
 fn schedule_of(file: &PipelineFileV1) -> Option<&ScheduleV1> {
     match &file.input.trigger {
         PortTrigger::Schedule { schedule } => Some(schedule),
         _ => None,
+    }
+}
+
+// The app holds an exclusive data directory lock. Within it the startup lane and a
+// concurrent tick may have taken the same due row. Hold its identity (never a database
+// transaction) through the approved precheck and release it on cancellation, too.
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct DispatchKey {
+    database: std::path::PathBuf,
+    project: String,
+    pipeline: String,
+    occurrence: String,
+}
+static DISPATCHING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<DispatchKey>>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct DispatchGuard(DispatchKey);
+impl DispatchGuard {
+    fn acquire(service: &PersistenceService, due: &DueOccurrence) -> Option<Self> {
+        let key = DispatchKey {
+            database: service.database_path().to_owned(),
+            project: due.project_id.clone(),
+            pipeline: due.pipeline_id.clone(),
+            occurrence: due.occurrence_utc.clone(),
+        };
+        let mut running = DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !running.insert(key.clone()) {
+            return None;
+        }
+        Some(Self(key))
+    }
+}
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
@@ -266,6 +359,9 @@ impl PersistenceService {
                 params![project_id, pipeline_id, next, now_text],
             )?;
             if recorded == 1 && within {
+                tx.execute("INSERT INTO pipeline_schedule_revisions(event_id,content_sha256)
+                  SELECT ?1,content_sha256 FROM pipeline_definitions WHERE project_id=?2 AND pipeline_id=?3",
+                  params![tx.last_insert_rowid(),project_id,pipeline_id])?;
                 due.push(DueOccurrence {
                     project_id,
                     pipeline_id,
@@ -284,6 +380,9 @@ impl PersistenceService {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = self.clock.now();
+        // A crash may have left the notification behind the committed execution.
+        // Recover it before testing wall-clock tolerance or running another precheck.
+        reconcile_in(&tx, &now.to_rfc3339())?;
         let rows: Vec<(String, String, String, Option<String>)> = tx
             .prepare(
                 "SELECT e.project_id, e.pipeline_id, e.occurrence_utc, s.schedule_json
@@ -356,37 +455,12 @@ impl PersistenceService {
     /// `N100`), then the execution as background work. Every started occurrence is the
     /// notification the developer gets (`N125`).
     pub(crate) async fn run_schedule_occurrence(&self, due: DueOccurrence) {
+        let Some(_guard) = DispatchGuard::acquire(self, &due) else {
+            return;
+        };
         // A restart may hand back an occurrence whose execution already started: it is recorded
-        // as started, and its precheck does not run again.
-        let service = self.clone();
-        let check = due.clone();
-        let started = tokio::task::spawn_blocking(move || -> Result<Option<String>, Error> {
-            let db = service.connection()?;
-            Ok(db
-                .query_row(
-                    "SELECT id FROM pipeline_executions
-                      WHERE project_id=?1 AND pipeline_id=?2 AND trigger_key=?3",
-                    params![
-                        check.project_id,
-                        check.pipeline_id,
-                        format!("{SCHEDULE_KEY_PREFIX}{}", check.occurrence_utc)
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()?)
-        })
-        .await;
-        if let Ok(Ok(Some(execution))) = started {
-            let service = self.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                service.finish_schedule_occurrence(
-                    &due,
-                    "started",
-                    Some(&execution),
-                    Some("The scheduled run started."),
-                )
-            })
-            .await;
+        // as started, and its precheck does not run again. A settled skip is final.
+        if !self.schedule_authorized(&due).await {
             return;
         }
         if let Some(precheck) = &due.schedule.precheck {
@@ -401,6 +475,11 @@ impl PersistenceService {
                 let resolved = self
                     .authorize_command_from(&due.project_id, &item, source.as_ref(), &token)
                     .await?;
+                if !self.schedule_authorized(&due).await {
+                    return Err(Error::Validation(
+                        "The scheduled command is no longer authorized.".into(),
+                    ));
+                }
                 self.execute_command(&due.project_id, &item, resolved, &token)
                     .await
             };
@@ -424,7 +503,7 @@ impl PersistenceService {
         let service = self.clone();
         let _ = tokio::task::spawn_blocking(move || {
             use crate::pipeline_files::execution::StartPipelineOutcome as Outcome;
-            let started = service.start_pipeline_execution(
+            let started = service.start_host_execution(
                 crate::pipeline_files::execution::StartPipelineRequest {
                     project_id: due.project_id.clone(),
                     pipeline_id: due.pipeline_id.clone(),
@@ -460,6 +539,37 @@ impl PersistenceService {
         })
         .await;
         self.runtime_control.wakeup.notify_waiters();
+    }
+
+    async fn schedule_authorized(&self, due: &DueOccurrence) -> bool {
+        let service = self.clone();
+        let due = due.clone();
+        tokio::task::spawn_blocking(move || -> Result<bool, Error> {
+            {
+                let mut db = service.connection()?;
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                reconcile_in(&tx, &service.clock.now().to_rfc3339())?;
+                tx.commit()?;
+            }
+            let verdict = service.resolve_runnable_pipeline(&due.project_id, &due.pipeline_id)?;
+            let db = service.connection()?;
+            if let Ok(definition) = verdict
+                && schedule_of(&definition.file) == Some(&due.schedule)
+                && authorized_in(&db, &due.project_id, &definition, &due.occurrence_utc)?
+            {
+                return Ok(true);
+            }
+            drop(db);
+            service.finish_schedule_occurrence(
+                &due,
+                "refused",
+                None,
+                Some("The scheduled revision or its permissions changed."),
+            )?;
+            Ok(false)
+        })
+        .await
+        .is_ok_and(|r| matches!(r, Ok(true)))
     }
 
     fn schedule_command_source(
