@@ -214,6 +214,7 @@ pub use project_charge::{
     ChargeBatchView, ChargeCommitView, ChargeStartOutcome, ChargeState, OnboardingChoice,
     ProjectChargeView,
 };
+pub use project_portrait::{ArchitectureReviewView, ProposalAnswer, ProposalView};
 pub use sky_chart::{ChartOrigin, ChartSelectionView, ChartStart, ChartSymbol};
 pub use star_repair::{
     ApprovalOutcome, ApprovalReason, StarRepairApprovalView, StarRepairItemView,

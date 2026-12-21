@@ -905,6 +905,24 @@ pub(super) fn reconcile(svc: &PersistenceService, c: &CreationRow) -> Result<(),
                         condition: condition.clone(),
                     });
                 }
+                if let Some(raw_state) = tx
+                    .query_row(
+                        "SELECT violations_json FROM architecture_rule_states WHERE rule_id=?1",
+                        [&rule.id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                    && let Ok(mut violations) =
+                        serde_json::from_str::<std::collections::BTreeSet<String>>(&raw_state)
+                {
+                    for path in paths {
+                        violations.remove(path);
+                    }
+                    tx.execute(
+                        "UPDATE architecture_rule_states SET violations_json=?2 WHERE rule_id=?1",
+                        params![rule.id, json(&violations)?],
+                    )?;
+                }
                 if req.break_now {
                     card(&tx, c, &c.feature_id, "full_analysis", &c.id)?;
                 }
@@ -912,6 +930,10 @@ pub(super) fn reconcile(svc: &PersistenceService, c: &CreationRow) -> Result<(),
         }
         if tx.execute("UPDATE architecture_rules SET rule_json=?3 WHERE project_id=?1 AND id=?2 AND rule_json=?4 AND state='active'",
             params![c.project_id,rule.id,json(&changed)?,current])?!=1{return Err(invalid("The approved rule changed during publication."));}
+        tx.execute(
+            "DELETE FROM architecture_engine_heads WHERE project_id=?1",
+            [&c.project_id],
+        )?;
         tx.execute(
             "INSERT OR IGNORE INTO architecture_decision_paths(proposal_id,path)
             SELECT proposal_id,?2 FROM architecture_rules WHERE id=?1",

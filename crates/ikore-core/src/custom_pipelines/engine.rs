@@ -395,24 +395,34 @@ impl PersistenceService {
                     eprintln!("star repair: {error}");
                 }
                 // F28 3G: the charge of the whole project, one step between batches, off the
-                // lane: a layer's commit runs the repository's hooks. One pass at a time.
+                // lane: a layer's commit runs the repository's hooks. One pass at a time,
+                // panic-safe and joined on lane shutdown.
                 if !charges_in_flight.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    struct ClearOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                    impl Drop for ClearOnDrop {
+                        fn drop(&mut self) {
+                            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
                     let service = self.clone();
-                    let flag = charges_in_flight.clone();
+                    let guard = ClearOnDrop(charges_in_flight.clone());
                     let handle = tokio::runtime::Handle::current();
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(error) = handle.block_on(service.advance_project_charges()) {
-                            eprintln!("project charge: {error}");
-                        }
-                        // The rule engine at each new commit, and the commit of a portrait
-                        // made outside a charge (F28 3G cut 3).
-                        if let Err(error) = service.architecture_rules_pass() {
-                            eprintln!("architecture rules: {error}");
-                        }
-                        if let Err(error) = handle.block_on(service.commit_portrait_updates()) {
-                            eprintln!("architecture portrait: {error}");
-                        }
-                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                    steps.spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _guard = guard;
+                            if let Err(error) = handle.block_on(service.advance_project_charges()) {
+                                eprintln!("project charge: {error}");
+                            }
+                            // The rule engine at each new commit, and the commit of a portrait
+                            // made outside a charge (F28 3G cut 3).
+                            if let Err(error) = service.architecture_rules_pass() {
+                                eprintln!("architecture rules: {error}");
+                            }
+                            if let Err(error) = handle.block_on(service.commit_portrait_updates()) {
+                                eprintln!("architecture portrait: {error}");
+                            }
+                        })
+                        .await;
                     });
                 }
             }

@@ -458,6 +458,19 @@ impl PersistenceService {
         let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !consented_in(&tx, project_id)? || pulsing_in(&tx, project_id)? {
+            return Ok(false);
+        }
+        let reading_in_tx: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE project_id=?1
+                AND kind IN ('brownfield_map', 'brownfield_resolve')
+                AND status IN ('pending', 'running', 'interrupted'))",
+            [project_id],
+            |row| row.get(0),
+        )?;
+        if reading_in_tx {
+            return Ok(false);
+        }
         let key = graph_key(&tx, project_id, &graph.head)?;
         let last: Option<(String, String, String)> = tx
             .query_row(
@@ -498,8 +511,11 @@ impl PersistenceService {
                 .filter(|subject| !check.expired.contains(*subject))
             {
                 let reported: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM architecture_close_findings
-                        WHERE project_id=?1 AND rule_id=?2 AND path=?3 AND created_at>=?4)",
+                    "SELECT EXISTS(SELECT 1 FROM architecture_close_findings f
+                        WHERE f.project_id=?1 AND f.rule_id=?2 AND f.path=?3
+                          AND (f.created_at>=?4
+                               OR EXISTS(SELECT 1 FROM pulsations p
+                                          WHERE p.id=f.pulsation_id AND p.updated_at>=?4)))",
                     params![project_id, check.rule.id, subject, since],
                     |row| row.get(0),
                 )?;
@@ -711,8 +727,62 @@ impl PersistenceService {
 
     /// The developer answers a card (`N274`, `N281`, `N286`).
     pub fn answer_architecture_card(&self, card_id: &str, answer: CardAnswer) -> Result<(), Error> {
-        let row: Option<CardRecord> = self
-            .connection()?
+        if let CardAnswer::AcceptException { until, .. } = &answer {
+            valid_until(until.as_ref())?;
+        }
+        if let CardAnswer::RenewException { until } = &answer {
+            valid_until(Some(until))?;
+        }
+        let resolution = match &answer {
+            CardAnswer::FixCode => "fix_code",
+            CardAnswer::AcceptException { .. } => "accept_exception",
+            CardAnswer::ChangeRule => "change_rule",
+            CardAnswer::RenewException { .. } => "renew_exception",
+            CardAnswer::RemoveException => "remove_exception",
+            CardAnswer::Portrait => "portrait",
+            CardAnswer::Dismiss => "dismiss",
+        };
+        if matches!(answer, CardAnswer::Portrait) {
+            let row: Option<(String, String, Option<String>, String)> = self
+                .connection()?
+                .query_row(
+                    "SELECT project_id, kind, part, detail_json
+                       FROM architecture_cards WHERE id=?1 AND state='open'",
+                    [card_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            let Some((project_id, kind, part, detail)) = row else {
+                return Err(Error::Validation("This card is not open.".into()));
+            };
+            let kind = CardKind::parse(&kind)
+                .ok_or_else(|| Error::Runtime("The card has an unknown kind.".into()))?;
+            if !matches!(kind, CardKind::UpdatePortrait | CardKind::PortraitPart) {
+                return Err(Error::Validation(
+                    "This card does not take that answer.".into(),
+                ));
+            }
+            let changes: Vec<String> = serde_json::from_str::<serde_json::Value>(&detail)
+                .ok()
+                .and_then(|detail| detail.get("changes").cloned())
+                .and_then(|changes| serde_json::from_value(changes).ok())
+                .unwrap_or_default();
+            match self.request_portrait_update_for_card(
+                &project_id,
+                part.as_deref(),
+                &changes,
+                card_id,
+            )? {
+                StepStart::Started(_) => return Ok(()),
+                StepStart::Pause(reason) | StepStart::Wait(reason) => {
+                    return Err(Error::Validation(reason));
+                }
+            }
+        }
+        let now = now_text(self);
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<CardRecord> = tx
             .query_row(
                 "SELECT project_id, kind, rule_id, path, part, detail_json
                    FROM architecture_cards WHERE id=?1 AND state='open'",
@@ -729,7 +799,7 @@ impl PersistenceService {
                 },
             )
             .optional()?;
-        let Some((project_id, kind, rule_id, path, part, detail)) = row else {
+        let Some((project_id, kind, rule_id, path, _part, _detail)) = row else {
             return Err(Error::Validation("This card is not open.".into()));
         };
         let kind = CardKind::parse(&kind)
@@ -746,7 +816,7 @@ impl PersistenceService {
                     | CardAnswer::RemoveException
             ),
             CardKind::UpdatePortrait | CardKind::PortraitPart => {
-                matches!(answer, CardAnswer::Portrait | CardAnswer::Dismiss)
+                matches!(answer, CardAnswer::Dismiss)
             }
         };
         if !allowed {
@@ -754,37 +824,6 @@ impl PersistenceService {
                 "This card does not take that answer.".into(),
             ));
         }
-        if let CardAnswer::AcceptException { until, .. } = &answer {
-            valid_until(until.as_ref())?;
-        }
-        if let CardAnswer::RenewException { until } = &answer {
-            valid_until(Some(until))?;
-        }
-        let now = now_text(self);
-        let resolution = match &answer {
-            CardAnswer::FixCode => "fix_code",
-            CardAnswer::AcceptException { .. } => "accept_exception",
-            CardAnswer::ChangeRule => "change_rule",
-            CardAnswer::RenewException { .. } => "renew_exception",
-            CardAnswer::RemoveException => "remove_exception",
-            CardAnswer::Portrait => "portrait",
-            CardAnswer::Dismiss => "dismiss",
-        };
-        if matches!(answer, CardAnswer::Portrait) {
-            let changes: Vec<String> = serde_json::from_str::<serde_json::Value>(&detail)
-                .ok()
-                .and_then(|detail| detail.get("changes").cloned())
-                .and_then(|changes| serde_json::from_value(changes).ok())
-                .unwrap_or_default();
-            match self.request_portrait_update(&project_id, part.as_deref(), &changes)? {
-                StepStart::Started(_) => {}
-                StepStart::Pause(reason) | StepStart::Wait(reason) => {
-                    return Err(Error::Validation(reason));
-                }
-            }
-        }
-        let mut db = self.connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let (Some(rule_id), Some(path)) = (&rule_id, &path) {
             let rule_json: Option<String> = tx
                 .query_row(
@@ -800,9 +839,17 @@ impl PersistenceService {
                     | CardAnswer::RemoveException
                     | CardAnswer::ChangeRule
             );
-            if editing && tx.query_row("SELECT EXISTS(SELECT 1 FROM forge_rupture_publications WHERE rule_id=?1 AND state='pending')",
-                [rule_id],|row|row.get::<_,bool>(0))? {
-                return Err(Error::Validation("Finish publishing the approved architecture decision before editing this rule.".into()));
+            if editing
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM forge_rupture_publications WHERE rule_id=?1 AND state='pending')",
+                    [rule_id],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(Error::Validation(
+                    "Finish publishing the approved architecture decision before editing this rule."
+                        .into(),
+                ));
             }
             let Some(rule_json) = rule_json else {
                 if editing {
@@ -810,11 +857,14 @@ impl PersistenceService {
                         "This rule is no longer active: the card has nothing to change.".into(),
                     ));
                 }
-                tx.execute(
+                let updated = tx.execute(
                     "UPDATE architecture_cards SET state='resolved', resolution=?2, resolved_at=?3
                       WHERE id=?1 AND state='open'",
                     params![card_id, resolution, now],
                 )?;
+                if updated != 1 {
+                    return Err(Error::Validation("This card is not open.".into()));
+                }
                 tx.commit()?;
                 return Ok(());
             };
@@ -884,7 +934,7 @@ impl PersistenceService {
                 [&project_id],
             )?;
         }
-        tx.execute(
+        let updated = tx.execute(
             "UPDATE architecture_cards SET state=?2, resolution=?3, resolved_at=?4
               WHERE id=?1 AND state='open'",
             params![
@@ -898,18 +948,23 @@ impl PersistenceService {
                 now
             ],
         )?;
+        if updated != 1 {
+            return Err(Error::Validation("This card is not open.".into()));
+        }
         tx.commit()?;
         self.runtime_control.wakeup.notify_waiters();
         Ok(())
     }
 
     /// Starts the Teodolito outside a charge, on what changed or on one part (`N274`, `N281`),
-    /// in the background and within the quota rule (`N263`). Never during a charge.
-    pub(crate) fn request_portrait_update(
+    /// in the background and within the quota rule (`N263`). Never during a charge. Resolves
+    /// `card_id` atomically inside the same `Immediate` transaction as the execution launch.
+    fn request_portrait_update_for_card(
         &self,
         project_id: &str,
         part: Option<&str>,
         changes: &[String],
+        card_id: &str,
     ) -> Result<StepStart, Error> {
         let Some(graph) = self.architecture_graph(project_id)? else {
             return Ok(StepStart::Pause("Sky has no index of this branch.".into()));
@@ -932,6 +987,14 @@ impl PersistenceService {
         let now = now_text(self);
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let still_open: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM architecture_cards WHERE id=?1 AND state='open')",
+            [card_id],
+            |row| row.get(0),
+        )?;
+        if !still_open {
+            return Err(Error::Validation("This card is not open.".into()));
+        }
         let charging: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM project_charges
                 WHERE project_id=?1 AND state NOT IN ('done', 'stopped'))",
@@ -1003,6 +1066,14 @@ impl PersistenceService {
              VALUES(?1, ?2, ?3)",
             params![portrait, part, json(&changes)?],
         )?;
+        let updated = tx.execute(
+            "UPDATE architecture_cards SET state='resolved', resolution='portrait', resolved_at=?2
+              WHERE id=?1 AND state='open'",
+            params![card_id, now],
+        )?;
+        if updated != 1 {
+            return Err(Error::Validation("This card is not open.".into()));
+        }
         tx.commit()?;
         self.runtime_control.wakeup.notify_waiters();
         Ok(StepStart::Started(execution_id))
@@ -1163,8 +1234,9 @@ impl PersistenceService {
             )
             .optional()?;
         let transient = forge.as_deref() == Some("C");
-        let graph = if matches!(forge.as_deref(), Some("B" | "C")) && rules.is_empty() {
-            let root = self.project_workspace_path(project_id)?;
+        let root = self.project_workspace_path(project_id)?;
+        let use_observed = matches!(forge.as_deref(), Some("B" | "C")) && rules.is_empty();
+        let graph = if use_observed {
             Some(super::brownfield_resolution::observed_graph(
                 &root,
                 project_id,
@@ -1173,7 +1245,7 @@ impl PersistenceService {
         } else {
             self.architecture_graph(project_id)?
         };
-        let Some(graph) = graph else {
+        let Some(mut graph) = graph else {
             return Ok(CloseFindings {
                 findings: Vec::new(),
                 gaps: vec![
@@ -1182,6 +1254,24 @@ impl PersistenceService {
                 ],
             });
         };
+        let touched: BTreeSet<String> =
+            touched.iter().map(|path| path.replace('\\', "/")).collect();
+        if !use_observed {
+            let cached_hashes: BTreeMap<String, String> = self
+                .connection()?
+                .prepare(
+                    "SELECT relative_path, content_sha256 FROM brownfield_source_cache
+                      WHERE project_id=?1",
+                )?
+                .query_map([project_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?.replace('\\', "/"),
+                        row.get::<_, String>(1)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+            graph.include_touched(&root, &touched, &cached_hashes);
+        }
         let mut result = CloseFindings::default();
         if graph.partial {
             result.gaps.push(
@@ -1189,8 +1279,6 @@ impl PersistenceService {
                     .into(),
             );
         }
-        let touched: BTreeSet<String> =
-            touched.iter().map(|path| path.replace('\\', "/")).collect();
         // The units a changed file belongs to; a manifest belongs to its package.
         let units_of = |path: &str| -> BTreeSet<String> {
             let mut units = BTreeSet::new();

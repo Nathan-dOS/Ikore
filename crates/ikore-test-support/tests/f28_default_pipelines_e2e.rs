@@ -1,3 +1,4 @@
+#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     reason = "Test-only integration helpers fail immediately when fixture setup is invalid"
@@ -123,17 +124,7 @@ impl Harness {
         );
         git(workspace.path(), &["add", "."]);
         git(workspace.path(), &["commit", "-q", "-m", "initial"]);
-        let deps = ikore_core::AppCoreDependencies::default();
-        let service = PersistenceService::initialize_with_dependencies(
-            data.path(),
-            Arc::new(SilentEvents),
-            Arc::new(MemoryCredentialStore::default()),
-            Arc::new(FixedEmbeddingGateway::default()),
-            deps.clock,
-            deps.jitter,
-            deps.http_client,
-        )
-        .unwrap();
+        let service = Self::open(data.path());
         let project = service
             .create_project(CreateProjectRequest {
                 workspace_path: workspace.path().to_string_lossy().into_owned(),
@@ -152,6 +143,39 @@ impl Harness {
                 [&project],
             )
             .unwrap();
+        let (runtime, worker, stop) = Self::worker(&service);
+        Self {
+            data,
+            workspace,
+            service,
+            project,
+            runtime: Some(runtime),
+            worker: Some(worker),
+            stop,
+        }
+    }
+
+    fn open(data: &Path) -> PersistenceService {
+        let deps = ikore_core::AppCoreDependencies::default();
+        PersistenceService::initialize_with_dependencies(
+            data,
+            Arc::new(SilentEvents),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(FixedEmbeddingGateway::default()),
+            deps.clock,
+            deps.jitter,
+            deps.http_client,
+        )
+        .unwrap()
+    }
+
+    fn worker(
+        service: &PersistenceService,
+    ) -> (
+        tokio::runtime::Runtime,
+        tokio::task::JoinHandle<()>,
+        CancellationToken,
+    ) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -170,15 +194,16 @@ impl Harness {
             let stop = stop.clone();
             runtime.spawn(async move { service.run_job_worker_until(stop).await })
         };
-        Self {
-            data,
-            workspace,
-            service,
-            project,
-            runtime: Some(runtime),
-            worker: Some(worker),
-            stop,
-        }
+        (runtime, worker, stop)
+    }
+
+    fn restart(&mut self) {
+        self.shut_down();
+        self.service = Self::open(self.data.path());
+        let (runtime, worker, stop) = Self::worker(&self.service);
+        self.runtime = Some(runtime);
+        self.worker = Some(worker);
+        self.stop = stop;
     }
 
     fn root(&self) -> &Path {
@@ -200,6 +225,8 @@ impl Harness {
         let app = ikore_core::sky_host::app::sky_app(self.service.database_path());
         app.attach_persistence(self.service.clone());
         app.ensure_project(&self.project, self.root()).unwrap();
+        app.ensure_head_consistent_for_step(&self.project, self.root())
+            .unwrap();
         app.writer().flush();
     }
 
@@ -334,7 +361,6 @@ fn shipping(root: &Path) {
     .unwrap();
 }
 
-#[cfg(windows)]
 #[test]
 fn a_code_change_makes_sky_mark_a_star_stale_and_the_repair_publishes_it_once() {
     let fixtures = Fixtures::install();
@@ -381,7 +407,6 @@ fn a_code_change_makes_sky_mark_a_star_stale_and_the_repair_publishes_it_once() 
     assert_eq!(fixtures.default_calls(), 2);
 }
 
-#[cfg(windows)]
 #[test]
 fn a_consented_chart_describes_its_symbols_and_without_consent_never_calls_the_cli() {
     let fixtures = Fixtures::install();
@@ -439,7 +464,6 @@ fn git_text(root: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-#[cfg(windows)]
 #[test]
 fn the_charge_samples_waits_for_the_developer_then_commits_the_four_layers() {
     use ikore_core::persistence_service::{ChargeStartOutcome, ChargeState};
@@ -575,7 +599,6 @@ fn the_charge_samples_waits_for_the_developer_then_commits_the_four_layers() {
 /// through the lane, with `cli_fixture` in place of the models, and records what the real run
 /// will record: the time, the tokens the CLI reported, the symbols charted and the score of the
 /// portrait's proposals against a written reference. No network, login or provider.
-#[cfg(windows)]
 #[test]
 fn bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline() {
     use ikore_core::persistence_service::{ChargeStartOutcome, ChargeState};
@@ -708,13 +731,11 @@ fn bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline() {
 }
 
 /// Reuse the real process probe. Only the amount of available RAM is controlled.
-#[cfg(windows)]
 struct ChargeMemory {
     native: Arc<dyn ikore_core::terminals::NativeResourceProbe>,
     available: u64,
 }
 
-#[cfg(windows)]
 impl ikore_core::terminals::NativeResourceProbe for ChargeMemory {
     fn logical_cores(&self) -> u32 {
         self.native.logical_cores()
@@ -746,4 +767,368 @@ impl ikore_core::terminals::NativeResourceProbe for ChargeMemory {
     ) -> std::io::Result<Option<ikore_core::terminals::OsProcessIdentity>> {
         self.native.read_process_identity(pid)
     }
+}
+
+/// Journey 2: keep one project across consent, cap, a restarted sample, pulsation priority,
+/// code change, mixed star-repair batch, rule review, coverage and Integrator close.
+#[test]
+fn integrated_charge_yields_to_implementation_and_applies_only_accepted_rules_at_close() {
+    use composition_support::{
+        ORIGINAL_SOURCE, approve, completed_reply, expiry_task, parse_prompt, wait_for_checkpoint,
+    };
+    use ikore_contracts::architecture::{BreakExceptionV1, FitDeclarationV1};
+    use ikore_core::feature_forge::{
+        CreatePulsationFromTasksRequest, CreateTasksRequest, TaskSelection, TaskService,
+    };
+    use ikore_core::orchestration::{
+        PreparationSettings, composition::settings::CompositionSettings,
+    };
+    use ikore_core::persistence_service::{
+        CancelPulsationJobsRequest, ChargeStartOutcome, ChargeState, ProposalAnswer,
+    };
+    use ikore_test_support::{
+        ScriptedHttpServer, ScriptedResponse,
+        pulsation_benchmark::{configure_loopback, force_api_direct},
+    };
+    use std::fs;
+
+    fn await_result<T>(label: &str, mut read: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some(value) = read() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "missing {label}");
+            std::thread::yield_now();
+        }
+    }
+    let fixtures = Fixtures::install();
+    fs::write(fixtures.directory.path().join("journey-rules"), "yes").unwrap();
+    let mut h = Harness::start(|root| {
+        shipping_and_tax(root);
+        for i in 0..5 {
+            let dir = root.join(format!("src/policies/p{i}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("auth.rs"),
+                format!("fn check_{i}() -> u32 {{ {i} }}\n"),
+            )
+            .unwrap();
+        }
+    });
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let captured = seen.clone();
+    let server = ScriptedHttpServer::respond_with(move |req| {
+        if req.body.trim().is_empty() {
+            return ScriptedResponse::json(400, r#"{"error":"empty request"}"#);
+        }
+        let facts = parse_prompt(req);
+        if facts.executor == "integration_reviewer" {
+            captured.lock().unwrap().push(facts.user_prompt.clone());
+        }
+        completed_reply(&facts)
+    });
+    let project = h.project.clone();
+    let configure = |s: &PersistenceService| {
+        configure_loopback(s, &server);
+        s.update_preparation_settings(PreparationSettings {
+            preparation_enabled: false,
+            learning_enabled: false,
+            ..PreparationSettings::default()
+        })
+        .unwrap();
+        s.update_composition_settings(
+            &project,
+            CompositionSettings {
+                enabled: true,
+                ..CompositionSettings::default()
+            }
+            .with_all_recipes_qualified(),
+        )
+        .unwrap();
+    };
+    let start = |s: &PersistenceService, request: &str| {
+        force_api_direct(s, &project);
+        let mut task = expiry_task();
+        task.title = format!("{} {request}", task.title);
+        let created = TaskService::new(s.clone())
+            .create(CreateTasksRequest {
+                project_id: project.clone(),
+                request_id: format!("tasks-{request}"),
+                tasks: vec![task],
+            })
+            .unwrap();
+        s.create_pulsation_from_tasks(CreatePulsationFromTasksRequest {
+            project_id: project.clone(),
+            request_id: format!("dispatch-{request}"),
+            title: format!("Token expiry {request}"),
+            tasks: created
+                .iter()
+                .map(|t| TaskSelection {
+                    task_id: t.id.clone(),
+                    expected_revision: t.revision,
+                    manual_path_hint: None,
+                })
+                .collect(),
+        })
+        .unwrap()
+        .id
+    };
+    let db = Connection::open(h.service.database_path()).unwrap();
+    db.execute(
+        "INSERT INTO runtime_settings(key,value,updated_at) VALUES ('sky_chart.max_symbols','1','now')",
+        [],
+    )
+    .unwrap();
+    h.baseline();
+    let s = &h.service;
+    configure(s);
+    assert!(matches!(
+        s.load_the_rest(&project, true).unwrap(),
+        ChargeStartOutcome::Refused { .. }
+    ));
+    assert_eq!(fixtures.default_calls(), 0);
+    s.set_brownfield_onboarding_consent(&project, true).unwrap();
+    s.enqueue_brownfield_mapping(&project).unwrap();
+    await_result("mapped sources", || {
+        let ready: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM brownfield_resolution_state WHERE project_id=?1 AND state='complete')",
+                [&project],
+                |r| r.get(0),
+            )
+            .unwrap();
+        ready.then_some(())
+    });
+    let coverage = s
+        .get_brownfield_onboarding(&project)
+        .unwrap()
+        .coverage
+        .unwrap();
+    assert!(
+        coverage.resolution_complete
+            && coverage.extraction_failed_sources == 0
+            && coverage.extracted_valid_sources == 5
+            && coverage.extracted_valid_sources + coverage.extracted_partial_sources
+                == coverage.eligible_source_denominator,
+        "{coverage:?}"
+    );
+    let ChargeStartOutcome::Started {
+        charge_id,
+        estimate,
+    } = s.load_the_rest(&project, true).unwrap()
+    else {
+        panic!("consented load");
+    };
+    assert_eq!(estimate.counts.symbols_without_star, 3);
+    s.set_project_charge_limits(&charge_id, false, Some(1))
+        .unwrap();
+    let paused = await_result("sample interrupted", || {
+        s.project_charge(&project).unwrap().filter(|x| x.paused)
+    });
+    assert_eq!(paused.state, ChargeState::Sampling, "{paused:?}");
+    assert_eq!(paused.batches.len(), 1);
+    assert_eq!(paused.batches[0].state, "completed");
+    assert_eq!(fixtures.default_calls(), 2);
+    let first = paused.batches[0].execution_id.clone();
+    h.restart();
+    h.reindex();
+    let s = &h.service;
+    configure(s);
+    fs::write(h.root().join("src/auth.rs"), ORIGINAL_SOURCE).unwrap();
+    let prior = start(s, "first");
+    wait_for_checkpoint(s, &prior, "SPECIFICATION");
+    s.set_project_charge_limits(&charge_id, false, None)
+        .unwrap();
+    s.resume_project_charge(&charge_id).unwrap();
+    approve(s, &prior);
+    wait_for_checkpoint(s, &prior, "Contract");
+    let held = s.project_charge(&project).unwrap().unwrap();
+    assert!(!held.paused && held.batches.len() == 1, "{held:?}");
+    assert_eq!(fixtures.default_calls(), 2);
+    db.execute(
+        "UPDATE cli_agent_configs SET execution_mode='cli_process',backend='codex',model='gpt-5' WHERE agent_role='integrator' AND project_id=?1",
+        [&project],
+    )
+    .unwrap();
+    s.cancel_pulsation_jobs(CancelPulsationJobsRequest {
+        pulsation_id: prior,
+    })
+    .unwrap();
+    let coord = s.get_project_coordination(&project).unwrap();
+    if coord.pipeline.base_state == ikore_core::orchestration::BaseState::NeedsReview {
+        s.confirm_base_reconciliation(
+            ikore_core::orchestration::ConfirmBaseReconciliationRequest {
+                project_id: project.clone(),
+                expected_base_epoch: coord.pipeline.base_epoch,
+                expected_pipeline_state_version: coord.pipeline.version,
+                explanation: "Confirmed clean base after cancelling the first pulsation.".into(),
+                resume_pulsation_id: None,
+                expected_review_token: coord.review_token,
+            },
+        )
+        .unwrap();
+    }
+    fs::remove_file(h.root().join("src/auth.rs")).unwrap();
+    let wait = |state: ChargeState| {
+        await_result("charge step", || {
+            let current = s.project_charge(&project).unwrap().unwrap();
+            assert!(!current.paused, "{current:?}");
+            (current.state == state).then_some(current)
+        })
+    };
+    let sample = wait(ChargeState::AwaitingConfirmation);
+    assert_eq!(sample.batches.len(), 2);
+    assert_eq!(sample.batches[0].execution_id, first);
+    assert_eq!(sample.estimate.sample.unwrap().batches, 2);
+    assert_eq!(fixtures.default_calls(), 4);
+    s.confirm_project_charge(&charge_id).unwrap();
+    let finished = wait(ChargeState::Done);
+    assert_eq!(finished.batches.len(), 5, "{finished:?}");
+    assert_eq!(
+        finished
+            .batches
+            .iter()
+            .filter(|b| b.phase == "sample")
+            .count(),
+        2
+    );
+    assert!(finished.batches.iter().any(|b| b.phase == "layer_3"));
+    assert!(finished.batches.iter().any(|b| b.phase == "layer_4"));
+    assert_eq!(finished.batches[0].execution_id, first);
+    assert!(finished.batches.iter().all(|b| b.state == "completed"));
+    let review = s.architecture_review(&project).unwrap().unwrap();
+    assert_eq!(review.proposals.len(), 3, "{review:?}");
+    assert!(s.architecture_rules(&project).unwrap().is_empty());
+    assert!(
+        review
+            .proposals
+            .iter()
+            .all(|p| p.state == "pending" && p.queue == "queue"),
+        "{review:?}"
+    );
+    let rt = h.runtime.as_ref().unwrap();
+    h.reindex();
+    let ChargeStartOutcome::NothingToChart {
+        estimate: final_estimate,
+    } = s.load_the_rest(&project, true).unwrap()
+    else {
+        panic!("expected complete symbol coverage");
+    };
+    assert_eq!(final_estimate.counts.symbols_without_star, 0);
+    assert_eq!(final_estimate.counts.public_symbols, 3);
+    // Two simultaneous changes create a single repair with one meaning conflict to review.
+    let rates = h.root().join("src/shipping/rate.py");
+    let old = fs::read_to_string(&rates).unwrap();
+    fs::write(
+        &rates,
+        old.replace("weight * 3", "weight * 4")
+            .replace("5000 + 0", "6000 + 0"),
+    )
+    .unwrap();
+    git(
+        h.root(),
+        &[
+            "commit",
+            "-q",
+            "-am",
+            "Update the shipping rate and threshold",
+        ],
+    );
+    h.reindex();
+    assert_eq!(h.wait_finished(STAR_REPAIR), "completed");
+    let items = s.star_repair_items(&project).unwrap();
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0].execution_id, items[1].execution_id);
+    assert!(items[0].execution_id.is_some());
+    let approvals = s.star_repair_approvals(&project).unwrap();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert!(
+        approvals[0].item["conflict"]
+            .as_str()
+            .unwrap()
+            .contains("threshold")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|v| v.star_id == approvals[0].star_id && v.state == "parked")
+    );
+    let repaired = fs::read_to_string(h.root().join("observatory/shipping/rates.md")).unwrap();
+    assert!(
+        repaired.contains("return weight * 4") && !repaired.contains("return 6000 + 0"),
+        "{repaired}"
+    );
+    assert!(items.iter().any(|v| v.state == "published"));
+    for key in ["only-checks", "only-handlers"] {
+        let picked = review
+            .proposals
+            .iter()
+            .find(|p| p.decision.key == key)
+            .unwrap();
+        rt.block_on(s.answer_architecture_proposal(&picked.id, ProposalAnswer::Accept))
+            .unwrap();
+    }
+    let rules = s.architecture_rules(&project).unwrap();
+    assert_eq!(rules.len(), 2);
+    let first = rules
+        .iter()
+        .find(|r| r.statement.contains("handlers"))
+        .unwrap();
+    let second = rules
+        .iter()
+        .find(|r| r.statement.contains("checks"))
+        .unwrap();
+    assert!(
+        s.architecture_review(&project)
+            .unwrap()
+            .unwrap()
+            .proposals
+            .iter()
+            .any(|p| p.decision.key == "only-core" && p.state == "pending")
+    );
+    assert!(!rules.iter().any(|r| r.statement.contains("policy tree")));
+    fs::write(h.root().join("src/auth.rs"), ORIGINAL_SOURCE).unwrap();
+    h.reindex();
+    let delivery = start(s, "delivery");
+    s.record_task_fit(
+        &project,
+        &delivery,
+        &FitDeclarationV1 {
+            touched_rules: vec![first.id.clone(), second.id.clone()],
+            break_exceptions: vec![BreakExceptionV1 {
+                rule: first.id.clone(),
+                path: "src/auth.rs".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    wait_for_checkpoint(s, &delivery, "SPECIFICATION");
+    approve(s, &delivery);
+    for stage in ["Contract", "Test"] {
+        wait_for_checkpoint(s, &delivery, stage);
+        approve(s, &delivery);
+    }
+    wait_for_checkpoint(s, &delivery, "Integrator");
+    let evidence = seen.lock().unwrap().join("\n");
+    assert!(
+        evidence.contains("Architecture: `src/auth.rs` breaks the rule \"Authentication checks"),
+        "{evidence}"
+    );
+    assert!(!evidence.contains("breaks the rule \"Authentication handlers"));
+    assert!(!evidence.contains("breaks the rule \"Keep authentication"));
+    for (id, kind) in [(&first.id, "within_exception"), (&second.id, "rule_broken")] {
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM architecture_close_findings WHERE pulsation_id=?1 AND rule_id=?2 AND kind=?3 AND path='src/auth.rs'",
+                rusqlite::params![delivery, id, kind],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "{kind}");
+    }
+    assert_eq!(s.star_repair_approvals(&project).unwrap().len(), 1);
+    assert_eq!(h.executions(STAR_REPAIR).len(), 1);
+    h.shut_down();
 }

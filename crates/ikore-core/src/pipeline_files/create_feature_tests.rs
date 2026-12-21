@@ -4020,6 +4020,96 @@ fn prumo_adversarial_guards_cover_c1_c4_h2_h4_h6_m1_m2_m4_m6_and_l1_l2() {
     );
 }
 
+#[test]
+fn implement_now_recovers_after_crash_between_start_and_done_marking() {
+    let project = project();
+    let c = at_the_assessment(&project);
+    project
+        .service
+        .approve_feature_creation(&c.id, 1, 1)
+        .unwrap();
+    project.service.suggest_creation_wave(&c.id).unwrap();
+    project
+        .service
+        .choose_creation_wave(&c.id, Wave::Current)
+        .unwrap();
+
+    // Simulate a crash right after Phase 4 (`approve_and_start` committed the pulsation and
+    // `forge_commands` row) and before Phase 5 sets `forge_creations.step = 'done'`.
+    {
+        let db = project.service.connection().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER crash_before_done
+             BEFORE UPDATE OF step ON forge_creations
+             WHEN NEW.step = 'done'
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated crash between Phase 4 and Phase 5');
+             END;",
+        )
+        .unwrap();
+    }
+    assert!(
+        project
+            .service
+            .finish_feature_creation(&c.id, ReadyAction::ImplementNow)
+            .is_err(),
+        "crash trigger must abort Phase 5"
+    );
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c.id)
+            .unwrap()
+            .unwrap()
+            .step,
+        CreationStep::Ready,
+        "creation remains Ready when Phase 5 crashes"
+    );
+    let pulsations = || -> i64 {
+        project
+            .service
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM pulsations WHERE project_id=?1",
+                [&project.id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(pulsations(), 1, "Phase 4 already committed the pulsation");
+
+    {
+        let db = project.service.connection().unwrap();
+        db.execute_batch("DROP TRIGGER crash_before_done").unwrap();
+    }
+
+    // Recovery must recognize the recorded `forge_commands` replay instead of being blocked by
+    // `preview_approve_and_start` seeing `state = 'executing'`, and finalize `step = 'done'`.
+    let recovered = project
+        .service
+        .reconcile_pending_feature_creations(&project.id)
+        .unwrap();
+    assert_eq!(
+        recovered, 1,
+        "reconciler must complete the stranded creation"
+    );
+    assert_eq!(
+        project
+            .service
+            .feature_creation(&c.id)
+            .unwrap()
+            .unwrap()
+            .step,
+        CreationStep::Done
+    );
+    assert_eq!(
+        pulsations(),
+        1,
+        "recovery must not launch a second pulsation"
+    );
+}
+
 #[path = "create_feature_story_tests.rs"]
 mod story_tests;
 

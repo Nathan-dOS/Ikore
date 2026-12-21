@@ -63,6 +63,8 @@ fn graph() -> ProjectGraph {
             .collect(),
         unresolved: 0,
         partial: false,
+        unindexed_locations: BTreeSet::new(),
+        stale_measured_files: BTreeSet::new(),
     }
 }
 
@@ -217,4 +219,37 @@ fn location_counts_files_by_name_pattern() {
             })
             .is_err()
     );
+}
+
+#[test]
+fn include_touched_root_file_does_not_poison_allowed_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("README.md"), "# Root\n").unwrap();
+    std::fs::write(dir.path().join("root_auth.txt"), "auth\n").unwrap();
+    let mut g = graph();
+    g.files.retain(|_, f| f.part != "web");
+    g.parts.retain(|p| p.name != "web");
+    g.regions.remove("web");
+    let touched = BTreeSet::from([
+        "README.md".to_owned(),
+        "root_auth.txt".to_owned(),
+        "../outside.txt".to_owned(),
+    ]);
+    g.include_touched(dir.path(), &touched, &BTreeMap::new());
+    let allowed = g
+        .evaluate(&FactCitationV1::AllowedDependencies {
+            scope: GraphScope::Parts,
+            from: "api".into(),
+            allowed: vec!["core".into()],
+        })
+        .expect("root-level touched files must not poison AllowedDependencies");
+    assert_eq!(allowed.cases, 6);
+    assert!(allowed.exceptions.is_empty());
+    let loc = g
+        .evaluate(&FactCitationV1::Location {
+            pattern: "*auth.txt".into(),
+            within: vec!["api".into()],
+        })
+        .unwrap();
+    assert_eq!(loc.exceptions, BTreeSet::from(["root_auth.txt".to_owned()]));
 }

@@ -44,6 +44,7 @@ fn main() {
     }
     // `weakener` plays a repository command that rewrites a test behind the host's back.
     if executable_name == "weakener" {
+        std::fs::write("weakener-ran", "yes").unwrap();
         std::fs::write("tests/check.txt", "assert nothing").unwrap();
         println!("rewrote tests/check.txt");
         return;
@@ -566,8 +567,16 @@ fn main() {
             return;
         }
         if stdin.contains("pipeline-step-fixture:loop-fix") {
-            // Also `loop-fix-indirect`.
+            // Also `loop-fix-indirect` and `loop-fix-journey`.
             assert_eq!(backend, "claude");
+            if let Ok(path) = env::current_exe()
+                && let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path.with_file_name(format!("{executable_name}.pipeline-log")))
+            {
+                let _ = writeln!(log, "ARGV {}\n{stdin}\n=====", args.join(" "));
+            }
             let text = exercise_loop_fix_fixture(&args, &stdin);
             emit_official_text(backend, &args, &text);
             return;
@@ -1087,6 +1096,13 @@ fn exercise_loop_fix_fixture(args: &[String], stdin: &str) -> String {
         "initialize",
         serde_json::json!({"protocolVersion":"2025-11-25"}),
     );
+    if weaken && stdin.contains("pipeline-step-fixture:loop-fix-journey") {
+        let denied = call(
+            "tools/call",
+            serde_json::json!({"name":"run_command","arguments":{"index":0}}),
+        );
+        assert!(denied.to_string().contains("command_refused"), "{denied}");
+    }
     let mut write = |path: &str, content: &str| {
         let read = call(
             "tools/call",
@@ -1305,6 +1321,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
             "[fixture:compass-always-bad]",
             "[fixture:compass-bad-once]",
             "[fixture:prumo-flow]",
+            "[fixture:journey-plan]",
         ] {
             if stdin.contains(marker) {
                 decisions.push(format!("Fixture harness mode {marker}."));
@@ -1435,7 +1452,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
                     {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}
                 ],
                 "tasks": [
-                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": if stdin.contains("### Rupture analysis"){"mail/receipts.rs"}else{"src/receipts.rs"}, "dependsOn": []}
+                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": if stdin.contains("### Rupture analysis") || (stdin.contains("[fixture:journey-plan]") && !stdin.contains("Place the delivery in src/receipts.rs.")) {"mail/receipts.rs"}else{"src/receipts.rs"}, "dependsOn": []}
                 ],
                 "foundation": false
             })
@@ -1445,7 +1462,7 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
         if stdin.contains("[fixture:sky-mcp]") {
             exercise_create_feature_sky_mcp(args, "prumo", false);
         }
-        if stdin.contains("[fixture:prumo-flow]") {
+        if stdin.contains("[fixture:prumo-flow]") || stdin.contains("[fixture:journey-plan]") {
             let calls_path = env::current_exe()
                 .unwrap()
                 .with_file_name("prumo-flow.calls");
@@ -1457,7 +1474,13 @@ fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
             let _ = std::fs::write(&calls_path, count.to_string());
             // Reject the first 3 attempts (initial + 2 auto rounds) so N218 pause opens, then
             // pass with a caveat on manual round 4 and on plan v2.
-            if count <= 3 {
+            if count
+                <= if stdin.contains("[fixture:journey-plan]") {
+                    1
+                } else {
+                    3
+                }
+            {
                 return format!(
                     "```json\n{}\n```",
                     serde_json::json!({
@@ -1779,14 +1802,54 @@ fn return_of(block: &str, symbol: &str) -> String {
 
 /// Feature 28 3E: the Star Repairer updates each Star from the code shown, and the Sky Charter
 /// describes each symbol, both through one Path C tool call; then they report each item.
-/// Feature 28 3G: the Teodolito writes a portrait from the facts and proposes nothing.
+/// Feature 28 3G: the Teodolito writes a portrait from the facts and proposes nothing unless
+/// the journey-rules marker asks for fixture-side proposals matching five policy files.
 fn teodolito_answer() -> String {
+    let decisions = if env::current_exe()
+        .unwrap()
+        .with_file_name("journey-rules")
+        .is_file()
+    {
+        [
+            (
+                "only-handlers",
+                "auth.rs",
+                "Authentication handlers belong under policies.",
+            ),
+            (
+                "only-checks",
+                "*auth.rs",
+                "Authentication checks stay in policy modules.",
+            ),
+            (
+                "only-core",
+                "auth.*",
+                "Keep authentication in the policy tree.",
+            ),
+        ]
+        .into_iter()
+        .map(|(key, pattern, statement)| {
+            serde_json::json!({
+                "key": key,
+                "title": statement,
+                "statement": statement,
+                "checker": "app",
+                "origin": "observed",
+                "citation": {"fact": "location", "pattern": pattern, "within": ["src/policies"]},
+                "cases": 5,
+                "exceptions": []
+            })
+        })
+        .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let portrait = serde_json::json!({"map": {
         "system": "The fixture project computes shipping rates and taxes.",
         "parts": "The project is a single part.",
         "modules": "Shipping computes rates and tax computes the value added tax.",
         "startHere": "Start with the shipping module."
-    }, "decisions": []});
+    }, "decisions": decisions});
     format!("```json\n{portrait}\n```")
 }
 
@@ -1835,8 +1898,24 @@ fn default_pipeline_answer(stdin: &str) -> String {
             stdin
                 .split("### Star `")
                 .skip(1)
-                .filter_map(|block| block.split('`').next())
-                .map(|id| format!("{id}: updated"))
+                .filter_map(|block| {
+                    let id = block.split('`').next()?;
+                    Some(
+                        if env::current_exe()
+                            .unwrap()
+                            .with_file_name("journey-rules")
+                            .is_file()
+                            && block.lines().any(|line| {
+                                line.contains("- Coordinate: ")
+                                    && line.contains("free_shipping_threshold")
+                            })
+                        {
+                            format!("{id}: conflict: confirm the threshold.")
+                        } else {
+                            format!("{id}: updated")
+                        },
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
@@ -1862,6 +1941,14 @@ fn default_pipeline_answer(stdin: &str) -> String {
                 .split('`')
                 .collect();
             let (path, symbol) = (parts.get(1).copied(), parts.get(3).copied());
+            if env::current_exe()
+                .unwrap()
+                .with_file_name("journey-rules")
+                .is_file()
+                && symbol.is_some_and(|s| s.contains("free_shipping_threshold"))
+            {
+                continue;
+            }
             let suggested = field(block, "Suggested new fp");
             let fp = if suggested.is_empty() {
                 return_of(block, symbol.unwrap_or_default())

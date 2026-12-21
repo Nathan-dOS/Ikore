@@ -4342,15 +4342,25 @@ impl PersistenceService {
             expected_revision: feature.revision,
             request_id: format!("creation-start-{}", creation.id),
         };
-        let preview = forge.preview_approve_and_start(&request)?;
-        if !preview.blockers.is_empty() {
-            let reason = preview
-                .blockers
-                .into_iter()
-                .map(|b| b.message)
-                .collect::<Vec<_>>()
-                .join(" ");
-            return Err(Error::Validation(reason));
+        let command_recorded = || -> Result<bool, Error> {
+            Ok(self.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM forge_commands
+                    WHERE project_id=?1 AND kind='approve_and_start' AND request_id=?2)",
+                params![creation.project_id, request.request_id],
+                |row| row.get(0),
+            )?)
+        };
+        if !command_recorded()? {
+            let preview = forge.preview_approve_and_start(&request)?;
+            if !preview.blockers.is_empty() && !command_recorded()? {
+                let reason = preview
+                    .blockers
+                    .into_iter()
+                    .map(|b| b.message)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Err(Error::Validation(reason));
+            }
         }
         let result = forge.approve_and_start(request)?;
         if !result.blockers.is_empty() || result.pulsation_id.is_none() {
