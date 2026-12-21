@@ -3759,6 +3759,115 @@ async fn codex_primary_account_provenance_rejects_unverified_edge_cases_and_acce
 }
 
 #[tokio::test]
+async fn codex_transient_run_verifies_model_without_persisting_session_id() {
+    let sessions_home = tempfile::tempdir().unwrap();
+    let sessions_dir = sessions_home
+        .path()
+        .join(".codex")
+        .join("sessions")
+        .join("2026/12/21");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let sessions_root = Some(sessions_home.path().join(".codex").join("sessions"));
+    let now_ok = (Utc::now() + chrono::Duration::seconds(30)).to_rfc3339();
+
+    let run_transient = |sid: String, expected_model: &str| {
+        let sessions_root = sessions_root.clone();
+        let expected_model = expected_model.to_owned();
+        async move {
+            let (data, repository, mut run) = audit_test_run();
+            run.model = Some(expected_model);
+            let run_id = run.id.clone();
+            let (sender, receiver) = mpsc::channel(8);
+            for frame in [
+                serde_json::json!({"type":"thread.started","thread_id":sid}),
+                serde_json::json!({"type":"turn.started"}),
+                serde_json::json!({"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"transient-ok"}}),
+                serde_json::json!({"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}),
+            ] {
+                sender
+                    .send(ProcessStreamItem::Frame {
+                        stream: "stdout",
+                        bytes: frame.to_string().into_bytes(),
+                        received_at: Instant::now(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            drop(sender);
+            let abort_token = CancellationToken::new();
+            let abort_reason = Arc::new(Mutex::new(None));
+            let res = coordinate_process_events_with_completion(
+                repository.clone(),
+                Arc::new(FixtureEventBus::new(8)),
+                run,
+                CliBackend::Codex,
+                receiver,
+                abort_token,
+                abort_reason,
+                ProgressWatchdog::new(AgentTimeoutPolicy::manual()),
+                None,
+                None,
+                Vec::new(),
+                sessions_root,
+                Some(StreamCapture::Transient),
+            )
+            .await;
+            (data, res, repository, run_id)
+        }
+    };
+
+    // 1. Valid transient Codex run: verifies `codex_turn_context` in memory while keeping
+    //    SQLite zero-retention (`native_session_id == NULL` and 0 persisted stream events).
+    let sid_ok = Uuid::new_v4().to_string();
+    let tid_ok = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T13-02-56-{sid_ok}.jsonl")),
+        [
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_ok}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_ok}}),
+            serde_json::json!({"timestamp":now_ok,"type":"turn_context","payload":{"turn_id":tid_ok,"model":"gpt-6-luna"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let (_d_ok, res_ok, repo_ok, run_ok) = run_transient(sid_ok, "gpt-6-luna").await;
+    let summary = res_ok.expect("transient Codex run must verify via codex_turn_context");
+    assert_eq!(summary.raw_output, "transient-ok");
+    let reloaded = repo_ok.get_run(&run_ok).unwrap();
+    assert_eq!(reloaded.observed_model.as_deref(), Some("gpt-6-luna"));
+    assert_eq!(
+        reloaded.native_session_id, None,
+        "transient zero-retention runs must never persist native_session_id in SQLite"
+    );
+    assert!(
+        repo_ok.list_events(&run_ok, 0, 100).unwrap().is_empty(),
+        "transient zero-retention runs must never persist stream events in SQLite"
+    );
+
+    // 2. Divergent model on transient Codex run is STILL rejected with `model_mismatch`.
+    let sid_div = Uuid::new_v4().to_string();
+    let tid_div = Uuid::new_v4().to_string();
+    std::fs::write(
+        sessions_dir.join(format!("rollout-2026-12-21T13-03-00-{sid_div}.jsonl")),
+        [
+            serde_json::json!({"timestamp":now_ok,"type":"session_meta","payload":{"id":sid_div}}),
+            serde_json::json!({"timestamp":now_ok,"type":"event_msg","payload":{"type":"task_started","turn_id":tid_div}}),
+            serde_json::json!({"timestamp":now_ok,"type":"turn_context","payload":{"turn_id":tid_div,"model":"gpt-5.4"}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let (_d_div, res_div, _, _) = run_transient(sid_div, "gpt-6-luna").await;
+    assert_eq!(res_div.unwrap_err().code(), "model_mismatch");
+}
+
+#[tokio::test]
 async fn audit_waits_for_sqlite_without_blocking_runtime_or_replaying_heartbeats() {
     let (_data, repository, run) = audit_test_run();
     let id = run.id.clone();

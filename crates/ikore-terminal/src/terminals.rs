@@ -9214,9 +9214,11 @@ fn coordinate_tracked(
         if let Some(reason) = finish_reason {
             summary.finish_reason = Some(reason);
         }
-        if let Some(session_id) = native_session_id.filter(|_| !transient) {
-            // Claude repeats its session id on every frame; one write is enough.
-            if persisted_session_id.as_deref() != Some(session_id.as_str()) {
+        if let Some(session_id) = native_session_id {
+            // Transient zero-retention runs skip persisting `native_session_id` to SQLite,
+            // while still retaining the session ID in memory so Codex rollout model provenance
+            // (`codex_turn_context`) can verify the generation identity without weakening checks.
+            if !transient && persisted_session_id.as_deref() != Some(session_id.as_str()) {
                 if let Err(error) = repository.set_native_session_id(&run.id, &session_id) {
                     signal_process_abort(
                         &abort_token,
