@@ -355,11 +355,9 @@ pub(crate) fn dock(
     cx: &mut Context<AppModel>,
 ) -> Option<AnyElement> {
     let body = AppModel::shell_body_height(window);
-    // The Run tab reads the same agent: its reading counts with the dock hidden too.
-    let run_tab = crate::run_tab::on_screen(model, window, cx);
     if !model.agent_dock_visible(body) {
         model.agent_dock.rendered = px(0.0);
-        note_reading(model, false, run_tab, cx);
+        note_reading(model, false, cx);
         return None;
     }
     let mode = model.agent_dock.effective_mode(body);
@@ -387,7 +385,7 @@ pub(crate) fn dock(
     } else {
         strip(model, &tabs, shown.as_ref(), mode, body, cx)
     };
-    note_reading(model, expanded, run_tab, cx);
+    note_reading(model, expanded, cx);
     let dragging = model.agent_dock.drag.is_some();
     // In the bottom padding of `shell-center`, which `agent_dock_inset` sizes: the sash (or
     // the strip's top gap) and the dock, 8 px above the status bar.
@@ -437,18 +435,13 @@ pub(crate) fn dock(
     )
 }
 
-/// Reading a console of the followed agent higher up, or searching it, holds
-/// a switch back (10.3, rule 4): the expanded dock's console, and the work
-/// panel's Run tab while it is on screen.
-fn note_reading(model: &mut AppModel, dock: bool, run_tab: bool, cx: &mut Context<AppModel>) {
-    let read = |key: &str| {
-        (dock && key == DOCK_SURFACE) || (run_tab && key == crate::run_tab::RUN_TAB_SURFACE)
-    };
+/// Reading the expanded dock's console higher up, or searching it, holds a switch back
+/// (10.3, rule 4).
+fn note_reading(model: &mut AppModel, dock: bool, cx: &mut Context<AppModel>) {
+    let read = |key: &str| dock && key == DOCK_SURFACE;
     let scrolled_up = {
         let consoles = &model.agents.read(cx).consoles;
-        [DOCK_SURFACE, crate::run_tab::RUN_TAB_SURFACE]
-            .into_iter()
-            .any(|key| read(key) && !consoles.following(key))
+        read(DOCK_SURFACE) && !consoles.following(DOCK_SURFACE)
     };
     let searching = model
         .agent_console_search
@@ -499,7 +492,7 @@ fn strip(
                 div()
                     .flex_1()
                     .text_color(theme::text_muted())
-                    .child("No agent activity yet · Ctrl+J"),
+                    .child("No agent activity yet"),
             );
         }
         Some(summary) => {
@@ -572,7 +565,7 @@ fn strip(
     .child(dock_button(
         "agent-dock-hide",
         Icon::X,
-        crate::widgets::Tooltip::new("Hide the agent console").with_shortcut("Ctrl+J"),
+        crate::widgets::Tooltip::new("Hide the agent console"),
         cx,
         |model, _, cx| model.set_agent_dock_mode(DockMode::Hidden, cx),
     ))
@@ -658,6 +651,8 @@ fn tab(
         .debug_selector(move || selector.clone())
         .flex()
         .min_w(px(TAB_MIN_WIDTH))
+        .max_w(px(240.0))
+        .overflow_hidden()
         .items_center()
         .gap_1()
         .px_2()
@@ -799,14 +794,14 @@ fn expanded_dock(
         .child(dock_button(
             "agent-dock-collapse",
             Icon::ChevronDown,
-            crate::widgets::Tooltip::new("Fold to the strip").with_shortcut("Esc"),
+            crate::widgets::Tooltip::new("Fold to the strip"),
             cx,
             |model, _, cx| model.set_agent_dock_mode(DockMode::Strip, cx),
         ))
         .child(dock_button(
             "agent-dock-hide",
             Icon::X,
-            crate::widgets::Tooltip::new("Hide the agent console").with_shortcut("Ctrl+J"),
+            crate::widgets::Tooltip::new("Hide the agent console"),
             cx,
             |model, _, cx| model.set_agent_dock_mode(DockMode::Hidden, cx),
         ));
@@ -817,7 +812,7 @@ fn expanded_dock(
             .p_2()
             .text_xs()
             .text_color(theme::text_muted())
-            .child("No agent activity yet · Ctrl+J")
+            .child("No agent activity yet")
             .into_any_element(),
         Some(summary) if summary.api => api_lines(model, summary, "agent-dock-api", cx),
         Some(summary) => {

@@ -1,9 +1,9 @@
 //! The native Windows caption painted in the app's own colours.
 //!
 //! GPUI only turns on DWM's dark caption when the *system* theme is dark, and a system with
-//! "show accent colour on title bars" paints it the accent blue — a bright bar over an app that
-//! is always dark. Windows 11 lets the caption, its text and the window border take explicit
-//! colours; older builds reject the attributes and keep their default, which is harmless.
+//! "show accent colour on title bars" paints it the accent blue. Windows 11 lets the caption,
+//! its text and the window border take explicit colours for both Dark and Light themes; older
+//! builds reject the attributes and keep their default, which is harmless.
 
 use gpui::Window;
 
@@ -13,7 +13,7 @@ fn colorref(rgb: u32) -> u32 {
     ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(test)))]
 pub(crate) fn paint(window: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -38,11 +38,11 @@ pub(crate) fn paint(window: &Window) {
         return;
     };
     let hwnd = handle.hwnd.get();
-    let dark: i32 = 1;
+    let dark: i32 = i32::from(crate::theme::is_dark());
     let attributes: [(u32, u32); 3] = [
-        (DWMWA_CAPTION_COLOR, colorref(crate::theme::CANVAS_RGB)),
-        (DWMWA_TEXT_COLOR, colorref(crate::theme::TEXT_MUTED_RGB)),
-        (DWMWA_BORDER_COLOR, colorref(crate::theme::BORDER_RGB)),
+        (DWMWA_CAPTION_COLOR, colorref(crate::theme::canvas_rgb())),
+        (DWMWA_TEXT_COLOR, colorref(crate::theme::text_muted_rgb())),
+        (DWMWA_BORDER_COLOR, colorref(crate::theme::border_rgb())),
     ];
     // SAFETY: `hwnd` is the live top-level window GPUI just created; every call passes a
     // pointer to a stack value of exactly the size DWM expects for that attribute. Failures
@@ -65,7 +65,7 @@ pub(crate) fn paint(window: &Window) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn paint(_window: &Window) {}
 
 #[cfg(test)]
@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn colorref_swaps_red_and_blue() {
-        assert_eq!(colorref(0x06080b), 0x000b0806);
+        assert_eq!(colorref(0x07090d), 0x000d0907);
         assert_eq!(colorref(0x123456), 0x00563412);
     }
 }

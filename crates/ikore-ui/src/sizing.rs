@@ -28,17 +28,14 @@ pub(crate) const TEXTAREA_MAX: Pixels = px(720.0);
 pub(crate) const HEADER_HEIGHT: Pixels = px(44.0);
 /// Status bar (footer).
 pub(crate) const STATUS_BAR_HEIGHT: Pixels = px(28.0);
-/// Icon-only navigation rail on the left.
-pub(crate) const NAV_RAIL_WIDTH: Pixels = px(48.0);
-/// Context rail on the right when expanded.
-#[allow(dead_code)]
-pub(crate) const CONTEXT_RAIL_WIDTH: Pixels = px(256.0);
-/// Context rail folded to its icon strip.
-#[allow(dead_code)]
-pub(crate) const CONTEXT_RAIL_COLLAPSED_WIDTH: Pixels = px(48.0);
-/// Window width under which the context rail is always folded.
-#[allow(dead_code)]
-pub(crate) const CONTEXT_RAIL_AUTO_COLLAPSE_BELOW: Pixels = px(1180.0);
+/// Icon + label navigation rail on the left (`N305`, `R141`).
+pub(crate) const NAV_RAIL_WIDTH: Pixels = px(74.0);
+/// Right work panel when expanded (`300 px` v4 spec).
+pub(crate) const CONTEXT_RAIL_WIDTH: Pixels = px(300.0);
+/// Window width under which the right panel auto-hides (`N211`: hides completely, no 48px strip).
+/// With the 240 px sidebar open, `1080 + 240 = 1320`: both side panels fit at `1440×900`, the
+/// right panel folds first at `1280×800`, and both fold at `960×640`.
+pub(crate) const CONTEXT_RAIL_AUTO_COLLAPSE_BELOW: Pixels = px(1080.0);
 
 /// The agent console inside an agent's card, header included (ADR-040, M2).
 pub(crate) const AGENT_CONSOLE_HEIGHT: Pixels = px(320.0);

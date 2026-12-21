@@ -63,6 +63,7 @@ impl SettingsModalState {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn reduced_motion(&self) -> bool {
         self.reduced_motion
     }
@@ -840,7 +841,7 @@ fn content_pane(
                 .child(crate::widgets::icon_button(
                     "settings-close",
                     Icon::X,
-                    crate::widgets::Tooltip::new("Close").with_shortcut("escape"),
+                    crate::widgets::Tooltip::new("Close"),
                     false,
                     None,
                     true,

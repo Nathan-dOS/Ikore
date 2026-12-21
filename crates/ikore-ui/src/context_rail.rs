@@ -1,24 +1,23 @@
-//! The context rail, which ADR-042 turned into the work panel: the right-hand column that keeps
-//! the state of the run visible while a workbench view owns the centre. Its General tab holds
-//! five short cards — pipeline, what is waiting on the developer, the flow engine's next actions,
-//! runtime health and the active pulsation's token usage — each collapsing to one icon on the
-//! 48px strip. The Files and Search tabs live in `work_panel`, Run in `run_tab` and Diff in
-//! `run_changes`. Home does not render it: Home *is* the rail unfolded.
+//! The single right work panel (v4 spec: `N181`, `N211`, `N236`, `UF9`).
+//!
+//! When open, renders the right column with tabs `Execution`, `History`, accumulable `Agent`
+//! tabs, `Files`, `Search`, and transient `Diff`, plus a single `"Hide panel"` button in the
+//! panel header. When collapsed or on narrow viewports (`N211`), returns `None` so the centre
+//! view takes 100% of the width and the top breadcrumb line exposes `"Show panel"`.
+//! Home never renders it: Home *is* the work overview unfolded.
 
 use gpui::{
     AnyElement, App, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
 };
 use ikore_core::terminals::CliAvailabilityState;
 
-use crate::app_model::{AppModel, AppView, TabBadges};
+use crate::app_model::{AppModel, AppView};
 use crate::flow::FlowTarget;
 use crate::icons::Icon;
 use crate::pipeline_status::PipelineStatus;
-use crate::sizing::{
-    CONTEXT_RAIL_AUTO_COLLAPSE_BELOW, CONTEXT_RAIL_COLLAPSED_WIDTH, CONTEXT_RAIL_WIDTH,
-};
+use crate::sizing::{CONTEXT_RAIL_AUTO_COLLAPSE_BELOW, CONTEXT_RAIL_WIDTH};
 use crate::theme;
-use crate::widgets::{badge, icon, icon_button, pipeline_stepper, status_dot};
+use crate::widgets::{badge, icon, icon_button, info_tip, pipeline_stepper};
 use crate::work_panel::WorkPanelTab;
 
 /// How much room a card has: the rail's compact column or Home's wide cards.
@@ -29,9 +28,8 @@ pub(crate) enum Density {
     Hero,
 }
 
-/// `(collapsed, forced)`: the rail is folded when the developer folded it or when the window is
-/// too narrow for the centre column to keep every split above its minimum width. The projects
-/// sidebar takes its width from the same row, so this rail folds first when both are open.
+/// `(collapsed, forced)`: the panel is hidden when the developer collapsed it or when the
+/// window is too narrow for the centre column to keep its minimum width alongside the sidebar.
 pub(crate) fn effective_collapsed(model: &AppModel, window: &Window, cx: &App) -> (bool, bool) {
     let sidebar = if crate::projects_sidebar::sidebar_shown(model, window) {
         crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
@@ -42,7 +40,7 @@ pub(crate) fn effective_collapsed(model: &AppModel, window: &Window, cx: &App) -
     (forced || model.context_rail_collapsed(cx), forced)
 }
 
-/// The rail element, or `None` on Home.
+/// The single right panel, or `None` on Home and whenever collapsed (`N211`: zero 48px strip).
 pub(crate) fn context_rail(
     model: &AppModel,
     window: &Window,
@@ -51,93 +49,175 @@ pub(crate) fn context_rail(
     if model.active_view() == AppView::Home {
         return None;
     }
-    let (collapsed, forced) = effective_collapsed(model, window, cx);
+    let (collapsed, _forced) = effective_collapsed(model, window, cx);
+    if collapsed {
+        return None;
+    }
+
     let toggle = icon_button(
         "context-rail-toggle",
-        if collapsed {
-            Icon::PanelRightOpen
-        } else {
-            Icon::PanelRightClose
-        },
-        if forced {
-            crate::widgets::Tooltip::new("Widen the window to expand the work panel")
-        } else if collapsed {
-            crate::widgets::Tooltip::new("Expand the work panel").with_shortcut("ctrl-b")
-        } else {
-            crate::widgets::Tooltip::new("Collapse the work panel").with_shortcut("ctrl-b")
-        },
+        Icon::PanelRightClose,
+        crate::widgets::Tooltip::new("Hide panel"),
         false,
         None,
-        !forced,
+        true,
         cx,
-        |model, _, cx| model.toggle_context_rail(cx),
+        |model, window, cx| {
+            model.dispatch_ui_command(
+                crate::shell_commands::UiCommand::ToggleWorkPanel,
+                "context-rail-toggle",
+                window,
+                cx,
+            );
+        },
     );
-    let rail = div()
-        .id("context-rail")
-        .debug_selector(|| "context-rail".into())
-        .when_some(model.work_panel.focus_handle(), |rail, focus| {
-            rail.track_focus(focus)
-        })
-        .w(if collapsed {
-            CONTEXT_RAIL_COLLAPSED_WIDTH
-        } else {
-            CONTEXT_RAIL_WIDTH
-        })
-        .flex_shrink_0()
-        .min_h_0()
+
+    let body = match model.work_panel.tab {
+        WorkPanelTab::Execution => div()
+            .id("context-rail-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_2()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(next_step_strip(model, cx))
+            .child(pipeline_card(model, cx))
+            .child(waiting_card(model, cx))
+            .child(actions_card(model, cx))
+            .child(health_card(model, cx))
+            .when_some(usage_card(model, cx), |column, card| column.child(card))
+            .into_any_element(),
+        WorkPanelTab::History => crate::work_panel::history_tab(model, cx),
+        WorkPanelTab::Agent => crate::work_panel::agent_tab(model, cx),
+        WorkPanelTab::Files => crate::work_panel::files_tab(model, cx),
+        WorkPanelTab::Search => crate::work_panel::search_tab(model, cx),
+        WorkPanelTab::Diff => crate::run_changes::diff_tab(model, cx),
+    };
+
+    Some(
+        div()
+            .id("context-rail")
+            .debug_selector(|| "context-rail".into())
+            .when_some(model.work_panel.focus_handle(), |rail, focus| {
+                rail.track_focus(focus)
+            })
+            .w(CONTEXT_RAIL_WIDTH)
+            .flex_shrink_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(theme::canvas())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pl_2()
+                    .pr_1()
+                    .py_1()
+                    .child(crate::work_panel::tab_strip(model, cx))
+                    .child(div().flex_shrink_0().child(toggle)),
+            )
+            .child(body)
+            .into_any_element(),
+    )
+}
+
+/// Prominent Next Step strip (`UF9`) at the top of the `Execution` tab.
+fn next_step_strip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let primary = crate::flow::next_steps(model, cx).into_iter().next();
+    let header = div()
         .flex()
-        .flex_col()
-        .bg(theme::canvas());
-    Some(if collapsed {
-        rail.items_center()
-            .gap_1()
-            .py_2()
-            .child(toggle)
-            .child(crate::widgets::rail_divider())
-            .child(strip(model, forced, cx))
-            .into_any_element()
-    } else {
-        let body = match model.work_panel.tab {
-            WorkPanelTab::General => div()
-                .id("context-rail-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px_2()
-                .pb_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(pipeline_card(model, cx))
-                .child(waiting_card(model, cx))
-                .child(actions_card(model, cx))
-                .child(health_card(model, cx))
-                .when_some(usage_card(model, cx), |column, card| column.child(card))
-                .into_any_element(),
-            WorkPanelTab::Files => crate::work_panel::files_tab(model, cx),
-            WorkPanelTab::Search => crate::work_panel::search_tab(model, cx),
-            WorkPanelTab::Run => crate::run_tab::run_tab(model, cx),
-            WorkPanelTab::Diff => crate::run_changes::diff_tab(model, cx),
-        };
-        rail.child(
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
             div()
-                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap_1()
-                .pl_2()
-                .pr_1()
-                .py_1()
-                .child(crate::work_panel::tab_strip(model, cx))
-                .child(div().flex_shrink_0().child(toggle)),
-        )
-        .child(body)
-        .into_any_element()
-    })
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_subtle())
+                        .child("NEXT STEP"),
+                )
+                .child(info_tip(
+                    "work-next-step",
+                    "Shows the single highest-priority action waiting for you across active executions.",
+                )),
+        );
+
+    match primary {
+        Some(step) => {
+            let target = step.target.clone();
+            div()
+                .id("rail-next-step")
+                .debug_selector(|| "rail-next-step".into())
+                .flex_shrink_0()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(header)
+                .child(
+                    div()
+                        .id("rail-next-step-action")
+                        .debug_selector(|| "rail-next-step-action".into())
+                        .px_2()
+                        .py(px(6.0))
+                        .rounded_md()
+                        .bg(theme::accent_soft())
+                        .border_1()
+                        .border_color(theme::border())
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(theme::accent()))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::accent())
+                        .on_click(cx.listener(move |model, _, window, cx| {
+                            model.run_next_step(target.clone(), window, cx);
+                        }))
+                        .child(icon(step.icon, px(14.0), theme::accent()))
+                        .child(div().flex_1().min_w_0().truncate().child(step.label)),
+                )
+                .into_any_element()
+        }
+        None => div()
+            .id("rail-next-step")
+            .debug_selector(|| "rail-next-step".into())
+            .flex_shrink_0()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::surface())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(header)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child("All caught up — no pending human action."),
+            )
+            .into_any_element(),
+    }
 }
 
-/// A frameless rail section: the eyebrow and spacing do the grouping, so the rail reads as part
-/// of the canvas rather than a stack of boxes. Clickable sections light up on hover instead.
 fn card(id: &'static str, eyebrow: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -173,7 +253,14 @@ fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let card = card("rail-card-pipeline", "PIPELINE")
         .cursor_pointer()
         .hover(|style| style.bg(theme::surface()))
-        .on_click(cx.listener(|model, _, _, cx| model.select_view(AppView::Pulsations, cx)));
+        .on_click(cx.listener(|model, _, window, cx| {
+            model.dispatch_ui_command(
+                crate::shell_commands::UiCommand::Navigate(AppView::Pulsations),
+                "context-rail-pipeline",
+                window,
+                cx,
+            );
+        }));
     match active_status(model, cx) {
         Some((feature, status)) => card
             .child(
@@ -285,7 +372,7 @@ pub(crate) fn waiting_rows(
         "hitl",
         hitl,
         "review(s) waiting for approval",
-        theme::warning(),
+        theme::needs(),
         WaitingTarget::Flow(review_target),
     );
     push(
@@ -337,7 +424,7 @@ fn waiting_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     }
 }
 
-/// The flow engine's next steps as icon rows; the first one is the primary (`ctrl-enter`).
+/// The flow engine's next steps as icon rows.
 fn actions_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let steps = crate::flow::next_steps(model, cx);
     let card = card("rail-card-actions", "NEXT");
@@ -534,135 +621,4 @@ fn usage_card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement
             )
             .into_any_element(),
     )
-}
-
-/// The folded rail: one icon per card, jumping to the view that owns it, and, when the window has
-/// room for the panel, one per tab of the project's files.
-fn strip(model: &AppModel, forced: bool, cx: &mut Context<AppModel>) -> AnyElement {
-    let badges: TabBadges = model.sidebar_badges(cx);
-    let waiting = badges.engine_pending_decisions;
-    let tone = active_status(model, cx).map(|(_, status)| status.tone.color());
-    let runtime_attention = health_lines(model, cx)
-        .iter()
-        .any(|(_, color, _)| *color == theme::warning() || *color == theme::danger());
-    let primary = crate::flow::next_steps(model, cx).into_iter().next();
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .child(
-            div()
-                .relative()
-                .child(icon_button(
-                    "rail-strip-pipeline",
-                    Icon::Activity,
-                    "Pipeline — open Pulsations",
-                    false,
-                    None,
-                    true,
-                    cx,
-                    |model, _, cx| model.select_view(AppView::Pulsations, cx),
-                ))
-                .when_some(tone, |slot, tone| {
-                    slot.child(
-                        div()
-                            .absolute()
-                            .bottom_1()
-                            .right_1()
-                            .child(status_dot(tone)),
-                    )
-                }),
-        )
-        .child(icon_button(
-            "rail-strip-waiting",
-            Icon::TriangleAlert,
-            if waiting > 0 {
-                "Waiting on you — open Pulsations"
-            } else {
-                "Nothing waiting on you"
-            },
-            false,
-            Some(waiting),
-            true,
-            cx,
-            |model, _, cx| model.select_view(AppView::Pulsations, cx),
-        ))
-        .when_some(primary, |strip, step| {
-            let target = step.target.clone();
-            let tooltip =
-                crate::widgets::Tooltip::new(step.label.clone()).with_shortcut("ctrl-enter");
-            strip.child(icon_button(
-                "rail-strip-actions",
-                step.icon,
-                tooltip,
-                false,
-                None,
-                true,
-                cx,
-                move |model, window, cx| model.run_next_step(target.clone(), window, cx),
-            ))
-        })
-        .child(
-            div()
-                .relative()
-                .child(icon_button(
-                    "rail-strip-health",
-                    Icon::Cpu,
-                    "Runtime — open Settings",
-                    false,
-                    None,
-                    true,
-                    cx,
-                    |model, _, cx| {
-                        let page = model.settings_health_page(cx);
-                        model.open_settings(Some(page), cx);
-                    },
-                ))
-                .when(runtime_attention, |slot| {
-                    slot.child(
-                        div()
-                            .absolute()
-                            .bottom_1()
-                            .right_1()
-                            .child(status_dot(theme::warning())),
-                    )
-                }),
-        )
-        .when(!forced, |strip| {
-            strip
-                .child(crate::widgets::rail_divider())
-                .child(icon_button(
-                    "rail-strip-files",
-                    Icon::Folder,
-                    "Files of the project — open in the panel",
-                    false,
-                    None,
-                    true,
-                    cx,
-                    |model, window, cx| model.open_work_panel_tab(WorkPanelTab::Files, window, cx),
-                ))
-                .child(icon_button(
-                    "rail-strip-search",
-                    Icon::Search,
-                    crate::widgets::Tooltip::new("Search the project")
-                        .with_shortcut("ctrl-shift-f"),
-                    false,
-                    None,
-                    true,
-                    cx,
-                    |model, window, cx| model.open_work_panel_tab(WorkPanelTab::Search, window, cx),
-                ))
-                .child(icon_button(
-                    "rail-strip-run",
-                    Icon::ScrollText,
-                    "The run the agent dock follows — open in the panel",
-                    false,
-                    None,
-                    true,
-                    cx,
-                    |model, window, cx| model.open_work_panel_tab(WorkPanelTab::Run, window, cx),
-                ))
-        })
-        .into_any_element()
 }

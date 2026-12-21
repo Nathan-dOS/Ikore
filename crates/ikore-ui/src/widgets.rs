@@ -55,7 +55,7 @@ pub(crate) fn button_frame(
         ButtonVariant::Primary => button
             .bg(theme::accent())
             .border_color(theme::accent())
-            .text_color(theme::canvas())
+            .text_color(theme::on_accent())
             .hover(|style| {
                 style
                     .bg(theme::accent_hover())
@@ -212,7 +212,7 @@ pub(crate) fn button_ink(variant: ButtonVariant, enabled: bool) -> gpui::Rgba {
         return theme::text_subtle();
     }
     match variant {
-        ButtonVariant::Primary => theme::canvas(),
+        ButtonVariant::Primary => theme::on_accent(),
         ButtonVariant::Secondary => theme::text(),
         ButtonVariant::Ghost => theme::text_muted(),
         ButtonVariant::Danger => theme::danger(),
@@ -270,7 +270,7 @@ pub(crate) fn switch(on: bool, enabled: bool) -> AnyElement {
         })
         .opacity(if enabled { 1.0 } else { 0.45 })
         .child(div().size(px(14.0)).rounded_full().bg(if on {
-            theme::canvas()
+            theme::on_accent()
         } else {
             theme::text_muted()
         }))
@@ -533,13 +533,12 @@ pub(crate) const ICON_SIZE: Pixels = px(18.0);
 /// Hit area of an icon-only control; matches the nav rail item size.
 pub(crate) const ICON_BUTTON_SIZE: Pixels = px(36.0);
 
-/// Hover tooltip for icon-only controls: a label and, optionally, the keyboard shortcut that
-/// does the same thing. The value is the spec; GPUI builds the view lazily when the pointer
-/// rests on the control, so it costs nothing until then.
+/// Hover tooltip for icon-only controls and info tips (`N195`: tooltips never display keyboard
+/// shortcuts — shortcuts live centrally in Settings → Keyboard shortcuts). GPUI builds the view
+/// lazily when the pointer rests or keyboard focus lands on the control.
 #[derive(Clone)]
 pub(crate) struct Tooltip {
     text: SharedString,
-    shortcut: Option<SharedString>,
     /// Extra wait on top of GPUI's 500 ms before the text shows, for explanations of an action
     /// that should not pop up while the pointer merely crosses the control.
     rest: Option<std::time::Duration>,
@@ -551,16 +550,10 @@ impl Tooltip {
     pub(crate) fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
-            shortcut: None,
             rest: None,
             rested: false,
             waiting: false,
         }
-    }
-
-    pub(crate) fn with_shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(shortcut.into());
-        self
     }
 
     /// Shows the tooltip only once the pointer has rested `total` on the control (GPUI's own
@@ -625,15 +618,8 @@ impl gpui::Render for Tooltip {
             .font_family(theme::FONT_UI)
             // Explanations wrap at a readable width instead of stretching across the window.
             .max_w(px(320.0))
+            .shadow(theme::floating_shadow())
             .child(div().min_w_0().child(self.text.clone()))
-            .when_some(self.shortcut.clone(), |tip, shortcut| {
-                tip.child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_color(theme::text_muted())
-                        .child(shortcut),
-                )
-            })
             .into_any_element()
     }
 }
@@ -716,7 +702,7 @@ pub(crate) fn icon_button(
 
 /// [`icon_button`] with an explicit baked [`AnimClip`] override (used when two controls share a
 /// static fallback `Icon`, such as `AppView::Workspace` vs `rail-projects`).
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn icon_button_clip(
     id: impl Into<SharedString>,
     glyph: Icon,
@@ -788,8 +774,9 @@ fn icon_button_div_with_spec(
     } else {
         theme::text_muted()
     };
-    let glyph_el = match hover.filter(|_| enabled) {
-        Some(spec) => crate::animated_icon::AnimatedIcon::from_spec(
+    let glyph_el = if enabled {
+        let spec = hover.unwrap_or_else(|| crate::animated_icon::interactive_hover_spec(glyph));
+        crate::animated_icon::AnimatedIcon::from_spec(
             anim_id,
             spec,
             crate::animated_icon::PlayMode::HoverOneshot,
@@ -797,8 +784,9 @@ fn icon_button_div_with_spec(
             ink,
         )
         .hover_pad(px(9.0))
-        .into_any_element(),
-        None => icon(glyph, ICON_SIZE, ink).into_any_element(),
+        .into_any_element()
+    } else {
+        icon(glyph, ICON_SIZE, ink).into_any_element()
     };
 
     div()
@@ -831,7 +819,7 @@ fn icon_button_div_with_spec(
             button.child(div().absolute().top_0().right_0().child(badge(
                 count,
                 theme::accent(),
-                theme::canvas(),
+                theme::on_accent(),
             )))
         })
 }
@@ -927,7 +915,7 @@ pub(crate) fn pipeline_stepper(
                     let (fill, ink) = if complete {
                         (theme::success_soft(), theme::success())
                     } else if current {
-                        (current_fill, theme::canvas())
+                        (current_fill, theme::on_accent())
                     } else {
                         (theme::surface_raised(), theme::text_muted())
                     };
@@ -1267,9 +1255,8 @@ mod tests {
 
     #[gpui::test]
     fn tooltip_and_stepper_render_with_real_geometry(cx: &mut TestAppContext) {
-        let (_, visual) = cx.add_window_view(|_, cx| {
-            TooltipHarness(cx.new(|_| Tooltip::new("Home").with_shortcut("ctrl-1")))
-        });
+        let (_, visual) =
+            cx.add_window_view(|_, cx| TooltipHarness(cx.new(|_| Tooltip::new("Home"))));
         let tooltip = visual.debug_bounds("tooltip").unwrap();
         assert!(tooltip.size.width > px(0.0) && tooltip.size.height > px(0.0));
         // A paragraph wraps at the tooltip's reading width instead of running off the window.

@@ -1472,7 +1472,8 @@ fn conflicts_and_duplicates_panel(
     panel.into_any_element()
 }
 
-/// Header branch selector pill rendered beside the active project name (`4-Q101`).
+/// Legacy header branch selector pill superseded by `shell::top_breadcrumb_line` (`N304`, `R144`).
+#[allow(dead_code)]
 pub(crate) fn branch_selector_pill(
     model: &AppModel,
     cx: &mut Context<AppModel>,

@@ -235,19 +235,19 @@ pub(crate) fn next_steps(model: &AppModel, cx: &App) -> Vec<NextStep> {
                 vec![
                     NextStep {
                         id: "flow-hitl-approve",
-                        label: "Approve (Enter)".into(),
+                        label: "Approve".into(),
                         icon: Icon::Check,
                         target: FlowTarget::Hitl(HitlDecision::Approve),
                     },
                     NextStep {
                         id: "flow-hitl-revise",
-                        label: "Request revision (R)".into(),
+                        label: "Request revision".into(),
                         icon: Icon::RotateCw,
                         target: FlowTarget::Hitl(HitlDecision::RequestRevision),
                     },
                     NextStep {
                         id: "flow-hitl-reject",
-                        label: "Reject (D)".into(),
+                        label: "Reject".into(),
                         icon: Icon::X,
                         target: FlowTarget::Hitl(HitlDecision::Reject),
                     },

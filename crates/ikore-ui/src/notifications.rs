@@ -342,7 +342,7 @@ impl AppModel {
                         .child(crate::widgets::icon_button(
                             "notifications-close",
                             crate::icons::Icon::X,
-                            crate::widgets::Tooltip::new("Close").with_shortcut("escape"),
+                            crate::widgets::Tooltip::new("Close"),
                             false,
                             None,
                             true,

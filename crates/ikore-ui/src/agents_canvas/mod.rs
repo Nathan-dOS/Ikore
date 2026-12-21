@@ -265,6 +265,20 @@ impl AgentsCanvas {
     pub(crate) fn script_release(&self) {
         self.scene.borrow_mut().physics.end_drag();
     }
+
+    /// Reads the current `(zoom, [pan_x, pan_y])` for per-project place memory (`UF8`).
+    pub(crate) fn viewport(&self) -> (f32, [f32; 2]) {
+        let scene = self.scene.borrow();
+        (scene.zoom, [scene.pan.x, scene.pan.y])
+    }
+
+    /// Restores `(zoom, [pan_x, pan_y])` for per-project place memory (`UF8`).
+    pub(crate) fn set_viewport(&self, zoom: f32, pan: [f32; 2]) {
+        let mut scene = self.scene.borrow_mut();
+        scene.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        scene.pan = Vec2::new(pan[0], pan[1]);
+        scene.fitted = true;
+    }
 }
 
 fn node_key(agent: &AgentIdentifier) -> String {

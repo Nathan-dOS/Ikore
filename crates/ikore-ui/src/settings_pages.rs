@@ -65,12 +65,63 @@ pub(crate) fn page_content(
 
 fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) -> PageContent {
     let rail_visible = !model.context_rail_collapsed(cx);
-    let reduced_motion = model.settings_modal.reduced_motion();
+    let reduced_motion = model.app_reduced_motion || crate::motion::os_reduced_motion();
+    let current_theme = model.theme_mode;
     // The dock's switch says whether it shows on the views that have it.
     let dock_shown = model.agent_dock.mode != Some(crate::agent_dock::DockMode::Hidden);
     let dock_follows = model.agent_dock.follow.enabled;
     PageContent::new(SettingsPage::General.label())
         .description(SettingsPage::General.description())
+        .section(
+            "Appearance",
+            section(
+                "Appearance",
+                None,
+                vec![row(
+                    "theme-mode",
+                    hl,
+                    crate::widgets::segment_track(div())
+                        .child(
+                            crate::widgets::segment(
+                                div()
+                                    .id("settings-theme-dark")
+                                    .debug_selector(|| "settings-theme-dark".into()),
+                                current_theme == theme::ThemeMode::Dark,
+                            )
+                            .on_click(cx.listener(|model, _, window, cx| {
+                                model.dispatch_ui_command(
+                                    crate::shell_commands::UiCommand::SetTheme(
+                                        theme::ThemeMode::Dark,
+                                    ),
+                                    "settings-appearance",
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Dark"),
+                        )
+                        .child(
+                            crate::widgets::segment(
+                                div()
+                                    .id("settings-theme-light")
+                                    .debug_selector(|| "settings-theme-light".into()),
+                                current_theme == theme::ThemeMode::Light,
+                            )
+                            .on_click(cx.listener(|model, _, window, cx| {
+                                model.dispatch_ui_command(
+                                    crate::shell_commands::UiCommand::SetTheme(
+                                        theme::ThemeMode::Light,
+                                    ),
+                                    "settings-appearance",
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child("Light"),
+                        ),
+                )],
+            ),
+        )
         .section(
             "Workflow",
             section(
@@ -125,7 +176,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(keycaps("ctrl-j"))
+                            .child(keycaps("ctrl-`"))
                             .child(switch(
                                 "settings-agent-console",
                                 dock_shown,
@@ -166,7 +217,26 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                 vec![row(
                     "reduced-motion",
                     hl,
-                    readout(if reduced_motion { "On" } else { "Off" }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(readout(if reduced_motion { "On" } else { "Off" }))
+                        .child(switch(
+                            "settings-reduced-motion",
+                            model.app_reduced_motion,
+                            true,
+                            cx,
+                            |model, cx| {
+                                model.dispatch_ui_command_no_window(
+                                    crate::shell_commands::UiCommand::SetReducedMotion(
+                                        !model.app_reduced_motion,
+                                    ),
+                                    "settings-accessibility",
+                                    cx,
+                                );
+                            },
+                        )),
                 )],
             ),
         )
@@ -231,6 +301,9 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         .map(|(view, keys)| shortcut(NAV, keys, &format!("Go to {}", view.short_label()), true))
         .collect();
     catalog.extend([
+        shortcut(NAV, "ctrl-k", "Open the command palette", true),
+        shortcut(NAV, "ctrl-j", "Jump to the next item that needs you", true),
+        shortcut(NAV, "ctrl-`", "Show or hide the agent console", true),
         shortcut(NAV, "ctrl-,", "Open or close Settings", true),
         shortcut(
             NAV,
@@ -246,7 +319,6 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         ),
         shortcut(NAV, "ctrl-enter", "Run the suggested next step", true),
         shortcut(NAV, "ctrl-b", "Show or hide the work panel", true),
-        shortcut(NAV, "ctrl-j", "Show or hide the agent console", true),
         shortcut(
             NAV,
             "ctrl-shift-e",
@@ -259,6 +331,16 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
             "Search the project in the work panel",
             true,
         ),
+        shortcut(NAV, "g h", "Go to Home (chord)", false),
+        shortcut(NAV, "g f", "Go to Forge (chord)", false),
+        shortcut(NAV, "g u", "Go to Pulsations (chord)", false),
+        shortcut(NAV, "g o", "Go to Observatory (chord)", false),
+        shortcut(NAV, "g p", "Go to Pipelines (chord)", false),
+        shortcut(NAV, "g l", "Go to Logs (chord)", false),
+        shortcut(NAV, "g e", "Go to Learning (chord)", false),
+        shortcut(NAV, "g c", "Go to Companion (chord)", false),
+        shortcut(NAV, "g n", "Go to Notes (chord)", false),
+        shortcut(NAV, "g w", "Go to Workspace (chord)", false),
         shortcut(
             NAV,
             "alt-up",
@@ -480,7 +562,9 @@ fn about_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) ->
                         None,
                         None,
                         false,
-                        readout("Animated icons by Lordicon.com (https://lordicon.com/)"),
+                        readout(
+                            "Ikore Pulse unified monochrome vector icon set (24×24, 1.7 stroke)",
+                        ),
                     ),
                 ],
             ),

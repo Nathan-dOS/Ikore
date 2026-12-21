@@ -540,7 +540,7 @@ fn run_header(
         crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search:{search_key}")),
             Icon::Search,
-            crate::widgets::Tooltip::new("Search the console").with_shortcut("Ctrl+F"),
+            crate::widgets::Tooltip::new("Search the console"),
             false,
             None,
             !view.rows.rows.is_empty(),
@@ -656,7 +656,7 @@ fn search_bar(
         .child(crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search-previous:{key}")),
             Icon::ChevronUp,
-            crate::widgets::Tooltip::new("Previous match").with_shortcut("Shift+Enter"),
+            crate::widgets::Tooltip::new("Previous match"),
             false,
             None,
             !matches.is_empty(),
@@ -666,7 +666,7 @@ fn search_bar(
         .child(crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search-next:{key}")),
             Icon::ChevronDown,
-            crate::widgets::Tooltip::new("Next match").with_shortcut("Enter"),
+            crate::widgets::Tooltip::new("Next match"),
             false,
             None,
             !matches.is_empty(),
@@ -676,7 +676,7 @@ fn search_bar(
         .child(crate::widgets::icon_button(
             SharedString::from(format!("agent-console-search-close:{key}")),
             Icon::X,
-            crate::widgets::Tooltip::new("Close search").with_shortcut("Esc"),
+            crate::widgets::Tooltip::new("Close search"),
             false,
             None,
             true,
