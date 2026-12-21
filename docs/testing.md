@@ -1367,3 +1367,15 @@ cargo nextest run --locked --workspace --lib --test f28_create_feature_e2e --tes
 - `f28_create_feature_e2e` drives the subprocess fixture. The no-Sky control supplies a marker in a package name, verifies its arrival, echoes it on stderr and in an invalid answer, then scans application data and notes after reopening. The Windows BB3 control uses a disposable ledger and checks both paths to approval.
 - `f28_create_feature_stories_upgrade` also tests V112 to V113. Check that the interrupted upgrade leaves the populated older journey valid and no fake architecture.
 - `f28_bench::forge::tests` rehearses [Forge and BB2](../quality/f28-3f-bb2-protocol-2026-12-19.md) and [BB3](../quality/f28-3f-bb3-protocol-2026-12-19.md). These tests exercise local accounting, resumption, pairing and scoring. Neither this filter nor the full suite authorizes a provider call.
+
+### Opt-in bounded live benchmark runner, Codex provenance, and passive telemetry
+
+The opt-in binary `f28_bench` (`crates/ikore-test-support/src/bin/f28_bench.rs`) exposes `live-q49`, `live-bb1 [--max-cells N]`, and `live-forge [--max-cells N]` for explicitly authorized real-model measurements (`live_codex.rs`, `live_forge.rs`, `telemetry.rs`). Default workspace test runs (`cargo nextest`, `scripts/test-tier.ps1`) never invoke any real CLI or provider.
+
+- **Offline unit coverage (strict, 0 provider calls):**
+  - `f28_bench::live_codex::tests`: `GlobalAllowance` conservative accounting, `Bb1PollStop` fail-fast on terminal batch failures, and `rewrite_codex_shim_args` (`--no-subagents` kept on fresh `codex exec`, omitted on `codex exec resume`, unauthorized model rejected).
+  - `f28_bench::live_forge::tests`: exact 111-cell plan enumeration, lock contention refusal, resume without duplication, filtered execution (`execute_bounded_filtered` keeping unbuilt historical cuts `R1`–`R3` `Pending`), missing BB3 delivery invalidation, and greenfield allowlist path safety.
+  - `f28_bench::telemetry::tests`: overlap-safe interval deduplication (`summarize_evidence_repetition`), cross-request artifact sharing (`summarize_cross_request_sharing`), passive Codex rollout parsing (`inspect_codex_rollout_passive`), and real SQLite `V97`/`V110`/`V113` passive extraction (`collect_passive_trial_telemetry`) verifying zero raw prompt or artifact text leakage.
+- **Codex model provenance regressions (`ikore-terminal`):**
+  - `codex_primary_account_resolves_sessions_root_and_extra_account_stays_strictly_isolated` and `codex_primary_account_provenance_rejects_unverified_edge_cases_and_accepts_correlated_turn` prove primary-account rollout root resolution without weakening identity checks or falling back from extra accounts.
+  - `codex_transient_run_verifies_model_without_persisting_session_id` proves zero-retention `transient` Codex runs verify `codex_turn_context` in memory while keeping `native_session_id == NULL` and zero persisted stream events in SQLite.

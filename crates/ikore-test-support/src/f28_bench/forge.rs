@@ -1,7 +1,9 @@
 //! Local Forge I0 / R1–R4, BB2 and BB3 trial runner. A caller supplies one
 //! isolated, capped delivery per attempt. The runner has no transport, keyring
 //! access or account discovery. Failed trials stay in the denominator.
-use super::consumption::{Budget, CellStatus, FailureKind, Ledger, Next};
+#[cfg(test)]
+use super::consumption::Next;
+use super::consumption::{Budget, CellStatus, FailureKind, Ledger};
 use ikore_contracts::forge::{ArchitectureBaseV1 as Base, FitMarkV1 as Mark};
 use ikore_core::orchestration::ContentSha256;
 use serde::{Deserialize, Serialize};
@@ -386,6 +388,31 @@ pub(super) fn committed(l: &Ledger, group: Option<&str>, limit: u64) -> u64 {
 pub fn execute(
     path: &Path,
     s: &Settings,
+    driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
+) -> Result<Ledger, String> {
+    execute_bounded(path, s, None, driver)
+}
+
+/// Same as [`execute`], optionally stopping cleanly after `max_cells` executed cells without
+/// marking the next pending cell as failed or setting `stopped`.
+pub fn execute_bounded(
+    path: &Path,
+    s: &Settings,
+    max_cells: Option<usize>,
+    driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
+) -> Result<Ledger, String> {
+    execute_bounded_filtered(path, s, max_cells, |_| true, driver)
+}
+
+/// Same as [`execute_bounded`], executing only pending cells matching `allow` while leaving
+/// excluded cells (such as historical cuts whose pinned binaries are not installed in the current
+/// checkout) untouched as `Pending` (`attempts == 0`) so a future worktree run can execute them in
+/// the exact same ledger without fake reservations or substitution.
+pub fn execute_bounded_filtered(
+    path: &Path,
+    s: &Settings,
+    max_cells: Option<usize>,
+    allow: impl Fn(&Trial) -> bool,
     mut driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
 ) -> Result<Ledger, String> {
     let trials = plan(s)?;
@@ -403,15 +430,73 @@ pub fn execute(
     lock.try_lock()
         .map_err(|_| "Another executor holds this measurement ledger.".to_owned())?;
     let mut ledger = open(path, s, &trials)?;
+    let mut executed = 0usize;
     loop {
+        if max_cells.is_some_and(|cap| executed >= cap) {
+            ledger.save(path)?;
+            return Ok(ledger);
+        }
+        if ledger.stopped.is_some() {
+            ledger.save(path)?;
+            return Ok(ledger);
+        }
+        if committed(&ledger, None, s.per_attempt) >= ledger.budget.total_tokens {
+            ledger.stopped = Some("The token budget of the authorization is spent.".to_owned());
+            ledger.save(path)?;
+            return Ok(ledger);
+        }
         let before = ledger.clone();
-        let id = match ledger.next_cell() {
-            Next::Run(id) | Next::Repeat(id) => id,
-            Next::Stop(_) | Next::Finished => {
+        // Always resolve any interrupted Running cell first, identically to `Ledger::next_cell`.
+        let id = if let Some(idx) = ledger
+            .cells
+            .iter()
+            .position(|c| c.status == CellStatus::Running)
+        {
+            if ledger.cells[idx].attempts >= 2 {
+                ledger.cells[idx].status = CellStatus::Failed {
+                    kind: FailureKind::Other,
+                    detail: "Interrupted twice: not tried a third time.".into(),
+                };
                 ledger.save(path)?;
-                return Ok(ledger);
+                continue;
+            }
+            ledger.cells[idx].attempts += 1;
+            ledger.cells[idx].id.clone()
+        } else {
+            let group_spent: BTreeMap<String, u64> = ledger
+                .cells
+                .iter()
+                .map(|c| {
+                    (
+                        c.group.clone(),
+                        committed(&ledger, Some(&c.group), s.per_attempt),
+                    )
+                })
+                .collect();
+            let candidate = ledger.cells.iter().position(|c| {
+                c.status == CellStatus::Pending
+                    && trials.iter().find(|t| t.id == c.id).is_some_and(&allow)
+                    && ledger
+                        .budget
+                        .per_group_tokens
+                        .get(&c.group)
+                        .is_none_or(|limit| {
+                            group_spent.get(&c.group).copied().unwrap_or(0) < *limit
+                        })
+            });
+            match candidate {
+                Some(idx) => {
+                    ledger.cells[idx].status = CellStatus::Running;
+                    ledger.cells[idx].attempts += 1;
+                    ledger.cells[idx].id.clone()
+                }
+                None => {
+                    ledger.save(path)?;
+                    return Ok(ledger);
+                }
             }
         };
+        executed += 1;
         let trial = trials
             .iter()
             .find(|t| t.id == id)
