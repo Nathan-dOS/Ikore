@@ -3493,56 +3493,89 @@ fn codex_primary_account_resolves_sessions_root_and_extra_account_stays_strictly
 #[tokio::test]
 async fn codex_primary_account_provenance_rejects_unverified_edge_cases_and_accepts_correlated_turn()
  {
+    // Share one migrated TestDatabase across all 9 edge-case runs (each case gets its own
+    // isolated project row so active-run uniqueness never collides) and pin `run.created_at`
+    // deterministically so CI load never causes wall-clock drift or multi-migration timeouts.
+    use crate::test_support::TestDatabase;
+    let shared_data = tempfile::tempdir().unwrap();
+    let shared_workspace = tempfile::tempdir().unwrap();
+    let shared_db = Arc::new(TestDatabase::initialize(shared_data.path()).unwrap());
+    let shared_repo = test_repository(shared_db.database_path());
+    let run_created_at = "2026-12-21T08:00:00Z";
+    let now_ok = "2026-12-21T08:05:00Z";
+    let stale_ts = "2026-12-21T07:00:00Z";
+
     // Helper running coordinate_process_events_blocking with a given resolved sessions root and
     // requested model `gpt-6-luna` (assistant text claiming the model MUST NOT serve as proof).
-    async fn run_case(
-        sessions_root: Option<PathBuf>,
-        session_id: &str,
-        assistant_text: &str,
-    ) -> (
-        tempfile::TempDir,
-        Result<ProcessEventSummary, TerminalError>,
-        TerminalRepository,
-        String,
-    ) {
-        let (data, repository, mut run) = audit_test_run();
-        run.model = Some("gpt-6-luna".into());
-        let run_id = run.id.clone();
-        let (sender, receiver) = mpsc::channel(8);
-        for frame in [
-            serde_json::json!({"type":"thread.started","thread_id":session_id}),
-            serde_json::json!({"type":"turn.started"}),
-            serde_json::json!({"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":assistant_text}}),
-            serde_json::json!({"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":30}}),
-        ] {
-            sender
-                .send(ProcessStreamItem::Frame {
-                    stream: "stdout",
-                    bytes: frame.to_string().into_bytes(),
-                    received_at: Instant::now(),
-                })
-                .await
+    let run_case = |sessions_root: Option<PathBuf>, session_id: &str, assistant_text: &str| {
+        let db = Arc::clone(&shared_db);
+        let repository = shared_repo.clone();
+        let case_dir = shared_workspace.path().join(Uuid::new_v4().to_string());
+        let session_id = session_id.to_owned();
+        let assistant_text = assistant_text.to_owned();
+        async move {
+            std::fs::create_dir_all(&case_dir).unwrap();
+            let project = db
+                .insert_project(
+                    case_dir.to_string_lossy().into_owned(),
+                    Some("Codex provenance case".into()),
+                )
                 .unwrap();
+            repository
+                .ensure_project_configs(&project.id, true)
+                .unwrap();
+            let mut run = repository
+                .create_run(CreateTerminalRunRequest {
+                    project_id: project.id,
+                    agent_role: AgentRole::BackendAgent,
+                    origin: ExecutionOrigin::Pipeline,
+                    execution_mode: AgentExecutionMode::CliProcess,
+                    backend: Some(CliBackend::Codex),
+                    model: Some("gpt-6-luna".into()),
+                    pulsation_id: None,
+                    job_id: None,
+                    agent_run_id: None,
+                    llm_execution_id: None,
+                })
+                .unwrap();
+            run.created_at = run_created_at.into();
+            let run_id = run.id.clone();
+            let (sender, receiver) = mpsc::channel(8);
+            for frame in [
+                serde_json::json!({"type":"thread.started","thread_id":session_id}),
+                serde_json::json!({"type":"turn.started"}),
+                serde_json::json!({"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":assistant_text}}),
+                serde_json::json!({"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":30}}),
+            ] {
+                sender
+                    .send(ProcessStreamItem::Frame {
+                        stream: "stdout",
+                        bytes: frame.to_string().into_bytes(),
+                        received_at: Instant::now(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            drop(sender);
+            let repo_clone = repository.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                coordinate_process_events_blocking(
+                    repo_clone,
+                    Arc::new(CollectTerminalEvents::default()),
+                    run,
+                    CliBackend::Codex,
+                    receiver,
+                    CancellationToken::new(),
+                    Arc::new(Mutex::new(None)),
+                    sessions_root,
+                    None,
+                )
+            })
+            .await
+            .unwrap();
+            ((), result, repository, run_id)
         }
-        drop(sender);
-        let repo_clone = repository.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            coordinate_process_events_blocking(
-                repo_clone,
-                Arc::new(CollectTerminalEvents::default()),
-                run,
-                CliBackend::Codex,
-                receiver,
-                CancellationToken::new(),
-                Arc::new(Mutex::new(None)),
-                sessions_root,
-                None,
-            )
-        })
-        .await
-        .unwrap();
-        (data, result, repository, run_id)
-    }
+    };
 
     let primary_home = tempfile::tempdir().unwrap();
     let sessions_dir = primary_home
@@ -3563,12 +3596,8 @@ async fn codex_primary_account_provenance_rejects_unverified_edge_cases_and_acce
     };
 
     // Case A: Primary account valid rollout -> Verified via `codex_turn_context`.
-    // Note: `audit_test_run` initializes a fresh SQLite DB (~4-5s), so timestamps for valid
-    // turns must be >= `run.created_at` (we use +60s for valid turns and -60s for stale-turn test).
     let sid_ok = Uuid::new_v4().to_string();
     let tid_ok = Uuid::new_v4().to_string();
-    let now_ok = (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
-    let stale_ts = (Utc::now() - chrono::Duration::seconds(60)).to_rfc3339();
     std::fs::write(
         sessions_dir.join(format!("rollout-2026-12-21T08-01-52-{sid_ok}.jsonl")),
         [
@@ -3760,6 +3789,11 @@ async fn codex_primary_account_provenance_rejects_unverified_edge_cases_and_acce
 
 #[tokio::test]
 async fn codex_transient_run_verifies_model_without_persisting_session_id() {
+    use crate::test_support::TestDatabase;
+    let shared_data = tempfile::tempdir().unwrap();
+    let shared_workspace = tempfile::tempdir().unwrap();
+    let shared_db = Arc::new(TestDatabase::initialize(shared_data.path()).unwrap());
+    let shared_repo = test_repository(shared_db.database_path());
     let sessions_home = tempfile::tempdir().unwrap();
     let sessions_dir = sessions_home
         .path()
@@ -3768,14 +3802,41 @@ async fn codex_transient_run_verifies_model_without_persisting_session_id() {
         .join("2026/12/21");
     std::fs::create_dir_all(&sessions_dir).unwrap();
     let sessions_root = Some(sessions_home.path().join(".codex").join("sessions"));
-    let now_ok = (Utc::now() + chrono::Duration::seconds(30)).to_rfc3339();
+    let run_created_at = "2026-12-21T13:00:00Z";
+    let now_ok = "2026-12-21T13:05:00Z";
 
     let run_transient = |sid: String, expected_model: &str| {
+        let db = Arc::clone(&shared_db);
+        let repository = shared_repo.clone();
+        let case_dir = shared_workspace.path().join(Uuid::new_v4().to_string());
         let sessions_root = sessions_root.clone();
         let expected_model = expected_model.to_owned();
         async move {
-            let (data, repository, mut run) = audit_test_run();
-            run.model = Some(expected_model);
+            std::fs::create_dir_all(&case_dir).unwrap();
+            let project = db
+                .insert_project(
+                    case_dir.to_string_lossy().into_owned(),
+                    Some("Codex transient case".into()),
+                )
+                .unwrap();
+            repository
+                .ensure_project_configs(&project.id, true)
+                .unwrap();
+            let mut run = repository
+                .create_run(CreateTerminalRunRequest {
+                    project_id: project.id,
+                    agent_role: AgentRole::BackendAgent,
+                    origin: ExecutionOrigin::Pipeline,
+                    execution_mode: AgentExecutionMode::CliProcess,
+                    backend: Some(CliBackend::Codex),
+                    model: Some(expected_model),
+                    pulsation_id: None,
+                    job_id: None,
+                    agent_run_id: None,
+                    llm_execution_id: None,
+                })
+                .unwrap();
+            run.created_at = run_created_at.into();
             let run_id = run.id.clone();
             let (sender, receiver) = mpsc::channel(8);
             for frame in [
@@ -3812,7 +3873,7 @@ async fn codex_transient_run_verifies_model_without_persisting_session_id() {
                 Some(StreamCapture::Transient),
             )
             .await;
-            (data, res, repository, run_id)
+            ((), res, repository, run_id)
         }
     };
 
