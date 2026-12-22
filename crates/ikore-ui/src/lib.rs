@@ -67,6 +67,8 @@ mod performance_shell;
 mod pipeline_status;
 mod pipelines_v4;
 #[cfg(test)]
+mod pipelines_v4_core_tests;
+#[cfg(test)]
 mod pipelines_v4_tests;
 mod projects_sidebar;
 mod pulsations;

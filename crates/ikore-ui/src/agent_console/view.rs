@@ -362,6 +362,10 @@ pub(crate) fn console(
         format!("agent-console:{key}"),
         expanded,
     )
+    // The dock is the frame of its console.
+    .when(key == crate::agent_dock::DOCK_SURFACE, |panel| {
+        panel.border_0().rounded(px(0.0)).bg(theme::surface())
+    })
     .track_focus(&focus)
     .on_key_down(
         cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
@@ -449,7 +453,9 @@ pub(crate) fn console(
             move |model, cx| model.console_follow(&pill_key, cx),
         ));
     }
-    if run.is_some_and(|run| run.status.is_active()) {
+    if run.is_some_and(|run| run.status.is_active())
+        && (now_line.is_some() || view.rows.rows.is_empty())
+    {
         // What the run does now (M5), or why its text has not shown yet.
         let selector = format!("agent-console-now:{key}");
         panel =
@@ -537,17 +543,15 @@ fn run_header(
             run.is_some(),
             cx,
         ),
-        crate::widgets::icon_button(
+        crate::widgets::small_icon_button(
             SharedString::from(format!("agent-console-search:{search_key}")),
             Icon::Search,
             crate::widgets::Tooltip::new("Search the console"),
-            false,
-            None,
             !view.rows.rows.is_empty(),
             cx,
             move |model, window, cx| model.console_open_search(&search_key, window, cx),
         ),
-        crate::widgets::icon_button(
+        crate::widgets::small_icon_button(
             SharedString::from(format!("agent-console-copy-all:{copy_key}")),
             if view.copied.as_deref() == Some("*") {
                 Icon::Check
@@ -559,8 +563,6 @@ fn run_header(
             } else {
                 "Copy all"
             },
-            false,
-            None,
             !view.rows.rows.is_empty(),
             cx,
             move |model, _, cx| model.console_copy_all(&copy_key, cx),
@@ -568,11 +570,12 @@ fn run_header(
     ];
     let header = div()
         .id(SharedString::from(format!("agent-console-header:{key}")))
-        .px_2()
-        .py_1()
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .py(px(3.0))
         .border_b_1()
         .border_color(theme::border())
-        .text_xs();
+        .text_size(px(12.5));
     if fit == HeaderFit::Narrow {
         // No room beside the summary: `Live` stays on its line, the tools take
         // the next one, and wrap.
@@ -832,12 +835,16 @@ fn block_body(
                     div()
                         .text_xs()
                         .font_family(theme::FONT_MONO)
-                        .text_color(if *stream == OutputStream::Stderr {
-                            theme::warning()
-                        } else {
-                            theme::text()
-                        })
-                        .child(shown),
+                        .line_height(px(18.0))
+                        .children(shown.lines().map(|line| {
+                            div()
+                                .text_color(if *stream == OutputStream::Stderr {
+                                    theme::warning()
+                                } else {
+                                    crate::pipelines_v4::terminals_tab::line_ink(line)
+                                })
+                                .child(line.to_owned())
+                        })),
                 )
                 .when(hidden > 0, |column| {
                     column.child(toggle_link(

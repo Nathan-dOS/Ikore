@@ -89,7 +89,7 @@ mod composition_coordinator;
 #[path = "orchestration/composition/human_edit_approve.rs"]
 mod composition_human_edit_approve;
 pub use composition_human_edit_approve::{
-    EditAndApproveStagedCandidateOutcome, EditAndApproveStagedCandidateRequest,
+    EditAndApproveStagedCandidateRequest, EditAndApproveStagedCandidateResponse, EditableCandidate,
     StagedCandidateFile, StagedFileEdit,
 };
 #[path = "orchestration/composition/host_persistence.rs"]
@@ -132,7 +132,10 @@ mod scope_persistence;
 pub use scope_persistence::ScopeRequestView;
 #[path = "orchestration/project_sessions.rs"]
 mod project_sessions;
-pub use project_sessions::{ProjectSessions, SessionEntry, SessionKind, SessionState};
+pub use project_sessions::{
+    PipelineRunSummary, ProjectSessions, SessionAgent, SessionEntry, SessionKind, SessionRun,
+    SessionState, SessionStatus,
+};
 #[path = "orchestration/serial.rs"]
 mod serial;
 // Reticle P1 with PI-Desktop PD6: what each publication replaced.
@@ -4471,7 +4474,14 @@ impl PersistenceService {
                 } else if class == crate::orchestration::FailureClass::VerificationRejected {
                     Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {
-                    Self::resume_failed_stage(transaction, &current, stage, &producer_job_id, &now)?
+                    Self::resume_failed_stage(
+                        transaction,
+                        &current,
+                        stage,
+                        &producer_job_id,
+                        "Stage retry requested by the user.",
+                        &now,
+                    )?
                 }
             }
             StageFailureDecision::ContinueAnyway => Self::apply_verification_continue_anyway_in_tx(
@@ -4676,6 +4686,7 @@ impl PersistenceService {
         current: &Pulsation,
         stage: PulsationStage,
         producer_job_id: &str,
+        reason: &str,
         now: &str,
     ) -> Result<Pulsation, PersistenceServiceError> {
         // Transition first: the claim requires j.state_version=p.state_version,
@@ -4686,7 +4697,7 @@ impl PersistenceService {
             PulsationStatus::Planning,
             stage,
             "stage_failure_retry",
-            Some("Stage retry requested by the user."),
+            Some(reason),
         )?;
         // `attempts` is intentionally NOT reset: the automatic budget stays
         // spent, so one click buys exactly one agent call and a fresh failure

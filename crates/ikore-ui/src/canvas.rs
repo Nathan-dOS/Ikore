@@ -147,7 +147,11 @@ impl CanvasUi {
             || self.renaming
     }
 
-    fn set_active(&mut self, drawing: Option<CompanionDrawing>, cx: &mut Context<AppModel>) {
+    pub(crate) fn set_active(
+        &mut self,
+        drawing: Option<CompanionDrawing>,
+        cx: &mut Context<AppModel>,
+    ) {
         self.editing_label = None;
         self.label_focus_generation = self.label_focus_generation.saturating_add(1);
         self.renaming = false;

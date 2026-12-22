@@ -309,7 +309,7 @@ pub(crate) fn agents_panel(
     window: &mut gpui::Window,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    if model.pipelines_v4.has_v4_workspace() {
+    if model.pipelines_core().is_some() || model.pipelines_v4.has_v4_workspace() {
         return crate::pipelines_v4::canvas_view::pipelines_screen(model, window, cx);
     }
     let agents = model.agents.read(cx);

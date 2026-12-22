@@ -17,7 +17,7 @@ use crate::icons::Icon;
 use crate::pipeline_status::PipelineStatus;
 use crate::sizing::{CONTEXT_RAIL_AUTO_COLLAPSE_BELOW, CONTEXT_RAIL_WIDTH};
 use crate::theme;
-use crate::widgets::{badge, icon, icon_button, info_tip, pipeline_stepper};
+use crate::widgets::{badge, icon, pipeline_stepper, small_icon_button};
 use crate::work_panel::WorkPanelTab;
 
 /// How much room a card has: the rail's compact column or Home's wide cards.
@@ -54,12 +54,10 @@ pub(crate) fn context_rail(
         return None;
     }
 
-    let toggle = icon_button(
+    let toggle = small_icon_button(
         "context-rail-toggle",
         Icon::PanelRightClose,
         crate::widgets::Tooltip::new("Hide panel"),
-        false,
-        None,
         true,
         cx,
         |model, window, cx| {
@@ -72,169 +70,97 @@ pub(crate) fn context_rail(
         },
     );
 
+    let shown = crate::pipelines_v4::run_panel::shown_run(model, cx);
     let body = match model.work_panel.tab {
-        WorkPanelTab::Execution => div()
-            .id("context-rail-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_2()
-            .pb_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(next_step_strip(model, cx))
-            .child(pipeline_card(model, cx))
-            .child(waiting_card(model, cx))
-            .child(actions_card(model, cx))
-            .child(health_card(model, cx))
-            .when_some(usage_card(model, cx), |column, card| column.child(card))
-            .into_any_element(),
+        WorkPanelTab::Execution => match &shown {
+            Some(shown) => crate::pipelines_v4::run_panel::execution(
+                model,
+                shown,
+                project_cards(model, cx),
+                cx,
+            ),
+            None => overview(model, cx),
+        },
         WorkPanelTab::History => crate::work_panel::history_tab(model, cx),
-        WorkPanelTab::Agent => crate::work_panel::agent_tab(model, cx),
+        WorkPanelTab::Agent => crate::pipelines_v4::agent_panel::agent_tab(model, cx),
         WorkPanelTab::Files => crate::work_panel::files_tab(model, cx),
         WorkPanelTab::Search => crate::work_panel::search_tab(model, cx),
         WorkPanelTab::Diff => crate::run_changes::diff_tab(model, cx),
     };
+    // The run on screen heads the panel, and the button that hides the panel stays in the head
+    // (`N211`): on the tabs line when there is no run.
+    let (head, tabs_toggle) = match &shown {
+        Some(shown) => (
+            Some(crate::pipelines_v4::run_panel::header(
+                model, shown, toggle, cx,
+            )),
+            None,
+        ),
+        None => (None, Some(toggle)),
+    };
 
     Some(
         div()
-            .id("context-rail")
-            .debug_selector(|| "context-rail".into())
-            .when_some(model.work_panel.focus_handle(), |rail, focus| {
-                rail.track_focus(focus)
-            })
-            .w(CONTEXT_RAIL_WIDTH)
             .flex_shrink_0()
             .min_h_0()
+            .w(CONTEXT_RAIL_WIDTH + px(12.0))
+            .pl(px(4.0))
+            .pr(px(8.0))
+            .pb(px(8.0))
             .flex()
-            .flex_col()
-            .bg(theme::canvas())
             .child(
                 div()
-                    .flex_shrink_0()
+                    .id("context-rail")
+                    .debug_selector(|| "context-rail".into())
+                    .when_some(model.work_panel.focus_handle(), |rail, focus| {
+                        rail.track_focus(focus)
+                    })
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::surface())
+                    .overflow_hidden()
                     .flex()
-                    .items_center()
-                    .gap_1()
-                    .pl_2()
-                    .pr_1()
-                    .py_1()
-                    .child(crate::work_panel::tab_strip(model, cx))
-                    .child(div().flex_shrink_0().child(toggle)),
+                    .flex_col()
+                    .children(head)
+                    .child(crate::work_panel::tab_strip(model, tabs_toggle, cx))
+                    .child(body),
             )
-            .child(body)
             .into_any_element(),
     )
 }
 
-/// Prominent Next Step strip (`UF9`) at the top of the `Execution` tab.
-fn next_step_strip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    let primary = crate::flow::next_steps(model, cx).into_iter().next();
-    let header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::text_subtle())
-                        .child("NEXT STEP"),
-                )
-                .child(info_tip(
-                    "work-next-step",
-                    "Shows the single highest-priority action waiting for you across active executions.",
-                )),
-        );
-
-    match primary {
-        Some(step) => {
-            let target = step.target.clone();
-            div()
-                .id("rail-next-step")
-                .debug_selector(|| "rail-next-step".into())
-                .flex_shrink_0()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::surface())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(header)
-                .child(
-                    div()
-                        .id("rail-next-step-action")
-                        .debug_selector(|| "rail-next-step-action".into())
-                        .px_2()
-                        .py(px(6.0))
-                        .rounded_md()
-                        .bg(theme::accent_soft())
-                        .border_1()
-                        .border_color(theme::border())
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(theme::accent()))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::accent())
-                        .on_click(cx.listener(move |model, _, window, cx| {
-                            model.run_next_step(target.clone(), window, cx);
-                        }))
-                        .child(icon(step.icon, px(14.0), theme::accent()))
-                        .child(div().flex_1().min_w_0().truncate().child(step.label)),
-                )
-                .into_any_element()
-        }
-        None => div()
-            .id("rail-next-step")
-            .debug_selector(|| "rail-next-step".into())
-            .flex_shrink_0()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::surface())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(header)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child("All caught up — no pending human action."),
-            )
-            .into_any_element(),
-    }
-}
-
-fn card(id: &'static str, eyebrow: &'static str) -> gpui::Stateful<gpui::Div> {
+/// What the panel says about the project when no run is on screen.
+fn overview(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex_shrink_0()
-        .p_3()
-        .rounded_lg()
+        .id("context-rail-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        // The Companion button floats over this corner: the last line scrolls clear of it.
+        .pb(px(56.0))
         .flex()
         .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::text_subtle())
-                .child(eyebrow),
-        )
+        .child(actions_card(model, cx))
+        .child(pipeline_card(model, cx))
+        .children(project_cards(model, cx))
+        .into_any_element()
+}
+
+/// The decisions that wait and the state of the runtime, under whatever the panel shows.
+fn project_cards(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
+    let mut cards = vec![waiting_card(model, cx), health_card(model, cx)];
+    cards.extend(usage_card(model, cx));
+    cards
+}
+
+fn card(id: &'static str, title: &'static str) -> gpui::Stateful<gpui::Div> {
+    crate::pipelines_v4::run_panel::section(title, None)
+        .id(id)
+        .debug_selector(move || id.into())
 }
 
 fn active_status(model: &AppModel, cx: &App) -> Option<(SharedString, PipelineStatus)> {
@@ -250,9 +176,9 @@ fn active_status(model: &AppModel, cx: &App) -> Option<(SharedString, PipelineSt
 
 /// Where the active pulsation is. Clicking anywhere on the card opens Pulsations.
 fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    let card = card("rail-card-pipeline", "PIPELINE")
+    let card = card("rail-card-pipeline", "Current run")
         .cursor_pointer()
-        .hover(|style| style.bg(theme::surface()))
+        .hover(|style| style.bg(theme::hover_bg()))
         .on_click(cx.listener(|model, _, window, cx| {
             model.dispatch_ui_command(
                 crate::shell_commands::UiCommand::Navigate(AppView::Pulsations),
@@ -269,7 +195,7 @@ fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_ellipsis()
                     .child(if feature.is_empty() {
-                        SharedString::from("Untitled pulsation")
+                        SharedString::from("Untitled run")
                     } else {
                         feature
                     }),
@@ -296,7 +222,7 @@ fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 div()
                     .text_sm()
                     .text_color(theme::text_muted())
-                    .child("No active pulsation"),
+                    .child("Nothing runs in this project."),
             )
             .into_any_element(),
     }
@@ -357,6 +283,12 @@ pub(crate) fn waiting_rows(
                 .on_click(cx.listener(move |model, _, window, cx| match &target {
                     WaitingTarget::Flow(target) => model.run_next_step(target.clone(), window, cx),
                     WaitingTarget::Chip(id) => model.toggle_resolution_chip(id.clone(), cx),
+                    WaitingTarget::NextRun => {
+                        if let Some((project, kind, id)) = model.waiting_runs(cx).into_iter().next()
+                        {
+                            model.open_sidebar_session(&project, kind, id, Some(window), cx);
+                        }
+                    }
                 }))
                 .child(badge(count, theme::surface_raised(), color))
                 .child(
@@ -371,21 +303,33 @@ pub(crate) fn waiting_rows(
     push(
         "hitl",
         hitl,
-        "review(s) waiting for approval",
+        if hitl == 1 {
+            "review to approve"
+        } else {
+            "reviews to approve"
+        },
         theme::needs(),
         WaitingTarget::Flow(review_target),
     );
     push(
         "failures",
         failures,
-        "stage failure(s) to resolve",
+        if failures == 1 {
+            "failure to resolve"
+        } else {
+            "failures to resolve"
+        },
         theme::danger(),
         WaitingTarget::Flow(FlowTarget::View(AppView::Pulsations)),
     );
     push(
         "clarifications",
         clarifications,
-        "clarification(s) from Specification",
+        if clarifications == 1 {
+            "question from Specification"
+        } else {
+            "questions from Specification"
+        },
         theme::accent(),
         match first_chip {
             Some(id) => WaitingTarget::Chip(id),
@@ -395,9 +339,24 @@ pub(crate) fn waiting_rows(
     push(
         "fallbacks",
         fallbacks,
-        "CLI fallback decision(s)",
+        if fallbacks == 1 {
+            "CLI to replace"
+        } else {
+            "CLIs to replace"
+        },
         theme::warning(),
         WaitingTarget::Flow(FlowTarget::View(AppView::Agents)),
+    );
+    push(
+        "runs",
+        model.waiting_runs(cx).len(),
+        if model.waiting_runs(cx).len() == 1 {
+            "run waits for you"
+        } else {
+            "runs wait for you"
+        },
+        theme::needs(),
+        WaitingTarget::NextRun,
     );
     rows
 }
@@ -406,17 +365,19 @@ pub(crate) fn waiting_rows(
 enum WaitingTarget {
     Flow(FlowTarget),
     Chip(String),
+    /// The first run that waits, in whatever project it is.
+    NextRun,
 }
 
 fn waiting_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let rows = waiting_rows(model, Density::Compact, cx);
-    let card = card("rail-card-waiting", "WAITING ON YOU");
+    let card = card("rail-card-waiting", "Waits for you");
     if rows.is_empty() {
         card.child(
             div()
                 .text_xs()
                 .text_color(theme::text_muted())
-                .child("Nothing waiting on you"),
+                .child("Nothing."),
         )
         .into_any_element()
     } else {
@@ -424,17 +385,17 @@ fn waiting_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     }
 }
 
-/// The flow engine's next steps as icon rows.
+/// What to do next: the most useful step stands out and the others follow (`UF9`).
 fn actions_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let steps = crate::flow::next_steps(model, cx);
-    let card = card("rail-card-actions", "NEXT");
+    let card = card("rail-card-actions", "Next step");
     if steps.is_empty() {
         return card
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(12.5))
                     .text_color(theme::text_muted())
-                    .child("Nothing to do right now"),
+                    .child("Nothing to do right now."),
             )
             .into_any_element();
     }
@@ -451,15 +412,20 @@ fn actions_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         div()
             .id(id)
             .debug_selector(move || selector.to_string())
+            .tab_index(0)
+            .h(px(30.0))
+            .px(px(8.0))
+            .rounded(px(theme::RADIUS_BTN))
             .flex()
             .items_center()
-            .gap_2()
-            .px_2()
-            .py(px(6.0))
-            .rounded_md()
+            .gap(px(8.0))
+            .text_size(px(13.0))
+            .text_color(ink)
             .cursor_pointer()
+            .focus_visible(|style| style.bg(theme::accent_soft()))
             .when(primary, |row| {
                 row.bg(theme::accent_soft())
+                    .font_weight(FontWeight::MEDIUM)
                     .border_1()
                     .border_color(theme::accent_soft())
                     .hover(|style| style.border_color(theme::accent()))
@@ -467,12 +433,11 @@ fn actions_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .when(!primary, |row| {
                 row.hover(|style| style.bg(theme::surface_hover()))
             })
-            .text_color(ink)
             .on_click(cx.listener(move |model, _, window, cx| {
                 model.run_next_step(target.clone(), window, cx);
             }))
             .child(icon(step.icon, px(14.0), ink))
-            .child(div().text_xs().child(step.label.clone()))
+            .child(div().min_w_0().truncate().child(step.label.clone()))
     }))
     .into_any_element()
 }
@@ -497,10 +462,10 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
             } else {
                 theme::warning()
             },
-            format!("CLI  {ready} of {total} ready"),
+            format!("CLIs  {ready} of {total} ready"),
         ),
-        Some(_) => (Icon::Cpu, theme::text_muted(), "CLI  none detected".into()),
-        None => (Icon::Cpu, theme::text_muted(), "CLI  not checked".into()),
+        Some(_) => (Icon::Cpu, theme::text_muted(), "CLIs  none found".into()),
+        None => (Icon::Cpu, theme::text_muted(), "CLIs  not checked".into()),
     });
 
     let settings = model.settings.read(cx);
@@ -521,13 +486,17 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
                     theme::text()
                 },
                 if cooling > 0 {
-                    format!("LLM  {providers} provider(s) · {cooling} cooling")
+                    format!("Providers  {providers} · {cooling} cooling down")
                 } else {
-                    format!("LLM  {providers} provider(s)")
+                    format!("Providers  {providers}")
                 },
             )
         }
-        None => (Icon::Zap, theme::text_muted(), "LLM  not checked".into()),
+        None => (
+            Icon::Zap,
+            theme::text_muted(),
+            "Providers  not checked".into(),
+        ),
     });
 
     lines.push(match &settings.embedding_readiness {
@@ -537,20 +506,20 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
                 Icon::Database,
                 if ok { theme::text() } else { theme::warning() },
                 if ok {
-                    format!("EMB  ready · {}", report.model)
+                    format!("Embeddings  {}", report.model)
                 } else if !report.ollama_reachable {
-                    "EMB  Ollama unreachable".into()
+                    "Embeddings  Ollama does not answer".into()
                 } else if !report.model_installed {
-                    format!("EMB  {} missing", report.model)
+                    format!("Embeddings  {} is missing", report.model)
                 } else {
-                    "EMB  embedding call failed".into()
+                    "Embeddings  the test call failed".into()
                 },
             )
         }
         None => (
             Icon::Database,
             theme::text_muted(),
-            "EMB  not checked".into(),
+            "Embeddings  not checked".into(),
         ),
     });
 
@@ -562,7 +531,10 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
         lines.push((
             Icon::Download,
             theme::accent(),
-            format!("PULL {}%", completed.saturating_mul(100) / total),
+            format!(
+                "Downloading the model  {}%",
+                completed.saturating_mul(100) / total
+            ),
         ));
     }
     lines
@@ -570,9 +542,9 @@ pub(crate) fn health_lines(model: &AppModel, cx: &App) -> Vec<(Icon, gpui::Rgba,
 
 fn health_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let lines = health_lines(model, cx);
-    card("rail-card-health", "RUNTIME")
+    card("rail-card-health", "Runtime")
         .cursor_pointer()
-        .hover(|style| style.bg(theme::surface()))
+        .hover(|style| style.bg(theme::hover_bg()))
         .on_click(cx.listener(|model, _, _, cx| {
             let page = model.settings_health_page(cx);
             model.open_settings(Some(page), cx);
@@ -583,8 +555,7 @@ fn health_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap_2()
-                .font_family(theme::FONT_MONO)
-                .text_xs()
+                .text_size(px(12.5))
                 .text_color(color)
                 .child(icon(glyph, px(12.0), color))
                 .child(div().flex_1().min_w_0().text_ellipsis().child(text))
@@ -604,7 +575,7 @@ fn usage_card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement
     let input = totals.input_tokens.unwrap_or(0).max(0) as u64;
     let output = totals.output_tokens.unwrap_or(0).max(0) as u64;
     Some(
-        card("rail-card-usage", "PULSATION TOKENS")
+        card("rail-card-usage", "Tokens of this run")
             .child(
                 div()
                     .flex()

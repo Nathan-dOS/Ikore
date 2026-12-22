@@ -582,7 +582,13 @@ pub(crate) fn compact_control(
         crate::widgets::ButtonVariant::Secondary,
         enabled,
     )
-    .gap_2()
+    .h(px(26.0))
+    .px(px(9.0))
+    .py_0()
+    .gap(px(6.0))
+    .rounded(px(theme::RADIUS_BTN))
+    .text_size(px(12.5))
+    .font_weight(gpui::FontWeight::NORMAL)
     .child(
         canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
             .absolute()

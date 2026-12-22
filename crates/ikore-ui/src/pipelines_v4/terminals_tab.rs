@@ -1,28 +1,187 @@
-//! Simultaneous CLI terminals tab inside the unified `Pipelines` screen (`N164`, `S15`).
-//!
-//! Displays live CLI runs across executions side by side in a responsive 2-column grid,
-//! with text search, urgency filter pills, slot capacity indicator, and one-click jumps to
-//! the owning agent or bottom dock. Contains zero prototype demo controls (`4.6.1`).
-
-use std::collections::BTreeMap;
+//! Every command line at once (`N164`, `S15`): what the machine can take, then the terminals in
+//! groups by run, the ones that need the developer first.
 
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use ikore_core::host::resources::ResourceBand;
 
+use super::canvas_view::state_of;
+use super::{PipelinesTab, TerminalTileEntry, TerminalsFilter, TileUrgency};
 use crate::app_model::AppModel;
-use crate::icons::Icon;
-use crate::pipelines_v4::{TerminalTileEntry, TileUrgency};
 use crate::theme;
-use crate::widgets::{ButtonVariant, btn, icon, info_tip, status_dot};
+use crate::widgets::{ButtonVariant, small_btn, state_mark};
 
-fn urgency_color(urgency: TileUrgency) -> gpui::Rgba {
-    match urgency {
-        TileUrgency::NeedsYou => theme::needs(),
-        TileUrgency::Failed => theme::danger(),
-        TileUrgency::Running => theme::running(),
-        TileUrgency::WaitingQuota => theme::warning(),
-        TileUrgency::Done => theme::success(),
-        TileUrgency::Idle => theme::gray(),
+/// Rows of output a terminal card keeps on screen; every card has the same height.
+const CARD_LINES: usize = 6;
+
+/// One measure of what the machine or an account can still take, with its bar.
+pub(crate) fn capacity(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    used: Option<f32>,
+    ink: gpui::Rgba,
+    note: impl Into<SharedString>,
+) -> AnyElement {
+    let note = note.into();
+    div()
+        .debug_selector(move || id.into())
+        .min_w(px(168.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme::text_muted())
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if ink == theme::running() {
+                    theme::text()
+                } else {
+                    ink
+                })
+                .child(value.into()),
+        )
+        .when_some(used, |measure, used| {
+            measure.child(
+                div()
+                    .mt(px(4.0))
+                    .w(px(160.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(theme::border())
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(used.clamp(0.0, 1.0)))
+                            .rounded_full()
+                            .bg(ink),
+                    ),
+            )
+        })
+        .when(!note.is_empty(), |measure| {
+            measure.child(
+                div()
+                    .mt(px(3.0))
+                    .text_size(px(11.0))
+                    .text_color(theme::text_subtle())
+                    .child(note),
+            )
+        })
+        .into_any_element()
+}
+
+pub(crate) fn capacity_bar(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_shrink_0()
+        .px(px(14.0))
+        .py(px(11.0))
+        .rounded(px(theme::RADIUS_CARD))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface())
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap_x(px(26.0))
+        .gap_y(px(10.0))
+}
+
+pub(crate) fn band_ink(band: ResourceBand) -> gpui::Rgba {
+    match band {
+        ResourceBand::Green => theme::running(),
+        ResourceBand::Amber => theme::warning(),
+        ResourceBand::Red => theme::danger(),
     }
+}
+
+pub(crate) fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / f64::from(1 << 30))
+}
+
+pub(crate) fn memory(bytes: u64) -> String {
+    let megabytes = bytes as f64 / f64::from(1 << 20);
+    if megabytes >= 10_240.0 {
+        gigabytes(bytes)
+    } else {
+        format!("{megabytes:.0} MB")
+    }
+}
+
+/// What a line of a terminal means, read from how command lines write (`N164`).
+pub(crate) fn line_ink(line: &str) -> gpui::Rgba {
+    let text = line.trim_start();
+    let lower = text.to_ascii_lowercase();
+    if text.starts_with("$ ") {
+        theme::text()
+    } else if text.starts_with("· ") {
+        theme::accent()
+    } else if lower.starts_with("error") || lower.contains("failed") || lower.contains("panicked") {
+        theme::danger()
+    } else if text.starts_with('!') || lower.starts_with("warning") {
+        theme::warning()
+    } else if lower.ends_with(" ok") || lower.starts_with("pass") || lower.contains(" passed") {
+        theme::success()
+    } else {
+        theme::text_muted()
+    }
+}
+
+/// The CLIs, the memory and the tightest account, as this machine and the plans allow.
+pub(crate) fn machine_capacity(model: &AppModel, cx: &Context<AppModel>) -> Vec<AnyElement> {
+    let state = &model.pipelines_v4;
+    let mut measures = vec![capacity(
+        "capacity-clis",
+        "CLIs at once",
+        format!("{} of {}", state.cli_active_units, state.cli_cap),
+        Some(state.cli_active_units as f32 / state.cli_cap.max(1) as f32),
+        if state.cli_active_units >= state.cli_cap {
+            theme::warning()
+        } else {
+            theme::running()
+        },
+        match state.cli_queued {
+            0 => "measured for this computer".to_owned(),
+            1 => "1 waiting for a place".to_owned(),
+            many => format!("{many} waiting for a place"),
+        },
+    )];
+    if let Some(snapshot) = &state.resource_snapshot {
+        let memory = snapshot.light.system_memory;
+        let total = memory.total_bytes.max(1);
+        measures.push(capacity(
+            "capacity-memory",
+            "Free memory",
+            gigabytes(memory.available_bytes),
+            Some(1.0 - memory.available_bytes as f32 / total as f32),
+            band_ink(snapshot.light.ram_band),
+            format!("of {}", gigabytes(memory.total_bytes)),
+        ));
+    }
+    if let Some((name, percent, back)) = model.tightest_quota(cx) {
+        // An account at its limit waits, it did not fail: amber, never red (`N165`).
+        let ink = if percent >= 85.0 {
+            theme::warning()
+        } else {
+            theme::running()
+        };
+        measures.push(capacity(
+            "capacity-quota",
+            format!("{name} quota"),
+            format!("{percent:.0}%"),
+            Some(percent as f32 / 100.0),
+            ink,
+            back.map(|time| format!("back at {time}"))
+                .unwrap_or_default(),
+        ));
+    }
+    measures
 }
 
 pub(crate) fn terminals_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
@@ -32,243 +191,87 @@ pub(crate) fn terminals_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
         .read(cx)
         .value()
         .trim()
-        .to_ascii_lowercase();
+        .to_lowercase();
     let filter = model.pipelines_v4.terminals_filter;
-    let active_units = model.pipelines_v4.cli_active_units;
-    let cap = model.pipelines_v4.cli_cap;
-    let queued = model.pipelines_v4.cli_queued;
-
-    let filtered: Vec<TerminalTileEntry> = model
+    let shown: Vec<&TerminalTileEntry> = model
         .pipelines_v4
         .terminal_tiles
         .iter()
+        .filter(|tile| filter.takes(tile))
         .filter(|tile| {
-            if let Some(f) = filter
-                && tile.urgency != f
-            {
-                return false;
-            }
-            if query.is_empty() {
-                return true;
-            }
-            tile.agent_name.to_ascii_lowercase().contains(&query)
-                || tile.execution_label.to_ascii_lowercase().contains(&query)
-                || tile.backend_label.to_ascii_lowercase().contains(&query)
-                || tile
-                    .lines
-                    .iter()
-                    .any(|line| line.to_ascii_lowercase().contains(&query))
+            query.is_empty()
+                || [
+                    &tile.agent_name,
+                    &tile.role,
+                    &tile.execution_label,
+                    &tile.project,
+                    &tile.model,
+                ]
+                .into_iter()
+                .chain(&tile.lines)
+                .any(|text| text.to_lowercase().contains(&query))
         })
-        .cloned()
         .collect();
 
-    // Group terminals by execution (`N164`).
-    let mut grouped: BTreeMap<String, (String, Vec<TerminalTileEntry>)> = BTreeMap::new();
-    for tile in filtered {
-        grouped
-            .entry(tile.execution_id.clone())
-            .or_insert_with(|| (tile.execution_label.clone(), Vec::new()))
-            .1
-            .push(tile);
+    // Groups by run, in the order of what they ask from the developer, then as they arrived.
+    let mut groups: Vec<(&str, Vec<&TerminalTileEntry>)> = Vec::new();
+    for tile in shown {
+        match groups.iter_mut().find(|(run, _)| *run == tile.execution_id) {
+            Some((_, tiles)) => tiles.push(tile),
+            None => groups.push((&tile.execution_id, vec![tile])),
+        }
     }
+    let urgency = |tiles: &[&TerminalTileEntry]| {
+        tiles
+            .iter()
+            .map(|tile| tile.urgency)
+            .min()
+            .unwrap_or(TileUrgency::Idle)
+    };
+    groups.sort_by_key(|(_, tiles)| urgency(tiles));
 
-    let filter_pill = |id: &'static str,
-                       label: &'static str,
-                       target: Option<TileUrgency>,
-                       cx: &mut Context<AppModel>| {
-        let selected = filter == target;
+    let pill = |target: TerminalsFilter, cx: &mut Context<AppModel>| {
+        let selected = target == filter;
+        let selector = format!("terminals-filter-{}", target.id());
         div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .px(px(8.0))
-            .py(px(3.0))
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .tab_index(0)
+            .h(px(24.0))
+            .px(px(10.0))
             .rounded_full()
             .border_1()
             .border_color(if selected {
-                theme::accent()
+                theme::mix(theme::accent(), theme::border(), 0.6)
             } else {
-                theme::border()
+                theme::border_strong()
             })
-            .bg(if selected {
-                theme::accent_soft()
-            } else {
-                theme::surface_raised()
-            })
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
+            .when(selected, |pill| pill.bg(theme::accent_soft()))
+            .flex()
+            .items_center()
+            .text_size(px(12.0))
             .text_color(if selected {
-                theme::text()
+                theme::accent()
             } else {
                 theme::text_muted()
             })
             .cursor_pointer()
+            .hover(|style| style.border_color(theme::text_subtle()))
+            .focus_visible(|style| style.border_color(theme::accent()))
             .on_click(cx.listener(move |model, _, _, cx| {
                 model.pipelines_v4.terminals_filter = target;
                 cx.notify();
             }))
-            .child(label)
+            .child(target.label())
     };
 
-    let mut body = div()
-        .id("pipelines-terminals-list")
-        .debug_selector(|| "pipelines-terminals-list".into())
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_4();
-
-    if grouped.is_empty() {
-        body = body.child(
-            div()
-                .p_6()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::surface_raised())
-                .text_sm()
-                .text_color(theme::text_muted())
-                .child("No active or matching CLI terminals in this project."),
-        );
-    } else {
-        for (exec_id, (exec_label, tiles)) in grouped {
-            let group_id = format!("terminals-group:{exec_id}");
-            let mut grid = div().flex().flex_wrap().gap_3();
-            for tile in tiles {
-                let card_id = format!("terminal-tile:{}", tile.run_id);
-                let jump_pid = tile.pipeline_id.clone();
-                let jump_aid = tile.agent_id.clone();
-                let jump_exec = tile.execution_id.clone();
-                let dot_color = urgency_color(tile.urgency);
-                grid = grid.child(
-                    div()
-                        .id(SharedString::from(card_id.clone()))
-                        .debug_selector(move || card_id.clone())
-                        .w(px(420.0))
-                        .min_w(px(320.0))
-                        .flex_grow()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border())
-                        .bg(theme::surface())
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(theme::border())
-                                .bg(theme::surface_raised())
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(status_dot(dot_color))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme::text())
-                                                .truncate()
-                                                .child(tile.agent_name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_xs()
-                                                .text_color(theme::text_subtle())
-                                                .truncate()
-                                                .child(tile.backend_label.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(dot_color)
-                                                .child(tile.status_label.clone()),
-                                        )
-                                        .child(btn(
-                                            format!("terminal-jump:{}", tile.run_id),
-                                            "Inspect agent",
-                                            ButtonVariant::Ghost,
-                                            true,
-                                            cx,
-                                            move |model, cx| {
-                                                model.open_pipeline_in_v4(
-                                                    jump_pid.clone(),
-                                                    Some(jump_exec.clone()),
-                                                    1000.0,
-                                                    cx,
-                                                );
-                                                model.open_v4_agent_inspector(
-                                                    jump_pid.clone(),
-                                                    jump_aid.clone(),
-                                                    None,
-                                                    cx,
-                                                );
-                                            },
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .p_3()
-                                .bg(theme::canvas())
-                                .font_family(theme::FONT_MONO)
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .children(
-                                    tile.lines
-                                        .into_iter()
-                                        .map(|line| div().min_w_0().truncate().child(line)),
-                                ),
-                        ),
-                );
-            }
-            body = body.child(
-                div()
-                    .id(SharedString::from(group_id.clone()))
-                    .debug_selector(move || group_id.clone())
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(Icon::Terminal, px(13.0), theme::accent()))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::text())
-                                    .child(exec_label),
-                            ),
-                    )
-                    .child(grid),
-            );
-        }
-    }
+    let empty = groups.is_empty();
+    let has_any = !model.pipelines_v4.terminal_tiles.is_empty();
+    let selected_run = model.pipelines_v4.selected_terminal.as_deref();
+    let groups: Vec<AnyElement> = groups
+        .into_iter()
+        .map(|(run, tiles)| group(run, urgency(&tiles), &tiles, selected_run, cx))
+        .collect();
 
     div()
         .id("pipelines-terminals-tab")
@@ -276,77 +279,275 @@ pub(crate) fn terminals_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
         .size_full()
         .min_w_0()
         .min_h_0()
+        .overflow_y_scroll()
+        .p(px(16.0))
         .flex()
         .flex_col()
-        .bg(theme::canvas())
+        .gap(px(14.0))
+        .child(
+            capacity_bar("terminals-capacity")
+                .children(machine_capacity(model, cx))
+                .child(div().flex_1())
+                .child(div().flex_shrink_0().child(small_btn(
+                    "terminals-open-resources",
+                    "Resources",
+                    ButtonVariant::Secondary,
+                    true,
+                    cx,
+                    |model, _, cx| model.select_pipelines_tab(PipelinesTab::Resources, cx),
+                ))),
+        )
         .child(
             div()
-                .px_4()
-                .py_2()
-                .border_b_1()
-                .border_color(theme::border())
-                .bg(theme::surface())
+                .flex_shrink_0()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .gap(px(6.0))
+                .children(TerminalsFilter::ALL.map(|target| pill(target, cx)))
+                .child(div().flex_1())
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(280.0))
-                                .child(model.pipelines_v4.terminals_search.clone()),
-                        )
-                        .child(filter_pill("terminals-filter-all", "All", None, cx))
-                        .child(filter_pill(
-                            "terminals-filter-running",
-                            "Running",
-                            Some(TileUrgency::Running),
-                            cx,
-                        ))
-                        .child(filter_pill(
-                            "terminals-filter-needs",
-                            "Needs you",
-                            Some(TileUrgency::NeedsYou),
-                            cx,
-                        ))
-                        .child(filter_pill(
-                            "terminals-filter-failed",
-                            "Failed",
-                            Some(TileUrgency::Failed),
-                            cx,
-                        )),
+                        .flex_shrink_0()
+                        .w(px(240.0))
+                        .child(model.pipelines_v4.terminals_search.clone()),
+                ),
+        )
+        .children(groups)
+        .when(empty, |body| {
+            body.child(
+                div()
+                    .debug_selector(|| "terminals-empty".into())
+                    .py(px(48.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text())
+                            .child(if has_any {
+                                "No terminal matches"
+                            } else {
+                                "No agent is at a terminal"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme::text_muted())
+                            .child(if has_any {
+                                "Try another filter or a shorter search."
+                            } else {
+                                "The terminal of each agent shows here while a pipeline runs."
+                            }),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+fn group(
+    run: &str,
+    urgency: TileUrgency,
+    tiles: &[&TerminalTileEntry],
+    selected: Option<&str>,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let first = tiles[0];
+    let selector = format!("terminals-group:{run}");
+    let count = match tiles.len() {
+        1 => "1 CLI".to_owned(),
+        many => format!("{many} CLIs"),
+    };
+    let detail = match &first.elapsed {
+        Some(elapsed) => format!("{count} · {elapsed}"),
+        None => count,
+    };
+    let title = if first.project.is_empty() {
+        first.execution_label.clone()
+    } else {
+        format!("{} / {}", first.project, first.execution_label)
+    };
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(state_mark(
+                    format!("terminals-group-state:{run}"),
+                    state_of(urgency),
+                    px(14.0),
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(title),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .px_2()
-                                .py(px(3.0))
-                                .rounded_md()
-                                .border_1()
-                                .border_color(theme::border())
-                                .bg(theme::surface_raised())
-                                .font_family(theme::FONT_MONO)
-                                .text_xs()
-                                .text_color(theme::text_muted())
-                                .child(format!(
-                                    "CLI slots {active_units}/{cap} · {queued} queued"
-                                )),
-                        )
-                        .child(info_tip(
-                            "terminals-cap-tip",
-                            "Unified CLI admission cap across every running pipeline. Queued steps start automatically as slots free up.",
-                        )),
+                        .flex_shrink_0()
+                        .text_size(px(12.0))
+                        .text_color(theme::text_muted())
+                        .child(detail),
                 ),
         )
-        .child(body)
+        .child(
+            div().grid().grid_cols(2).gap(px(10.0)).children(
+                tiles
+                    .iter()
+                    .map(|tile| card(tile, selected == Some(tile.run_id.as_str()), cx)),
+            ),
+        )
+        .into_any_element()
+}
+
+fn card(tile: &TerminalTileEntry, selected: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let selector = format!("terminal-tile:{}", tile.run_id);
+    let (select, open) = (tile.run_id.clone(), tile.run_id.clone());
+    let skip = tile.lines.len().saturating_sub(CARD_LINES);
+    let border = if selected {
+        theme::accent()
+    } else if tile.urgency == TileUrgency::NeedsYou {
+        theme::mix(theme::needs(), theme::border(), 0.7)
+    } else {
+        theme::border()
+    };
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .tab_index(0)
+        .min_w_0()
+        .h(px(170.0))
+        .rounded(px(theme::RADIUS_CARD))
+        .border_1()
+        .border_color(border)
+        .bg(theme::surface())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .cursor_pointer()
+        .hover(|style| style.border_color(theme::text_subtle()))
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if event.click_count() > 1 {
+                    model.open_terminal_agent(&open, window, cx);
+                } else {
+                    model.select_terminal_tile(&select, cx);
+                }
+            }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .h(px(30.0))
+                .px(px(10.0))
+                .border_b_1()
+                .border_color(theme::border())
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(state_mark(
+                    format!("terminal-state:{}", tile.run_id),
+                    state_of(tile.urgency),
+                    px(12.0),
+                ))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(tile.agent_name.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(theme::text_muted())
+                        .child(tile.role.clone()),
+                )
+                .child(model_chip(&tile.model))
+                .when_some(tile.usage, |head, (cpu, bytes)| {
+                    head.child(div().flex_1()).child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(11.0))
+                            .text_color(theme::text_subtle())
+                            .child(format!("{cpu:.0}% · {}", memory(bytes))),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .px(px(10.0))
+                .py(px(8.0))
+                .bg(theme::bg())
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.5))
+                .line_height(px(17.0))
+                .flex()
+                .flex_col()
+                .children(tile.lines.iter().skip(skip).map(|line| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(line_ink(line))
+                        .child(line.clone())
+                }))
+                .when(tile.lines.is_empty(), |output| {
+                    output.child(
+                        div()
+                            .text_color(theme::text_subtle())
+                            .child(tile.status_label.clone()),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// The small outlined name of a model, the same in every list.
+pub(crate) fn model_chip(model: &str) -> AnyElement {
+    if model.is_empty() {
+        return div().into_any_element();
+    }
+    div()
+        .flex_shrink_0()
+        .max_w(px(104.0))
+        .h(px(17.0))
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(theme::border())
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.0))
+                .text_color(theme::text_subtle())
+                .child(model.to_owned()),
+        )
         .into_any_element()
 }

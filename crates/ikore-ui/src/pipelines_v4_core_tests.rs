@@ -1,0 +1,337 @@
+//! The `Pipelines` screen on a real core in a temporary folder: what the project has is what the
+//! canvas shows, a click opens what was clicked, and a run takes what the developer wrote.
+//!
+//! No agent here can reach a model: the pipeline's steps use the API transport and the test has no
+//! provider.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use ikore_contracts::custom_pipeline::StepTransport;
+use ikore_contracts::identity::AgentId;
+use ikore_contracts::pipeline_file::{LinkKind, PipelineFileV1, PipelineInputPort, PortTrigger};
+use ikore_core::AppCore;
+use ikore_core::persistence_service::{CreatePulsationRequest, EnsureProjectForWorkspaceRequest};
+use ikore_core::pipeline_files::registry::{
+    SavePipelineDefinitionOutcome, SavePipelineDefinitionRequest, definition_relative_path,
+};
+use ikore_core::pipeline_files::serialize_pipeline_yaml;
+use ikore_test_support::CoreTestHarness;
+
+use crate::app_model::{AppModel, AppView};
+use crate::pipelines_v4::actions::{mk_agent, mk_link};
+use crate::pipelines_v4::{
+    GridTileKind, IMPLEMENTATION, PipelinesZoom, TileUrgency, build_simple_pipeline_file,
+};
+
+struct Screen<'a> {
+    harness: CoreTestHarness,
+    model: Entity<AppModel>,
+    visual: &'a mut VisualTestContext,
+}
+
+fn definition(name: &str) -> PipelineFileV1 {
+    let step = |id: &str, instructions: &str| {
+        let mut agent = mk_agent(id, id, "", "", instructions, &[], false, None, &[]);
+        agent.agent.transport = StepTransport::Api;
+        agent.agent.backend = None;
+        agent.agent.model = None;
+        agent.agent.api_route_id = Some("no-provider".into());
+        agent
+    };
+    build_simple_pipeline_file(
+        name,
+        vec![
+            step(
+                "investigate",
+                "Reproduce the defect and write what you saw.",
+            ),
+            step("review", "Check the evidence before you agree."),
+        ],
+        vec![mk_link("investigate", "review", LinkKind::Forward, None)],
+        Vec::new(),
+        vec![AgentId::try_from("investigate".to_owned()).unwrap()],
+        Vec::new(),
+    )
+}
+
+fn save(core: &AppCore, project: &str, id: &str, file: &PipelineFileV1) {
+    let saved = core
+        .persistence()
+        .save_pipeline_definition(SavePipelineDefinitionRequest {
+            project_id: project.into(),
+            pipeline_id: id.into(),
+            yaml: serialize_pipeline_yaml(file).unwrap(),
+            expected_sha256: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(saved, SavePipelineDefinitionOutcome::Saved { .. }),
+        "{saved:?}"
+    );
+}
+
+impl<'a> Screen<'a> {
+    fn open(cx: &'a mut TestAppContext, prepare: impl FnOnce(&Arc<AppCore>, &str)) -> Self {
+        let harness = CoreTestHarness::new();
+        let core = harness.core();
+        let project = core
+            .persistence()
+            .ensure_project_for_workspace(EnsureProjectForWorkspaceRequest {
+                workspace_path: harness.workspace_dir().to_string_lossy().into(),
+                preferred_name: None,
+            })
+            .unwrap()
+            .project
+            .id;
+        prepare(&core, &project);
+        let root = harness.workspace_dir().to_string_lossy().into_owned();
+        let (model, visual) = cx.add_window_view(|_, cx| AppModel::new_for_test(cx));
+        visual.simulate_resize(size(px(1440.0), px(900.0)));
+        model.update(visual, |m, cx| {
+            m.workspace.update(cx, |workspace, _| {
+                workspace.project_id = Some(project.clone().into());
+                workspace.root_path = Some(root.into());
+            });
+            m.core = Some(core);
+            m.select_view(AppView::Agents, cx);
+            m.refresh_pipelines_v4(cx);
+        });
+        let mut screen = Self {
+            harness,
+            model,
+            visual,
+        };
+        screen.wait("the pipelines load", |m| {
+            !m.pipelines_v4.tiles.is_empty() && m.pipelines_v4.load_task.is_none()
+        });
+        screen
+    }
+
+    fn wait(&mut self, what: &str, done: impl Fn(&AppModel) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.visual.run_until_parked();
+            if self.model.read_with(self.visual, |m, _| done(m)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut AppModel, &mut gpui::Context<AppModel>)) {
+        self.model.update(self.visual, change);
+    }
+}
+
+#[gpui::test]
+fn the_canvas_shows_the_stages_the_files_and_the_links_the_project_has(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(cx, |core, project| {
+        save(core, project, "bugfix", &definition("Bug fix"));
+        let mut after = definition("After the fix");
+        after.input = PipelineInputPort {
+            trigger: PortTrigger::Pipelines {
+                sources: vec!["bugfix".into()],
+                join: Default::default(),
+            },
+            ..after.input
+        };
+        save(core, project, "after", &after);
+        // Without its worker the pulsation stays where it is: nothing asks a provider for work.
+        core.runtime_handle().block_on(core.shutdown());
+        core.persistence()
+            .create_pulsation(CreatePulsationRequest {
+                project_id: project.into(),
+                feature_name: "Export the report".into(),
+            })
+            .unwrap();
+    });
+    screen.update(|m, _| {
+        let state = &m.pipelines_v4;
+        // The stages of a pulsation are the first pipeline, with the feature as the run's title.
+        let implementation = &state.tiles[0];
+        assert_eq!(implementation.id, IMPLEMENTATION);
+        assert!(!implementation.is_editable());
+        let run = &implementation.executions[0];
+        assert_eq!(run.title.as_deref(), Some("Export the report"));
+        assert_eq!(run.label, "#1");
+        let stages: Vec<&str> = implementation
+            .file
+            .as_ref()
+            .unwrap()
+            .agents
+            .iter()
+            .map(|agent| agent.id.as_str())
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                "intake",
+                "specification",
+                "contract",
+                "code",
+                "test",
+                "integrator"
+            ]
+        );
+        // What the developer keeps in the repository, with nothing invented around it.
+        let bugfix = state.tile("bugfix").unwrap();
+        assert_eq!(
+            (bugfix.title.as_str(), bugfix.kind),
+            ("Bug fix", GridTileKind::UserPipeline)
+        );
+        assert_eq!(
+            (bugfix.header_badge.as_str(), bugfix.urgency),
+            ("never ran", TileUrgency::Idle)
+        );
+        assert!(
+            !state
+                .tiles
+                .iter()
+                .any(|tile| tile.kind == GridTileKind::ArchitectureDrawing)
+        );
+        let link = &state.inter_arrows[0];
+        assert_eq!(
+            (
+                link.from_pipeline_id.as_str(),
+                link.to_pipeline_id.as_str(),
+                link.bidirectional
+            ),
+            ("bugfix", "after", false)
+        );
+    });
+}
+
+#[gpui::test]
+fn a_click_opens_the_drawing_that_was_clicked(cx: &mut TestAppContext) {
+    let mut ids = Vec::new();
+    let mut screen = Screen::open(cx, |core, project| {
+        for title in ["First", "Second"] {
+            ids.push(core.drawings().create(project, title).unwrap().id);
+        }
+    });
+    screen.update(|m, cx| {
+        m.refresh_canvas(cx);
+    });
+    screen.wait("the library loads", |m| !m.canvas.busy);
+    for id in ids {
+        let tile = format!("drawing:{id}");
+        screen.update(|m, cx| m.open_pipeline_in_v4(tile.clone(), None, cx));
+        screen.wait("the drawing opens", |m| {
+            !m.canvas.busy
+                && m.canvas
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.id == id)
+        });
+        screen.update(|m, _| {
+            assert_eq!(
+                m.pipelines_v4.zoom,
+                PipelinesZoom::InsideDrawing { drawing_id: tile }
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn a_new_pipeline_and_a_new_agent_reach_the_file(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(cx, |_, _| {});
+    screen.update(|m, cx| {
+        m.create_new_v4_pipeline(cx);
+        assert_eq!(m.pipelines_v4.yaml_problems, []);
+        assert_eq!(
+            m.pipelines_v4.selected_pipeline_id(),
+            Some("custom-pipeline-1")
+        );
+        m.add_agent_to_v4_pipeline("custom-pipeline-1", cx);
+    });
+    // A refresh does not lose the agent that was not saved yet.
+    screen.update(|m, cx| m.refresh_pipelines_v4(cx));
+    screen.wait("the refresh ends", |m| m.pipelines_v4.load_task.is_none());
+    let path = screen
+        .harness
+        .workspace_dir()
+        .join(definition_relative_path("custom-pipeline-1"));
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("agent-3"));
+    screen.update(|m, cx| {
+        let tile = m.pipelines_v4.tile("custom-pipeline-1").unwrap();
+        assert_eq!(tile.file.as_ref().unwrap().agents.len(), 3);
+        let saved = m.save_v4_agent_instructions(false, cx);
+        let editor = m.pipelines_v4.instructions_editor.as_ref().unwrap();
+        assert!(saved, "{:?}", editor.feedback);
+        // A permission changes in the file at once.
+        m.change_agent_in_file("custom-pipeline-1", "agent-3", cx, |agent| {
+            agent.permissions.internet = true;
+        });
+    });
+    let yaml = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        yaml.contains("agent-3") && yaml.contains("internet: true"),
+        "{yaml}"
+    );
+}
+
+#[gpui::test]
+fn a_run_takes_the_case_the_developer_wrote_and_the_file_stays_the_same(cx: &mut TestAppContext) {
+    // The file arrives with the repository, so the developer allows it before its first run.
+    let mut screen = Screen::open(cx, |_, _| {});
+    let path = screen
+        .harness
+        .workspace_dir()
+        .join(definition_relative_path("bugfix"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let yaml = serialize_pipeline_yaml(&definition("Bug fix")).unwrap();
+    std::fs::write(&path, &yaml).unwrap();
+    screen.update(|m, cx| m.refresh_pipelines_v4(cx));
+    screen.wait("the new file shows", |m| {
+        m.pipelines_v4.tile("bugfix").is_some() && m.pipelines_v4.load_task.is_none()
+    });
+
+    let run = |screen: &mut Screen<'_>, case: &'static str, asks: bool| {
+        screen.update(|m, cx| {
+            m.open_pipeline_in_v4("bugfix".into(), None, cx);
+            m.open_run_form("bugfix", cx);
+        });
+        screen.visual.run_until_parked();
+        assert!(screen.visual.debug_bounds("pipelines-run-dialog").is_some());
+        screen.update(|m, cx| {
+            let input = m.pipelines_v4.run_form.as_ref().unwrap().input.clone();
+            input.update(cx, |input, cx| input.set_value(case, cx));
+            m.start_pipeline_from_form(cx);
+            if asks {
+                let form = m.pipelines_v4.run_form.as_ref().unwrap();
+                assert!(form.ask_access.is_some(), "{:?}", form.error);
+                m.start_pipeline_from_form(cx);
+            }
+            let error = m
+                .pipelines_v4
+                .run_form
+                .as_ref()
+                .map(|form| form.error.clone());
+            assert_eq!(error, None, "the run started");
+        });
+    };
+    run(&mut screen, "The export is empty", true);
+    run(&mut screen, "The menu does not close", false);
+
+    screen.wait("both runs show", |m| {
+        m.pipelines_v4
+            .tile("bugfix")
+            .is_some_and(|tile| tile.executions.len() == 2)
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
+    screen.update(|m, _| {
+        let runs = &m.pipelines_v4.tile("bugfix").unwrap().executions;
+        let cases: Vec<Option<&str>> = runs.iter().map(|run| run.title.as_deref()).collect();
+        assert_eq!(
+            cases,
+            [Some("The menu does not close"), Some("The export is empty")]
+        );
+        assert_eq!(
+            m.pipelines_v4.shown_execution("bugfix").as_ref(),
+            Some(&runs[0].execution_id)
+        );
+    });
+}

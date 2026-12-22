@@ -708,6 +708,12 @@ impl PersistenceService {
         self.host.resources.open_view()
     }
 
+    /// `(free, total)` bytes of the disk that holds `path`, or nothing when it cannot be read.
+    #[must_use]
+    pub fn disk_space(&self, path: &std::path::Path) -> Option<(u64, u64)> {
+        self.host.space_of(path)
+    }
+
     pub fn register_tracked_job(&self, registration: TrackedJobRegistration) {
         self.host.resources.register_job(registration);
     }

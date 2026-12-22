@@ -3175,14 +3175,15 @@ fn context_rail_is_absent_on_home_and_present_on_workbench_views(cx: &mut TestAp
         let rail = visual.debug_bounds("context-rail").unwrap();
         let center = visual.debug_bounds("shell-center").unwrap();
         let status_bar = visual.debug_bounds("status-bar").unwrap();
-        assert_eq!(rail.right(), px(1440.0), "{view:?}");
+        // The panel is a card: 8 px from the window and the status bar, 4 px from the centre.
+        assert_eq!(rail.right(), px(1432.0), "{view:?}");
         assert_eq!(
             rail.size.width,
             crate::sizing::CONTEXT_RAIL_WIDTH,
             "{view:?}"
         );
-        assert_eq!(center.right(), rail.left(), "{view:?}");
-        assert_eq!(rail.bottom(), status_bar.top(), "{view:?}");
+        assert_eq!(center.right() + px(4.0), rail.left(), "{view:?}");
+        assert_eq!(rail.bottom() + px(8.0), status_bar.top(), "{view:?}");
         for selector in [
             "context-rail-toggle",
             "rail-card-pipeline",
@@ -4056,7 +4057,8 @@ fn agent_dock_starts_by_window_height_and_shows_on_agents(cx: &mut TestAppContex
     let dock = visual.debug_bounds("agent-dock").unwrap();
     assert_eq!(dock.size.height, px(crate::agent_dock::DEFAULT_HEIGHT));
     assert!(visual.debug_bounds("agent-dock-console").is_some());
-    assert!(visual.debug_bounds("agent-dock-now").is_some());
+    // The console says on its own first line how the run goes.
+    assert!(visual.debug_bounds("agent-console:dock").is_some());
     assert!(
         visual
             .debug_bounds("agent-dock-tab:role:task_specifier")
@@ -4155,9 +4157,10 @@ fn the_companion_stays_above_the_agent_dock(cx: &mut TestAppContext) {
             visual.run_until_parked();
             let dock = visual.debug_bounds("agent-dock").unwrap();
             let companion = visual.debug_bounds("companion-dock").unwrap();
-            // The sash, or the strip's gap, sits 6 px above the dock's box.
+            // Above the dock (the sash, or the strip's gap, sits 6 px above its box), or beside
+            // it, over the right panel.
             assert!(
-                companion.bottom() <= dock.top() - px(6.0),
+                companion.bottom() <= dock.top() - px(6.0) || companion.left() >= dock.right(),
                 "{width}x{height} {mode:?}: companion {companion:?} over dock {dock:?}"
             );
             let frame = visual.debug_bounds("shell-frame").unwrap();
@@ -7860,7 +7863,8 @@ fn companion_composer_offers_the_effort_of_the_model_as_chips(cx: &mut TestAppCo
 #[gpui::test]
 fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext) {
     use ikore_core::persistence_service::{
-        Project, ProjectSessions, SessionEntry, SessionKind, SessionState,
+        Project, ProjectSessions, SessionEntry, SessionKind, SessionRun, SessionState,
+        SessionStatus,
     };
     let project = |id: &str, name: &str| Project {
         id: id.into(),
@@ -7871,14 +7875,25 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
         updated_at: "now".into(),
         last_opened_at: None,
     };
-    let session = |kind, id: &str, detail: &str, state| SessionEntry {
+    let session = |kind, id: &str, detail: &str, status: SessionStatus| SessionEntry {
         kind,
         id: id.into(),
         title: format!("Session {id}"),
         detail: detail.into(),
-        state,
+        state: status.state(),
+        status,
         pinned: id == "chat-a",
         updated_at: "now".into(),
+        run: (kind == SessionKind::Pulsation).then(|| SessionRun {
+            number: 1,
+            pipeline_id: None,
+            branch: None,
+            agents: Vec::new(),
+            started_at: "now".into(),
+            finished_at: None,
+            waiting_until: None,
+            background: false,
+        }),
     };
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
@@ -7904,19 +7919,19 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
                         SessionKind::Pulsation,
                         "pulse-a",
                         "code",
-                        SessionState::Running,
+                        SessionStatus::Running,
                     ),
                     session(
                         SessionKind::Feature,
                         "feature-a",
                         "incubating",
-                        SessionState::Idle,
+                        SessionStatus::Idle,
                     ),
                     session(
                         SessionKind::Conversation,
                         "chat-a",
                         "gpt-5",
-                        SessionState::Idle,
+                        SessionStatus::Idle,
                     ),
                 ],
                 state: SessionState::Running,
@@ -7927,9 +7942,9 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
                     SessionKind::Pulsation,
                     "pulse-z",
                     "test",
-                    SessionState::Waiting,
+                    SessionStatus::Completed,
                 )],
-                state: SessionState::Waiting,
+                state: SessionState::Idle,
             },
         ];
         cx.notify();
@@ -7938,7 +7953,10 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
     // The sidebar opens between the rail and the centre, which keeps its minimum width.
     let sidebar = visual.debug_bounds("projects-sidebar").unwrap();
     let center = visual.debug_bounds("shell-center").unwrap();
-    assert_eq!(sidebar.size.width, px(240.0));
+    assert_eq!(
+        sidebar.size.width,
+        crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
+    );
     assert_eq!(sidebar.left(), rail.right());
     assert_eq!(center.left(), sidebar.right());
     assert!(center.size.width >= px(660.0), "{center:?}");
@@ -8030,13 +8048,19 @@ fn projects_sidebar_lists_every_project_beside_the_rail(cx: &mut TestAppContext)
         visual.debug_bounds("shell-center").unwrap().left()
             - visual.debug_bounds("rail").unwrap().right()
     };
-    assert_eq!(center_left(visual), px(240.0));
+    assert_eq!(
+        center_left(visual),
+        crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
+    );
     visual.simulate_keystrokes("ctrl-shift-e");
     visual.run_until_parked();
     assert_eq!(center_left(visual), px(0.0));
     visual.simulate_keystrokes("ctrl-shift-e");
     visual.run_until_parked();
-    assert_eq!(center_left(visual), px(240.0));
+    assert_eq!(
+        center_left(visual),
+        crate::projects_sidebar::PROJECTS_SIDEBAR_WIDTH
+    );
 }
 
 #[gpui::test]
@@ -9774,6 +9798,7 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
     model.update(visual, |m, cx| {
         m.set_agent_dock_mode(crate::agent_dock::DockMode::Hidden, cx)
     });
+    visual.simulate_resize(size(px(1440.0), px(1000.0)));
     visual.run_until_parked();
     click(visual, "attestation-trailer");
     visual.update(|_, cx| {
