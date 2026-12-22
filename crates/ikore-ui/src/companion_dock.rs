@@ -1083,6 +1083,7 @@ impl AppModel {
 
     pub(crate) fn new_companion_chat(&mut self, cx: &mut Context<Self>) {
         if !self.chat.read(cx).new_conversation_target_available() {
+            self.companion_dock.pending_text = None;
             self.companion_dock.error = Some(
                 "Configure a Companion model in the full Chat view before starting a conversation."
                     .into(),
@@ -1100,8 +1101,10 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let created = conversation.clone();
+        // Written for this conversation only: a creation that failed takes it away too.
+        let text = self.companion_dock.pending_text.take();
         if self.companion_dock.accept_created_chat(conversation) {
-            if let (Some(id), Some(text)) = (created, self.companion_dock.pending_text.take()) {
+            if let (Some(id), Some(text)) = (created, text) {
                 self.ensure_chat_composer(&id, cx);
                 if let Some(input) = self.chat_composer_inputs.get(&id).cloned() {
                     input.update(cx, |input, cx| input.set_value(text, cx));

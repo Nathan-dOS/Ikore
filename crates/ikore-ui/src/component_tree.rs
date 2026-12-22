@@ -426,6 +426,8 @@ fn diff_note(
                 .child(
                     div()
                         .id(SharedString::from(format!("{path}:open")))
+                        .tab_index(0)
+                        .focus_visible(|name| name.underline())
                         .max_w_full()
                         .truncate()
                         .cursor_pointer()
@@ -629,6 +631,8 @@ fn file_list(
             };
             div()
                 .id(SharedString::from(format!("{path}:file:{index}")))
+                .tab_index(0)
+                .focus_visible(|row| row.bg(theme::surface_hover()))
                 .min_h(px(24.0))
                 .flex()
                 .items_center()

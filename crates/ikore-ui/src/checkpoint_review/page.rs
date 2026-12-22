@@ -520,6 +520,8 @@ fn files(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
                 .px(px(8.0))
                 .rounded(px(7.0))
                 .cursor_pointer()
+                .tab_index(0)
+                .focus_visible(|row| row.bg(theme::surface_hover()))
                 .when(selected, |row| row.bg(theme::surface_hover()))
                 .hover(|row| row.bg(theme::surface_hover()))
                 .tooltip(text_tooltip(file.path.clone()))
@@ -615,7 +617,9 @@ fn main_part(review: &CheckpointReview, cx: &mut Context<AppModel>) -> AnyElemen
         ))
         .into_any_element();
     }
-    if review.loading {
+    if review.loading
+        || review.opening && matches!(review.file(), Some(file) if file.lines().is_empty())
+    {
         return div()
             .debug_selector(|| "review-loading".into())
             .flex_1()
@@ -1203,14 +1207,11 @@ fn answer_bar(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
                 "Not now",
             ),
             ReviewAsk::ApproveWithNotes => (
-                format!(
-                    "{} never sent. Approve anyway?",
-                    if notes == 1 {
-                        "1 note was".to_owned()
-                    } else {
-                        format!("{notes} notes were")
-                    }
-                ),
+                match notes {
+                    0 => "What you wrote was never sent. Approve anyway?".to_owned(),
+                    1 => "1 note was never sent. Approve anyway?".to_owned(),
+                    notes => format!("{notes} notes were never sent. Approve anyway?"),
+                },
                 "Approve anyway",
                 "Not now",
             ),
@@ -1278,7 +1279,7 @@ fn answer_bar(review: &CheckpointReview, cx: &mut Context<AppModel>) -> Div {
             ));
     }
     let notes = review.unsent();
-    let general = !review.general.read(cx).value().trim().is_empty();
+    let general = review.is_writing(cx);
     let can = review.can_answer();
     // With something to send, sending it is the next step; without, approving is.
     let sends = notes > 0 || general;

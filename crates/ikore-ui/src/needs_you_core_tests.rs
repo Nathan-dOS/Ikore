@@ -12,7 +12,7 @@ use ikore_core::persistence_service::{
 };
 use ikore_test_support::CoreTestHarness;
 use ikore_test_support::waiting_checkpoint::{
-    WaitingCheckpoint, Write, visualizer_wrote, waits_for_quota,
+    WaitingCheckpoint, Write, question_batch, visualizer_wrote, waits_for_quota,
 };
 
 use crate::app_model::{AppModel, AppView};
@@ -268,8 +268,11 @@ fn line_notes_and_the_general_one_go_to_the_agent_in_one_batch(cx: &mut TestAppC
     screen.press("down down down down n");
     screen.visual.simulate_input("Say why it failed.");
     screen.press("enter");
-    let notes = screen.persistence().checkpoint_notes("login-cp").unwrap();
-    assert_eq!(notes.len(), 1);
+    let persistence = screen.persistence();
+    screen.wait("the note is written", |_| {
+        persistence.checkpoint_notes("login-cp").unwrap().len() == 1
+    });
+    let notes = persistence.checkpoint_notes("login-cp").unwrap();
     assert_eq!(
         (notes[0].line_start, notes[0].excerpt.trim(), notes[0].sent),
         (4, "argon2::verify(pass)", false)
@@ -363,4 +366,38 @@ fn the_presentation_of_the_visualizer_joins_an_open_review(cx: &mut TestAppConte
             .debug_bounds("tree-written:review-agent")
             .is_some()
     );
+}
+
+/// The questions of one batch come one after the other under the keyboard, and the agent goes on
+/// only after the last (`R70`).
+#[gpui::test]
+fn the_questions_of_a_batch_are_answered_one_after_the_other(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(cx);
+    question_batch(&screen.harness, "asks-cp", &["First?", "Second?", "Third?"]);
+    screen.refresh();
+    let place = |m: &AppModel| match m
+        .needs_you
+        .item("checkpoint:asks-cp")
+        .map(|item| &item.need)
+    {
+        Some(Need::Question {
+            position, total, ..
+        }) => Some((*position, *total)),
+        _ => None,
+    };
+    screen.wait("the batch is read", |m| place(m) == Some((0, 3)));
+    screen.model.update(screen.visual, |m, cx| {
+        m.open_needs_you(Some("checkpoint:asks-cp".into()), cx);
+    });
+    screen.visual.run_until_parked();
+    for next in 1..3 {
+        screen.press("1");
+        screen.wait("the next question", |m| place(m) == Some((next, 3)));
+        screen.model.read_with(screen.visual, |m, _| {
+            assert_eq!(m.needs_you.lit.as_deref(), Some("checkpoint:asks-cp"));
+        });
+    }
+    screen.press("1");
+    screen.wait("the batch is over", |m| place(m).is_none());
+    assert_eq!(screen.state("asks-cp"), "answered");
 }

@@ -556,3 +556,149 @@ fn something_new_glows_on_the_counter_and_opens_nothing(cx: &mut TestAppContext)
         assert!(!m.needs_you.open && !m.companion_dock.open);
     });
 }
+
+/// What the developer wrote survives `Ctrl+J`, a click on another entry, `Esc` and closing the
+/// card, and comes back where it was written.
+#[gpui::test]
+fn a_text_not_sent_is_never_lost(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx, items());
+    let write = |visual: &mut VisualTestContext| {
+        model.update(visual, |m, cx| {
+            if !m.needs_you.open {
+                m.open_needs_you(Some(SMALL.into()), cx);
+            }
+            m.light_need(SMALL, cx);
+        });
+        settle(&model, visual);
+        let adjust = visual
+            .debug_bounds("need-act:checkpoint:demo-small:adjust")
+            .unwrap();
+        visual.simulate_click(adjust.center(), gpui::Modifiers::default());
+        settle(&model, visual);
+    };
+    let text = |visual: &VisualTestContext| {
+        model.read_with(visual, |m, cx| {
+            m.needs_you
+                .draft
+                .as_ref()
+                .map(|draft| draft.input.read(cx).value().to_owned())
+        })
+    };
+    write(visual);
+    visual.simulate_input("Ten lines of thought");
+    visual.run_until_parked();
+    press(visual, "ctrl-j");
+    assert_eq!(text(visual), None);
+    write(visual);
+    assert_eq!(text(visual).as_deref(), Some("Ten lines of thought"));
+    press(visual, "escape escape");
+    assert!(!model.read_with(visual, |m, _| m.needs_you.open));
+    write(visual);
+    assert_eq!(text(visual).as_deref(), Some("Ten lines of thought"));
+    press(visual, "enter");
+    assert!(!ids(&model, visual).contains(&SMALL.to_owned()));
+    assert!(model.read_with(visual, |m, _| {
+        m.needs_you.kept(SMALL, "adjustment").is_none()
+    }));
+}
+
+/// A key held down answers one thing, not every one that takes its place.
+#[gpui::test]
+fn holding_enter_answers_once(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx, items());
+    model.update(visual, |m, cx| m.open_needs_you(Some(SMALL.into()), cx));
+    visual.run_until_parked();
+    let enter = |held| gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: held,
+    };
+    visual.simulate_event(enter(false));
+    for _ in 0..5 {
+        visual.simulate_event(enter(true));
+    }
+    visual.run_until_parked();
+    assert_eq!(ids(&model, visual).len(), 4);
+}
+
+/// `Ctrl+Enter` runs the next step of a screen, never of one the card or a review covers.
+#[gpui::test]
+fn the_screen_under_the_card_takes_no_shortcut(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx, items());
+    let place = |visual: &VisualTestContext| {
+        model.read_with(visual, |m, _| (m.active_view(), m.forge.new_open))
+    };
+    let before = place(visual);
+    model.update(visual, |m, cx| m.open_needs_you(None, cx));
+    visual.run_until_parked();
+    press(visual, "ctrl-enter");
+    assert_eq!(place(visual), before);
+    model.update(visual, |m, cx| m.open_need_review(BIG, cx));
+    visual.run_until_parked();
+    press(visual, "ctrl-enter");
+    assert_eq!(place(visual), before);
+    assert!(model.read_with(visual, |m, _| m.checkpoint_review.is_some()));
+}
+
+/// The plan of a feature is answered in the Forge: a plain approval would skip its checks.
+#[test]
+fn a_checkpoint_of_create_feature_is_not_approved_from_the_card() {
+    for index in [0, 1, 4] {
+        let item = NeedsYouItem {
+            creation_of: Some("feature".into()),
+            ..items()[index].clone()
+        };
+        let choices = choices(&item);
+        assert!(choices.iter().any(|choice| choice.act == Act::Open));
+        assert!(
+            !choices
+                .iter()
+                .any(|choice| matches!(choice.act, Act::Approve | Act::Review | Act::Write(_))),
+            "{choices:?}"
+        );
+    }
+}
+
+/// A decision of another project opens its project, and the visit has a way back.
+#[gpui::test]
+fn a_decision_of_another_project_is_visited(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx, Vec::new());
+    model.update(visual, |m, cx| {
+        crate::visual_qa::seed_offline_shell_fixture(m, cx);
+        m.select_view(AppView::Agents, cx);
+    });
+    visual.run_until_parked();
+    let base = every_need()
+        .into_iter()
+        .find_map(|item| match item.need {
+            Need::Decision(ref decision) if decision.kind == PendingDecisionKind::BaseReview => {
+                let mut item = item.clone();
+                item.project_id = "proj-store".into();
+                if let Need::Decision(decision) = &mut item.need {
+                    decision.project_id = "proj-store".into();
+                }
+                Some(item)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let id = base.id.clone();
+    let here = model.read_with(visual, |m, cx| m.open_project_id(cx));
+    visual.update(|window, cx| {
+        model.update(cx, |m, cx| {
+            m.needs_you.seed(vec![base]);
+            m.go_to_need(&id, window, cx);
+        });
+    });
+    visual.run_until_parked();
+    model.read_with(visual, |m, cx| {
+        assert_eq!(m.open_project_id(cx).as_deref(), Some("proj-store"));
+        assert_eq!(m.active_view(), AppView::Pulsations);
+        assert!(m.visit.is_some());
+    });
+    press(visual, "escape");
+    model.read_with(visual, |m, cx| {
+        assert_eq!(m.open_project_id(cx), here);
+        assert_eq!(m.active_view(), AppView::Agents);
+        assert!(m.visit.is_none());
+    });
+}

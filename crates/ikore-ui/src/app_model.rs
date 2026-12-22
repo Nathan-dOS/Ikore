@@ -613,6 +613,10 @@ pub struct AppModel {
     /// The place a visit comes back to, and the one it is coming back to now (`N163`).
     pub(crate) visit: Option<crate::checkpoint_review::visit::Visit>,
     pub(crate) visit_landing: Option<crate::checkpoint_review::visit::Place>,
+    /// The visit is on its way there: what it opens does not end it.
+    pub(crate) visit_opening: Option<std::time::Instant>,
+    /// A decision to show once its project is open.
+    pub(crate) visit_decision: Option<ikore_core::orchestration::decisions::PendingDecision>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1197,6 +1201,8 @@ impl AppModel {
             checkpoint_review: None,
             visit: None,
             visit_landing: None,
+            visit_opening: None,
+            visit_decision: None,
             _subscriptions: subscriptions,
         }
     }
@@ -9263,7 +9269,7 @@ impl AppModel {
         // What the last project had open goes away before a run of this one is opened.
         self.reset_pipelines_v4_for_project_switch(cx);
         self.apply_pending_sidebar_session(&restored.project_id, cx);
-        self.land_visit(&restored.project_id, cx);
+        self.arrive_at_visit(&restored.project_id, cx);
         let active_view = self.active_view;
         self.needs_resync = false;
         self.session_dirty = false;

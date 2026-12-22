@@ -584,13 +584,21 @@ impl Render for AppModel {
                 model.dispatch_ui_command(UiCommand::NextNeedsYou, "shortcut", window, cx);
             }))
             .on_action(cx.listener(|model, _: &PreviousSection, _, cx| {
-                model.cycle_current_section(-1, cx);
+                if !model.covers_the_screen() {
+                    model.cycle_current_section(-1, cx);
+                }
             }))
             .on_action(cx.listener(|model, _: &NextSection, _, cx| {
-                model.cycle_current_section(1, cx);
+                if !model.covers_the_screen() {
+                    model.cycle_current_section(1, cx);
+                }
             }))
             .on_action(cx.listener(|model, _: &RunPrimaryFlowStep, window, cx| {
-                if model.settings_modal.open || model.command_palette.open {
+                // What lies over the screen has its own answers: the ones under it stay put.
+                if model.settings_modal.open
+                    || model.command_palette.open
+                    || model.covers_the_screen()
+                {
                     return;
                 }
                 if model.active_view() == AppView::Canvas && model.canvas.editing_label.is_some() {

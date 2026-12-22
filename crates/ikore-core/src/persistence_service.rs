@@ -139,8 +139,8 @@ pub use project_sessions::{
 #[path = "orchestration/needs_you.rs"]
 mod needs_you;
 pub use needs_you::{
-    ChangedFile, FeatureAsk, Held, LoopFailure, Need, NeedsYouItem, QuotaWait, ReviewSize,
-    WaitingRun,
+    ChangedFile, FeatureAsk, Held, LoopFailure, Need, NeedsYou, NeedsYouItem, QuotaWait,
+    ReviewSize, WaitingRun,
 };
 #[path = "orchestration/activity_events.rs"]
 mod activity_events;
@@ -5438,7 +5438,7 @@ impl PersistenceService {
         tx.execute("UPDATE stage_failure_requests SET decision='abort',resolved_at=?2,updated_at=?2 WHERE pulsation_id=?1 AND decision IS NULL",params![pulse,now])?;
         tx.execute("UPDATE cli_fallback_requests SET decision='cancel',resolved_at=?2,updated_at=?2 WHERE pulsation_id=?1 AND decision IS NULL",params![pulse,now])?;
         tx.execute(
-            "UPDATE quota_wait_states SET status='cancelled',updated_at=?2 WHERE execution_id=?1 AND status IN ('waiting','needs_human')",
+            "UPDATE quota_wait_states SET status='cancelled',updated_at=?2 WHERE execution_id=?1 AND status IN ('waiting','needs_human','poisoned')",
             params![pulse, now],
         )?;
         tx.execute(

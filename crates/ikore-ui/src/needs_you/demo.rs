@@ -83,6 +83,7 @@ fn item(
         agent: agent.map(str::to_owned),
         since: Some(ago(minutes)),
         held: Held::default(),
+        creation_of: None,
         need,
     }
 }

@@ -128,7 +128,7 @@ impl Fixture {
     }
 
     fn waits(&self) -> Vec<NeedsYouItem> {
-        self.service.needs_you(&HashMap::new()).unwrap()
+        self.service.needs_you(&HashMap::new()).unwrap().items
     }
 }
 
@@ -252,7 +252,7 @@ fn a_review_is_counted_once_and_a_big_one_says_so() {
             ..ReviewSize::default()
         },
     )]);
-    let again = f.service.needs_you(&known).unwrap();
+    let again = f.service.needs_you(&known).unwrap().items;
     assert!(matches!(&again[0].need, Need::Review { size, .. } if size.added == 7));
 }
 
@@ -438,4 +438,45 @@ fn the_last_writer_of_a_line_is_its_author_and_the_untouched_ones_are_from_befor
         matches!(&authors[1], Author::Agent { name, version, .. } if name == "Fixer" && version == "v2")
     );
     assert_eq!(authors[2], Author::Developer);
+}
+
+#[test]
+fn a_project_that_cannot_be_read_is_named_and_hides_no_other() {
+    let f = Fixture::new();
+    let (ikore, shop) = (f.project("ikore"), f.project("shop"));
+    f.run(&ikore, "fine", false);
+    f.checkpoint(&ikore, "fine", "agent_review", "2026-12-22T09:00:00Z", None);
+    f.sql(
+        "INSERT INTO forge_features
+           (id, project_id, title, original_idea, state, brief_json, evaluation_json, created_at,
+            updated_at)
+         VALUES ('broken', ?1, 'Broken', 'idea', 'incubating', '{}', '{}', 'now', 'now')",
+        [&shop],
+    );
+    let db = f.service.connection().unwrap();
+    db.execute_batch(
+        "PRAGMA ignore_check_constraints=ON;
+         UPDATE forge_features SET brief_json='not json' WHERE id='broken';",
+    )
+    .unwrap();
+    drop(db);
+    let read = f.service.needs_you(&HashMap::new()).unwrap();
+    assert_eq!(read.items.len(), 1);
+    assert_eq!(read.unread, [shop]);
+}
+
+#[test]
+fn the_quota_wait_of_a_run_that_ended_waits_for_nobody() {
+    let f = Fixture::new();
+    let project = f.project("ikore");
+    f.run(&project, "over", false);
+    f.sql(
+        "INSERT INTO quota_wait_states
+           (execution_id, project_id, backend, account_id, priority, status, created_at, updated_at)
+         VALUES ('over', ?1, 'claude', 'work', 'developer', 'poisoned', 'now', 'now')",
+        [&project],
+    );
+    assert_eq!(f.waits().len(), 1);
+    f.sql("UPDATE pipeline_executions SET status='cancelled'", []);
+    assert!(f.waits().is_empty());
 }

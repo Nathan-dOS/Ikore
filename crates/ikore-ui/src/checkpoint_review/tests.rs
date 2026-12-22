@@ -392,3 +392,116 @@ fn navigating_leaves_the_review(cx: &mut TestAppContext) {
         assert!(m.checkpoint_review.is_none());
     });
 }
+
+fn general(model: &Entity<AppModel>, visual: &VisualTestContext) -> String {
+    model.read_with(visual, |m, cx| {
+        let review = m.checkpoint_review.as_ref().unwrap();
+        review.general.read(cx).value().to_owned()
+    })
+}
+
+/// Closing the page, going to another review or to another file loses nothing that was written.
+#[gpui::test]
+fn the_page_keeps_what_was_written_on_it(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx);
+    let set = |visual: &mut VisualTestContext, text: &str| {
+        model.update(visual, |m, cx| {
+            let input = m.checkpoint_review.as_ref().unwrap().general.clone();
+            input.update(cx, |input, cx| input.set_value(text, cx));
+        });
+        visual.run_until_parked();
+    };
+    model.update(visual, |m, cx| m.open_need_review(BIG, cx));
+    visual.run_until_parked();
+    set(visual, "Good direction");
+    // A note still open is kept when another file is opened.
+    press(visual, "down n");
+    visual.simulate_input("half a note");
+    visual.run_until_parked();
+    model.update(visual, |m, cx| m.select_review_file(2, cx));
+    visual.run_until_parked();
+    read(&model, visual, |review| {
+        assert!(review.draft.is_none());
+        assert_eq!(review.notes.last().unwrap().comment, "half a note");
+    });
+    // The edited result comes back too.
+    click(visual, "review-edit");
+    model.update(visual, |m, cx| {
+        let input = m
+            .checkpoint_review
+            .as_ref()
+            .unwrap()
+            .result
+            .clone()
+            .unwrap();
+        input.update(cx, |input, cx| input.set_value("My version", cx));
+    });
+    visual.run_until_parked();
+    press(visual, "escape");
+    assert!(read(&model, visual, |review| review.result.is_none()));
+    model.update(visual, |m, cx| {
+        m.open_need_review(crate::needs_you::demo::SMALL, cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(general(&model, visual), "");
+    model.update(visual, |m, cx| m.open_need_review(BIG, cx));
+    visual.run_until_parked();
+    assert_eq!(general(&model, visual), "Good direction");
+    click(visual, "review-edit");
+    model.read_with(visual, |m, cx| {
+        let result = m
+            .checkpoint_review
+            .as_ref()
+            .unwrap()
+            .result
+            .clone()
+            .unwrap();
+        assert_eq!(result.read(cx).value(), "My version");
+    });
+}
+
+/// A general note is something the agent would never get: approving asks about it too.
+#[gpui::test]
+fn approving_over_a_general_note_asks_first(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx);
+    model.update(visual, |m, cx| {
+        m.open_need_review(BIG, cx);
+        let review = m.checkpoint_review.as_mut().unwrap();
+        review.notes.clear();
+        let input = review.general.clone();
+        input.update(cx, |input, cx| input.set_value("Wait", cx));
+    });
+    visual.run_until_parked();
+    click(visual, "review-approve");
+    assert_eq!(
+        read(&model, visual, |review| review.asking),
+        Some(ReviewAsk::ApproveWithNotes)
+    );
+}
+
+/// An unsent note emptied by keyboard is taken back.
+#[gpui::test]
+fn an_emptied_note_is_taken_back(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx);
+    model.update(visual, |m, cx| m.open_need_review(BIG, cx));
+    visual.run_until_parked();
+    press(visual, "down n");
+    visual.simulate_input("x");
+    press(visual, "enter n");
+    assert_eq!(read(&model, visual, CheckpointReview::unsent), 2);
+    press(visual, "backspace enter");
+    assert_eq!(read(&model, visual, CheckpointReview::unsent), 1);
+}
+
+/// It only looked answered: when the checkpoint is back on the list, the page answers again.
+#[gpui::test]
+fn a_review_that_comes_back_can_be_answered(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx);
+    model.update(visual, |m, cx| {
+        m.open_need_review(BIG, cx);
+        m.take_needs(Vec::new(), Vec::new(), true, cx);
+        assert!(m.checkpoint_review.as_ref().unwrap().closed.is_some());
+        m.take_needs(items(), Vec::new(), true, cx);
+        assert!(m.checkpoint_review.as_ref().unwrap().can_answer());
+    });
+}

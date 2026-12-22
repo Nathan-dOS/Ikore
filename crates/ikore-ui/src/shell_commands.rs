@@ -347,18 +347,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> UiCommandReceipt {
         let command_name = command.name();
-        if source != "projects-sidebar-session" {
-            match &command {
-                UiCommand::Navigate(_)
-                | UiCommand::NavigateFromHome(_)
-                | UiCommand::BackToHome
-                | UiCommand::SelectProject { .. } => {
-                    self.forget_visit();
-                    self.leave_checkpoint_review(cx);
-                }
-                _ => {}
-            }
-        }
+        self.left_by_hand(&command, cx);
         let (ok, summary) = match command {
             UiCommand::Navigate(view) => {
                 self.navigate_with_transition(view, false, cx);
@@ -507,6 +496,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> UiCommandReceipt {
         let command_name = command.name();
+        self.left_by_hand(&command, cx);
         let (ok, summary) = match command {
             UiCommand::Navigate(view) => {
                 self.navigate_with_transition(view, false, cx);
@@ -638,6 +628,22 @@ impl AppModel {
             true,
             format!("Accepted domain command {}", command.command_id.as_str()),
         )
+    }
+
+    /// A command that goes to another place ends the visit and takes the review away, unless it
+    /// is the visit itself on its way.
+    fn left_by_hand(&mut self, command: &UiCommand, cx: &mut Context<Self>) {
+        let leaves = matches!(
+            command,
+            UiCommand::Navigate(_)
+                | UiCommand::NavigateFromHome(_)
+                | UiCommand::BackToHome
+                | UiCommand::SelectProject { .. }
+        );
+        if leaves && !self.is_opening_visit() {
+            self.forget_visit();
+            self.leave_checkpoint_review(cx);
+        }
     }
 
     pub(crate) fn navigate_with_transition(
@@ -997,7 +1003,8 @@ impl AppModel {
     pub(crate) fn total_needs_you_count(&self, cx: &gpui::App) -> usize {
         let badges = self.sidebar_badges(cx);
         if self.needs_you.loaded {
-            return self.needs_you.count() + badges.clarifications;
+            // The list has the clarifications too.
+            return self.needs_you.count();
         }
         badges.engine_pending_decisions
             + badges.agent_fallbacks

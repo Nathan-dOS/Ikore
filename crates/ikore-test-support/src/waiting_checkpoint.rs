@@ -165,3 +165,28 @@ pub fn waits_for_quota(harness: &CoreTestHarness, project: &str, run: &str, unti
         )
         .expect("fixture quota wait");
 }
+
+/// The agent of a question checkpoint asked several at once; the first one shows.
+pub fn question_batch(harness: &CoreTestHarness, checkpoint: &str, prompts: &[&str]) {
+    let questions: Vec<serde_json::Value> = prompts
+        .iter()
+        .map(|prompt| {
+            serde_json::json!({
+                "prompt": prompt,
+                "options": [{"label": "Yes", "recommended": true}, {"label": "No"}],
+            })
+        })
+        .collect();
+    let db = Connection::open(harness.data_dir().join("ikore.db")).expect("fixture database");
+    db.execute(
+        "UPDATE pipeline_checkpoints SET question_json=?2 WHERE id=?1",
+        params![checkpoint, questions[0].to_string()],
+    )
+    .expect("fixture question");
+    db.execute(
+        "INSERT INTO pipeline_question_batches(checkpoint_id, questions_json, updated_at)
+         VALUES(?1, ?2, '2026-12-22T11:00:00Z')",
+        params![checkpoint, serde_json::Value::from(questions).to_string()],
+    )
+    .expect("fixture batch");
+}

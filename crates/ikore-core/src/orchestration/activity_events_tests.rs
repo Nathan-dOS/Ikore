@@ -112,3 +112,35 @@ fn a_new_reader_starts_at_the_end_and_a_missed_run_says_nothing() {
     assert!(f.read(&mut cursor).is_empty());
     assert_eq!(cursor.schedule, 2);
 }
+
+#[test]
+fn a_reading_cut_short_keeps_the_order_and_loses_nothing() {
+    let f = fixture();
+    let mut cursor = f.service.event_cursor().unwrap();
+    for n in 0..MAX_EVENTS + 5 {
+        f.notify(
+            "execution_completed",
+            &format!("{n}"),
+            &format!("2026-12-22T10:{:02}:{:02}Z", n / 60, n % 60),
+        );
+    }
+    f.schedule(1, "started", "2026-12-22T11:00:00Z");
+    let first = f.read(&mut cursor);
+    assert_eq!(first.len(), MAX_EVENTS);
+    assert!(!first.contains(&NIGHTLY.to_owned()));
+    let rest = f.read(&mut cursor);
+    assert_eq!(rest.len(), 6);
+    assert_eq!(rest[5], NIGHTLY);
+    assert!(f.read(&mut cursor).is_empty());
+}
+
+#[test]
+fn what_started_before_the_first_reading_is_the_past_even_over_one_still_due() {
+    let f = fixture();
+    f.schedule(1, "due", "2026-12-22T10:00:00Z");
+    f.schedule(2, "started", "2026-12-22T10:01:00Z");
+    let mut cursor = f.service.event_cursor().unwrap();
+    assert!(f.read(&mut cursor).is_empty());
+    f.schedule(1, "started", "2026-12-22T10:03:00Z");
+    assert_eq!(f.read(&mut cursor), [NIGHTLY]);
+}

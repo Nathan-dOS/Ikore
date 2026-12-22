@@ -165,7 +165,19 @@ pub struct NeedsYouItem {
     pub agent: Option<String>,
     pub since: Option<String>,
     pub held: Held,
+    /// The feature a run of "Create feature" is about. Its checkpoints are answered in the
+    /// Forge, whose own checks a plain approval would skip.
+    pub creation_of: Option<String>,
     pub need: Need,
+}
+
+/// One reading of everything that waits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeedsYou {
+    pub items: Vec<NeedsYouItem>,
+    /// Projects that could not be read now. What waits in them is unknown, not answered.
+    pub unread: Vec<String>,
 }
 
 impl NeedsYouItem {
@@ -362,25 +374,25 @@ impl PersistenceService {
     /// Everything that waits for the developer. `known` are the sizes already counted, by
     /// checkpoint: counting a diff is the only expensive part, and a waiting diff only changes
     /// when the developer edits it.
-    pub fn needs_you(
-        &self,
-        known: &HashMap<String, ReviewSize>,
-    ) -> Result<Vec<NeedsYouItem>, Error> {
+    pub fn needs_you(&self, known: &HashMap<String, ReviewSize>) -> Result<NeedsYou, Error> {
         let projects: Vec<(String, String)> = self
             .connection()?
             .prepare("SELECT id, name FROM projects WHERE is_archived=0")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
-        let mut items = Vec::new();
+        let mut read = NeedsYou::default();
         for (project_id, project_name) in projects {
             // One project that cannot be read never hides the others.
             match self.project_needs(&project_id, &project_name, known) {
-                Ok(mut found) => items.append(&mut found),
-                Err(error) => eprintln!("needs you: {project_id}: {error}"),
+                Ok(mut found) => read.items.append(&mut found),
+                Err(error) => {
+                    eprintln!("needs you: {project_id}: {error}");
+                    read.unread.push(project_id);
+                }
             }
         }
-        rank(&mut items);
-        Ok(items)
+        rank(&mut read.items);
+        Ok(read)
     }
 
     fn project_needs(
@@ -398,6 +410,7 @@ impl PersistenceService {
             agent: None,
             since: None,
             held: Held::default(),
+            creation_of: None,
             need,
         };
 
@@ -410,6 +423,13 @@ impl PersistenceService {
             let (run, name) = pipeline_run(&db, &execution, Some(&agent))?
                 .map_or((None, None), |(run, name)| (Some(run), name));
             let held = held_by(&db, project_id, &execution, checkpoint.files_held.len())?;
+            let creation_of = db
+                .query_row(
+                    "SELECT feature_id FROM forge_creations WHERE execution_id=?1",
+                    [&execution],
+                    |row| row.get(0),
+                )
+                .optional()?;
             let (id, since) = (
                 format!("checkpoint:{}", checkpoint.id),
                 checkpoint.created_at.clone(),
@@ -445,6 +465,7 @@ impl PersistenceService {
                 agent: name,
                 since: Some(since),
                 held,
+                creation_of,
                 ..item(id, need)
             });
         }
@@ -498,6 +519,18 @@ impl PersistenceService {
                 QuotaWaitStatus::NeedsHuman | QuotaWaitStatus::Poisoned => true,
                 QuotaWaitStatus::Resumed | QuotaWaitStatus::Cancelled => continue,
             };
+            // A run that ended by another way left its wait behind.
+            let ended: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_executions WHERE id=?1
+                                  AND status IN ('completed', 'failed', 'cancelled'))
+                     OR EXISTS(SELECT 1 FROM pulsations WHERE id=?1
+                                  AND status IN ('done', 'failed'))",
+                [&wait.execution_id],
+                |row| row.get(0),
+            )?;
+            if ended {
+                continue;
+            }
             let run = match pipeline_run(&db, &wait.execution_id, None)? {
                 Some((run, _)) => Some(run),
                 None => pulsation_run(&db, &wait.execution_id)?,

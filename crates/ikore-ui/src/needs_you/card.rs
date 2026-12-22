@@ -180,7 +180,8 @@ pub(crate) fn overlay(
         .on_key_down(cx.listener(on_key))
         .child(header(state, waiting.len()))
         .when(waiting.is_empty(), |card| card.child(nothing(model)))
-        .when(!waiting.is_empty(), |card| card.child(list));
+        .when(!waiting.is_empty(), |card| card.child(list))
+        .children(unread(model));
     Some(
         div()
             .absolute()
@@ -215,6 +216,12 @@ fn on_key(
     }
     // A text keeps its keys, and a focused button keeps Enter: it is the developer's choice.
     if model.needs_you.draft.is_some() || !model.needs_you.focus.is_focused(window) {
+        return;
+    }
+    // A key held down walks the list, but answers only once: the next entry was not read yet.
+    let answers = key == "enter" || key.parse::<usize>().is_ok();
+    if event.is_held && answers {
+        cx.stop_propagation();
         return;
     }
     let handled = match key {
@@ -267,6 +274,37 @@ fn header(state: &NeedsYouState, count: usize) -> Div {
             "needs-card",
             "What holds more runs comes first, then what waits the longest. The first answer counts, wherever it is given.",
         ))
+    })
+}
+
+/// A project that cannot be read keeps what it had, and says so.
+fn unread(model: &AppModel) -> Option<Div> {
+    let unread = &model.needs_you.unread;
+    let names: Vec<&str> = model
+        .projects_sidebar
+        .projects
+        .iter()
+        .filter(|entry| unread.contains(&entry.project.id))
+        .map(|entry| entry.project.name.as_str())
+        .collect();
+    (!unread.is_empty()).then(|| {
+        div()
+            .debug_selector(|| "needs-unread".into())
+            .flex_shrink_0()
+            .px(px(16.0))
+            .py(px(9.0))
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .gap(px(7.0))
+            .text_size(px(12.0))
+            .text_color(theme::text_muted())
+            .child(icon(Icon::TriangleAlert, px(13.0), theme::warning()))
+            .child(match names.as_slice() {
+                [] => "A project could not be read now. Trying again.".to_owned(),
+                names => format!("{} could not be read now. Trying again.", names.join(", ")),
+            })
     })
 }
 
@@ -338,13 +376,7 @@ fn entry(
                     ))
                 })
                 .on_click(cx.listener(move |model, _, _, cx| {
-                    let state = &mut model.needs_you;
-                    if state.lit.as_deref() != Some(&hovered) {
-                        state.lit = Some(hovered.clone());
-                        state.asking = None;
-                        state.draft = None;
-                        cx.notify();
-                    }
+                    model.light_need(&hovered, cx);
                 }))
         })
         .flex()

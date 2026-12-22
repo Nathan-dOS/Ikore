@@ -15,7 +15,10 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, ListAlignment, ListOffset, ListState, SharedString,
     Subscription, Task, Window, prelude::*, px,
 };
-use ikore_core::persistence_service::{CheckpointDecision, CheckpointNoteView, Need, NeedsYouItem};
+use ikore_core::persistence_service::{
+    CheckpointDecision, CheckpointNoteView, Need, NeedsYouItem, PersistenceService,
+    PersistenceServiceError,
+};
 
 use crate::app_model::AppModel;
 use crate::needs_you::settled;
@@ -29,6 +32,47 @@ pub(crate) struct NoteDraft {
     pub(crate) note: Option<String>,
     pub(crate) input: Entity<NativeTextInput>,
     _submit: Subscription,
+}
+
+/// A note on its way to the host.
+struct NoteWrite {
+    checkpoint: String,
+    note: Option<String>,
+    target: Target,
+    excerpt: String,
+    text: String,
+}
+
+impl NoteWrite {
+    fn apply(self, persistence: &PersistenceService) -> Result<(), PersistenceServiceError> {
+        // A note the host does not know yet was written on this page a moment ago.
+        let known = match &self.note {
+            Some(id) if id.starts_with("new-") => persistence
+                .checkpoint_notes(&self.checkpoint)?
+                .into_iter()
+                .rev()
+                .find(|note| {
+                    !note.sent
+                        && note.path == self.target.path
+                        && (note.line_start, note.line_end) == (self.target.start, self.target.end)
+                })
+                .map(|note| note.id),
+            id => id.clone(),
+        };
+        match known {
+            Some(id) => persistence.edit_checkpoint_note(&id, &self.text),
+            None => persistence
+                .add_checkpoint_note(
+                    &self.checkpoint,
+                    &self.target.path,
+                    self.target.start,
+                    self.target.end,
+                    &self.excerpt,
+                    &self.text,
+                )
+                .map(|_| ()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +110,8 @@ pub(crate) struct CheckpointReview {
     /// The result of the agent being edited.
     pub(crate) result: Option<Entity<NativeTextInput>>,
     pub(crate) output: String,
+    /// A file held back for its size is being read.
+    pub(crate) opening: bool,
     pub(crate) asking: Option<ReviewAsk>,
     pub(crate) sending: bool,
     pub(crate) error: Option<SharedString>,
@@ -80,7 +126,9 @@ pub(crate) struct CheckpointReview {
     return_focus: Option<FocusHandle>,
     pub(crate) files_scroll: gpui::ScrollHandle,
     tasks: Vec<Task<()>>,
-    _general: Subscription,
+    /// Resolves when the last change of the notes reached the host.
+    note_writes: Option<tokio::sync::oneshot::Receiver<()>>,
+    _general: [Subscription; 2],
 }
 
 /// What a reading of the core brings to the page.
@@ -98,7 +146,11 @@ impl CheckpointReview {
                 .compact()
                 .max_rows(3)
         });
-        let subscription = cx.observe(&general, |_, _, cx| cx.notify());
+        // Enter in the general note asks for the adjustment, as in the quick card.
+        let subscription = cx.subscribe(&general, |model, _, _: &Submit, cx| {
+            model.send_review_notes(cx);
+        });
+        let redraw = cx.observe(&general, |_, _, cx| cx.notify());
         Self {
             item,
             files: Vec::new(),
@@ -115,6 +167,7 @@ impl CheckpointReview {
             general,
             result: None,
             output: String::new(),
+            opening: false,
             asking: None,
             sending: false,
             error: None,
@@ -126,12 +179,23 @@ impl CheckpointReview {
             return_focus: None,
             files_scroll: gpui::ScrollHandle::new(),
             tasks: Vec::new(),
-            _general: subscription,
+            note_writes: None,
+            _general: [subscription, redraw],
         }
     }
 
     pub(crate) fn file(&self) -> Option<&FileDiff> {
         self.files.get(self.selected)
+    }
+
+    /// The developer is writing something the agent would not get if they approved now.
+    fn is_writing(&self, cx: &gpui::App) -> bool {
+        let filled = |input: &Entity<NativeTextInput>| !input.read(cx).value().trim().is_empty();
+        filled(&self.general)
+            || self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| filled(&draft.input))
     }
 
     pub(crate) fn unsent(&self) -> usize {
@@ -272,8 +336,19 @@ impl AppModel {
         }
         let back = self.needs_you.take_return_focus();
         self.close_needs_you(cx);
+        // Another review may be open: what was written on it is kept, and the keyboard goes back
+        // to where it was before the first one.
+        let back = self
+            .put_review_away(cx)
+            .and_then(|review| review.return_focus)
+            .or(back);
         let mut review = CheckpointReview::new(item, cx);
         review.return_focus = back;
+        if let Some(text) = self.needs_you.kept(id, "general") {
+            review
+                .general
+                .update(cx, |input, cx| input.set_value(text, cx));
+        }
         self.checkpoint_review = Some(review);
         self.load_checkpoint_review(cx);
         cx.notify();
@@ -358,11 +433,14 @@ impl AppModel {
             return;
         };
         match self.needs_you.item(&review.item.id) {
-            Some(item) if *item != review.item => {
-                review.item = item.clone();
-                cx.notify();
+            Some(item) => {
+                if *item != review.item || review.closed.is_some() {
+                    review.item = item.clone();
+                    // It only looked answered: it waits again.
+                    review.closed = None;
+                    cx.notify();
+                }
             }
-            Some(_) => {}
             None if review.closed.is_none() && !review.sending => {
                 review.closed = Some(
                     format!(
@@ -382,9 +460,25 @@ impl AppModel {
         }
     }
 
+    /// Takes the page out with everything written on it kept for the next time.
+    fn put_review_away(&mut self, cx: &mut Context<Self>) -> Option<CheckpointReview> {
+        self.keep_open_note(cx);
+        let review = self.checkpoint_review.take()?;
+        if self.needs_you.item(&review.item.id).is_some() {
+            let id = &review.item.id;
+            let general = review.general.read(cx).value().to_owned();
+            self.needs_you.keep(id, "general", general);
+            if let Some(result) = &review.result {
+                let text = result.read(cx).value().to_owned();
+                self.needs_you.keep(id, "result", text);
+            }
+        }
+        Some(review)
+    }
+
     /// Takes the page away. What is under it never moved.
     pub(crate) fn close_checkpoint_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mut review) = self.checkpoint_review.take() {
+        if let Some(mut review) = self.put_review_away(cx) {
             let back = review
                 .return_focus
                 .take()
@@ -396,7 +490,7 @@ impl AppModel {
 
     /// The developer goes to another screen: the page does not follow.
     pub(crate) fn leave_checkpoint_review(&mut self, cx: &mut Context<Self>) {
-        if self.checkpoint_review.take().is_some() {
+        if self.put_review_away(cx).is_some() {
             cx.notify();
         }
     }
@@ -406,8 +500,13 @@ impl AppModel {
         let Some(review) = self.checkpoint_review.as_mut() else {
             return;
         };
-        if review.asking.take().is_some() || review.result.take().is_some() {
+        if review.asking.take().is_some() {
             review.take_focus = Some(TakeFocus::Page);
+        } else if let Some(result) = review.result.take() {
+            // The text comes back when "Edit and approve" opens again.
+            review.take_focus = Some(TakeFocus::Page);
+            let (id, text) = (review.item.id.clone(), result.read(cx).value().to_owned());
+            self.needs_you.keep(&id, "result", text);
         } else if review.draft.take().is_some() {
             review.show_rows(true);
             review.take_focus = Some(TakeFocus::Page);
@@ -421,6 +520,7 @@ impl AppModel {
     }
 
     pub(crate) fn select_review_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.keep_open_note(cx);
         if let Some(review) = self.checkpoint_review.as_mut()
             && index < review.files.len()
             && index != review.selected
@@ -481,7 +581,7 @@ impl AppModel {
             return;
         };
         let id = review.item.id.clone();
-        review.loading = true;
+        review.opening = true;
         let task = cx.spawn(async move |this, cx| {
             let file = cx
                 .background_executor()
@@ -494,7 +594,8 @@ impl AppModel {
                 let Some(review) = model.review_of(&id) else {
                     return;
                 };
-                review.loading = false;
+                review.opening = false;
+                let shown = review.file().is_some_and(|known| known.path == file.path);
                 if let Some(place) = review
                     .files
                     .iter_mut()
@@ -502,7 +603,10 @@ impl AppModel {
                 {
                     *place = file;
                 }
-                review.show_rows(false);
+                // The developer may be reading another file by now.
+                if shown {
+                    review.show_rows(false);
+                }
                 cx.notify();
             });
         });
@@ -598,6 +702,7 @@ impl AppModel {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        self.keep_open_note(cx);
         let input = cx.new(|cx| {
             let mut input = NativeTextInput::new("What should change here?", cx)
                 .multiline()
@@ -623,81 +728,104 @@ impl AppModel {
         cx.notify();
     }
 
+    /// The note being written, ready to be kept. `None` when nothing was written.
+    fn written_note(&self, cx: &gpui::App) -> Option<NoteWrite> {
+        let review = self.checkpoint_review.as_ref()?;
+        let draft = review.draft.as_ref()?;
+        let text = draft.input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return None;
+        }
+        let excerpt = review
+            .files
+            .iter()
+            .find(|file| file.path == draft.target.path)
+            .map(|file| lines::excerpt(file, &draft.target))
+            .unwrap_or_default();
+        Some(NoteWrite {
+            checkpoint: review.item.checkpoint()?.id.clone(),
+            note: draft.note.clone(),
+            target: draft.target.clone(),
+            excerpt,
+            text,
+        })
+    }
+
+    /// Going to another line, file or page keeps the note that was open.
+    fn keep_open_note(&mut self, cx: &mut Context<Self>) {
+        let changed = self.checkpoint_review.as_ref().is_some_and(|review| {
+            review.can_answer()
+                && review.draft.as_ref().is_some_and(|draft| {
+                    let before = draft
+                        .note
+                        .as_ref()
+                        .and_then(|id| review.notes.iter().find(|note| note.id == *id))
+                        .map(|note| note.comment.as_str());
+                    before != Some(draft.input.read(cx).value().trim())
+                })
+        });
+        if changed {
+            self.save_review_note(cx);
+        }
+        if let Some(review) = self.checkpoint_review.as_mut()
+            && review.draft.take().is_some()
+        {
+            review.show_rows(true);
+        }
+    }
+
+    /// Keeps the note, off the interface thread. It is on the page at once; if the host refuses
+    /// it, the page says why and reads the notes again. An unsent note left empty is taken back.
     pub(crate) fn save_review_note(&mut self, cx: &mut Context<Self>) {
+        let Some(write) = self.written_note(cx) else {
+            let emptied = self.checkpoint_review.as_ref().and_then(|review| {
+                let id = review.draft.as_ref()?.note.clone()?;
+                review
+                    .notes
+                    .iter()
+                    .any(|note| note.id == id && !note.sent)
+                    .then_some(id)
+            });
+            if let Some(id) = emptied {
+                if let Some(review) = self.checkpoint_review.as_mut() {
+                    review.draft = None;
+                    review.take_focus = Some(TakeFocus::Page);
+                }
+                self.remove_review_note(&id, cx);
+            }
+            return;
+        };
         let Some(review) = self.checkpoint_review.as_mut() else {
             return;
         };
-        let Some(draft) = &review.draft else {
-            return;
-        };
-        let text = draft.input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
+        match write
+            .note
+            .as_ref()
+            .and_then(|id| review.notes.iter_mut().find(|known| known.id == *id))
+        {
+            Some(known) => {
+                known.comment = write.text.clone();
+                known.sent = false;
+                known.batch_id = None;
+            }
+            None => review.notes.push(CheckpointNoteView {
+                // The host gives it its own id at the next reading.
+                id: format!("new-{}", uuid::Uuid::new_v4()),
+                agent_version: String::new(),
+                path: write.target.path.clone(),
+                line_start: write.target.start,
+                line_end: write.target.end,
+                excerpt: write.excerpt.clone(),
+                comment: write.text.clone(),
+                sent: false,
+                batch_id: None,
+            }),
         }
-        let (target, note) = (draft.target.clone(), draft.note.clone());
-        let excerpt = review
-            .file()
-            .map(|file| lines::excerpt(file, &target))
-            .unwrap_or_default();
-        let Some(checkpoint) = review.item.checkpoint() else {
-            return;
-        };
-        let checkpoint_id = checkpoint.id.clone();
-        let saved = match &self.core {
-            None => {
-                // The demonstration keeps its notes on the page.
-                let id = note
-                    .clone()
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                match review.notes.iter_mut().find(|known| known.id == id) {
-                    Some(known) => {
-                        known.comment = text;
-                        known.sent = false;
-                        known.batch_id = None;
-                    }
-                    None => review.notes.push(CheckpointNoteView {
-                        id,
-                        agent_version: String::new(),
-                        path: target.path,
-                        line_start: target.start,
-                        line_end: target.end,
-                        excerpt,
-                        comment: text,
-                        sent: false,
-                        batch_id: None,
-                    }),
-                }
-                Ok(())
-            }
-            Some(core) => {
-                let persistence = core.persistence();
-                match &note {
-                    Some(note) => persistence.edit_checkpoint_note(note, &text),
-                    None => persistence
-                        .add_checkpoint_note(
-                            &checkpoint_id,
-                            &target.path,
-                            target.start,
-                            target.end,
-                            &excerpt,
-                            &text,
-                        )
-                        .map(|_| ()),
-                }
-                .and_then(|()| persistence.checkpoint_notes(&checkpoint_id))
-                .map(|notes| review.notes = notes)
-                .map_err(|error| error.to_string())
-            }
-        };
-        match saved {
-            Ok(()) => {
-                review.draft = None;
-                review.error = None;
-                review.show_rows(true);
-                review.take_focus = Some(TakeFocus::Page);
-            }
-            Err(error) => review.error = Some(error.into()),
-        }
+        review.draft = None;
+        review.error = None;
+        review.show_rows(true);
+        review.take_focus = Some(TakeFocus::Page);
+        self.change_notes(move |persistence| write.apply(persistence), cx);
         cx.notify();
     }
 
@@ -705,18 +833,70 @@ impl AppModel {
         let Some(review) = self.checkpoint_review.as_mut() else {
             return;
         };
-        let removed = match &self.core {
-            None => Ok(()),
-            Some(core) => core.persistence().remove_checkpoint_note(note),
-        };
-        match removed {
-            Ok(()) => {
-                review.notes.retain(|known| known.id != note);
-                review.show_rows(true);
-            }
-            Err(error) => review.error = Some(error.to_string().into()),
-        }
+        review.notes.retain(|known| known.id != note);
+        review.show_rows(true);
+        let note = note.to_owned();
+        self.change_notes(
+            move |persistence| persistence.remove_checkpoint_note(&note),
+            cx,
+        );
         cx.notify();
+    }
+
+    /// One change of the notes at a time, in the order they were made, then what the host has.
+    fn change_notes(
+        &mut self,
+        change: impl FnOnce(&PersistenceService) -> Result<(), PersistenceServiceError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(core), Some(review)) = (self.core.clone(), self.checkpoint_review.as_mut())
+        else {
+            return;
+        };
+        let Some(checkpoint) = review.item.checkpoint().map(|found| found.id.clone()) else {
+            return;
+        };
+        let id = review.item.id.clone();
+        let runtime = core.runtime_handle().clone();
+        let before = review.note_writes.take();
+        let (done, after) = tokio::sync::oneshot::channel::<()>();
+        review.note_writes = Some(after);
+        // Detached: closing the page does not take back a note already written.
+        cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let read = runtime
+                .spawn_blocking(move || {
+                    let persistence = core.persistence();
+                    let changed = change(persistence).map_err(|error| error.to_string());
+                    let notes = persistence
+                        .checkpoint_notes(&checkpoint)
+                        .map_err(|error| error.to_string());
+                    (changed, notes)
+                })
+                .await;
+            let _ = done.send(());
+            let _ = this.update(cx, |model, cx| {
+                let Some(review) = model.review_of(&id) else {
+                    return;
+                };
+                if let Ok((changed, notes)) = read {
+                    if let Err(error) = changed {
+                        review.error = Some(error.into());
+                    }
+                    // What is being written now names a note by the id it has on the page.
+                    if let Ok(notes) = notes
+                        && review.draft.is_none()
+                    {
+                        review.notes = notes;
+                        review.show_rows(true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn ask_in_review(&mut self, ask: ReviewAsk, cx: &mut Context<Self>) {
@@ -733,7 +913,10 @@ impl AppModel {
         let Some(review) = self.checkpoint_review.as_mut() else {
             return;
         };
-        let text = review.output.clone();
+        let text = self
+            .needs_you
+            .kept(&review.item.id, "result")
+            .unwrap_or_else(|| review.output.clone());
         let input = cx.new(|cx| {
             let mut input = NativeTextInput::new("The result that goes on", cx)
                 .multiline()
@@ -750,11 +933,11 @@ impl AppModel {
 
     /// Approve, from the button. Notes nobody received are worth a question first.
     pub(crate) fn approve_review(&mut self, cx: &mut Context<Self>) {
-        let notes = self
+        let unsent = self
             .checkpoint_review
             .as_ref()
-            .map_or(0, |review| review.unsent());
-        if notes > 0 {
+            .is_some_and(|review| review.unsent() > 0 || review.is_writing(cx));
+        if unsent {
             self.ask_in_review(ReviewAsk::ApproveWithNotes, cx);
         } else {
             self.decide_review(CheckpointDecision::Approve, cx);
@@ -767,9 +950,10 @@ impl AppModel {
             return;
         };
         let note = review.general.read(cx).value().trim().to_owned();
-        if note.is_empty() && review.unsent() == 0 {
+        if !review.is_writing(cx) && review.unsent() == 0 {
             return;
         }
+        // A note still open goes with the others.
         self.decide_review(CheckpointDecision::RequestAdjustment { note }, cx);
     }
 
@@ -787,6 +971,9 @@ impl AppModel {
     }
 
     pub(crate) fn decide_review(&mut self, decision: CheckpointDecision, cx: &mut Context<Self>) {
+        if matches!(decision, CheckpointDecision::RequestAdjustment { .. }) {
+            self.keep_open_note(cx);
+        }
         let Some(review) = self.checkpoint_review.as_mut() else {
             return;
         };
@@ -817,7 +1004,12 @@ impl AppModel {
         };
         review.sending = true;
         let runtime = core.runtime_handle().clone();
+        let notes = review.note_writes.take();
         let task = cx.spawn(async move |this, cx| {
+            // The batch takes every note, also the one written a moment ago.
+            if let Some(notes) = notes {
+                let _ = notes.await;
+            }
             let result = runtime
                 .spawn_blocking(move || {
                     core.persistence()

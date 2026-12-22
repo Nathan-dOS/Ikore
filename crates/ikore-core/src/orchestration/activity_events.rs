@@ -74,7 +74,7 @@ impl PersistenceService {
             return Ok(cursor);
         }
         let db = self.connection()?;
-        let (notification, schedule) = db.query_row(
+        let (notification, schedule): (i64, i64) = db.query_row(
             "SELECT (SELECT COALESCE(MAX(id), 0) FROM pipeline_notifications),
                     (SELECT COALESCE(MIN(id) - 1, (SELECT COALESCE(MAX(id), 0)
                                                      FROM pipeline_schedule_events))
@@ -82,10 +82,15 @@ impl PersistenceService {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        // The lines above one still due that already started are the past too.
+        let schedule_read = db
+            .prepare("SELECT id FROM pipeline_schedule_events WHERE id > ?1 AND outcome='started'")?
+            .query_map([schedule], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
         Ok(EventCursor {
             notification,
             schedule,
-            schedule_read: BTreeSet::new(),
+            schedule_read,
         })
     }
 
@@ -135,6 +140,11 @@ impl PersistenceService {
                 events.push((event, 0, id));
             }
         }
+        // A reading cut short leaves the later lines of the schedule for the next one: they come
+        // after what was not read yet.
+        let horizon = (events.len() == MAX_EVENTS)
+            .then(|| events.last().map(|(event, _, _)| event.at.clone()))
+            .flatten();
         {
             let mut read = tx.prepare(
                 "SELECT e.id, e.project_id, p.name, e.execution_id, e.updated_at, e.outcome,
@@ -168,11 +178,12 @@ impl PersistenceService {
             let mut settled = true;
             for row in rows {
                 let (id, outcome, event) = row?;
-                settled &= outcome != "due";
+                let later = horizon.as_ref().is_some_and(|horizon| event.at > *horizon);
+                settled &= outcome != "due" && !later;
                 if settled {
                     next.schedule = id;
                 }
-                if outcome == "started" && !cursor.schedule_read.contains(&id) {
+                if outcome == "started" && !later && !cursor.schedule_read.contains(&id) {
                     next.schedule_read.insert(id);
                     events.push((event, 1, id));
                 }

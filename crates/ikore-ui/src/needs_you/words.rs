@@ -29,6 +29,18 @@ pub(crate) enum Writing {
     Decision,
 }
 
+impl Writing {
+    /// The name its unsent text is kept under.
+    pub(crate) fn field(self) -> &'static str {
+        match self {
+            Self::Adjustment => "adjustment",
+            Self::Answer => "answer",
+            Self::Result => "result",
+            Self::Decision => "decision",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Act {
     /// The suggestion of a question, by its position.
@@ -524,6 +536,10 @@ pub(crate) fn choices(item: &NeedsYouItem) -> Vec<Choice> {
             });
             choices
         }
+        // The plan and the assessment of a feature have checks of their own, in the Forge.
+        Need::Review { .. } if item.creation_of.is_some() => {
+            vec![Choice::first("open", "Open it in the Forge", Act::Open)]
+        }
         Need::Review { size, .. } if size.is_big() => vec![
             Choice::first("review", "Open the review", Act::Review),
             Choice::other(
@@ -540,6 +556,11 @@ pub(crate) fn choices(item: &NeedsYouItem) -> Vec<Choice> {
                 Act::Write(Writing::Adjustment),
             ),
             Choice::other("review", "Open the review", Act::Review),
+        ],
+        Need::LoopExhausted { .. } if item.creation_of.is_some() => vec![
+            Choice::first("round", "One more round", Act::MoreRound),
+            Choice::other("open", "Open it in the Forge", Act::Open),
+            stop(item),
         ],
         Need::LoopExhausted { .. } => vec![
             Choice::first("round", "One more round", Act::MoreRound),

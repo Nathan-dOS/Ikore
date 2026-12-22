@@ -23,7 +23,7 @@ use ikore_core::app_sounds::{AppSound, SoundSettings, sound_of};
 use ikore_core::orchestration::decisions::PendingDecisionKind;
 use ikore_core::persistence_service::{
     ActivityEvent, ActivityKind, CardAnswer, CheckpointDecision, CheckpointOutcome, EventCursor,
-    Need, NeedsYouItem, ReviewSize, SessionKind, SessionStatus,
+    Need, NeedsYou, NeedsYouItem, ReviewSize, SessionKind, SessionStatus,
 };
 
 use crate::app_model::{AppModel, AppView};
@@ -37,6 +37,8 @@ pub(crate) const GLOW: Duration = Duration::from_millis(1_200);
 const FRESH: Duration = Duration::from_millis(1_800);
 /// How long a receipt stays.
 const RECEIPT: Duration = Duration::from_secs(5);
+/// How long the counted size of a change is trusted: the developer may edit its files meanwhile.
+const SIZES_FOR: Duration = Duration::from_secs(30);
 const QUOTA_SEEN_KEY: &str = "ui.needs_you.quota_seen";
 
 pub(crate) struct Asking {
@@ -68,6 +70,14 @@ pub(crate) struct NeedsYouState {
     loading: bool,
     task: Option<Task<()>>,
     sizes: HashMap<String, ReviewSize>,
+    sizes_at: Instant,
+    /// Raised by every answer: a reading that began before one shows a list that is over.
+    generation: u64,
+    /// Projects the last reading could not open; what they had stays on screen.
+    pub(crate) unread: Vec<String>,
+    /// What the developer wrote and did not send, by item and field: closing, stepping or a
+    /// click outside never loses it.
+    kept: HashMap<(String, &'static str), String>,
     /// Quota waits the developer accepted.
     quota_seen: HashSet<String>,
     pub(crate) open: bool,
@@ -110,6 +120,10 @@ impl NeedsYouState {
             loading: false,
             task: None,
             sizes: HashMap::new(),
+            sizes_at: Instant::now(),
+            generation: 0,
+            unread: Vec::new(),
+            kept: HashMap::new(),
             quota_seen: HashSet::new(),
             open: false,
             lit: None,
@@ -171,8 +185,36 @@ impl NeedsYouState {
         self.return_focus.take()
     }
 
+    /// Keeps a text for later; an empty one is forgotten.
+    pub(crate) fn keep(&mut self, item: &str, field: &'static str, text: String) {
+        let key = (item.to_owned(), field);
+        if text.trim().is_empty() {
+            self.kept.remove(&key);
+        } else {
+            self.kept.insert(key, text);
+        }
+    }
+
+    pub(crate) fn kept(&self, item: &str, field: &'static str) -> Option<String> {
+        self.kept.get(&(item.to_owned(), field)).cloned()
+    }
+
+    fn forget_kept(&mut self, item: &str) {
+        self.kept.retain(|(id, _), _| id != item);
+    }
+
+    /// Puts the text being written away, whole.
+    fn put_draft_away(&mut self, cx: &gpui::App) {
+        if let Some(draft) = self.draft.take() {
+            let text = draft.input.read(cx).value().to_owned();
+            self.keep(&draft.item, draft.writing.field(), text);
+        }
+    }
+
     /// Answered from the review page.
     pub(crate) fn drop_answered(&mut self, id: &str) {
+        self.generation += 1;
+        self.forget_kept(id);
         self.items.retain(|item| item.id != id);
         self.answered.insert(id.to_owned());
         if self.lit.as_deref() == Some(id) {
@@ -231,7 +273,8 @@ impl NeedsYouState {
 
 /// What one reading of the core brings.
 struct Reading {
-    items: Vec<NeedsYouItem>,
+    needs: NeedsYou,
+    generation: u64,
     events: Vec<ActivityEvent>,
     cursor: EventCursor,
     first: Option<(SoundSettings, HashSet<String>)>,
@@ -247,7 +290,14 @@ impl AppModel {
             return;
         };
         self.needs_you.loading = true;
-        let sizes = self.needs_you.sizes.clone();
+        let state = &mut self.needs_you;
+        let generation = state.generation;
+        let sizes = if state.sizes_at.elapsed() < SIZES_FOR {
+            state.sizes.clone()
+        } else {
+            state.sizes_at = Instant::now();
+            HashMap::new()
+        };
         let cursor = self.needs_you.cursor.clone();
         let runtime = core.runtime_handle().clone();
         self.needs_you.task = Some(cx.spawn(async move |this, cx| {
@@ -267,12 +317,15 @@ impl AppModel {
                         Some(cursor) => cursor,
                         None => persistence.event_cursor()?,
                     };
+                    // First what may fail: an event is only left behind once it was told.
+                    let needs = persistence.needs_you(&sizes)?;
                     let (events, next) = persistence.activity_after(&cursor)?;
                     if next != cursor || first.is_some() {
                         persistence.save_event_cursor(&next)?;
                     }
                     Ok::<_, ikore_core::persistence_service::PersistenceServiceError>(Reading {
-                        items: persistence.needs_you(&sizes)?,
+                        needs,
+                        generation,
                         events,
                         cursor: next,
                         first,
@@ -296,8 +349,25 @@ impl AppModel {
             state.quota_seen = seen;
         }
         state.cursor = Some(reading.cursor);
-        let changed = state.items != reading.items || !state.loaded;
-        self.take_needs(reading.items, reading.events, changed, cx);
+        if reading.generation != state.generation {
+            // Something was answered while it read: its list would bring the answered back.
+            let items = state.items.clone();
+            self.take_needs(items, reading.events, false, cx);
+            self.refresh_needs_you(cx);
+            return;
+        }
+        let mut items = reading.needs.items;
+        let unread = reading.needs.unread;
+        items.extend(
+            state
+                .items
+                .iter()
+                .filter(|item| unread.contains(&item.project_id))
+                .cloned(),
+        );
+        let changed = state.items != items || state.unread != unread || !state.loaded;
+        state.unread = unread;
+        self.take_needs(items, reading.events, changed, cx);
     }
 
     /// Puts a new list on screen and says what happened with it, by sound and in the notices.
@@ -328,7 +398,9 @@ impl AppModel {
         if let Some(lit) = lit_before
             && state.item(&lit).is_none()
         {
-            let elsewhere = !state.answered.remove(&lit);
+            // A wait that ended by itself was not answered by anyone.
+            let elsewhere = !state.answered.remove(&lit)
+                && (lit.starts_with("checkpoint:") || lit.starts_with("decision:"));
             let next = state.waiting().next().map(|item| item.id.clone());
             state.lit = next;
             if state
@@ -347,6 +419,11 @@ impl AppModel {
                 let at = crate::time::current_clock_hhmm();
                 self.show_receipt(format!("Answered somewhere else at {at}"), cx);
             }
+        }
+        let state = &mut self.needs_you;
+        if state.open && state.lit.is_none() {
+            let first = state.waiting().next().map(|item| item.id.clone());
+            state.lit = first;
         }
         self.review_follows_the_list(cx);
         self.tell_events(&events, &mut heard, cx);
@@ -474,7 +551,7 @@ impl AppModel {
         if state.open {
             state.lit = id.or_else(|| state.step(true));
             state.asking = None;
-            state.draft = None;
+            state.put_draft_away(cx);
         } else {
             state.open = true;
             state.lit = id.or_else(|| state.waiting().next().map(|item| item.id.clone()));
@@ -514,7 +591,7 @@ impl AppModel {
         }
         state.open = false;
         state.asking = None;
-        state.draft = None;
+        state.put_draft_away(cx);
         state.error = None;
         state.take_focus = Some(TakeFocus::Back);
         if state.count() > 0 {
@@ -543,12 +620,28 @@ impl AppModel {
     /// One step back: from a question or a text to the card, and from the card to the counter.
     pub(crate) fn needs_you_escape(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.needs_you;
-        if state.asking.take().is_some() || state.draft.take().is_some() {
+        let writing = state.draft.is_some();
+        state.put_draft_away(cx);
+        if state.asking.take().is_some() || writing {
             state.take_focus = Some(TakeFocus::Card);
             cx.notify();
         } else {
             self.close_needs_you(cx);
         }
+    }
+
+    /// Opens an entry by the mouse.
+    pub(crate) fn light_need(&mut self, id: &str, cx: &mut Context<Self>) {
+        let state = &mut self.needs_you;
+        if state.lit.as_deref() == Some(id) {
+            return;
+        }
+        state.lit = Some(id.to_owned());
+        state.asking = None;
+        state.put_draft_away(cx);
+        state.take_focus = Some(TakeFocus::Card);
+        self.scroll_to_lit();
+        cx.notify();
     }
 
     /// The digit of an option (`N166`): only the suggestions of a question have one.
@@ -603,7 +696,7 @@ impl AppModel {
         self.needs_you.lit = Some(id.to_owned());
         self.needs_you.error = None;
         if choice.confirm.is_some() {
-            self.needs_you.draft = None;
+            self.needs_you.put_draft_away(cx);
             self.needs_you.asking = Some(Asking {
                 item: id.to_owned(),
                 choice,
@@ -633,6 +726,9 @@ impl AppModel {
             return;
         };
         let start = match (&item.need, writing) {
+            _ if self.needs_you.kept(id, writing.field()).is_some() => {
+                self.needs_you.kept(id, writing.field()).unwrap_or_default()
+            }
             (Need::LoopExhausted { output, .. }, Writing::Result) => output.clone(),
             (Need::ObservedDecision { proposal, .. }, Writing::Decision) => {
                 proposal.decision.statement.clone()
@@ -658,6 +754,7 @@ impl AppModel {
             model.send_need_draft(cx);
         });
         self.needs_you.asking = None;
+        self.needs_you.put_draft_away(cx);
         self.needs_you.draft = Some(Draft {
             item: id.to_owned(),
             writing,
@@ -722,6 +819,24 @@ impl AppModel {
     fn settle_need(&mut self, id: &str, choice: &Choice, cx: &mut Context<Self>) {
         let state = &mut self.needs_you;
         let text = state.item(id).map(|item| receipt(item, choice));
+        // The next question of the same batch takes the place of this one, under the same id.
+        let goes_on = self.core.is_some()
+            && matches!(
+                state.item(id).map(|item| &item.need),
+                Some(Need::Question { position, total, .. }) if position + 1 < *total
+            );
+        state.generation += 1;
+        state.forget_kept(id);
+        if goes_on {
+            if state.draft.as_ref().is_some_and(|draft| draft.item == id) {
+                state.draft = None;
+            }
+            if state.open && state.draft.is_none() && state.asking.is_none() {
+                state.take_focus = Some(TakeFocus::Card);
+            }
+            cx.notify();
+            return;
+        }
         let next = {
             let ids: Vec<&str> = state.waiting().map(|item| item.id.as_str()).collect();
             let after = state
@@ -747,7 +862,8 @@ impl AppModel {
         if state.draft.as_ref().is_some_and(|draft| draft.item == id) {
             state.draft = None;
         }
-        if state.open {
+        // The developer may already be writing on another one.
+        if state.open && state.draft.is_none() && state.asking.is_none() {
             state.take_focus = Some(TakeFocus::Card);
         }
         if let Some(text) = text {
@@ -780,8 +896,13 @@ impl AppModel {
                 match result {
                     // Its text changed, and it still waits for the answer.
                     Ok(()) if choice.act == Act::Write(Writing::Decision) => {
-                        model.needs_you.draft = None;
-                        model.needs_you.take_focus = Some(TakeFocus::Card);
+                        let state = &mut model.needs_you;
+                        state.generation += 1;
+                        state.forget_kept(&key);
+                        if state.draft.as_ref().is_some_and(|draft| draft.item == key) {
+                            state.draft = None;
+                            state.take_focus = Some(TakeFocus::Card);
+                        }
                     }
                     Ok(()) => model.settle_need(&key, &choice, cx),
                     Err(reason) => model.needs_you.error = Some((key, reason.into())),
@@ -805,19 +926,36 @@ impl AppModel {
             return;
         };
         self.close_needs_you(cx);
+        self.leave_checkpoint_review(cx);
         self.start_visit(&item.project_id, &item.project_name, cx);
-        if let Need::Decision(decision) = &item.need
-            && self.open_project_id(cx).as_deref() == Some(item.project_id.as_str())
-        {
-            self.open_companion_decision_detail((**decision).clone(), cx);
+        let here = self.open_project_id(cx).as_deref() == Some(item.project_id.as_str());
+        if let Need::Decision(decision) = &item.need {
+            if here {
+                self.open_companion_decision_detail((**decision).clone(), cx);
+            } else {
+                self.visit_decision(decision, cx);
+            }
             return;
         }
+        // The way there is part of the visit: it does not end it.
+        self.visit_opening = Some(Instant::now());
+        self.go_to_run_or_feature(&item, window, cx);
+        if here || self.workspace_backend.is_none() {
+            self.visit_opening = None;
+        }
+    }
+
+    fn go_to_run_or_feature(
+        &mut self,
+        item: &NeedsYouItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let feature = match &item.need {
             Need::Feature { feature_id, .. } | Need::CreationStopped { feature_id, .. } => {
                 Some(feature_id.clone())
             }
-            Need::Decision(decision) => decision.feature_id.clone(),
-            _ => None,
+            _ => item.creation_of.clone(),
         };
         if let Some(feature) = feature {
             if self.open_project_id(cx).as_deref() == Some(item.project_id.as_str()) {
@@ -853,7 +991,13 @@ impl AppModel {
     /// "Ask Companion" (`N134`): the floating chat opens because the developer asked, with what
     /// waits written in the message, ready for the question. Nothing is sent.
     pub(crate) fn ask_companion_about_need(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(item) = self.needs_you.item(id).cloned() else {
+        // The review keeps the item it is about, also once it left the list.
+        let Some(item) = self.needs_you.item(id).cloned().or_else(|| {
+            self.checkpoint_review
+                .as_ref()
+                .filter(|review| review.item.id == id)
+                .map(|review| review.item.clone())
+        }) else {
             return;
         };
         self.close_needs_you(cx);
