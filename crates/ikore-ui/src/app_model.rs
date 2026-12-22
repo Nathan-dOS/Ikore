@@ -137,7 +137,7 @@ impl AppView {
             Self::Notes => "Notes / Scribe",
             Self::Canvas => "Canvas / Architecture",
             Self::Agents => "Pipelines & Agents",
-            Self::Learning => "Learning — Feature 14",
+            Self::Learning => "Learning",
             Self::Settings => "Settings & AI Runtime",
             Self::Logs => "Logs & Observability",
         }
@@ -189,7 +189,7 @@ impl AppView {
             Self::Notes => "Loose ideas the Notes Scribe turns into structured notes",
             Self::Canvas => "Native diagrams, connected shapes, and project drawings",
             Self::Agents => "Pipelines, agents, terminals, and live execution graph",
-            Self::Learning => "Self-improvement memory and retrospectives (Feature 14)",
+            Self::Learning => "What past runs teach the next ones",
             Self::Settings => "Providers, LLM routing, appearance, and keyboard shortcuts",
             Self::Logs => "Typed events and runtime diagnostics",
         }
@@ -1272,6 +1272,18 @@ impl AppModel {
             }
             _ => {}
         }
+    }
+
+    /// Puts the core and every backend aside, so the demonstration reads and writes nothing.
+    pub(crate) fn detach_core(&mut self) -> Option<Arc<AppCore>> {
+        self.workspace_backend = None;
+        self.pulsations_backend = None;
+        self.vault_backend = None;
+        self.settings_backend = None;
+        self.agents_backend = None;
+        self.logs_backend = None;
+        self.chat_backend = None;
+        self.core.take()
     }
 
     pub fn status(&self) -> &SharedString {
@@ -5979,6 +5991,12 @@ impl AppModel {
                             .update(cx, |agents, _| agents.apply_snapshot(generation, snapshot));
                         if applied {
                             model.finish_agents_resync();
+                            if model.active_view == AppView::Agents
+                                && model.pipelines_v4.active_tab
+                                    == crate::pipelines_v4::PipelinesTab::Terminals
+                            {
+                                model.refresh_terminal_tiles(cx);
+                            }
                             // The dock orders stage verifiers immediately after their stage
                             // (Stage x Position) and pipeline steps as the canvas does
                             // (feature 25, sections 6 & M4).
@@ -9222,6 +9240,8 @@ impl AppModel {
             self.projects_sidebar.open =
                 crate::projects_sidebar::ProjectsSidebar::default_open_for_view(self.active_view);
         }
+        // What the last project had open goes away before a run of this one is opened.
+        self.reset_pipelines_v4_for_project_switch(cx);
         self.apply_pending_sidebar_session(&restored.project_id, cx);
         let active_view = self.active_view;
         self.needs_resync = false;
@@ -9244,7 +9264,6 @@ impl AppModel {
         self.refresh_forge(cx);
         // Recover committed drawing mirrors even when the restored view is not Canvas.
         self.refresh_canvas(cx);
-        self.reset_pipelines_v4_for_project_switch(cx);
         match active_view {
             AppView::Agents => {
                 self.refresh_agents(cx);
@@ -9314,7 +9333,7 @@ impl AppModel {
         cx.notify();
     }
 
-    fn session_request(&self, cx: &gpui::App) -> Option<SaveUiSessionRequest> {
+    pub(crate) fn session_request(&self, cx: &gpui::App) -> Option<SaveUiSessionRequest> {
         let workspace = self.workspace.read(cx);
         let project_id = workspace.project_id.as_ref()?.to_string();
         let workspace_root = workspace.root_path.as_ref()?.to_string();

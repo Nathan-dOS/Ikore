@@ -1,58 +1,24 @@
-//! Live per-owner `Resources` tab inside the unified `Pipelines` screen (`I38–I40`, `N119`).
-//!
-//! Strictly enforces:
-//! - Detailed sampling ONLY while this tab holds a live [`ikore_core::host::resources::ResourceView`] (`I39`).
-//! - RAM & CPU displayed **per owner** — NEVER summed into an app-wide grand total (`N119`).
-//! - `Project → Branch → Executions/Agents` hierarchy (`Subcamada-4B` §4.5).
-//! - Safe `Cancel run` / `Restart` confirmation banner (`I40`, `UF7`: `Enter` never destructive).
+//! What each owner uses right now (`I38`–`I40`): the app and its services, then the runs under
+//! their project. Memory is always shown by owner and never added up (`N119`), and it is only
+//! measured while this tab is open (`I39`).
 
 use std::collections::BTreeMap;
 
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
-use ikore_core::host::resources::{OwnerKind, OwnerResourceUsage, ResourceBand, SubsystemKind};
+use ikore_core::host::resources::{OwnerKind, OwnerResourceUsage, SubsystemKind};
 
+use super::terminals_tab::{capacity_bar, machine_capacity, memory};
+use super::{ResourceActionConfirm, ResourceConfirmKind, TileUrgency, canvas_view::state_of};
 use crate::app_model::AppModel;
-use crate::icons::Icon;
-use crate::pipelines_v4::ResourceConfirmKind;
 use crate::theme;
-use crate::widgets::{ButtonVariant, btn, icon, info_tip, status_dot};
+use crate::widgets::{ButtonVariant, info_tip, small_btn, state_mark};
 
-fn band_color(band: ResourceBand) -> gpui::Rgba {
-    match band {
-        ResourceBand::Green => theme::success(),
-        ResourceBand::Amber => theme::warning(),
-        ResourceBand::Red => theme::danger(),
-    }
-}
+const CPU: f32 = 64.0;
+const MEMORY: f32 = 88.0;
+const PROCESSES: f32 = 84.0;
+const ACTION: f32 = 84.0;
 
-fn band_label(band: ResourceBand) -> &'static str {
-    match band {
-        ResourceBand::Green => "Healthy",
-        ResourceBand::Amber => "Elevated",
-        ResourceBand::Red => "Pressure",
-    }
-}
-
-fn format_mib(bytes: u64) -> String {
-    let mib = bytes as f64 / (1024.0 * 1024.0);
-    if mib >= 1024.0 {
-        format!("{:.2} GiB", mib / 1024.0)
-    } else {
-        format!("{mib:.0} MiB")
-    }
-}
-
-fn owner_icon(kind: OwnerKind) -> Icon {
-    match kind {
-        OwnerKind::App => Icon::Cpu,
-        OwnerKind::Execution => Icon::Terminal,
-        OwnerKind::Sky => Icon::Database,
-        OwnerKind::Ollama => Icon::Sparkles,
-        OwnerKind::McpBridge => Icon::Plug,
-    }
-}
-
-fn subsystem_for_owner(kind: OwnerKind) -> Option<SubsystemKind> {
+fn subsystem(kind: OwnerKind) -> Option<SubsystemKind> {
     match kind {
         OwnerKind::Sky => Some(SubsystemKind::Sky),
         OwnerKind::Ollama => Some(SubsystemKind::Ollama),
@@ -61,450 +27,487 @@ fn subsystem_for_owner(kind: OwnerKind) -> Option<SubsystemKind> {
     }
 }
 
-pub(crate) fn resources_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    let Some(snap) = model.pipelines_v4.resource_snapshot.clone() else {
-        return div()
-            .id("pipelines-resources-empty")
-            .debug_selector(|| "pipelines-resources-empty".into())
-            .size_full()
-            .p_6()
-            .text_sm()
-            .text_color(theme::text_muted())
-            .child("Opening live resource telemetry…")
-            .into_any_element();
-    };
-
-    let sys = snap.light.system_memory;
-    let avail_gib = sys.available_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let total_gib = sys.total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    let ram_color = band_color(snap.light.ram_band);
-    let load_color = band_color(snap.light.load_band);
-    let metric_header = snap.light.memory_metric_header.clone();
-    let confirm = model.pipelines_v4.resource_confirm.clone();
-
-    // Build Project -> Branch -> Execution Owners hierarchy (`Subcamada-4B` §4.5).
-    let active_branch = model
-        .active_branch_name(cx)
-        .unwrap_or_else(|| "main".to_string());
-    let project_names: BTreeMap<String, String> = model
-        .projects_sidebar
-        .projects
-        .iter()
-        .map(|p| (p.project.id.clone(), p.project.name.clone()))
-        .collect();
-    let mut tree: BTreeMap<(String, String), Vec<OwnerResourceUsage>> = BTreeMap::new();
-    for owner in snap.light.owners {
-        let proj_id = owner
-            .project_id
-            .clone()
-            .unwrap_or_else(|| "workspace".to_string());
-        let proj_label = project_names
-            .get(&proj_id)
-            .cloned()
-            .unwrap_or(proj_id.clone());
-        let branch_label = model
-            .projects_sidebar
-            .branches_by_project
-            .get(&proj_id)
-            .and_then(|branches| {
-                owner.execution_id.as_ref().and_then(|eid| {
-                    branches
-                        .iter()
-                        .find(|b| b.execution_ids.iter().any(|x| x == eid))
-                        .map(|b| b.name.clone())
-                })
-            })
-            .unwrap_or_else(|| active_branch.clone());
-        tree.entry((proj_label, branch_label))
-            .or_default()
-            .push(owner);
+fn service_note(kind: OwnerKind) -> &'static str {
+    match kind {
+        OwnerKind::App => "the window and the engine",
+        OwnerKind::Sky => "index and search",
+        OwnerKind::Ollama => "local embeddings",
+        OwnerKind::McpBridge => "one per agent that searches",
+        OwnerKind::Execution => "",
     }
+}
 
-    let render_owner_row = |owner: OwnerResourceUsage, cx: &mut Context<AppModel>| -> AnyElement {
-        let row_id = format!("resource-owner:{}", owner.owner_id);
-        let action_id = owner.owner_id.clone();
-        let action_label = owner.label.clone();
-        let action_exec = owner.execution_id.clone();
-        let action_proc = owner.processes.first().map(|p| p.identity.clone());
-        let subsystem = subsystem_for_owner(owner.kind);
-        let can_cancel = owner.kind == OwnerKind::Execution;
+struct Row {
+    selector: String,
+    depth: u8,
+    name: String,
+    detail: Option<String>,
+    mark: Option<TileUrgency>,
+    /// Processor share, memory and process count; a project line has none.
+    usage: Option<(f64, u64, u32)>,
+    note: String,
+    action: Option<ResourceActionConfirm>,
+}
 
-        div()
-            .id(SharedString::from(row_id.clone()))
-            .debug_selector(move || row_id.clone())
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::surface())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icon(owner_icon(owner.kind), px(14.0), theme::accent()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::text())
-                                    .truncate()
-                                    .child(owner.label.clone()),
-                            )
-                            .child(div().text_xs().text_color(theme::text_subtle()).child(
-                                format!(
-                                    "{} process(es){}",
-                                    owner.active_processes,
-                                    if owner.background {
-                                        " · EcoQoS background"
-                                    } else {
-                                        ""
-                                    }
-                                ),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .font_family(theme::FONT_MONO)
-                    .text_xs()
-                    .child(
-                        div()
-                            .w(px(64.0))
-                            .text_color(theme::text())
-                            .child(format!("{:.1}% CPU", owner.cpu_percent)),
-                    )
-                    .child(
-                        div()
-                            .w(px(118.0))
-                            .text_color(theme::text())
-                            .child(format!("WS {}", format_mib(owner.working_set_bytes))),
-                    )
-                    .child(
-                        div()
-                            .w(px(118.0))
-                            .text_color(theme::text_muted())
-                            .child(format!("Priv {}", format_mib(owner.private_bytes))),
-                    )
-                    .when(can_cancel, |right| {
-                        let cid = action_id.clone();
-                        let clabel = action_label.clone();
-                        let cexec = action_exec.clone();
-                        let cproc = action_proc.clone();
-                        right.child(btn(
-                            format!("resource-cancel:{}", owner.owner_id),
-                            "Cancel run",
-                            ButtonVariant::Ghost,
-                            true,
-                            cx,
-                            move |model, cx| {
-                                model.request_resource_action_confirm(
-                                    cid.clone(),
-                                    clabel.clone(),
-                                    cexec.clone(),
-                                    cproc.clone(),
-                                    None,
-                                    ResourceConfirmKind::CancelRun,
-                                    cx,
-                                );
-                            },
-                        ))
-                    })
-                    .when_some(subsystem, |right, sub| {
-                        let rid = action_id.clone();
-                        let rlabel = action_label.clone();
-                        right.child(btn(
-                            format!("resource-restart:{}", owner.owner_id),
-                            "Restart",
-                            ButtonVariant::Ghost,
-                            true,
-                            cx,
-                            move |model, cx| {
-                                model.request_resource_action_confirm(
-                                    rid.clone(),
-                                    rlabel.clone(),
-                                    None,
-                                    None,
-                                    Some(sub),
-                                    ResourceConfirmKind::RestartOwner,
-                                    cx,
-                                );
-                            },
-                        ))
-                    }),
-            )
-            .into_any_element()
-    };
-
-    div()
+pub(crate) fn resources_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let page = div()
         .id("pipelines-resources-tab")
         .debug_selector(|| "pipelines-resources-tab".into())
         .size_full()
         .min_w_0()
         .min_h_0()
         .overflow_y_scroll()
-        .p_4()
-        .bg(theme::canvas())
+        .p(px(16.0))
         .flex()
         .flex_col()
-        .gap_4()
+        .gap(px(14.0));
+    let Some(snapshot) = &model.pipelines_v4.resource_snapshot else {
+        return page
+            .child(
+                div()
+                    .debug_selector(|| "pipelines-resources-empty".into())
+                    .text_size(px(12.5))
+                    .text_color(theme::text_muted())
+                    .child("Measuring…"),
+            )
+            .into_any_element();
+    };
+
+    let mut rows = Vec::new();
+    let mut services: Vec<&OwnerResourceUsage> = snapshot.external_owners.iter().collect();
+    services.sort_by_key(|owner| owner.kind != OwnerKind::App);
+    for owner in services {
+        let confirm = subsystem(owner.kind).map(|kind| ResourceActionConfirm {
+            owner_id: owner.owner_id.clone(),
+            label: owner.label.clone(),
+            execution_id: None,
+            process_identity: None,
+            subsystem: Some(kind),
+            action: ResourceConfirmKind::RestartOwner,
+        });
+        rows.push(Row {
+            selector: format!("resource-owner:{}", owner.owner_id),
+            depth: u8::from(owner.kind != OwnerKind::App),
+            name: owner.label.clone(),
+            detail: None,
+            mark: None,
+            usage: Some((
+                owner.cpu_percent,
+                owner.working_set_bytes,
+                owner.active_processes,
+            )),
+            note: service_note(owner.kind).into(),
+            action: confirm,
+        });
+    }
+
+    // Project, then run, then the agents of the run.
+    let mut projects: BTreeMap<String, BTreeMap<String, Vec<&OwnerResourceUsage>>> =
+        BTreeMap::new();
+    for owner in &snapshot.light.owners {
+        let project = owner.project_id.clone().unwrap_or_default();
+        let run = owner
+            .execution_id
+            .clone()
+            .unwrap_or_else(|| owner.owner_id.clone());
+        projects
+            .entry(project)
+            .or_default()
+            .entry(run)
+            .or_default()
+            .push(owner);
+    }
+    // The project on screen first, then the others by name.
+    let open = model.open_project_id(cx);
+    let mut projects: Vec<_> = projects.into_iter().collect();
+    projects.sort_by_cached_key(|(project, _)| {
+        (
+            Some(project) != open.as_ref(),
+            model.sidebar_project_name(project, cx).0,
+        )
+    });
+    for (project, runs) in projects {
+        let (name, branch) = model.sidebar_project_name(&project, cx);
+        rows.push(Row {
+            selector: format!("resource-project:{project}"),
+            depth: 0,
+            name,
+            detail: branch,
+            mark: None,
+            usage: None,
+            note: String::new(),
+            action: None,
+        });
+        for (run, agents) in runs {
+            let (title, urgency, elapsed) = model.sidebar_run_name(&run, &agents[0].label);
+            let sum = |value: fn(&OwnerResourceUsage) -> f64| {
+                agents.iter().map(|agent| value(agent)).sum::<f64>()
+            };
+            rows.push(Row {
+                selector: format!("resource-run:{run}"),
+                depth: 1,
+                name: title.clone(),
+                detail: None,
+                mark: Some(urgency),
+                usage: Some((
+                    sum(|agent| agent.cpu_percent),
+                    agents.iter().map(|agent| agent.working_set_bytes).sum(),
+                    agents.iter().map(|agent| agent.active_processes).sum(),
+                )),
+                note: elapsed.unwrap_or_default(),
+                action: Some(ResourceActionConfirm {
+                    owner_id: run.clone(),
+                    label: title,
+                    execution_id: Some(run.clone()),
+                    process_identity: agents
+                        .iter()
+                        .find_map(|agent| agent.processes.first())
+                        .map(|process| process.identity.clone()),
+                    subsystem: None,
+                    action: ResourceConfirmKind::CancelRun,
+                }),
+            });
+            for agent in agents {
+                rows.push(Row {
+                    selector: format!("resource-owner:{}", agent.owner_id),
+                    depth: 2,
+                    name: agent.label.clone(),
+                    detail: None,
+                    mark: None,
+                    usage: Some((
+                        agent.cpu_percent,
+                        agent.working_set_bytes,
+                        agent.active_processes,
+                    )),
+                    note: if agent.background {
+                        "in the background".into()
+                    } else {
+                        String::new()
+                    },
+                    action: None,
+                });
+            }
+        }
+    }
+
+    let count = rows.len();
+    let rows: Vec<AnyElement> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| table_row(row, index + 1 == count, cx))
+        .collect();
+    let mut bar = capacity_bar("resources-capacity").children(machine_capacity(model, cx));
+    if let Some((free, total)) = model.free_disk() {
+        let low = free < 50 * (1 << 30) || (free as f64) < total as f64 * 0.15;
+        bar = bar.child(super::terminals_tab::capacity(
+            "capacity-disk",
+            "Free disk",
+            super::terminals_tab::gigabytes(free),
+            Some(1.0 - free as f32 / total.max(1) as f32),
+            if low {
+                theme::warning()
+            } else {
+                theme::running()
+            },
+            format!("of {}", super::terminals_tab::gigabytes(total)),
+        ));
+    }
+    page.child(bar)
         .child(
-            // System headroom summary strip (NO summed app grand total, `N119`).
             div()
-                .p_3()
-                .rounded_lg()
+                .flex_shrink_0()
+                .rounded(px(theme::RADIUS_CARD))
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::surface())
+                .overflow_hidden()
+                .child(header())
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+fn header() -> AnyElement {
+    let cell = |width: f32, text: &'static str| {
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .child(text)
+    };
+    div()
+        .h(px(29.0))
+        .px(px(12.0))
+        .bg(theme::surface_raised())
+        .flex()
+        .items_center()
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text_muted())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_3()
+                .gap(px(4.0))
+                .child("Owner")
+                .child(info_tip(
+                    "resources-owner",
+                    "Each line is measured on its own. Memory that two owners share would count twice, so the app never shows a total.",
+                )),
+        )
+        .child(cell(CPU, "CPU"))
+        .child(cell(MEMORY, "Memory"))
+        .child(cell(PROCESSES, "Processes"))
+        .child(div().flex_1().min_w_0().pl(px(20.0)).child("State"))
+        .child(div().w(px(ACTION)).flex_shrink_0())
+        .into_any_element()
+}
+
+fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let Row {
+        selector,
+        depth,
+        name,
+        detail,
+        mark,
+        usage,
+        note,
+        action,
+    } = row;
+    let number = |width: f32, text: String| {
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .font_family(theme::FONT_MONO)
+            .text_size(px(12.0))
+            .text_color(theme::text())
+            .child(text)
+    };
+    let (cpu, bytes, processes) = match usage {
+        Some((cpu, bytes, processes)) => {
+            (format!("{cpu:.0}%"), memory(bytes), processes.to_string())
+        }
+        None => Default::default(),
+    };
+    let mark_id = format!("{selector}:mark");
+    let action_id = action.as_ref().map(|confirm| match confirm.action {
+        ResourceConfirmKind::CancelRun => (
+            format!("resource-cancel:{}", confirm.owner_id),
+            "Stop…",
+            true,
+        ),
+        // No row of this table restores a pipeline.
+        ResourceConfirmKind::RestartOwner | ResourceConfirmKind::RestoreDefault => (
+            format!("resource-restart:{}", confirm.owner_id),
+            "Restart…",
+            false,
+        ),
+    });
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .h(px(31.0))
+        .px(px(12.0))
+        .when(!last, |row| row.border_b_1().border_color(theme::border()))
+        .hover(|style| style.bg(theme::surface_raised()))
+        .flex()
+        .items_center()
+        .text_size(px(12.5))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                // The indent is a child: padding here would push the numbers of this row.
+                .when(depth > 0, |cell| {
+                    cell.child(div().flex_shrink_0().w(px(18.0 * f32::from(depth) - 7.0)))
+                })
+                .when_some(mark, |cell, urgency| {
+                    cell.child(state_mark(mark_id, state_of(urgency), px(13.0)))
+                })
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(status_dot(ram_color))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text())
-                                        .child(format!(
-                                            "System RAM free: {avail_gib:.1} / {total_gib:.1} GiB ({})",
-                                            band_label(snap.light.ram_band)
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(status_dot(load_color))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text())
-                                        .child(format!(
-                                            "CLI admission: {}/{} active ({})",
-                                            snap.light.active_cli_units,
-                                            snap.light.global_cli_cap,
-                                            band_label(snap.light.load_band)
-                                        )),
-                                ),
-                        ),
+                        .min_w_0()
+                        .truncate()
+                        .when(depth == 0, |name| name.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(if depth == 2 {
+                            theme::text_muted()
+                        } else {
+                            theme::text()
+                        })
+                        .child(name),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
+                .when_some(detail, |cell, detail| {
+                    cell.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme::text_subtle())
+                            .child(detail),
+                    )
+                }),
+        )
+        .child(number(CPU, cpu))
+        .child(number(MEMORY, bytes))
+        .child(number(PROCESSES, processes))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(px(20.0))
+                .truncate()
+                .text_size(px(12.0))
+                .text_color(theme::text_subtle())
+                .child(note),
+        )
+        .child(
+            div()
+                .w(px(ACTION))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .when_some(
+                    action.zip(action_id),
+                    |cell, (confirm, (id, text, stop))| {
+                        let debug = id.clone();
+                        cell.child(
                             div()
-                                .text_xs()
-                                .text_color(theme::text_subtle())
-                                .child(format!(
-                                    "{metric_header} · per owner only, never summed across shared pages."
-                                )),
+                                .id(SharedString::from(id))
+                                .debug_selector(move || debug.clone())
+                                .tab_index(0)
+                                .px(px(7.0))
+                                .h(px(22.0))
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .text_color(if stop {
+                                    theme::danger()
+                                } else {
+                                    theme::text_muted()
+                                })
+                                .cursor_pointer()
+                                .hover(move |style| {
+                                    style.bg(if stop {
+                                        theme::danger_soft()
+                                    } else {
+                                        theme::surface_hover()
+                                    })
+                                })
+                                .focus_visible(|style| style.border_color(theme::accent()))
+                                .on_click(cx.listener(move |model, _, _, cx| {
+                                    model.pipelines_v4.resource_confirm = Some(confirm.clone());
+                                    cx.notify();
+                                }))
+                                .child(text),
                         )
-                        .child(info_tip(
-                            "resources-per-owner-tip",
-                            "Windows Working Set shares OS DLL pages between processes, so Ikore reports each owner independently instead of a misleading grand total.",
-                        ))
-                        .child(btn(
-                            "resources-refresh",
-                            "Refresh",
-                            ButtonVariant::Secondary,
-                            true,
-                            cx,
-                            |model, cx| model.open_pipelines_resource_view(cx),
-                        )),
+                    },
                 ),
         )
-        .when_some(confirm, |page, pending| {
-            let is_restart = pending.action == ResourceConfirmKind::RestartOwner;
-            let prompt_msg = if is_restart {
-                format!(
-                    "Confirm restarting `{}`? In-flight work in other owners stays untouched.",
-                    pending.label
-                )
-            } else {
-                format!(
-                    "Confirm stopping `{}` via its Job Object? Repository files and undo history remain intact.",
-                    pending.label
-                )
-            };
-            page.child(
+        .into_any_element()
+}
+
+/// Stopping asks once more, and the key that confirms by habit is on the safe answer (`UF7`).
+pub(crate) fn confirm_dialog(
+    confirm: &ResourceActionConfirm,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let (title, detail, keep, go) = match confirm.action {
+        ResourceConfirmKind::CancelRun => (
+            format!("Stop {}?", confirm.label),
+            "It counts as a cancelled run. The files it already wrote stay as they are.",
+            "Keep running",
+            "Stop the run",
+        ),
+        ResourceConfirmKind::RestartOwner => (
+            format!("Restart {}?", confirm.label),
+            "Agents that use it wait a few seconds and go on.",
+            "Leave it",
+            "Restart",
+        ),
+        ResourceConfirmKind::RestoreDefault => (
+            format!("Go back to the default {}?", confirm.label),
+            "The file of your copy leaves the project. Commit it first if you may want it again.",
+            "Keep my copy",
+            "Remove my copy",
+        ),
+    };
+    gpui::deferred(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::scrim())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
                 div()
                     .id("resources-confirm-banner")
                     .debug_selector(|| "resources-confirm-banner".into())
-                    .p_3()
-                    .rounded_lg()
+                    .w(px(400.0))
+                    .p(px(16.0))
+                    .rounded(px(theme::RADIUS_MODAL))
                     .border_1()
-                    .border_color(if is_restart {
-                        theme::warning()
-                    } else {
-                        theme::danger()
-                    })
-                    .bg(theme::surface_raised())
+                    .border_color(theme::border_strong())
+                    .bg(theme::surface())
+                    .shadow(theme::floating_shadow())
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
+                    .flex_col()
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(
-                                Icon::TriangleAlert,
-                                px(15.0),
-                                if is_restart {
-                                    theme::warning()
-                                } else {
-                                    theme::danger()
-                                },
-                            ))
-                            .child(div().text_xs().text_color(theme::text()).child(prompt_msg)),
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(title),
                     )
                     .child(
                         div()
+                            .text_size(px(12.5))
+                            .text_color(theme::text_muted())
+                            .child(detail),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.0))
                             .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(btn(
-                                "resources-confirm-cancel",
-                                if is_restart { "Cancel" } else { "Keep running" },
-                                ButtonVariant::Secondary,
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(small_btn(
+                                "resources-confirm-keep",
+                                keep,
+                                ButtonVariant::Primary,
                                 true,
                                 cx,
-                                |model, cx| {
+                                |model, _, cx| {
                                     model.pipelines_v4.resource_confirm = None;
                                     cx.notify();
                                 },
                             ))
-                            .child(btn(
-                                "resources-confirm-stop",
-                                if is_restart {
-                                    "Restart service"
+                            .child(small_btn(
+                                "resources-confirm-go",
+                                go,
+                                if confirm.action != ResourceConfirmKind::RestartOwner {
+                                    ButtonVariant::Danger
                                 } else {
-                                    "Stop execution"
+                                    ButtonVariant::Secondary
                                 },
-                                ButtonVariant::Danger,
                                 true,
                                 cx,
-                                |model, cx| model.confirm_resource_action(cx),
+                                |model, _, cx| model.confirm_resource_action(cx),
                             )),
                     ),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text_muted())
-                        .child("Active executions & agents by project and branch (per owner)"),
-                )
-                .when(tree.is_empty(), |col| {
-                    col.child(
-                        div()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme::border())
-                            .text_xs()
-                            .text_color(theme::text_muted())
-                            .child("No active execution processes."),
-                    )
-                })
-                .children(tree.into_iter().map(|((proj_name, branch_name), owners)| {
-                    let group_id = format!("resource-tree:{proj_name}:{branch_name}");
-                    div()
-                        .id(SharedString::from(group_id.clone()))
-                        .debug_selector(move || group_id.clone())
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_1()
-                                .text_xs()
-                                .text_color(theme::text_subtle())
-                                .child(icon(Icon::Repo, px(12.0), theme::text_subtle()))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::text())
-                                        .child(proj_name),
-                                )
-                                .child("›")
-                                .child(icon(Icon::GitBranch, px(12.0), theme::text_subtle()))
-                                .child(
-                                    div()
-                                        .font_family(theme::FONT_MONO)
-                                        .child(branch_name),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .pl_4()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .children(owners.into_iter().map(|o| render_owner_row(o, cx))),
-                        )
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text_muted())
-                        .child("Host & support services (per owner)"),
-                )
-                .children(
-                    snap.external_owners
-                        .into_iter()
-                        .map(|o| render_owner_row(o, cx)),
-                ),
-        )
-        .into_any_element()
+            ),
+    )
+    .with_priority(10)
+    .into_any_element()
 }

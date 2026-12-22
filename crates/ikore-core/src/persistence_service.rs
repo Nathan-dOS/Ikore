@@ -89,7 +89,7 @@ mod composition_coordinator;
 #[path = "orchestration/composition/human_edit_approve.rs"]
 mod composition_human_edit_approve;
 pub use composition_human_edit_approve::{
-    EditAndApproveStagedCandidateOutcome, EditAndApproveStagedCandidateRequest,
+    EditAndApproveStagedCandidateRequest, EditAndApproveStagedCandidateResponse, EditableCandidate,
     StagedCandidateFile, StagedFileEdit,
 };
 #[path = "orchestration/composition/host_persistence.rs"]
@@ -132,7 +132,10 @@ mod scope_persistence;
 pub use scope_persistence::ScopeRequestView;
 #[path = "orchestration/project_sessions.rs"]
 mod project_sessions;
-pub use project_sessions::{ProjectSessions, SessionEntry, SessionKind, SessionState};
+pub use project_sessions::{
+    PipelineRunSummary, ProjectSessions, SessionAgent, SessionEntry, SessionKind, SessionRun,
+    SessionState, SessionStatus,
+};
 #[path = "orchestration/serial.rs"]
 mod serial;
 // Reticle P1 with PI-Desktop PD6: what each publication replaced.
@@ -2625,6 +2628,7 @@ impl PersistenceService {
                 | "notes"
                 | "canvas"
                 | "agents"
+                | "learning"
                 | "settings"
                 | "logs"
                 | "forge"
@@ -2632,7 +2636,7 @@ impl PersistenceService {
                 | "feature-forge"
         ) {
             return Err(PersistenceServiceError::Validation(
-                "activeView must be `home`, `workspace`, `pulsations`, `vault`, `chat`, `notes`, `canvas`, `agents`, `settings`, `logs` or `forge`."
+                "activeView must be `home`, `workspace`, `pulsations`, `vault`, `chat`, `notes`, `canvas`, `agents`, `learning`, `settings`, `logs` or `forge`."
                     .to_string(),
             ));
         }
@@ -3525,7 +3529,7 @@ impl PersistenceService {
         let work_panel_tab = match request.work_panel_tab.as_deref().map(str::trim) {
             Some(tab) if !WORK_PANEL_TABS.contains(&tab) => {
                 return Err(PersistenceServiceError::Validation(
-                    "workPanelTab must be `general`, `files`, `search` or `run`.".to_string(),
+                    "workPanelTab must be `execution`, `history`, `files` or `search`.".to_string(),
                 ));
             }
             tab => tab.map(str::to_owned),
@@ -4471,7 +4475,14 @@ impl PersistenceService {
                 } else if class == crate::orchestration::FailureClass::VerificationRejected {
                     Self::apply_verification_retry_in_tx(transaction, &current, stage)?
                 } else {
-                    Self::resume_failed_stage(transaction, &current, stage, &producer_job_id, &now)?
+                    Self::resume_failed_stage(
+                        transaction,
+                        &current,
+                        stage,
+                        &producer_job_id,
+                        "Stage retry requested by the user.",
+                        &now,
+                    )?
                 }
             }
             StageFailureDecision::ContinueAnyway => Self::apply_verification_continue_anyway_in_tx(
@@ -4676,6 +4687,7 @@ impl PersistenceService {
         current: &Pulsation,
         stage: PulsationStage,
         producer_job_id: &str,
+        reason: &str,
         now: &str,
     ) -> Result<Pulsation, PersistenceServiceError> {
         // Transition first: the claim requires j.state_version=p.state_version,
@@ -4686,7 +4698,7 @@ impl PersistenceService {
             PulsationStatus::Planning,
             stage,
             "stage_failure_retry",
-            Some("Stage retry requested by the user."),
+            Some(reason),
         )?;
         // `attempts` is intentionally NOT reset: the automatic budget stays
         // spent, so one click buys exactly one agent call and a fresh failure
@@ -7421,7 +7433,9 @@ fn brownfield_consent_key(project_id: &str) -> String {
 /// The ids of the UI's work panel tabs the session keeps (PI-Desktop analysis,
 /// PD7; Run from ADR-042, item 6). Diff is never kept: what it compares lives
 /// in the UI's memory.
-const WORK_PANEL_TABS: [&str; 4] = ["general", "files", "search", "run"];
+/// `general` and `run` are the names of before the unified panel (`N181`): sessions still hold
+/// them, and the UI reads both as Execution.
+const WORK_PANEL_TABS: [&str; 6] = ["execution", "history", "files", "search", "general", "run"];
 
 fn work_panel_tab_key(project_id: &str) -> String {
     format!("ui.work_panel_tab.{project_id}")

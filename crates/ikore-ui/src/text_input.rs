@@ -73,6 +73,8 @@ pub(crate) struct NativeTextInput {
     /// Rows a multiline input grows to before it scrolls internally. Six suits
     /// a chat composer; a field holding a written answer needs more.
     max_rows: usize,
+    /// Takes the height its parent leaves, instead of growing with the text.
+    fills: bool,
     rows: Vec<InputRow>,
     scroll_y: Pixels,
     follow_caret: bool,
@@ -81,6 +83,8 @@ pub(crate) struct NativeTextInput {
     preferred_column: Option<Pixels>,
     /// Extra left padding for a glyph drawn over the field (the Settings search icon).
     leading_inset: Pixels,
+    /// The size of a panel: smaller text and lines than a form.
+    compact: bool,
 }
 
 impl gpui::EventEmitter<Submit> for NativeTextInput {}
@@ -100,6 +104,7 @@ impl NativeTextInput {
             multiline: false,
             enter_inserts_newline: false,
             max_rows: 6,
+            fills: false,
             rows: Vec::new(),
             scroll_y: px(0.0),
             follow_caret: true,
@@ -107,7 +112,18 @@ impl NativeTextInput {
             caret_row: None,
             preferred_column: None,
             leading_inset: px(0.0),
+            compact: false,
         }
+    }
+
+    /// Text of 13 px in lines of 19: the density of the side panels.
+    pub(crate) fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    fn row_height(&self) -> Pixels {
+        if self.compact { px(19.0) } else { px(24.0) }
     }
 
     /// Leaves `inset` free at the left edge for an icon the parent draws over the field.
@@ -139,6 +155,12 @@ impl NativeTextInput {
         self
     }
 
+    /// An editor as tall as its parent, however short the text is. No effect single-line.
+    pub(crate) fn fills(mut self) -> Self {
+        self.fills = true;
+        self
+    }
+
     fn normalize(&self, text: &str) -> String {
         if self.multiline {
             text.replace("\r\n", "\n").replace('\r', "\n")
@@ -167,7 +189,8 @@ impl NativeTextInput {
         }
         let caret = self.caret_position();
         let x = self.preferred_column.unwrap_or(caret.x);
-        let target = ((caret.y / px(24.0) + direction).max(0.0) as usize).min(self.rows.len() - 1);
+        let target =
+            ((caret.y / self.row_height() + direction).max(0.0) as usize).min(self.rows.len() - 1);
         let row = &self.rows[target];
         let byte = (row.start + row.line.closest_index_for_x(x)).min(self.value.len());
         let index = self.value[..byte].encode_utf16().count();
@@ -196,10 +219,10 @@ impl NativeTextInput {
         {
             return point(
                 row.line.x_for_index(byte - row.start),
-                px(index as f32 * 24.0),
+                self.row_height() * index as f32,
             );
         }
-        row_position(&self.rows, byte)
+        row_position(&self.rows, byte, self.row_height())
     }
 
     fn reset_caret_affinity(&mut self) {
@@ -303,7 +326,7 @@ impl NativeTextInput {
             if self.rows.is_empty() {
                 return Some(0);
             }
-            let index = (((position.y - bounds.top() + self.scroll_y) / px(24.0)).max(0.0)
+            let index = (((position.y - bounds.top() + self.scroll_y) / self.row_height()).max(0.0)
                 as usize)
                 .min(self.rows.len() - 1);
             let row = &self.rows[index];
@@ -507,10 +530,20 @@ impl EntityInputHandler for NativeTextInput {
     ) -> Option<Bounds<Pixels>> {
         let bounds = self.last_bounds.unwrap_or(bounds);
         if self.multiline {
-            let start = row_position(&self.rows, byte_index_for_utf16(&self.value, range.start));
-            let end = row_position(&self.rows, byte_index_for_utf16(&self.value, range.end));
-            let y = (bounds.top() + start.y - self.scroll_y)
-                .clamp(bounds.top(), (bounds.bottom() - px(24.0)).max(bounds.top()));
+            let start = row_position(
+                &self.rows,
+                byte_index_for_utf16(&self.value, range.start),
+                self.row_height(),
+            );
+            let end = row_position(
+                &self.rows,
+                byte_index_for_utf16(&self.value, range.end),
+                self.row_height(),
+            );
+            let y = (bounds.top() + start.y - self.scroll_y).clamp(
+                bounds.top(),
+                (bounds.bottom() - self.row_height()).max(bounds.top()),
+            );
             return Some(Bounds::new(
                 point(bounds.left() + start.x, y),
                 size(
@@ -519,7 +552,7 @@ impl EntityInputHandler for NativeTextInput {
                     } else {
                         px(2.0)
                     },
-                    px(24.0),
+                    self.row_height(),
                 ),
             ));
         }
@@ -550,24 +583,32 @@ impl Render for NativeTextInput {
             .debug_selector(move || format!("native-input:{debug_placeholder}"))
             .key_context("NativeTextInput")
             .track_focus(&self.focus_handle(cx))
-            .when(!self.multiline, |d| d.h(px(40.0)))
+            .when(!self.multiline, |d| {
+                d.h(if self.compact { px(30.0) } else { px(40.0) })
+            })
             .when(self.multiline && !self.enter_inserts_newline, |d| {
                 d.key_context("NativeTextInput ChatComposer").py(px(8.0))
             })
             .when(self.multiline && self.enter_inserts_newline, |d| {
                 d.key_context("NativeTextInput MultilineEditor").py(px(8.0))
             })
-            .flex_shrink_0()
+            .map(|d| {
+                if self.multiline && self.fills {
+                    d.flex_1().min_h_0()
+                } else {
+                    d.flex_shrink_0()
+                }
+            })
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .text_size(px(16.0))
-            .line_height(px(24.0))
+            .text_size(if self.compact { px(13.0) } else { px(16.0) })
+            .line_height(self.row_height())
             .cursor_text()
             .overflow_hidden()
-            .pl(px(12.0) + self.leading_inset)
-            .pr(px(12.0))
+            .pl(if self.compact { px(9.0) } else { px(12.0) } + self.leading_inset)
+            .pr(if self.compact { px(9.0) } else { px(12.0) })
             .rounded_md()
             .border_1()
             .border_color(if self.focus_handle.is_focused(window) {
@@ -575,7 +616,7 @@ impl Render for NativeTextInput {
             } else {
                 theme::border_strong()
             })
-            .bg(theme::canvas())
+            .bg(theme::surface())
             .text_color(theme::text())
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -595,9 +636,11 @@ impl Render for NativeTextInput {
                     .on_action(cx.listener(Self::move_down))
                     .on_scroll_wheel(cx.listener(|input, event: &gpui::ScrollWheelEvent, _, cx| {
                         let height = input.last_bounds.map_or(px(144.0), |b| b.size.height);
-                        let max_scroll = (px(input.rows.len() as f32 * 24.0) - height).max(px(0.0));
+                        let max_scroll =
+                            (input.row_height() * input.rows.len() as f32 - height).max(px(0.0));
                         if max_scroll > px(0.0) {
-                            input.scroll_y = (input.scroll_y - event.delta.pixel_delta(px(24.0)).y)
+                            input.scroll_y = (input.scroll_y
+                                - event.delta.pixel_delta(input.row_height()).y)
                                 .clamp(px(0.0), max_scroll);
                             input.follow_caret = false;
                             cx.notify();
@@ -646,7 +689,7 @@ struct InputRow {
     line: ShapedLine,
 }
 
-fn row_position(rows: &[InputRow], byte: usize) -> Point<Pixels> {
+fn row_position(rows: &[InputRow], byte: usize, row_height: Pixels) -> Point<Pixels> {
     let Some((index, row)) = rows
         .iter()
         .enumerate()
@@ -657,7 +700,7 @@ fn row_position(rows: &[InputRow], byte: usize) -> Point<Pixels> {
     };
     point(
         row.line.x_for_index(byte.min(row.end) - row.start),
-        px(index as f32 * 24.0),
+        row_height * index as f32,
     )
 }
 
@@ -749,12 +792,15 @@ impl Element for MultilineInputElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, ()) {
         let input = self.input.clone();
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
         style.min_size.width = px(0.0).into();
+        if input.read(cx).fills {
+            style.size.height = relative(1.0).into();
+        }
         let id = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.unwrap_or(match available.width {
                 gpui::AvailableSpace::Definite(width) => width,
@@ -763,7 +809,10 @@ impl Element for MultilineInputElement {
             let text_input = input.read(cx);
             let max_rows = text_input.max_rows;
             let rows = shape_input_rows(text_input, width, window);
-            size(width, px(rows.len().clamp(1, max_rows) as f32 * 24.0))
+            size(
+                width,
+                text_input.row_height() * rows.len().clamp(1, max_rows) as f32,
+            )
         });
         (id, ())
     }
@@ -786,13 +835,14 @@ impl Element for MultilineInputElement {
                 input.reset_caret_affinity();
             }
             input.rows = rows;
-            let max_scroll = (px(input.rows.len() as f32 * 24.0) - bounds.size.height).max(px(0.0));
+            let max_scroll =
+                (input.row_height() * input.rows.len() as f32 - bounds.size.height).max(px(0.0));
             let mut scroll = input.scroll_y.clamp(px(0.0), max_scroll);
             if input.follow_caret || resized {
                 let caret = input.caret_position();
                 scroll = scroll
                     .min(caret.y)
-                    .max(caret.y + px(24.0) - bounds.size.height)
+                    .max(caret.y + input.row_height() - bounds.size.height)
                     .clamp(px(0.0), max_scroll);
             }
             input.scroll_y = scroll;
@@ -817,7 +867,8 @@ impl Element for MultilineInputElement {
             ..byte_index_for_utf16(&input.value, input.selection.end);
         let caret = input.caret_position();
         let scroll = input.scroll_y;
-        let content_height = px(input.rows.len() as f32 * 24.0);
+        let row_height = input.row_height();
+        let content_height = row_height * input.rows.len() as f32;
         let rows = input.rows.clone();
         window.handle_input(
             &focus,
@@ -826,8 +877,8 @@ impl Element for MultilineInputElement {
         );
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (index, row) in rows.iter().enumerate() {
-                let y = bounds.top() + px(index as f32 * 24.0) - scroll;
-                if y + px(24.0) <= bounds.top() || y >= bounds.bottom() {
+                let y = bounds.top() + row_height * index as f32 - scroll;
+                if y + row_height <= bounds.top() || y >= bounds.bottom() {
                     continue;
                 }
                 if !selection.is_empty() && selection.start <= row.end && selection.end > row.start
@@ -846,25 +897,25 @@ impl Element for MultilineInputElement {
                     window.paint_quad(fill(
                         Bounds::new(
                             point(bounds.left() + start, y),
-                            size((end - start).max(px(2.0)), px(24.0)),
+                            size((end - start).max(px(2.0)), row_height),
                         ),
                         theme::accent_soft(),
                     ));
                 }
                 let _ = row
                     .line
-                    .paint(point(bounds.left(), y), px(24.0), window, cx);
+                    .paint(point(bounds.left(), y), row_height, window, cx);
             }
             if focus.is_focused(window) && selection.is_empty() {
                 window.paint_quad(fill(
                     Bounds::new(
                         point(bounds.left() + caret.x, bounds.top() + caret.y - scroll),
-                        size(px(2.0), px(24.0)),
+                        size(px(2.0), row_height),
                     ),
                     theme::accent(),
                 ));
             }
-            if content_height > bounds.size.height {
+            if content_height > bounds.size.height + px(1.0) {
                 let thumb =
                     (bounds.size.height * (bounds.size.height / content_height)).max(px(16.0));
                 let y = bounds.top()

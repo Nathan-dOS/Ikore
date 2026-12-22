@@ -91,17 +91,20 @@ pub(crate) fn run_duration_ms(run: &TerminalRun) -> Option<u64> {
     u64::try_from((end - start).num_milliseconds()).ok()
 }
 
+/// Rows a console holds before it fills: counting them all to lay it out is still cheap.
+const STARTING_ROWS: usize = 24;
+
 /// The run header (PD4): `Completed · 1:12 · 14 actions · 1 failed`.
 pub(crate) fn run_summary(run: &TerminalRun, actions: usize, failed: usize) -> String {
     let mut parts = vec![crate::agents_view::run_status(run.status).to_owned()];
     if let Some(ms) = run_duration_ms(run) {
         parts.push(duration_label(ms));
     }
-    parts.push(if actions == 1 {
-        "1 action".to_owned()
-    } else {
-        format!("{actions} actions")
-    });
+    match actions {
+        0 => {}
+        1 => parts.push("1 action".to_owned()),
+        _ => parts.push(format!("{actions} actions")),
+    }
     if failed > 0 {
         parts.push(format!("{failed} failed"));
     }
@@ -362,6 +365,10 @@ pub(crate) fn console(
         format!("agent-console:{key}"),
         expanded,
     )
+    // The dock is the frame of its console.
+    .when(key == crate::agent_dock::DOCK_SURFACE, |panel| {
+        panel.border_0().rounded(px(0.0)).bg(theme::surface())
+    })
     .track_focus(&focus)
     .on_key_down(
         cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
@@ -411,23 +418,35 @@ pub(crate) fn console(
             let selected = view.selected;
             let copied = view.copied.clone();
             let focus_for_rows = focus.clone();
+            // A run that only started reads from the top, like any terminal; once the lines fill
+            // the console the newest one stays at the bottom.
+            let starting = view.rows.rows.len() <= STARTING_ROWS;
+            let list = gpui::list(view.list.clone(), move |index, _, _| {
+                let Some(row) = rows.rows.get(index) else {
+                    return div().into_any_element();
+                };
+                let row_view = RowView {
+                    index,
+                    open: open.contains(row.key()),
+                    selected: selected == Some(index),
+                    current_match: current_match == Some(index),
+                    copied: copied.as_deref() == Some(row.key()),
+                };
+                render_row(row, row_view, &list_key, &list_app, &focus_for_rows)
+            })
+            .px_1()
+            .py_1();
             panel = panel.child(
-                gpui::list(view.list.clone(), move |index, _, _| {
-                    let Some(row) = rows.rows.get(index) else {
-                        return div().into_any_element();
-                    };
-                    let row_view = RowView {
-                        index,
-                        open: open.contains(row.key()),
-                        selected: selected == Some(index),
-                        current_match: current_match == Some(index),
-                        copied: copied.as_deref() == Some(row.key()),
-                    };
-                    render_row(row, row_view, &list_key, &list_app, &focus_for_rows)
-                })
-                .flex_1()
-                .px_1()
-                .py_1(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(if starting {
+                        list.with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                    } else {
+                        list.flex_1()
+                    }),
             );
         }
     }
@@ -449,7 +468,9 @@ pub(crate) fn console(
             move |model, cx| model.console_follow(&pill_key, cx),
         ));
     }
-    if run.is_some_and(|run| run.status.is_active()) {
+    if run.is_some_and(|run| run.status.is_active())
+        && (now_line.is_some() || view.rows.rows.is_empty())
+    {
         // What the run does now (M5), or why its text has not shown yet.
         let selector = format!("agent-console-now:{key}");
         panel =
@@ -537,17 +558,15 @@ fn run_header(
             run.is_some(),
             cx,
         ),
-        crate::widgets::icon_button(
+        crate::widgets::small_icon_button(
             SharedString::from(format!("agent-console-search:{search_key}")),
             Icon::Search,
             crate::widgets::Tooltip::new("Search the console"),
-            false,
-            None,
             !view.rows.rows.is_empty(),
             cx,
             move |model, window, cx| model.console_open_search(&search_key, window, cx),
         ),
-        crate::widgets::icon_button(
+        crate::widgets::small_icon_button(
             SharedString::from(format!("agent-console-copy-all:{copy_key}")),
             if view.copied.as_deref() == Some("*") {
                 Icon::Check
@@ -559,8 +578,6 @@ fn run_header(
             } else {
                 "Copy all"
             },
-            false,
-            None,
             !view.rows.rows.is_empty(),
             cx,
             move |model, _, cx| model.console_copy_all(&copy_key, cx),
@@ -568,11 +585,12 @@ fn run_header(
     ];
     let header = div()
         .id(SharedString::from(format!("agent-console-header:{key}")))
-        .px_2()
-        .py_1()
+        .pl(px(12.0))
+        .pr(px(6.0))
+        .py(px(3.0))
         .border_b_1()
         .border_color(theme::border())
-        .text_xs();
+        .text_size(px(12.5));
     if fit == HeaderFit::Narrow {
         // No room beside the summary: `Live` stays on its line, the tools take
         // the next one, and wrap.
@@ -832,12 +850,16 @@ fn block_body(
                     div()
                         .text_xs()
                         .font_family(theme::FONT_MONO)
-                        .text_color(if *stream == OutputStream::Stderr {
-                            theme::warning()
-                        } else {
-                            theme::text()
-                        })
-                        .child(shown),
+                        .line_height(px(18.0))
+                        .children(shown.lines().map(|line| {
+                            div()
+                                .text_color(if *stream == OutputStream::Stderr {
+                                    theme::warning()
+                                } else {
+                                    crate::pipelines_v4::terminals_tab::line_ink(line)
+                                })
+                                .child(line.to_owned())
+                        })),
                 )
                 .when(hidden > 0, |column| {
                     column.child(toggle_link(

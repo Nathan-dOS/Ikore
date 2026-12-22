@@ -5,10 +5,13 @@
 
 use gpui::Context;
 use ikore_core::persistence_service::{
-    Project, ProjectSessions, SessionEntry, SessionKind, SessionState,
+    Project, ProjectSessions, SessionAgent, SessionEntry, SessionKind, SessionRun, SessionState,
+    SessionStatus,
 };
 
 use crate::app_model::{AppModel, AppView};
+
+const STARTED_AT: &str = "2026-12-21T00:00:00Z";
 
 const VIEWS_CYCLE: [AppView; 6] = [
     AppView::Pulsations,
@@ -28,28 +31,36 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
             let project_id = format!("bench-proj-{p}");
             let mut sessions = Vec::with_capacity(5);
             for s in 0..5 {
-                let state = match (p + s) % 5 {
-                    0 => SessionState::Waiting,
-                    1 => SessionState::Running,
-                    2 => SessionState::Failed,
-                    3 => SessionState::Done,
-                    _ => SessionState::Idle,
+                let status = match (p + s) % 5 {
+                    0 => SessionStatus::NeedsYou,
+                    1 => SessionStatus::Running,
+                    2 => SessionStatus::Failed,
+                    3 => SessionStatus::Completed,
+                    _ => SessionStatus::Queued,
                 };
                 sessions.push(SessionEntry {
                     kind: SessionKind::Pulsation,
                     id: format!("bench-exec-{p}-{s}"),
                     title: format!("Benchmark execution #{p}-{s}"),
-                    detail: match state {
-                        SessionState::Waiting => "review",
-                        SessionState::Running => "code",
-                        SessionState::Failed => "test",
-                        SessionState::Done => "done",
-                        SessionState::Idle => "queued",
-                    }
-                    .into(),
-                    state,
+                    detail: "Code".into(),
+                    state: status.state(),
+                    status,
                     pinned: s == 0,
-                    updated_at: "1m".into(),
+                    updated_at: STARTED_AT.into(),
+                    run: Some(SessionRun {
+                        number: (p * 5 + s + 1) as u64,
+                        pipeline_id: None,
+                        branch: None,
+                        agents: vec![SessionAgent {
+                            id: "Code".into(),
+                            name: None,
+                            model: Some("gpt-5.4".into()),
+                        }],
+                        started_at: STARTED_AT.into(),
+                        finished_at: None,
+                        waiting_until: None,
+                        background: false,
+                    }),
                 });
             }
             projects.push(ProjectSessions {
@@ -83,14 +94,14 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
             && !proj.sessions.is_empty()
         {
             let idx = ((frame as usize) + p) % proj.sessions.len();
-            let next_state = match (frame as usize + p + idx) % 4 {
-                0 => SessionState::Running,
-                1 => SessionState::Waiting,
-                2 => SessionState::Failed,
-                _ => SessionState::Done,
+            let status = match (frame as usize + p + idx) % 4 {
+                0 => SessionStatus::Running,
+                1 => SessionStatus::NeedsYou,
+                2 => SessionStatus::Failed,
+                _ => SessionStatus::Completed,
             };
-            proj.sessions[idx].state = next_state;
-            proj.sessions[idx].updated_at = format!("{}s", frame % 60);
+            proj.sessions[idx].status = status;
+            proj.sessions[idx].state = status.state();
             updated += 1;
         }
     }

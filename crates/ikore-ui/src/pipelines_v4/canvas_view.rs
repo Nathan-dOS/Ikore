@@ -1,2311 +1,1414 @@
-//! Unified `Pipelines` screen (`N179`, `N184`, `N303`, `R146`, `N160`, `N161`, `N175`).
+//! The unified `Pipelines` screen (`N179`): one canvas where every pipeline and drawing of the
+//! project is a tile (`N171`, `N184`), links between them are arrows (`N172`) and entering one is
+//! a zoom flight (`N175`), next to the `Terminals` and `Resources` tabs.
 //!
-//! Renders the 3-tab screen (`Canvas`, `Terminals`, `Resources`), 2-level zoom flight
-//! (`Overview` 3-column grid ↔ free Excalidraw-like pipeline graph / native drawing),
-//! 3-level agent blocks, `F28-Q56` `WouldReformat` confirmation, and `F28-Q58` human
-//! `Edit and approve` staged candidate workflow.
+//! The canvas is painted in layers, all from the same camera: the dot grid, the tiles, the
+//! lines, the blocks, the arrows between pipelines, the headers and the floating bars.
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Bounds, Context, FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent,
-    SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
+    Window, canvas, div, prelude::*, px,
 };
-use ikore_contracts::pipeline_file::{ActionNodeKind, LinkKind};
 
-use crate::animated_icon::AnimatedIcon;
+use super::blocks::{self, BlockFrame};
+use super::stage::{CanvasDrag, PlacedTile};
+use super::thumb::{self, faded};
+use super::world::{
+    self, EdgeKind, NodeShape, curve_direction, curve_point, edge_label_width, map_curve,
+    tile_arrows,
+};
+use super::{
+    GridTileKind, LinkMode, PipelineTileEntry, PipelinesTab, PipelinesZoom, TileUrgency, notices,
+    resources_tab, terminals_tab,
+};
 use crate::app_model::{AppModel, AppView};
 use crate::icons::Icon;
 use crate::motion;
-use crate::pipelines_v4::{
-    GridTileKind, ParallelKind, PipelineTileEntry, PipelinesTab, PipelinesZoom, PreflightSeverity,
-    TileUrgency, compute_parallel_kinds, detect_write_scope_overlaps, loop_round_chip,
-    resources_tab, terminals_tab, thumb,
-};
-use crate::shell_commands::UiCommand;
 use crate::theme;
-use crate::widgets::{ButtonVariant, btn, icon, info_tip, status_dot};
+use crate::widgets::{StateMark, icon, info_tip, state_mark, text_tooltip};
 
-const TILE_WIDTH: f32 = 238.0;
-const TILE_HEIGHT: f32 = 138.0;
-const TILE_GAP_X: f32 = 24.0;
-const TILE_GAP_Y: f32 = 28.0;
-const NODE_WIDTH: f32 = 216.0;
-const NODE_HEIGHT: f32 = 128.0;
+/// Tiles narrower than this keep only their state and name in the header.
+const COMPACT_HEAD: f32 = 176.0;
+/// And narrower than this write the name a little smaller.
+const SMALL_HEAD: f32 = 110.0;
+const NARROW_HEAD: f32 = 262.0;
+/// How long the dot of a handoff takes to cross its line (`N162`).
+const HANDOFF_SECONDS: f32 = 0.3;
 
-fn urgency_color(urgency: TileUrgency) -> gpui::Rgba {
+pub(crate) fn state_of(urgency: TileUrgency) -> StateMark {
     match urgency {
-        TileUrgency::NeedsYou => theme::needs(),
-        TileUrgency::Failed => theme::danger(),
-        TileUrgency::Running => theme::running(),
-        TileUrgency::WaitingQuota => theme::warning(),
-        TileUrgency::Done => theme::success(),
-        TileUrgency::Idle => theme::gray(),
+        TileUrgency::NeedsYou => StateMark::NeedsYou,
+        TileUrgency::Failed => StateMark::Failed,
+        TileUrgency::Running => StateMark::Running,
+        TileUrgency::WaitingQuota => StateMark::WaitingQuota,
+        TileUrgency::Done => StateMark::Done,
+        TileUrgency::Idle => StateMark::Never,
     }
 }
 
-fn kind_pill_label(kind: GridTileKind, is_default_copy: bool) -> &'static str {
-    match (kind, is_default_copy) {
-        (GridTileKind::DefaultPipeline, true) => "copy",
-        (GridTileKind::DefaultPipeline, false) => "default",
-        (GridTileKind::UserPipeline, _) => "yours",
-        (GridTileKind::ArchitectureDrawing, _) => "drawing",
-    }
-}
-
-/// Top-level unified `Pipelines` screen rendered inside `#agents-panel` when v4 workspace is active.
-pub(crate) fn pipelines_screen(
-    model: &mut AppModel,
-    window: &mut Window,
-    cx: &mut Context<AppModel>,
-) -> AnyElement {
-    let now = Instant::now();
-    if model.pipelines_v4.tick_flight(now) || model.pipelines_v4.has_live_canvas_motion() {
-        window.request_animation_frame();
-    }
-
-    let active_tab = model.pipelines_v4.active_tab;
-    let term_count = model.pipelines_v4.terminal_tiles.len();
-    let zoom = model.pipelines_v4.zoom.clone();
-    let open_tabs = model.pipelines_v4.open_pipeline_tabs.clone();
-    let inspected_branch = model.inspected_branch.clone();
-    let banner_notice = model.pipelines_v4.banner_notice.clone();
-
-    let tab_button = |tab: PipelinesTab, badge: Option<usize>, cx: &mut Context<AppModel>| {
-        let selected = active_tab == tab;
-        let sel = format!("pipelines-tab:{}", tab.id());
-        let label = match badge {
-            Some(n) if n > 0 => format!("{} ({n})", tab.label()),
-            _ => tab.label().to_string(),
-        };
-        let glyph = match tab {
-            PipelinesTab::Canvas => Icon::Grid,
-            PipelinesTab::Terminals => Icon::Terminal,
-            PipelinesTab::Resources => Icon::Cpu,
-        };
+/// The three tabs of the screen, on the shell's top line beside the breadcrumb.
+pub(crate) fn topline_tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let active = model.pipelines_v4.active_tab;
+    let terminals = model.pipelines_v4.terminal_tiles.len();
+    let tab = |tab: PipelinesTab, cx: &mut Context<AppModel>| {
+        let selector = format!("pipelines-tab:{}", tab.id());
+        let selected = tab == active;
         div()
-            .id(SharedString::from(sel.clone()))
-            .debug_selector(move || sel.clone())
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
             .tab_index(0)
-            .px_3()
-            .py(px(5.0))
-            .rounded_md()
+            .h(px(24.0))
+            .px(px(10.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .flex()
             .items_center()
             .gap(px(6.0))
-            .text_xs()
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .text_size(px(12.5))
             .cursor_pointer()
             .text_color(if selected {
                 theme::text()
             } else {
                 theme::text_muted()
             })
-            .when(selected, |el| {
-                el.bg(theme::surface_hover())
-                    .border_1()
-                    .border_color(theme::border())
+            .when(selected, |tab| {
+                tab.bg(theme::surface())
+                    .border_color(theme::border_strong())
+                    .font_weight(FontWeight::MEDIUM)
             })
-            .when(!selected, |el| el.hover(|s| s.bg(theme::hover_bg())))
-            .on_click(cx.listener(move |model, _, _, cx| {
-                model.select_pipelines_tab(tab, cx);
-            }))
-            .child(icon(
-                glyph,
-                px(13.0),
-                if selected {
-                    theme::accent()
-                } else {
-                    theme::text_subtle()
-                },
-            ))
-            .child(label)
+            .when(!selected, |tab| {
+                tab.hover(|style| style.text_color(theme::text()))
+            })
+            .focus_visible(|style| style.border_color(theme::accent()))
+            .on_click(cx.listener(move |model, _, _, cx| model.select_pipelines_tab(tab, cx)))
+            .child(tab.label())
+            .when(tab == PipelinesTab::Terminals && terminals > 0, |tab| {
+                tab.child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(theme::text_subtle())
+                        .child(terminals.to_string()),
+                )
+            })
     };
-
-    // Sub-strip of open pipeline tabs + execution tabs (`R4`, `R5`) when on Canvas tab.
-    let mut pipeline_tab_row = div().flex().items_center().gap_1().overflow_hidden();
-
-    let is_overview = matches!(zoom, PipelinesZoom::Overview);
-    pipeline_tab_row = pipeline_tab_row.child(
-        div()
-            .id("pipelines-overview-tab")
-            .debug_selector(|| "pipelines-overview-tab".into())
-            .px_2()
-            .py(px(3.0))
-            .rounded_md()
-            .text_xs()
-            .font_weight(if is_overview {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .cursor_pointer()
-            .text_color(if is_overview {
-                theme::text()
-            } else {
-                theme::text_muted()
-            })
-            .when(is_overview, |el| el.bg(theme::accent_soft()))
-            .when(!is_overview, |el| el.hover(|s| s.bg(theme::hover_bg())))
-            .on_click(cx.listener(|model, _, window, cx| {
-                let w = f32::from(window.viewport_size().width);
-                model.zoom_out_pipelines_v4(w, cx);
-            }))
-            .child("Overview"),
-    );
-
-    for pid in &open_tabs {
-        let title = model
-            .pipelines_v4
-            .tile(pid)
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| pid.clone());
-        let selected = model.pipelines_v4.selected_pipeline_id() == Some(pid.as_str());
-        let open_pid = pid.clone();
-        let close_pid = pid.clone();
-        let tab_sel = format!("pipelines-open-tab:{pid}");
-        let close_sel = format!("pipelines-close-tab:{pid}");
-        pipeline_tab_row = pipeline_tab_row.child(
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
             div()
-                .id(SharedString::from(tab_sel.clone()))
-                .debug_selector(move || tab_sel.clone())
-                .px_2()
-                .py(px(3.0))
-                .rounded_md()
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface_raised())
                 .flex()
                 .items_center()
-                .gap_1()
-                .text_xs()
-                .cursor_pointer()
-                .text_color(if selected {
-                    theme::text()
-                } else {
-                    theme::text_muted()
-                })
-                .when(selected, |el| el.bg(theme::surface_hover()))
-                .when(!selected, |el| el.hover(|s| s.bg(theme::hover_bg())))
-                .on_click(cx.listener(move |model, _, window, cx| {
-                    let w = f32::from(window.viewport_size().width);
-                    model.open_pipeline_in_v4(open_pid.clone(), None, w, cx);
-                }))
-                .child(div().max_w(px(120.0)).truncate().child(title))
-                .child(
-                    div()
-                        .id(SharedString::from(close_sel.clone()))
-                        .debug_selector(move || close_sel.clone())
-                        .px(px(2.0))
-                        .rounded_sm()
-                        .text_color(theme::text_subtle())
-                        .hover(|s| s.text_color(theme::text()).bg(theme::surface_raised()))
-                        .on_click(cx.listener(move |model, _, _, cx| {
-                            cx.stop_propagation();
-                            model.close_pipeline_tab_v4(&close_pid, cx);
-                        }))
-                        .child("×"),
-                ),
-        );
-    }
+                .gap(px(2.0))
+                .child(tab(PipelinesTab::Canvas, cx))
+                .child(tab(PipelinesTab::Terminals, cx))
+                .child(tab(PipelinesTab::Resources, cx)),
+        )
+        .child(info_tip(
+            "pipelines-tabs",
+            "Canvas shows the project's pipelines and drawings. Terminals shows every command line at once. Resources shows what each one uses.",
+        ))
+        .into_any_element()
+}
 
-    // Execution tabs (`#43`, `#42`, `#41`, `R4`/`R5`) for the zoomed-in pipeline.
-    let exec_tabs: Vec<(String, String, String, TileUrgency, bool)> =
-        if let PipelinesZoom::InsidePipeline {
-            pipeline_id,
-            execution_id,
-        } = &zoom
-        {
-            model
-                .pipelines_v4
-                .tile(pipeline_id)
-                .map(|tile| {
-                    tile.executions
-                        .iter()
-                        .map(|ex| {
-                            (
-                                pipeline_id.clone(),
-                                ex.execution_id.clone(),
-                                ex.label.clone(),
-                                ex.urgency,
-                                execution_id.as_deref() == Some(ex.execution_id.as_str()),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
-    let body = match active_tab {
+pub(crate) fn pipelines_screen(
+    model: &mut AppModel,
+    window: &mut Window,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let body = match model.pipelines_v4.active_tab {
         PipelinesTab::Terminals => terminals_tab::terminals_tab_panel(model, cx),
         PipelinesTab::Resources => resources_tab::resources_tab_panel(model, cx),
-        PipelinesTab::Canvas => match &zoom {
-            PipelinesZoom::Overview => overview_grid(model, cx),
-            PipelinesZoom::InsidePipeline { pipeline_id, .. } => {
-                inside_pipeline_canvas(model, pipeline_id, now, cx)
-            }
-            PipelinesZoom::InsideDrawing { drawing_id } => {
-                inside_drawing_canvas(model, drawing_id, cx)
-            }
-        },
+        PipelinesTab::Canvas => canvas_tab(model, window, cx),
     };
-
     div()
         .id("agents-panel")
         .debug_selector(|| "agents-panel".into())
         .relative()
         .overflow_hidden()
-        .flex_1()
+        .size_full()
         .min_w_0()
         .min_h_0()
-        .size_full()
         .flex()
         .flex_col()
-        .bg(theme::canvas())
-        .child(
-            div()
-                .id("agents-header")
-                .debug_selector(|| "agents-header".into())
-                .px_4()
-                .py_2()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(theme::border())
-                .bg(theme::surface())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(tab_button(PipelinesTab::Canvas, None, cx))
-                        .child(tab_button(PipelinesTab::Terminals, Some(term_count), cx))
-                        .child(tab_button(PipelinesTab::Resources, None, cx))
-                        .when(active_tab == PipelinesTab::Canvas, |bar| {
-                            bar.child(div().w(px(1.0)).h(px(16.0)).bg(theme::border()))
-                                .child(pipeline_tab_row)
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(!exec_tabs.is_empty(), |right| {
-                            right.child(
-                                div().flex().items_center().gap_1().children(
-                                    exec_tabs.into_iter().map(
-                                        |(pid, eid, label, urg, selected)| {
-                                            let sel = format!("pipelines-exec-tab:{eid}");
-                                            div()
-                                                .id(SharedString::from(sel.clone()))
-                                                .debug_selector(move || sel.clone())
-                                                .px_2()
-                                                .py(px(3.0))
-                                                .rounded_full()
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    theme::accent()
-                                                } else {
-                                                    theme::border()
-                                                })
-                                                .bg(if selected {
-                                                    theme::accent_soft()
-                                                } else {
-                                                    theme::surface_raised()
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .text_xs()
-                                                .font_family(theme::FONT_MONO)
-                                                .text_color(theme::text())
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(
-                                                    move |model, _, window, cx| {
-                                                        let w =
-                                                            f32::from(window.viewport_size().width);
-                                                        model.open_pipeline_in_v4(
-                                                            pid.clone(),
-                                                            Some(eid.clone()),
-                                                            w,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
-                                                .child(status_dot(urgency_color(urg)))
-                                                .child(label)
-                                        },
-                                    ),
-                                ),
-                            )
-                        })
-                        .when_some(inspected_branch.clone(), |right, branch| {
-                            right.child(
-                                div()
-                                    .id("pipelines-readonly-branch-tag")
-                                    .debug_selector(|| "pipelines-readonly-branch-tag".into())
-                                    .px_2()
-                                    .py(px(3.0))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(theme::needs())
-                                    .bg(theme::surface_raised())
-                                    .text_xs()
-                                    .text_color(theme::needs())
-                                    .child(format!("Read-only · {branch}")),
-                            )
-                        })
-                        .when(active_tab == PipelinesTab::Canvas, |right| {
-                            let inside_pid = model
-                                .pipelines_v4
-                                .selected_pipeline_id()
-                                .map(str::to_string);
-                            right
-                                .when_some(inside_pid, |r, pid| {
-                                    r.child(btn(
-                                        "pipelines-add-agent",
-                                        "+ Agent",
-                                        ButtonVariant::Secondary,
-                                        inspected_branch.is_none(),
-                                        cx,
-                                        move |model, cx| model.add_agent_to_v4_pipeline(&pid, cx),
-                                    ))
-                                    .child(btn(
-                                        "pipelines-jump-pulsations",
-                                        "Pulsations",
-                                        ButtonVariant::Ghost,
-                                        true,
-                                        cx,
-                                        |model, cx| model.select_view(AppView::Pulsations, cx),
-                                    ))
-                                    .child(btn(
-                                        "pipelines-jump-forge",
-                                        "Forge",
-                                        ButtonVariant::Ghost,
-                                        true,
-                                        cx,
-                                        |model, cx| model.select_view(AppView::Forge, cx),
-                                    ))
-                                })
-                                .child(btn(
-                                    "agents-new-pipeline",
-                                    "+ Pipeline",
-                                    ButtonVariant::Secondary,
-                                    inspected_branch.is_none(),
-                                    cx,
-                                    |model, cx| model.create_new_v4_pipeline(cx),
-                                ))
-                                .child(btn(
-                                    "agents-fit",
-                                    "Fit",
-                                    ButtonVariant::Ghost,
-                                    true,
-                                    cx,
-                                    |model, cx| model.fit_pipelines_v4(1000.0, cx),
-                                ))
-                                .child(btn(
-                                    "agents-refresh",
-                                    "Refresh",
-                                    ButtonVariant::Ghost,
-                                    true,
-                                    cx,
-                                    |model, cx| model.refresh_pipelines_v4(cx),
-                                ))
-                        }),
-                ),
-        )
-        .when_some(banner_notice, |panel, (msg, is_error)| {
-            panel.child(
-                div()
-                    .id("pipelines-v4-banner")
-                    .debug_selector(|| "pipelines-v4-banner".into())
-                    .px_4()
-                    .py(px(6.0))
-                    .border_b_1()
-                    .border_color(if is_error {
-                        theme::danger()
-                    } else {
-                        theme::border()
-                    })
-                    .bg(theme::surface_raised())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(if is_error {
-                        theme::danger()
-                    } else {
-                        theme::text_muted()
-                    })
-                    .child(msg)
-                    .child(
-                        div()
-                            .id("pipelines-v4-banner-dismiss")
-                            .cursor_pointer()
-                            .text_color(theme::text_subtle())
-                            .on_click(cx.listener(|model, _, _, cx| {
-                                model.pipelines_v4.banner_notice = None;
-                                cx.notify();
-                            }))
-                            .child("×"),
-                    ),
-            )
-        })
-        .child(
-            div()
-                .id("agents-content")
-                .debug_selector(|| "agents-content".into())
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .overflow_hidden()
-                .child(body),
+        .bg(theme::bg())
+        .child(body)
+        .children(
+            model
+                .pipelines_v4
+                .resource_confirm
+                .clone()
+                .map(|confirm| resources_tab::confirm_dialog(&confirm, cx)),
         )
         .into_any_element()
 }
 
-/// Overview 3-column grid (`N171`, `N184`, `N303`, `R2`, `R3`, `N172`).
-fn overview_grid(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    let cols = 3usize;
-    let layout = model.pipelines_v4.layout.clone();
-    let tiles = model.pipelines_v4.tiles.clone();
-    let arrows = model.pipelines_v4.inter_arrows.clone();
-    let zoom = model.pipelines_v4.camera_zoom.clamp(0.45, 1.8);
-    let pan = model.pipelines_v4.camera_pan;
-    let zoom_pct = (zoom * 100.0).round() as i32;
-    let readonly = model.inspected_branch.is_some();
-    let dragging_tile = model.pipelines_v4.dragging_tile.clone();
-    let app_weak = cx.entity().downgrade();
-
-    let tile_w = TILE_WIDTH * zoom;
-    let tile_h = TILE_HEIGHT * zoom;
-    let gap_x = TILE_GAP_X * zoom;
-    let gap_y = TILE_GAP_Y * zoom;
-
-    let mut tile_centers: HashMap<String, [f32; 2]> = HashMap::new();
-    let mut max_row = 0usize;
-    let mut positioned: Vec<(PipelineTileEntry, usize, usize)> = Vec::with_capacity(tiles.len());
-
-    for (idx, tile) in tiles.into_iter().enumerate() {
-        let (col, row) = layout.cell_of(&tile.id, idx, cols);
-        max_row = max_row.max(row);
-        let x = 16.0 + pan[0] + col as f32 * (tile_w + gap_x);
-        let y = 16.0 + pan[1] + row as f32 * (tile_h + gap_y);
-        tile_centers.insert(tile.id.clone(), [x + tile_w * 0.5, y + tile_h * 0.5]);
-        positioned.push((tile, col, row));
+fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>) -> AnyElement {
+    // Without the right panel the Companion's button takes the bottom right corner.
+    let corner_taken = crate::context_rail::effective_collapsed(model, window, cx).0;
+    if model.pipelines_v4.open_new_drawing {
+        model.follow_new_drawing(cx);
+    }
+    let now = Instant::now();
+    let flying = model.pipelines_v4.advance_camera(now);
+    if flying || model.pipelines_v4.handoff_in_flight(now) {
+        window.request_animation_frame();
+    } else if model.pipelines_v4.has_live_canvas_motion() {
+        model.schedule_canvas_pulse(cx);
+    }
+    if matches!(model.pipelines_v4.zoom, PipelinesZoom::InsideDrawing { .. })
+        && !model.pipelines_v4.approaching_drawing()
+    {
+        if model.pipelines_v4.frame_drawing {
+            cx.on_next_frame(window, |model, _, cx| model.frame_opened_drawing(cx));
+        }
+        model.canvas.corner_taken = corner_taken;
+        return drawing_editor(model, cx);
     }
 
-    let stage_w = 16.0 * 2.0 + cols as f32 * tile_w + (cols - 1) as f32 * gap_x;
-    let stage_h = 16.0 * 2.0 + (max_row + 1) as f32 * tile_h + max_row as f32 * gap_y;
+    let zoom_right = if corner_taken { 144.0 } else { 12.0 };
+    let inside = model.pipelines_v4.selected_pipeline_id().map(str::to_owned);
+    let placed = model.pipelines_v4.placed_tiles();
+    let bounds = model.pipelines_v4.stage.bounds.clone();
+    let measured = bounds.clone();
+    let app = cx.entity().downgrade();
+    let camera = model.pipelines_v4.stage.camera;
+    let dragging = model.pipelines_v4.stage.drag.is_some();
+    let panning = matches!(
+        model.pipelines_v4.stage.drag,
+        Some(CanvasDrag::Pan { moved: true, .. })
+    );
 
-    let mut stage = div()
+    div()
         .id("agents-canvas")
         .debug_selector(|| "agents-canvas".into())
         .relative()
-        .w(px(stage_w.max(640.0)))
-        .h(px(stage_h.max(360.0)));
-
-    // Positioned tile cards (`R2`, `R3`, `N184`, `N303`) with drag-snap-swap (`H8`).
-    for (tile, col, row) in positioned {
-        let x = 16.0 + pan[0] + col as f32 * (tile_w + gap_x);
-        let y = 16.0 + pan[1] + row as f32 * (tile_h + gap_y);
-        let tile_id = tile.id.clone();
-        let open_id = tile_id.clone();
-        let drag_id = tile_id.clone();
-        let swap_id = tile_id.clone();
-        let next_col = (col + 1) % cols;
-        let next_row = if next_col == 0 {
-            (row + 1) % (max_row + 1).max(1)
-        } else {
-            row
-        };
-        let card_sel = format!("pipeline-tile:{tile_id}");
-        let swap_sel = format!("pipeline-tile-swap:{tile_id}");
-        let is_drawing = tile.kind == GridTileKind::ArchitectureDrawing;
-        let urgency_col = urgency_color(tile.urgency);
-        let pill = kind_pill_label(tile.kind, tile.is_default_copy);
-        let is_this_tile_dragging = dragging_tile
-            .as_ref()
-            .is_some_and(|(id, _, _)| id == &tile_id);
-        let border_col = if is_this_tile_dragging {
-            theme::accent()
-        } else if readonly && tile.changed_on_branch {
-            theme::needs()
-        } else if is_drawing {
-            theme::border_strong()
-        } else {
-            theme::border()
-        };
-        let tile_weak = app_weak.clone();
-
-        stage = stage.child(
-            div()
-                .id(SharedString::from(card_sel.clone()))
-                .debug_selector(move || card_sel.clone())
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(tile_w))
-                .h(px(tile_h))
-                .rounded_lg()
-                .border_1()
-                .border_color(border_col)
-                .when(is_drawing, |el| el.border_dashed())
-                .bg(theme::surface())
-                .hover(|s| s.border_color(theme::accent()).bg(theme::surface_raised()))
-                .cursor_pointer()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |model, ev: &gpui::MouseDownEvent, _, cx| {
-                        model.pipelines_v4.dragging_tile = Some((
-                            drag_id.clone(),
-                            [f32::from(ev.position.x), f32::from(ev.position.y)],
-                            false,
-                        ));
-                        cx.notify();
-                    }),
-                )
-                .on_click(cx.listener(move |model, _, window, cx| {
-                    let was_dragged = model
-                        .pipelines_v4
-                        .dragging_tile
-                        .take()
-                        .is_some_and(|(_, _, moved)| moved);
-                    if was_dragged {
-                        return;
-                    }
-                    let w = f32::from(window.viewport_size().width);
-                    model.open_pipeline_in_v4(open_id.clone(), None, w, cx);
-                }))
-                .when(is_this_tile_dragging, |card| {
-                    let tid = tile_id.clone();
-                    let start_mouse = dragging_tile
-                        .as_ref()
-                        .map(|(_, m, _)| *m)
-                        .unwrap_or([0.0, 0.0]);
-                    let cell_step_x = tile_w + gap_x;
-                    let cell_step_y = tile_h + gap_y;
-                    card.child(
-                        canvas(
-                            |_, _, _| (),
-                            move |_, _, window, _| {
-                                let w_move = tile_weak.clone();
-                                window.on_mouse_event(
-                                    move |ev: &MouseMoveEvent, phase, _, cx| {
-                                        if !phase.capture()
-                                            || ev.pressed_button != Some(MouseButton::Left)
-                                        {
-                                            return;
-                                        }
-                                        let dx = f32::from(ev.position.x) - start_mouse[0];
-                                        let dy = f32::from(ev.position.y) - start_mouse[1];
-                                        if dx.abs() > 8.0 || dy.abs() > 8.0 {
-                                            let _ = w_move.update(cx, |m, _| {
-                                                if let Some((_, _, ref mut moved)) =
-                                                    m.pipelines_v4.dragging_tile
-                                                {
-                                                    *moved = true;
-                                                }
-                                            });
-                                        }
-                                    },
-                                );
-                                let w_up = tile_weak.clone();
-                                let tid_up = tid.clone();
-                                window.on_mouse_event(
-                                    move |ev: &MouseUpEvent, phase, _, cx| {
-                                        if !phase.capture() || ev.button != MouseButton::Left {
-                                            return;
-                                        }
-                                        let dx = f32::from(ev.position.x) - start_mouse[0];
-                                        let dy = f32::from(ev.position.y) - start_mouse[1];
-                                        let _ = w_up.update(cx, |m, cx| {
-                                            let moved = m
-                                                .pipelines_v4
-                                                .dragging_tile
-                                                .as_ref()
-                                                .is_some_and(|(_, _, mv)| *mv);
-                                            if moved {
-                                                let dc = (dx / cell_step_x.max(1.0)).round() as isize;
-                                                let dr = (dy / cell_step_y.max(1.0)).round() as isize;
-                                                let target_col = (col as isize + dc)
-                                                    .clamp(0, (cols - 1) as isize)
-                                                    as usize;
-                                                let target_row = (row as isize + dr)
-                                                    .clamp(0, (max_row + 1) as isize)
-                                                    as usize;
-                                                if (target_col, target_row) != (col, row) {
-                                                    m.swap_pipelines_tile_cell(
-                                                        &tid_up,
-                                                        target_col,
-                                                        target_row,
-                                                        cx,
-                                                    );
-                                                }
-                                                m.pipelines_v4.dragging_tile = None;
-                                                cx.notify();
-                                            }
-                                        });
-                                    },
-                                );
-                            },
-                        )
-                        .absolute()
-                        .size_0(),
-                    )
-                })
-                .child(
-                    // Header ONLY carries status (`R2`): zero execution status inside thumbnail.
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(theme::border())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(status_dot(urgency_col))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text())
-                                        .truncate()
-                                        .child(tile.title.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded_sm()
-                                        .bg(theme::surface_raised())
-                                        .text_size(px(10.0))
-                                        .font_family(theme::FONT_MONO)
-                                        .text_color(theme::text_subtle())
-                                        .child(pill),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(swap_sel.clone()))
-                                        .debug_selector(move || swap_sel.clone())
-                                        .px(px(4.0))
-                                        .py(px(1.0))
-                                        .rounded_sm()
-                                        .text_size(px(10.0))
-                                        .text_color(theme::text_subtle())
-                                        .hover(|s| s.bg(theme::hover_bg()).text_color(theme::text()))
-                                        .tooltip(crate::widgets::text_tooltip(
-                                            "Swap cell position in your personal grid layout (local only)",
-                                        ))
-                                        .on_click(cx.listener(move |model, _, _, cx| {
-                                            cx.stop_propagation();
-                                            model.swap_pipelines_tile_cell(
-                                                &swap_id, next_col, next_row, cx,
-                                            );
-                                        }))
-                                        .child("⇄"),
-                                ),
-                        ),
-                )
-                .child(
-                    // Pure icon thumbnail (`N303`, `R146`, `R2`).
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .px_2()
-                        .py_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(thumb::pipeline_thumbnail(&tile, &layout)),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py(px(5.0))
-                        .border_t_1()
-                        .border_color(theme::border())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(11.0))
-                        .child(
-                            div()
-                                .text_color(urgency_col)
-                                .truncate()
-                                .child(tile.header_badge.clone()),
-                        )
-                        .when(readonly && tile.changed_on_branch, |footer| {
-                            footer.child(
-                                div()
-                                    .font_family(theme::FONT_MONO)
-                                    .text_color(theme::needs())
-                                    .child("changed on branch"),
-                            )
-                        }),
-                ),
-        );
-    }
-
-    // Inter-pipeline overlay arrows (`N172`, `M4.3`) painted ABOVE tiles & trimmed to card borders.
-    stage = stage.child(thumb::inter_pipeline_arrows_overlay(
-        arrows.clone(),
-        tile_centers.clone(),
-    ));
-
-    // Inter-pipeline handoff pill labels (`N172`) rendered above tiles & arrows so labels never clip.
-    for (idx, arrow) in arrows.iter().enumerate() {
-        if let (Some(&a), Some(&b)) = (
-            tile_centers.get(&arrow.from_pipeline_id),
-            tile_centers.get(&arrow.to_pipeline_id),
-        ) {
-            let mx = (a[0] + b[0]) * 0.5 - 44.0;
-            let my = (a[1] + b[1]) * 0.5 - 10.0;
-            let pill_id = format!("inter-arrow-pill:{idx}");
-            stage = stage.child(
-                div()
-                    .id(SharedString::from(pill_id.clone()))
-                    .debug_selector(move || pill_id.clone())
-                    .absolute()
-                    .left(px(mx.max(4.0)))
-                    .top(px(my.max(4.0)))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::surface_raised())
-                    .text_size(px(10.0))
-                    .font_family(theme::FONT_MONO)
-                    .text_color(theme::accent())
-                    .child(arrow.label.clone()),
-            );
-        }
-    }
-
-    div()
-        .id("pipelines-v4-overview")
-        .debug_selector(|| "pipelines-v4-overview".into())
         .size_full()
-        .min_w_0()
         .min_h_0()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id("pipelines-v4-overview-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_scroll()
-                .child(stage),
+        .overflow_hidden()
+        .when(panning, |area| area.cursor_grabbing())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|model, event: &MouseDownEvent, _, _| {
+                model.begin_canvas_pan(event.position);
+            }),
         )
-        .child(overview_legend_bar(zoom_pct, cx))
-        .into_any_element()
-}
-
-fn overview_legend_bar(zoom_pct: i32, cx: &mut Context<AppModel>) -> AnyElement {
-    let dot_legend = |label: &'static str, color: gpui::Rgba| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(div().size(px(7.0)).rounded_full().bg(color))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme::text_subtle())
-                    .child(label),
-            )
-    };
-
-    div()
-        .id("pipelines-v4-legend")
-        .debug_selector(|| "pipelines-v4-legend".into())
-        .px_4()
-        .py(px(6.0))
-        .flex_shrink_0()
-        .border_t_1()
-        .border_color(theme::border())
-        .bg(theme::surface())
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(dot_legend("Agent (circle)", theme::text_muted()))
-                .child(dot_legend("Checkpoint (diamond)", theme::accent()))
-                .child(dot_legend("App action (square)", theme::text_subtle()))
-                .child(dot_legend("Consultation (purple)", theme::purple()))
-                .child(dot_legend("Cross-project", theme::warning()))
-                .child(dot_legend("Branch-only", theme::needs()))
-                .child(info_tip(
-                    "pipelines-overview-tip",
-                    "Click any tile to zoom into its editable graph. Positions are stored locally per developer — never in repository YAML.",
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(btn(
-                    "pipelines-zoom-out-btn",
-                    "-",
-                    ButtonVariant::Ghost,
-                    true,
-                    cx,
-                    |model, cx| {
-                        model.pipelines_v4.camera_zoom =
-                            (model.pipelines_v4.camera_zoom - 0.15).clamp(0.4, 2.0);
-                        cx.notify();
-                    },
-                ))
-                .child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_xs()
-                        .text_color(theme::text_muted())
-                        .child(format!("{zoom_pct}%")),
-                )
-                .child(btn(
-                    "pipelines-zoom-in-btn",
-                    "+",
-                    ButtonVariant::Ghost,
-                    true,
-                    cx,
-                    |model, cx| {
-                        model.pipelines_v4.camera_zoom =
-                            (model.pipelines_v4.camera_zoom + 0.15).clamp(0.4, 2.0);
-                        cx.notify();
-                    },
-                )),
-        )
-        .into_any_element()
-}
-
-/// Level 2 zoomed-in free Excalidraw-like canvas for a pipeline (`N160`, `N161`, `N175`, `F28-Q56`, `F28-Q58`).
-fn inside_pipeline_canvas(
-    model: &AppModel,
-    pipeline_id: &str,
-    now: Instant,
-    cx: &mut Context<AppModel>,
-) -> AnyElement {
-    let Some(tile) = model.pipelines_v4.tile(pipeline_id).cloned() else {
-        return div()
-            .p_6()
-            .text_sm()
-            .text_color(theme::text_muted())
-            .child("Pipeline not found.")
-            .into_any_element();
-    };
-    let Some(file) = tile.file.clone() else {
-        return div()
-            .p_6()
-            .text_sm()
-            .text_color(theme::danger())
-            .child(
-                "This pipeline YAML failed strict validation; fix the syntax errors listed above.",
-            )
-            .into_any_element();
-    };
-
-    let layout = model.pipelines_v4.layout.clone();
-    let parallel_kinds = compute_parallel_kinds(&file);
-    let overlaps = detect_write_scope_overlaps(&file);
-    let overlap_ids: std::collections::HashSet<String> = overlaps
-        .iter()
-        .flat_map(|o| [o.left_agent_id.clone(), o.right_agent_id.clone()])
-        .collect();
-    let selected_agent = model
-        .pipelines_v4
-        .selected_node
-        .as_ref()
-        .filter(|(p, _)| p == pipeline_id)
-        .map(|(_, a)| a.clone());
-    let hovered_agent = model
-        .pipelines_v4
-        .hovered_node
-        .as_ref()
-        .filter(|(p, _)| p == pipeline_id)
-        .map(|(_, a)| a.clone());
-    let zoom = model.pipelines_v4.camera_zoom.clamp(0.5, 1.8);
-    let pan = model.pipelines_v4.camera_pan;
-    let node_w = NODE_WIDTH * zoom;
-    let node_h = NODE_HEIGHT * zoom;
-    let elapsed_secs = now
-        .saturating_duration_since(model.pipelines_v4.anim_clock_start)
-        .as_secs_f32();
-    let handoff_secs = now
-        .saturating_duration_since(model.pipelines_v4.handoff_started_at)
-        .as_secs_f32();
-    let reduced = motion::reduced_motion();
-    let pulse_alpha = if reduced {
-        1.0
-    } else {
-        0.55 + 0.45 * (elapsed_secs * std::f32::consts::TAU / 1.5).sin().abs()
-    };
-    let handoff_active_t =
-        (!reduced && handoff_secs <= 0.30).then(|| (handoff_secs / 0.30).clamp(0.0, 1.0));
-
-    // Build node positions map for edge painting (applies camera_pan + camera_zoom for flight `N175`).
-    let mut node_pos_map: HashMap<String, [f32; 2]> = HashMap::new();
-    let mut max_x = 960.0f32;
-    let mut max_y = 480.0f32;
-    for (idx, agent) in file.agents.iter().enumerate() {
-        let p = layout.node_pos(pipeline_id, agent.id.as_str(), idx);
-        let scaled = [
-            (p[0] * zoom + pan[0]).max(8.0),
-            (p[1] * zoom + pan[1]).max(8.0),
-        ];
-        max_x = max_x.max(scaled[0] + node_w + 80.0);
-        max_y = max_y.max(scaled[1] + node_h + 80.0);
-        node_pos_map.insert(agent.id.as_str().to_string(), scaled);
-    }
-    let base_idx = file.agents.len();
-    for (j, action) in file.actions.iter().enumerate() {
-        let p = layout.node_pos(pipeline_id, action.id.as_str(), base_idx + j);
-        let scaled = [
-            (p[0] * zoom + pan[0]).max(8.0),
-            (p[1] * zoom + pan[1]).max(8.0),
-        ];
-        max_x = max_x.max(scaled[0] + 180.0);
-        max_y = max_y.max(scaled[1] + 120.0);
-        node_pos_map.insert(action.id.as_str().to_string(), scaled);
-    }
-
-    // Cross-project downstream propagation (`N75`, `M6.1`): any node receiving from a cross-project node inherits warning color.
-    let mut cross_project_nodes: std::collections::HashSet<String> = tile
-        .node_runtime
-        .iter()
-        .filter(|(_, rt)| rt.cross_project_source.is_some())
-        .map(|(id, _)| id.clone())
-        .collect();
-    let mut cp_stack: Vec<String> = cross_project_nodes.iter().cloned().collect();
-    while let Some(curr) = cp_stack.pop() {
-        for link in &file.links {
-            if link.kind == LinkKind::Forward
-                && link.from.as_str() == curr
-                && cross_project_nodes.insert(link.to.as_str().to_string())
-            {
-                cp_stack.push(link.to.as_str().to_string());
-            }
-        }
-    }
-
-    // Prepare edge geometry data for the native GPUI canvas layer.
-    let edge_links = file.links.clone();
-    let consult_pairs: Vec<(String, String)> = file
-        .agents
-        .iter()
-        .flat_map(|a| {
-            let from = a.id.as_str().to_string();
-            a.permissions
-                .consult_agents
-                .iter()
-                .map(move |t| (from.clone(), t.as_str().to_string()))
-        })
-        .collect();
-    let active_handoffs: Vec<(String, String)> = tile
-        .node_runtime
-        .iter()
-        .filter_map(|(from, rt)| {
-            rt.active_handoff_to
-                .as_ref()
-                .map(|to| (from.clone(), to.clone()))
-        })
-        .collect();
-    let overlap_pairs: Vec<(String, String)> = overlaps
-        .iter()
-        .filter(|o| !o.left_agent_id.is_empty() && !o.right_agent_id.is_empty())
-        .map(|o| (o.left_agent_id.clone(), o.right_agent_id.clone()))
-        .collect();
-    let edge_pos_map = node_pos_map.clone();
-    let edge_cross_proj = cross_project_nodes.clone();
-    let edge_color = theme::edge();
-    let warning = theme::warning();
-    let purple = theme::purple();
-    let accent = theme::accent();
-    let danger = theme::danger();
-    let dot_bg = theme::border();
-
-    let edge_canvas = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let ox = f32::from(bounds.origin.x);
-            let oy = f32::from(bounds.origin.y);
-            let bw = f32::from(bounds.size.width);
-            let bh = f32::from(bounds.size.height);
-
-            // Subtle Excalidraw-style dot grid (`N160`).
-            let step = 28.0f32;
-            let mut gx = step;
-            while gx < bw {
-                let mut gy = step;
-                while gy < bh {
-                    window.paint_quad(fill(
-                        Bounds::new(point(px(ox + gx), px(oy + gy)), size(px(1.5), px(1.5))),
-                        dot_bg,
-                    ));
-                    gy += step;
+        .when(dragging, |area| {
+            area.on_mouse_move(cx.listener(|model, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    model.drag_canvas(event.position, cx);
+                } else {
+                    model.drop_canvas_drag(cx);
                 }
-                gx += step;
-            }
-
-            let center_right = |p: [f32; 2]| [ox + p[0] + node_w, oy + p[1] + node_h * 0.5];
-            let center_left = |p: [f32; 2]| [ox + p[0], oy + p[1] + node_h * 0.5];
-            let center_mid = |p: [f32; 2]| [ox + p[0] + node_w * 0.5, oy + p[1] + node_h * 0.5];
-
-            // Forward & ReviewerReturn links (`R146`).
-            for link in &edge_links {
-                let (Some(&a), Some(&b)) = (
-                    edge_pos_map.get(link.from.as_str()),
-                    edge_pos_map.get(link.to.as_str()),
-                ) else {
-                    continue;
-                };
-                match link.kind {
-                    LinkKind::Forward => {
-                        let p0 = center_right(a);
-                        let p1 = center_left(b);
-                        let ctrl = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
-                        let col = if edge_cross_proj.contains(link.from.as_str())
-                            || edge_cross_proj.contains(link.to.as_str())
-                        {
-                            warning
+            }))
+        })
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|model, _, _, cx| model.drop_canvas_drag(cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|model, _, _, cx| model.drop_canvas_drag(cx)),
+        )
+        .on_scroll_wheel(cx.listener(|model, event, _, cx| {
+            model.scroll_pipelines_canvas(event, cx);
+        }))
+        .child(
+            canvas(
+                move |area, _, cx| {
+                    if measured.get() != area {
+                        measured.set(area);
+                        cx.defer(move |cx| {
+                            app.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                },
+                move |area, _, window, _| thumb::paint_grid(window, area, camera),
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .id(if inside.is_some() {
+                    "pipelines-v4-inside"
+                } else {
+                    "pipelines-v4-overview"
+                })
+                .debug_selector({
+                    let inside = inside.is_some();
+                    move || {
+                        if inside {
+                            "pipelines-v4-inside".into()
                         } else {
-                            edge_color
-                        };
-                        thumb::stroke_quad_bezier(window, p0, ctrl, p1, px(1.7), col);
-                        let dx = p1[0] - p0[0];
-                        let dy = p1[1] - p0[1];
-                        let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                        thumb::paint_open_chevron(window, p1, [dx / len, dy / len], 6.0, col);
-
-                        // One-shot `~300 ms` animated handoff dot along active link (`N162`, `L2`).
-                        if let Some(t) = handoff_active_t
-                            && active_handoffs
-                                .iter()
-                                .any(|(f, to)| f == link.from.as_str() && to == link.to.as_str())
-                        {
-                            let dot = thumb::quad_bezier_point(p0, ctrl, p1, t);
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(
-                                        point(px(dot[0] - 4.0), px(dot[1] - 4.0)),
-                                        size(px(8.0), px(8.0)),
-                                    ),
-                                    accent,
-                                )
-                                .corner_radii(px(4.0)),
-                            );
+                            "pipelines-v4-overview".into()
                         }
                     }
-                    LinkKind::ReviewerReturnsToAuthor => {
-                        let p0 = [ox + a[0] + node_w * 0.5, oy + a[1] + node_h];
-                        let p1 = [ox + b[0] + node_w * 0.5, oy + b[1] + node_h];
-                        let ctrl = [(p0[0] + p1[0]) * 0.5, p0[1].max(p1[1]) + 54.0];
-                        thumb::stroke_quad_bezier(window, p0, ctrl, p1, px(1.6), edge_color);
-                        let tan = thumb::quad_bezier_tangent(p0, ctrl, p1, 0.95);
-                        thumb::paint_open_chevron(window, p1, tan, 6.0, edge_color);
+                })
+                .absolute()
+                .inset_0()
+                .opacity(model.pipelines_v4.stage.opacity)
+                .children(
+                    placed
+                        .iter()
+                        .map(|tile| tile_frame(model, tile, inside.as_deref(), cx)),
+                )
+                .child(lines_layer(model, &placed, now))
+                .children(
+                    placed
+                        .iter()
+                        .filter(|tile| tile.detail > 0.0)
+                        .flat_map(|tile| tile_blocks(model, tile, now, cx)),
+                )
+                .children(arrows_layer(model, inside.as_deref(), now))
+                .children(
+                    placed
+                        .iter()
+                        .filter(|tile| inside.as_deref() != Some(tile.id.as_str()))
+                        .filter_map(|tile| tile_head(model, tile, cx)),
+                ),
+        )
+        .child(toolbar(model, inside.as_deref(), cx))
+        .when(
+            !model.pipelines_v4.has_dialog() && !model.pipelines_v4.tiles.is_empty(),
+            |area| {
+                area.child(legend(inside.is_some())).child(zoom_box(
+                    model,
+                    &placed,
+                    inside.as_deref(),
+                    zoom_right,
+                    cx,
+                ))
+            },
+        )
+        .child(notices::notices(model, inside.as_deref(), cx))
+        .when(model.pipelines_v4.tiles.is_empty(), |area| {
+            area.child(empty_canvas(model, cx))
+        })
+        .into_any_element()
+}
+
+fn empty_canvas(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let has_project = model.workspace.read(cx).project_id.is_some();
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .child(crate::widgets::empty_panel(
+            Icon::Workflow,
+            if has_project {
+                "No pipeline yet"
+            } else {
+                "Open a project to see its pipelines"
+            },
+            if has_project {
+                "Create the first one above. Features still go through the Forge."
+            } else {
+                "Pipelines and drawings live with their project."
+            },
+        ))
+        .into_any_element()
+}
+
+// ------------------------------------------------------------------ tiles
+
+fn tile_frame(
+    model: &AppModel,
+    placed: &PlacedTile,
+    inside: Option<&str>,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let tile = &model.pipelines_v4.tiles[placed.index];
+    let rect = placed.rect;
+    let drawing = tile.kind == GridTileKind::ArchitectureDrawing;
+    let current = model.pipelines_v4.current_pipeline() == Some(tile.id.as_str());
+    let read_only = model.inspected_branch.is_some();
+    let detailed = placed.detail >= 1.0;
+    let link = model.pipelines_v4.link_mode.as_ref();
+    let link_source = matches!(link, Some(LinkMode::From(id)) if *id == tile.id);
+    let dragging = matches!(
+        &model.pipelines_v4.stage.drag,
+        Some(CanvasDrag::Tile { id, moved: true, .. }) if *id == tile.id
+    );
+    let selector = format!("pipeline-tile:{}", tile.id);
+    let (press, open) = (tile.id.clone(), tile.id.clone());
+    let scale = (rect.w / world::TILE_WIDTH).min(1.6);
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+        .rounded(px((16.0 * scale).clamp(7.0, 16.0)))
+        .border_1()
+        .border_color(if detailed && inside == Some(tile.id.as_str()) {
+            // Inside a pipeline the canvas is its ground: an edge of the frame would only cross it.
+            gpui::Rgba::default()
+        } else if link_source || dragging {
+            theme::accent()
+        } else if current {
+            theme::mix(theme::accent(), theme::border(), 0.75)
+        } else {
+            theme::border_strong()
+        })
+        .when(read_only || drawing || link_source, |frame| {
+            frame.border_dashed()
+        })
+        .bg(faded(theme::surface(), if detailed { 0.25 } else { 0.72 }))
+        .when(dragging, |frame| frame.shadow(theme::card_shadow()))
+        // Up close the frame is only the ground under the blocks: the canvas takes the press.
+        .when(!detailed, |frame| {
+            frame
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|style| style.border_color(theme::text_muted()))
+                .focus_visible(|style| style.border_color(theme::accent()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |model, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        model.begin_tile_drag(press.clone(), event.position);
+                    }),
+                )
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    if model.canvas_press_moved() {
+                        return;
+                    }
+                    if model.pipelines_v4.link_mode.is_some() {
+                        model.pick_pipeline_to_link(&open, cx);
+                    } else {
+                        model.open_pipeline_in_v4(open.clone(), None, cx);
+                    }
+                }))
+        })
+        .when(inside.is_none() && tile.is_empty() && !drawing, |frame| {
+            frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.5))
+                    .text_color(theme::text_subtle())
+                    .child(if tile.problems.is_empty() {
+                        "Empty pipeline"
+                    } else {
+                        "The file has errors"
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// Every line under the blocks: thumbnails far away, links up close, drawings at any distance.
+fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElement {
+    struct TileLines {
+        tile: PlacedTile,
+        drawing: Option<std::sync::Arc<ikore_core::companion_drawings::CanvasSceneV1>>,
+        lit: Vec<bool>,
+        handoffs: Vec<(usize, usize)>,
+    }
+    let handoff = model.pipelines_v4.handoff_progress(now);
+    let camera_k = model.pipelines_v4.stage.camera.k;
+    let lines: Vec<TileLines> = placed
+        .iter()
+        .map(|tile| {
+            let entry = &model.pipelines_v4.tiles[tile.index];
+            let reached = |index: usize| {
+                let node = &tile.view.graph.nodes[index];
+                entry
+                    .node_runtime
+                    .get(&node.id)
+                    .and_then(|run| run.urgency)
+                    .unwrap_or(TileUrgency::Idle)
+            };
+            let has_run = entry.has_run();
+            let index_of = |id: &str| tile.view.graph.nodes.iter().position(|n| n.id == id);
+            TileLines {
+                drawing: entry.drawing.clone(),
+                lit: tile
+                    .view
+                    .graph
+                    .edges
+                    .iter()
+                    .map(|edge| {
+                        !has_run
+                            || (reached(edge.from) == TileUrgency::Done
+                                && reached(edge.to) != TileUrgency::Idle)
+                    })
+                    .collect(),
+                handoffs: entry
+                    .node_runtime
+                    .iter()
+                    .filter_map(|(from, run)| {
+                        Some((
+                            index_of(from)?,
+                            index_of(run.active_handoff_to.as_deref()?)?,
+                        ))
+                    })
+                    .collect(),
+                tile: PlacedTile {
+                    index: tile.index,
+                    id: tile.id.clone(),
+                    rect: tile.rect,
+                    projection: tile.projection,
+                    detail: tile.detail,
+                    view: tile.view.clone(),
+                },
+            }
+        })
+        .collect();
+    canvas(
+        |_, _, _| (),
+        move |area, _, window, _| {
+            let origin = [f32::from(area.origin.x), f32::from(area.origin.y)];
+            let corner = |tile: &PlacedTile| [origin[0] + tile.rect.x, origin[1] + tile.rect.y];
+            // Every link of every tile, then the outlines, then the shapes: three passes instead
+            // of three for each icon.
+            let (mut links, mut outlines) = (thumb::Lines::default(), thumb::Lines::default());
+            let mut dots = Vec::new();
+            for TileLines {
+                tile,
+                drawing,
+                lit,
+                handoffs,
+            } in &lines
+            {
+                let place = |point: world::Point2| {
+                    let [x, y] = tile.projection.point(point);
+                    [origin[0] + x, origin[1] + y]
+                };
+                if let Some(scene) = drawing {
+                    thumb::drawing_lines(&mut links, origin, tile.projection, scene);
+                    continue;
+                }
+                let graph = &tile.view.graph;
+                if tile.detail < 1.0 {
+                    let (at, thumbnail) = (corner(tile), &tile.view.thumbnail);
+                    let alpha = 1.0 - tile.detail;
+                    thumb::thumbnail_links(
+                        &mut links,
+                        at,
+                        camera_k,
+                        thumbnail,
+                        &graph.nodes,
+                        alpha,
+                    );
+                    thumb::thumbnail_outlines(
+                        &mut outlines,
+                        at,
+                        camera_k,
+                        thumbnail,
+                        &graph.nodes,
+                        alpha,
+                    );
+                }
+                if tile.detail <= 0.0 {
+                    continue;
+                }
+                let width = (1.6 * tile.projection.scale).clamp(1.0, 2.0);
+                let head = (9.0 * tile.projection.scale).max(5.0);
+                for (index, edge) in graph.edges.iter().enumerate() {
+                    let curve = map_curve(edge.curve, place);
+                    let color = faded(
+                        match edge.kind {
+                            EdgeKind::Consultation => theme::purple(),
+                            _ if edge.cross_project => theme::warning(),
+                            _ => theme::edge(),
+                        },
+                        tile.detail * if lit[index] { 1.0 } else { 0.55 },
+                    );
+                    let dash = (edge.kind == EdgeKind::Consultation).then_some([5.0, 4.0]);
+                    links.curve(&curve, width, color, dash);
+                    links.arrow_head(curve[3], curve_direction(&curve, 1.0), head, color);
+                    if edge.kind == EdgeKind::Consultation {
+                        let [dx, dy] = curve_direction(&curve, 0.0);
+                        links.arrow_head(curve[0], [-dx, -dy], head, color);
+                    }
+                    if let Some(progress) = handoff
+                        && handoffs.contains(&(edge.from, edge.to))
+                    {
+                        let radius = (4.5 * tile.projection.scale).max(3.0);
+                        dots.push((curve_point(&curve, progress), radius));
                     }
                 }
             }
-
-            // Purple dashed consultation arcs (`R146`).
-            for (from, to) in &consult_pairs {
-                if let (Some(&a), Some(&b)) = (edge_pos_map.get(from), edge_pos_map.get(to)) {
-                    let p0 = center_mid(a);
-                    let p1 = center_mid(b);
-                    let ctrl = [(p0[0] + p1[0]) * 0.5 + 36.0, (p0[1] + p1[1]) * 0.5];
-                    thumb::stroke_dashed_quad_bezier(
+            links.paint(window);
+            outlines.paint(window);
+            for TileLines { tile, drawing, .. } in &lines {
+                if let Some(scene) = drawing {
+                    thumb::drawing_shapes(window, origin, tile.projection, scene);
+                } else if tile.detail < 1.0 {
+                    thumb::thumbnail_icons(
                         window,
-                        p0,
-                        ctrl,
-                        p1,
-                        px(1.5),
-                        purple,
-                        6.0,
-                        4.0,
+                        corner(tile),
+                        camera_k,
+                        &tile.view.thumbnail,
+                        &tile.view.graph.nodes,
+                        1.0 - tile.detail,
                     );
                 }
             }
-
-            // Red write-scope overlap lines (`4B` §4.3).
-            for (left, right) in &overlap_pairs {
-                if let (Some(&a), Some(&b)) = (edge_pos_map.get(left), edge_pos_map.get(right)) {
-                    let p0 = center_mid(a);
-                    let p1 = center_mid(b);
-                    thumb::stroke_line(
-                        window,
-                        point(px(p0[0]), px(p0[1])),
-                        point(px(p1[0]), px(p1[1])),
-                        px(2.0),
-                        danger,
-                    );
-                }
+            for (dot, radius) in dots {
+                window.paint_quad(
+                    gpui::fill(
+                        gpui::Bounds::new(
+                            gpui::point(px(dot[0] - radius), px(dot[1] - radius)),
+                            gpui::size(px(radius * 2.0), px(radius * 2.0)),
+                        ),
+                        theme::running(),
+                    )
+                    .corner_radii(px(radius)),
+                );
             }
         },
     )
     .absolute()
-    .inset_0();
-
-    let mut stage = div()
-        .id("agents-canvas")
-        .debug_selector(|| "agents-canvas".into())
-        .relative()
-        .w(px(max_x))
-        .h(px(max_y))
-        .child(edge_canvas);
-
-    // 3-level Agent Blocks (`N161`).
-    let app_weak = cx.entity().downgrade();
-    let dragging_node = model.pipelines_v4.dragging_node.clone();
-    for (agent_idx, agent) in file.agents.iter().enumerate() {
-        let aid = agent.id.as_str().to_string();
-        let unscaled_pos = layout.node_pos(pipeline_id, &aid, agent_idx);
-        let pos = node_pos_map.get(&aid).copied().unwrap_or([40.0, 60.0]);
-        let rt = tile.node_runtime.get(&aid);
-        let display = agent.display_name.clone().unwrap_or_else(|| aid.clone());
-        let prior_name = rt.and_then(|r| r.prior_name.clone());
-        let status_label = rt
-            .map(|r| r.status_label.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "ready".into());
-        let urgency = rt.and_then(|r| r.urgency).unwrap_or(TileUrgency::Idle);
-        let summary = rt
-            .map(|r| r.summary.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Click to open Instructions & context.".into());
-        let sky_count = rt.map(|r| r.sky_searches.len()).unwrap_or(0);
-        let write_scope_preview = if agent.permissions.write_files.folders.is_empty() {
-            "Read-only".to_string()
-        } else {
-            format!(
-                "Writes: {}",
-                agent.permissions.write_files.folders.join(", ")
-            )
-        };
-        let has_g = rt.is_some_and(|r| !r.guaranteed_rules.is_empty())
-            || !agent.permissions.write_files.folders.is_empty()
-            || agent.checkpoint.is_some();
-        let has_p = rt.is_some_and(|r| !r.prompt_requests.is_empty())
-            || !agent.instructions.trim().is_empty();
-        let cross_proj = rt.and_then(|r| r.cross_project_source.clone());
-        let branch_only = rt.is_some_and(|r| r.branch_exclusive);
-        let loop_chip = rt
-            .and_then(|r| loop_round_chip(r.loop_round, r.loop_max))
-            .or_else(|| {
-                agent
-                    .loop_config
-                    .as_ref()
-                    .filter(|l| l.enabled)
-                    .map(|l| format!("loop ≤{}", l.max_auto_rounds))
-            });
-        let par_kind = parallel_kinds
-            .get(&aid)
-            .copied()
-            .unwrap_or(ParallelKind::Sequential);
-        let is_selected = selected_agent.as_deref() == Some(aid.as_str());
-        let is_hovered = hovered_agent.as_deref() == Some(aid.as_str());
-        let is_overlap = overlap_ids.contains(&aid);
-        let is_pulsing = matches!(urgency, TileUrgency::Running | TileUrgency::NeedsYou);
-        let model_badge = match (&agent.agent.backend, &agent.agent.model) {
-            (Some(b), Some(m)) => format!("{b} · {m}"),
-            (Some(b), None) => b.clone(),
-            _ => "default".into(),
-        };
-
-        let base_border = if is_overlap {
-            theme::danger()
-        } else if is_selected {
-            theme::accent()
-        } else if branch_only {
-            theme::needs()
-        } else if is_pulsing {
-            theme::mix(urgency_color(urgency), theme::border(), pulse_alpha)
-        } else {
-            theme::border()
-        };
-
-        let node_sel = format!("pipeline-node:{pipeline_id}:{aid}");
-        let pid_click = pipeline_id.to_string();
-        let aid_click = aid.clone();
-        let pid_hover = pipeline_id.to_string();
-        let aid_hover = aid.clone();
-        let pid_drag = pipeline_id.to_string();
-        let aid_drag = aid.clone();
-        let is_this_dragging = dragging_node
-            .as_ref()
-            .is_some_and(|(p, a, _, _, _)| p == pipeline_id && a == &aid);
-        let drag_weak = app_weak.clone();
-
-        stage = stage.child(
-            div()
-                .id(SharedString::from(node_sel.clone()))
-                .debug_selector(move || node_sel.clone())
-                .absolute()
-                .left(px(pos[0]))
-                .top(px(pos[1]))
-                .w(px(node_w))
-                .min_h(px(node_h))
-                .rounded_lg()
-                .border_1()
-                .border_color(base_border)
-                .bg(if is_selected {
-                    theme::surface_raised()
-                } else {
-                    theme::surface()
-                })
-                .cursor_pointer()
-                .p(px(9.0))
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .on_hover(cx.listener(move |model, entered: &bool, _, cx| {
-                    if *entered {
-                        model.pipelines_v4.hovered_node =
-                            Some((pid_hover.clone(), aid_hover.clone()));
-                    } else if model
-                        .pipelines_v4
-                        .hovered_node
-                        .as_ref()
-                        .is_some_and(|(p, a)| p == &pid_hover && a == &aid_hover)
-                    {
-                        model.pipelines_v4.hovered_node = None;
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |model, ev: &gpui::MouseDownEvent, _, cx| {
-                        model.pipelines_v4.dragging_node = Some((
-                            pid_drag.clone(),
-                            aid_drag.clone(),
-                            [f32::from(ev.position.x), f32::from(ev.position.y)],
-                            unscaled_pos,
-                            false,
-                        ));
-                        cx.notify();
-                    }),
-                )
-                .on_click(cx.listener(move |model, _, window, cx| {
-                    let was_dragged = model
-                        .pipelines_v4
-                        .dragging_node
-                        .take()
-                        .is_some_and(|(_, _, _, _, moved)| moved);
-                    if was_dragged {
-                        return;
-                    }
-                    model.open_v4_agent_inspector(
-                        pid_click.clone(),
-                        aid_click.clone(),
-                        Some(window),
-                        cx,
-                    );
-                }))
-                .when(is_this_dragging, |card| {
-                    let pid_m = pipeline_id.to_string();
-                    let aid_m = aid.clone();
-                    let (start_mouse, orig) = dragging_node
-                        .as_ref()
-                        .map(|(_, _, m, o, _)| (*m, *o))
-                        .unwrap_or(([0.0, 0.0], unscaled_pos));
-                    card.child(
-                        canvas(
-                            |_, _, _| (),
-                            move |_, _, window, _| {
-                                let w_move = drag_weak.clone();
-                                let pm = pid_m.clone();
-                                let am = aid_m.clone();
-                                window.on_mouse_event(
-                                    move |ev: &MouseMoveEvent, phase, window, cx| {
-                                        if !phase.capture() {
-                                            return;
-                                        }
-                                        if ev.pressed_button == Some(MouseButton::Left) {
-                                            let dx = f32::from(ev.position.x) - start_mouse[0];
-                                            let dy = f32::from(ev.position.y) - start_mouse[1];
-                                            if dx.abs() > 4.0 || dy.abs() > 4.0 {
-                                                let _ = w_move.update(cx, |m, cx| {
-                                                    if let Some((_, _, _, _, ref mut moved)) =
-                                                        m.pipelines_v4.dragging_node
-                                                    {
-                                                        *moved = true;
-                                                    }
-                                                    m.pipelines_v4.layout.set_node_pos(
-                                                        &pm,
-                                                        &am,
-                                                        [
-                                                            (orig[0] + dx / zoom).max(16.0),
-                                                            (orig[1] + dy / zoom).max(24.0),
-                                                        ],
-                                                    );
-                                                    cx.notify();
-                                                });
-                                                window.refresh();
-                                            }
-                                        }
-                                    },
-                                );
-                                let w_up = drag_weak.clone();
-                                let pm_up = pid_m.clone();
-                                let am_up = aid_m.clone();
-                                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                                    if phase.capture() && ev.button == MouseButton::Left {
-                                        let dx = f32::from(ev.position.x) - start_mouse[0];
-                                        let dy = f32::from(ev.position.y) - start_mouse[1];
-                                        let _ = w_up.update(cx, |m, cx| {
-                                            let moved = m
-                                                .pipelines_v4
-                                                .dragging_node
-                                                .as_ref()
-                                                .is_some_and(|(_, _, _, _, mv)| *mv);
-                                            if moved {
-                                                m.move_pipeline_node_v4(
-                                                    &pm_up,
-                                                    &am_up,
-                                                    [
-                                                        (orig[0] + dx / zoom).max(16.0),
-                                                        (orig[1] + dy / zoom).max(24.0),
-                                                    ],
-                                                    cx,
-                                                );
-                                                m.pipelines_v4.dragging_node = None;
-                                            }
-                                        });
-                                    }
-                                });
-                            },
-                        )
-                        .absolute()
-                        .size_0(),
-                    )
-                })
-                // Header row: status dot + name + checkpoint/parallel badges.
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .child(status_dot(urgency_color(urgency)))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text())
-                                        .truncate()
-                                        .child(display),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(3.0))
-                                .when(agent.checkpoint.is_some(), |r| {
-                                    r.child(icon(Icon::Diamond, px(11.0), theme::accent()))
-                                })
-                                .when(par_kind == ParallelKind::WillRunInParallel, |r| {
-                                    let tip_id = SharedString::from(format!("node-par-will:{aid}"));
-                                    r.child(
-                                        div()
-                                            .id(tip_id)
-                                            .tooltip(crate::widgets::text_tooltip(
-                                                par_kind.tooltip(),
-                                            ))
-                                            .child(icon(Icon::Parallel, px(11.0), theme::accent())),
-                                    )
-                                })
-                                .when(par_kind == ParallelKind::MayRunInParallel, |r| {
-                                    let tip_id = SharedString::from(format!("node-par-may:{aid}"));
-                                    r.child(
-                                        div()
-                                            .id(tip_id)
-                                            .tooltip(crate::widgets::text_tooltip(
-                                                par_kind.tooltip(),
-                                            ))
-                                            .child(icon(
-                                                Icon::ParallelMaybe,
-                                                px(11.0),
-                                                theme::text_muted(),
-                                            )),
-                                    )
-                                }),
-                        ),
-                )
-                // Optional prior name (`N138`).
-                .when_some(prior_name, |card, prev| {
-                    card.child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(theme::text_subtle())
-                            .truncate()
-                            .child(format!("formerly {prev}")),
-                    )
-                })
-                // Model + status line.
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .text_size(px(10.0))
-                        .child(
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .text_color(theme::text_subtle())
-                                .truncate()
-                                .child(model_badge),
-                        )
-                        .child(
-                            div()
-                                .text_color(urgency_color(urgency))
-                                .truncate()
-                                .child(status_label),
-                        ),
-                )
-                // 1-line summary.
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme::text_muted())
-                        .truncate()
-                        .child(summary),
-                )
-                // Semantic badge row: G / P (`N53`), Sky (`N5`), Loop (`N220`), Cross-project (`N75`).
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(4.0))
-                        .when(has_g, |r| {
-                            r.child(micro_badge(
-                                &aid,
-                                "G",
-                                theme::success(),
-                                "Host-enforced guarantees",
-                            ))
-                        })
-                        .when(has_p, |r| {
-                            r.child(micro_badge(
-                                &aid,
-                                "P",
-                                theme::text_muted(),
-                                "Prompt-level instructions",
-                            ))
-                        })
-                        .when(sky_count > 0, |r| {
-                            r.child(micro_badge(
-                                &aid,
-                                format!("Sky {sky_count}"),
-                                theme::accent(),
-                                "Sky semantic searches used by this agent",
-                            ))
-                        })
-                        .when_some(loop_chip, |r, chip| {
-                            r.child(
-                                div()
-                                    .px(px(4.0))
-                                    .py(px(1.0))
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(theme::border())
-                                    .bg(theme::surface_raised())
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(2.0))
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.0))
-                                    .text_color(theme::text())
-                                    .child(icon(Icon::Loop, px(10.0), theme::accent()))
-                                    .child(chip),
-                            )
-                        })
-                        .when_some(cross_proj, |r, proj| {
-                            r.child(micro_badge(
-                                &aid,
-                                format!("↗ {proj}"),
-                                theme::warning(),
-                                "References artifact or search from another project",
-                            ))
-                        }),
-                )
-                // Level 2 hover strip (`N161`): write-scope summary + 3 animated quick-jump buttons (`N186`, `N189`, `R83`).
-                .when(is_hovered || is_selected, |card| {
-                    let logs_id = format!("node-jump-logs:{aid}");
-                    let term_id = format!("node-jump-term:{aid}");
-                    let obs_id = format!("node-jump-obs:{aid}");
-                    card.child(
-                        div()
-                            .pt(px(4.0))
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.0))
-                                    .text_color(theme::text_subtle())
-                                    .truncate()
-                                    .child(write_scope_preview.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(logs_id.clone()))
-                                            .debug_selector(move || logs_id.clone())
-                                            .p(px(3.0))
-                                            .rounded_sm()
-                                            .hover(|s| s.bg(theme::hover_bg()))
-                                            .tooltip(crate::widgets::text_tooltip(
-                                                "Open agent logs",
-                                            ))
-                                            .on_click(cx.listener(|model, _, window, cx| {
-                                                cx.stop_propagation();
-                                                model.dispatch_ui_command(
-                                                    UiCommand::Navigate(AppView::Logs),
-                                                    "pipeline-node-jump",
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(AnimatedIcon::interactive(
-                                                format!("node-icon-logs:{aid}"),
-                                                Icon::ScrollText,
-                                                px(12.0),
-                                                theme::text_muted(),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(term_id.clone()))
-                                            .debug_selector(move || term_id.clone())
-                                            .p(px(3.0))
-                                            .rounded_sm()
-                                            .hover(|s| s.bg(theme::hover_bg()))
-                                            .tooltip(crate::widgets::text_tooltip(
-                                                "Toggle bottom terminal dock",
-                                            ))
-                                            .on_click(cx.listener(|model, _, window, cx| {
-                                                cx.stop_propagation();
-                                                model.dispatch_ui_command(
-                                                    UiCommand::ToggleAgentDock,
-                                                    "pipeline-node-jump",
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(AnimatedIcon::interactive(
-                                                format!("node-icon-term:{aid}"),
-                                                Icon::Terminal,
-                                                px(12.0),
-                                                theme::text_muted(),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(obs_id.clone()))
-                                            .debug_selector(move || obs_id.clone())
-                                            .p(px(3.0))
-                                            .rounded_sm()
-                                            .hover(|s| s.bg(theme::hover_bg()))
-                                            .tooltip(crate::widgets::text_tooltip(
-                                                "Open Observatory",
-                                            ))
-                                            .on_click(cx.listener(|model, _, window, cx| {
-                                                cx.stop_propagation();
-                                                model.dispatch_ui_command(
-                                                    UiCommand::Navigate(AppView::Vault),
-                                                    "pipeline-node-jump",
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(AnimatedIcon::interactive(
-                                                format!("node-icon-obs:{aid}"),
-                                                Icon::Vault,
-                                                px(12.0),
-                                                theme::text_muted(),
-                                            )),
-                                    ),
-                            ),
-                    )
-                }),
-        );
-    }
-
-    // Host Action Nodes (`N46`, `N303`: rounded square + dash).
-    for action in &file.actions {
-        let aid = action.id.as_str().to_string();
-        let pos = node_pos_map.get(&aid).copied().unwrap_or([900.0, 120.0]);
-        let label = match action.action {
-            ActionNodeKind::Commit => "Commit",
-            ActionNodeKind::PullRequest => "Pull Request",
-            ActionNodeKind::WaitChecks => "Wait Checks",
-        };
-        let sel = format!("pipeline-action:{pipeline_id}:{aid}");
-        stage = stage.child(
-            div()
-                .id(SharedString::from(sel.clone()))
-                .debug_selector(move || sel.clone())
-                .absolute()
-                .left(px(pos[0]))
-                .top(px(pos[1]))
-                .w(px(148.0))
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::surface_raised())
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon(Icon::Minus, px(13.0), theme::accent()))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(theme::text_subtle())
-                                .child("Host action · 0 CLI"),
-                        ),
-                ),
-        );
-    }
-
-    // Artifact labels rendered above links & cards in Z-order (`N15`) so pills never clip.
-    for (idx, link) in file.links.iter().enumerate() {
-        if let Some(artifact) = link.artifact.as_ref()
-            && let (Some(&a), Some(&b)) = (
-                node_pos_map.get(link.from.as_str()),
-                node_pos_map.get(link.to.as_str()),
-            )
-        {
-            let mx = (a[0] + node_w + b[0]) * 0.5 - 34.0;
-            let my = if link.kind == LinkKind::ReviewerReturnsToAuthor {
-                a[1].max(b[1]) + node_h + 18.0
-            } else {
-                (a[1] + b[1]) * 0.5 + node_h * 0.5 - 12.0
-            };
-            let sel = format!("pipeline-edge-artifact:{idx}");
-            stage = stage.child(
-                div()
-                    .id(SharedString::from(sel.clone()))
-                    .debug_selector(move || sel.clone())
-                    .absolute()
-                    .left(px(mx.max(6.0)))
-                    .top(px(my.max(6.0)))
-                    .px(px(5.0))
-                    .py(px(1.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::surface_raised())
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(10.0))
-                    .text_color(theme::text_subtle())
-                    .child(artifact.clone()),
-            );
-        }
-    }
-
-    // Contextual banners inside the pipeline view.
-    let pid_restore = pipeline_id.to_string();
-    let show_q58_banner = pipeline_id == "implementation" && tile.urgency == TileUrgency::NeedsYou;
-    let yaml_problems = model.pipelines_v4.yaml_problems.clone();
-    let would_reformat = model.pipelines_v4.would_reformat.clone();
-    let preflight = model.pipelines_v4.preflight_items.clone();
-    let staged_open = model.pipelines_v4.staged_edit_approve.is_some();
-
-    let mut wrapper = div()
-        .id("pipelines-v4-inside")
-        .debug_selector(|| "pipelines-v4-inside".into())
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .flex()
-        .flex_col();
-
-    // Default-copy banner + Restore (`4B` §4.1).
-    if tile.is_default_copy {
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-default-copy-banner")
-                .debug_selector(|| "pipelines-default-copy-banner".into())
-                .px_4()
-                .py(px(6.0))
-                .border_b_1()
-                .border_color(theme::border())
-                .bg(theme::surface_raised())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_muted())
-                        .child("Editing a project copy of a built-in default pipeline. The default remains intact."),
-                )
-                .child(btn(
-                    "pipelines-restore-default",
-                    "Restore default",
-                    ButtonVariant::Secondary,
-                    true,
-                    cx,
-                    move |model, cx| model.restore_default_pipeline_v4(&pid_restore, cx),
-                )),
-        );
-    }
-
-    // Strict YAML exact-line errors (`I20`).
-    if !yaml_problems.is_empty() {
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-yaml-problems-banner")
-                .debug_selector(|| "pipelines-yaml-problems-banner".into())
-                .px_4()
-                .py_2()
-                .border_b_1()
-                .border_color(theme::danger())
-                .bg(theme::surface_raised())
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(yaml_problems.into_iter().take(4).map(|p| {
-                    let loc = match (p.line, p.column) {
-                        (Some(l), Some(c)) => format!("Line {l}:{c} · "),
-                        (Some(l), None) => format!("Line {l} · "),
-                        _ => String::new(),
-                    };
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_xs()
-                        .text_color(theme::danger())
-                        .child(format!("{loc}{}", p.message))
-                })),
-        );
-    }
-
-    // `F28-Q56` WouldReformat preview & confirmation banner.
-    if let Some(prompt) = would_reformat {
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-would-reformat-banner")
-                .debug_selector(|| "pipelines-would-reformat-banner".into())
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(theme::warning())
-                .bg(theme::surface_raised())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::warning())
-                                .child(prompt.reason),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(btn(
-                                    "pipelines-reformat-cancel",
-                                    "Cancel",
-                                    ButtonVariant::Secondary,
-                                    true,
-                                    cx,
-                                    |model, cx| model.cancel_would_reformat_v4(cx),
-                                ))
-                                .child(btn(
-                                    "pipelines-reformat-confirm",
-                                    "Confirm reformat",
-                                    ButtonVariant::Primary,
-                                    true,
-                                    cx,
-                                    |model, cx| model.confirm_would_reformat_v4(cx),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .grid()
-                        .grid_cols(2)
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text_subtle())
-                                        .child("Original YAML on disk"),
-                                )
-                                .child(
-                                    div()
-                                        .id("pipelines-reformat-original")
-                                        .p_2()
-                                        .max_h(px(140.0))
-                                        .overflow_y_scroll()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(theme::border())
-                                        .bg(theme::canvas())
-                                        .font_family(theme::FONT_MONO)
-                                        .text_size(px(10.0))
-                                        .text_color(theme::text_muted())
-                                        .child(prompt.original_yaml),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::text_subtle())
-                                        .child("Canonical YAML preview"),
-                                )
-                                .child(
-                                    div()
-                                        .id("pipelines-reformat-preview")
-                                        .p_2()
-                                        .max_h(px(140.0))
-                                        .overflow_y_scroll()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(theme::border())
-                                        .bg(theme::canvas())
-                                        .font_family(theme::FONT_MONO)
-                                        .text_size(px(10.0))
-                                        .text_color(theme::text())
-                                        .child(prompt.reformatted_yaml),
-                                ),
-                        ),
-                ),
-        );
-    }
-
-    // `F28-Q58` loop_exhausted checkpoint banner + inline staged candidate editor.
-    if show_q58_banner || staged_open {
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-q58-banner")
-                .debug_selector(|| "pipelines-q58-banner".into())
-                .px_4()
-                .py_2()
-                .border_b_1()
-                .border_color(theme::needs())
-                .bg(theme::surface_raised())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(icon(Icon::TriangleAlert, px(14.0), theme::needs()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::text())
-                                .child("Implementation exhausted automatic rounds (3/3). Edit staged files directly and re-run host checks without calling any model."),
-                        ),
-                )
-                .child(btn(
-                    "pipelines-q58-open",
-                    if staged_open { "Close editor" } else { "Edit and approve" },
-                    ButtonVariant::Primary,
-                    true,
-                    cx,
-                    move |model, cx| {
-                        if model.pipelines_v4.staged_edit_approve.is_some() {
-                            model.pipelines_v4.staged_edit_approve = None;
-                            cx.notify();
-                        } else {
-                            model.open_staged_edit_approve_v4(cx);
-                        }
-                    },
-                )),
-        );
-    }
-
-    if let Some(staged) = model.pipelines_v4.staged_edit_approve.as_ref() {
-        let diag = staged.diagnostic.clone();
-        let selected_path = staged.selected_path.clone().unwrap_or_default();
-        let file_paths: Vec<String> = staged
-            .files
-            .iter()
-            .map(|f| f.relative_path.clone())
-            .collect();
-        let findings = staged.findings.clone();
-        let note = staged.status_note.clone();
-        let checking = staged.checking;
-        let editor = staged.editor.clone();
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-q58-editor")
-                .debug_selector(|| "pipelines-q58-editor".into())
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(theme::border_strong())
-                .bg(theme::surface())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .text_xs()
-                                .text_color(theme::text())
-                                .child(format!("Staged file: {selected_path}")),
-                        )
-                        .child(div().text_xs().text_color(theme::text_subtle()).child(diag)),
-                )
-                .when(file_paths.len() > 1, |box_el| {
-                    box_el.child(div().flex().flex_wrap().items_center().gap_1().children(
-                        file_paths.into_iter().map(|path| {
-                            let active = path == selected_path;
-                            let click_path = path.clone();
-                            btn(
-                                format!("pipelines-q58-file:{path}"),
-                                path,
-                                if active {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Ghost
-                                },
-                                !checking,
-                                cx,
-                                move |model, cx| {
-                                    model.select_staged_file_v4(click_path.clone(), cx);
-                                },
-                            )
-                        }),
-                    ))
-                })
-                .child(editor)
-                .when(!findings.is_empty(), |box_el| {
-                    box_el.child(div().flex().flex_col().gap_1().children(
-                        findings.into_iter().map(|f| {
-                            div()
-                                .font_family(theme::FONT_MONO)
-                                .text_xs()
-                                .text_color(theme::danger())
-                                .child(f)
-                        }),
-                    ))
-                })
-                .when_some(note, |box_el, (msg, is_err)| {
-                    box_el.child(
-                        div()
-                            .text_xs()
-                            .text_color(if is_err {
-                                theme::danger()
-                            } else {
-                                theme::success()
-                            })
-                            .child(msg),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(btn(
-                            "pipelines-q58-cancel",
-                            "Cancel",
-                            ButtonVariant::Secondary,
-                            !checking,
-                            cx,
-                            |model, cx| {
-                                model.pipelines_v4.staged_edit_approve = None;
-                                cx.notify();
-                            },
-                        ))
-                        .child(btn(
-                            "pipelines-q58-submit",
-                            if checking {
-                                "Checking…"
-                            } else {
-                                "Validate & approve (0 model calls)"
-                            },
-                            ButtonVariant::Primary,
-                            !checking,
-                            cx,
-                            |model, cx| {
-                                let _ = model.submit_staged_edit_approve_v4(cx);
-                            },
-                        )),
-                ),
-        );
-    }
-
-    // Pre-flight notices strip (`4B` §4.3).
-    if !preflight.is_empty() {
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-preflight-bar")
-                .debug_selector(|| "pipelines-preflight-bar".into())
-                .px_4()
-                .py(px(5.0))
-                .border_b_1()
-                .border_color(theme::border())
-                .bg(theme::surface())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .children(preflight.into_iter().take(3).map(|item| {
-                    let col = match item.severity {
-                        PreflightSeverity::Block => theme::danger(),
-                        PreflightSeverity::Warning => theme::warning(),
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(col)
-                        .child(status_dot(col))
-                        .child(item.message)
-                })),
-        );
-    }
-
-    // Main scrollable free canvas.
-    wrapper = wrapper.child(
-        div()
-            .id("pipelines-v4-inside-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_scroll()
-            .child(stage),
-    );
-
-    // Generic agent usage impact preview (`N68`, `M5.3`).
-    if let Some((gid, uses)) = model.pipelines_v4.generic_preview.clone() {
-        let summary = if uses.is_empty() {
-            format!("Generic agent `{gid}` is not yet referenced by any repository pipeline.")
-        } else {
-            let list = uses
-                .iter()
-                .map(|u| format!("{}/{}", u.pipeline_id, u.agent_id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "Generic agent `{gid}` is used in {} place(s): {list}",
-                uses.len()
-            )
-        };
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-generic-uses-banner")
-                .debug_selector(|| "pipelines-generic-uses-banner".into())
-                .px_4()
-                .py(px(6.0))
-                .border_t_1()
-                .border_color(theme::border())
-                .bg(theme::surface_raised())
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_muted())
-                        .child(summary),
-                )
-                .child(btn(
-                    "pipelines-generic-uses-dismiss",
-                    "Close",
-                    ButtonVariant::Ghost,
-                    true,
-                    cx,
-                    |model, cx| {
-                        model.pipelines_v4.generic_preview = None;
-                        cx.notify();
-                    },
-                )),
-        );
-    }
-
-    // Optional Generic Agents palette bar (`N12`, `N32`, `N68`).
-    if !model.pipelines_v4.generic_agents.is_empty() {
-        let generics = model.pipelines_v4.generic_agents.clone();
-        let pid_gen = pipeline_id.to_string();
-        wrapper = wrapper.child(
-            div()
-                .id("pipelines-generic-palette")
-                .debug_selector(|| "pipelines-generic-palette".into())
-                .px_4()
-                .py(px(6.0))
-                .border_t_1()
-                .border_color(theme::border())
-                .bg(theme::surface())
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::text_subtle())
-                        .child("Generic agents:"),
-                )
-                .children(generics.into_iter().map(|g| {
-                    let gid = g.id.clone();
-                    let gid_preview = g.id.clone();
-                    let label = g.label.clone();
-                    let pid = pid_gen.clone();
-                    let slug = label
-                        .to_ascii_lowercase()
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                        .collect::<String>()
-                        .trim_matches('-')
-                        .to_string();
-                    let aid = if slug.is_empty() {
-                        "generic".to_string()
-                    } else {
-                        slug
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(btn(
-                            format!("generic-add:{gid}"),
-                            format!("+ {label}"),
-                            ButtonVariant::Secondary,
-                            true,
-                            cx,
-                            move |model, cx| {
-                                let _ =
-                                    model.add_generic_to_v4_pipeline(&pid, &gid, &aid, false, cx);
-                            },
-                        ))
-                        .child(btn(
-                            format!("generic-uses:{gid_preview}"),
-                            "Uses",
-                            ButtonVariant::Ghost,
-                            true,
-                            cx,
-                            move |model, cx| {
-                                model.preview_generic_agent_uses(gid_preview.clone(), cx)
-                            },
-                        ))
-                })),
-        );
-    }
-
-    wrapper.into_any_element()
+    .inset_0()
+    .into_any_element()
 }
 
-/// Level 2 native architecture drawing embedded cleanly inside `Pipelines` (`N184`).
-fn inside_drawing_canvas(
+fn tile_blocks(
     model: &AppModel,
-    drawing_id: &str,
+    placed: &PlacedTile,
+    now: Instant,
+    cx: &mut Context<AppModel>,
+) -> Vec<AnyElement> {
+    let tile = &model.pipelines_v4.tiles[placed.index];
+    let Some(file) = &tile.file else {
+        return Vec::new();
+    };
+    let scale = placed.projection.scale;
+    let flying = model.pipelines_v4.stage.flying();
+    let [width, height] = model.pipelines_v4.stage.size();
+    let screen = world::Rect::new(0.0, 0.0, width, height).inflated(40.0);
+    let pulse = if motion::reduced_motion() {
+        0.6
+    } else {
+        let seconds = now
+            .saturating_duration_since(model.pipelines_v4.stage.clock)
+            .as_secs_f32();
+        0.5 + 0.5 * (seconds * std::f32::consts::TAU / 1.5).sin()
+    };
+    let selected = model
+        .pipelines_v4
+        .selected_node
+        .as_ref()
+        .filter(|(pipeline, _)| *pipeline == tile.id)
+        .map(|(_, block)| block.as_str());
+    let mut elements = Vec::new();
+    for edge in &placed.view.graph.edges {
+        let Some(label) = &edge.label else {
+            continue;
+        };
+        let [x, y] = placed.projection.point(edge.label_at);
+        let width = edge_label_width(label) * scale;
+        let height = world::EDGE_LABEL_HEIGHT * scale;
+        if !world::Rect::new(x - width * 0.5, y - height * 0.5, width, height).intersects(screen) {
+            continue;
+        }
+        elements.push(
+            div()
+                .absolute()
+                .left(px(x - width * 0.5))
+                .top(px(y - height * 0.5))
+                .w(px(width))
+                .h(px(height))
+                .opacity(placed.detail)
+                .rounded(px(5.0 * scale))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface())
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(theme::FONT_MONO)
+                .text_size(blocks::type_size(10.5 * scale, flying))
+                .text_color(match edge.kind {
+                    EdgeKind::Consultation => theme::purple(),
+                    _ if edge.cross_project => theme::warning(),
+                    _ => theme::text_muted(),
+                })
+                .child(label.clone())
+                .into_any_element(),
+        );
+    }
+    for node in &placed.view.graph.nodes {
+        let rect = placed.projection.rect(node.rect);
+        if !rect.intersects(screen) {
+            continue;
+        }
+        let frame = BlockFrame {
+            rect,
+            scale,
+            opacity: placed.detail,
+            pulse,
+            selected: selected == Some(node.id.as_str()),
+            dragging: matches!(
+                &model.pipelines_v4.stage.drag,
+                Some(CanvasDrag::Block { pipeline_id, block_id, moved: true, .. })
+                    if *pipeline_id == tile.id && *block_id == node.id
+            ),
+            read_only: model.inspected_branch.is_some(),
+            flying,
+        };
+        let element = if node.shape == NodeShape::Action {
+            file.actions
+                .iter()
+                .find(|action| action.id.as_str() == node.id)
+                .map(|action| blocks::action_block(tile, action.action, node, &frame, cx))
+        } else {
+            file.agents
+                .iter()
+                .find(|agent| agent.id.as_str() == node.id)
+                .map(|agent| {
+                    blocks::agent_block(
+                        tile,
+                        agent,
+                        node,
+                        placed
+                            .view
+                            .parallel
+                            .get(&node.id)
+                            .copied()
+                            .unwrap_or(super::ParallelKind::Sequential),
+                        placed.view.overlaps.get(&node.id).map(String::as_str),
+                        &frame,
+                        cx,
+                    )
+                })
+        };
+        elements.extend(element);
+    }
+    elements
+}
+
+/// The header of a tile keeps its size on screen: state, name, kind and what is going on.
+fn tile_head(
+    model: &AppModel,
+    placed: &PlacedTile,
+    cx: &mut Context<AppModel>,
+) -> Option<AnyElement> {
+    let rect = placed.rect;
+    if rect.w < 96.0 {
+        return None;
+    }
+    let tile = &model.pipelines_v4.tiles[placed.index];
+    let drawing = tile.kind == GridTileKind::ArchitectureDrawing;
+    let k = model.pipelines_v4.stage.camera.k;
+    let selector = format!("pipeline-tile-head:{}", tile.id);
+    let group = SharedString::from(selector.clone());
+    let (press, open) = (tile.id.clone(), tile.id.clone());
+    let width = rect.w - 12.0;
+    let changed = model.inspected_branch.is_some() && tile.changed_on_branch;
+    Some(
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .group(group.clone())
+            .absolute()
+            .left(px((rect.x + 6.0).round()))
+            .top(px((rect.y
+                + ((world::TILE_HEAD * k - 24.0) * 0.5).max(4.0))
+            .round()))
+            .w(px(width))
+            .h(px(24.0))
+            .px(px(6.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::hover_bg()))
+            .tooltip(text_tooltip(head_tip(tile)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |model, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    model.begin_tile_drag(press.clone(), event.position);
+                }),
+            )
+            .on_click(cx.listener(move |model, _, _, cx| {
+                if model.canvas_press_moved() {
+                    return;
+                }
+                if model.pipelines_v4.link_mode.is_some() {
+                    model.pick_pipeline_to_link(&open, cx);
+                } else {
+                    model.open_pipeline_in_v4(open.clone(), None, cx);
+                }
+            }))
+            .child(if drawing {
+                icon(Icon::Pencil, px(13.0), theme::warning()).into_any_element()
+            } else {
+                state_mark(
+                    format!("tile-state:{}", tile.id),
+                    state_of(tile.urgency),
+                    px(14.0),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(if width < SMALL_HEAD { 11.5 } else { 12.5 }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child(tile.title.clone()),
+            )
+            .when(width >= COMPACT_HEAD, |head| {
+                head.child(kind_badge(tile))
+                    .when(changed, |head| head.child(badge("changed", theme::needs())))
+            })
+            .when(width >= NARROW_HEAD, |head| {
+                head.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(theme::text_muted())
+                        .child(tile.header_badge.clone()),
+                )
+            })
+            .when(!drawing && width >= COMPACT_HEAD, |head| {
+                head.when(width < NARROW_HEAD, |head| head.child(div().flex_1()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .gap(px(2.0))
+                            .invisible()
+                            .group_hover(group, |style| style.visible())
+                            .child(head_jump(
+                                &tile.id,
+                                "pulsations",
+                                Icon::Activity,
+                                "See its runs in Pulsations",
+                                AppView::Pulsations,
+                                cx,
+                            ))
+                            .child(head_jump(
+                                &tile.id,
+                                "forge",
+                                Icon::Hammer,
+                                "See its features in the Forge",
+                                AppView::Forge,
+                                cx,
+                            )),
+                    )
+            })
+            .into_any_element(),
+    )
+}
+
+fn head_tip(tile: &PipelineTileEntry) -> String {
+    let kind = match tile.kind {
+        GridTileKind::DefaultPipeline if tile.is_default_copy => "your copy of a default",
+        GridTileKind::DefaultPipeline => "comes with the app",
+        GridTileKind::UserPipeline => "created by you",
+        GridTileKind::ArchitectureDrawing => "architecture drawing",
+    };
+    format!("{} · {kind} · {}", tile.title, tile.header_badge)
+}
+
+fn head_jump(
+    tile: &str,
+    name: &'static str,
+    glyph: Icon,
+    tip: &'static str,
+    view: AppView,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    let title = model
+    let selector = format!("tile-jump-{name}:{tile}");
+    let tile = tile.to_owned();
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .size(px(20.0))
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface_raised()))
+        .tooltip(text_tooltip(tip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(move |model, _, window, cx| {
+            cx.stop_propagation();
+            model.jump_from_tile(&tile, view, window, cx);
+        }))
+        .child(icon(glyph, px(13.0), theme::text_muted()))
+        .into_any_element()
+}
+
+fn badge(text: &'static str, ink: gpui::Rgba) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .h(px(17.0))
+        .px(px(5.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(theme::mix(ink, theme::border(), 0.45))
+        .flex()
+        .items_center()
+        .text_size(px(10.5))
+        .text_color(ink)
+        .child(text)
+        .into_any_element()
+}
+
+pub(crate) fn kind_badge(tile: &PipelineTileEntry) -> AnyElement {
+    match tile.kind {
+        GridTileKind::DefaultPipeline if !tile.is_default_copy => {
+            badge("default", theme::text_muted())
+        }
+        GridTileKind::DefaultPipeline => badge("your copy", theme::purple()),
+        GridTileKind::UserPipeline => badge("yours", theme::purple()),
+        GridTileKind::ArchitectureDrawing => badge("drawing", theme::warning()),
+    }
+}
+
+// ------------------------------------------------------------------ links between pipelines
+
+fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<AnyElement> {
+    let camera = model.pipelines_v4.stage.camera;
+    let tiles = model
         .pipelines_v4
-        .tile(drawing_id)
-        .map(|t| t.title.clone())
-        .unwrap_or_else(|| "Architecture Drawing".into());
+        .tile_rects()
+        .into_iter()
+        .map(|(id, rect)| (id, camera.rect(rect)))
+        .collect();
+    let links = &model.pipelines_v4.inter_arrows;
+    let arrows = tile_arrows(links, &tiles);
+    if arrows.is_empty() {
+        return Vec::new();
+    }
+    let ink = |index: usize| {
+        let link = &links[index];
+        let related =
+            inside.is_none_or(|id| link.from_pipeline_id == id || link.to_pipeline_id == id);
+        faded(theme::accent(), if related { 1.0 } else { 0.3 })
+    };
+    let lines: Vec<(world::Curve, bool, gpui::Rgba)> = arrows
+        .iter()
+        .map(|arrow| {
+            (
+                arrow.curve,
+                links[arrow.index].bidirectional,
+                ink(arrow.index),
+            )
+        })
+        .collect();
+    let handoff = model.pipelines_v4.handoff_progress(now);
+    let mut layer = vec![
+        canvas(
+            |_, _, _| (),
+            move |area, _, window, _| {
+                let origin = [f32::from(area.origin.x), f32::from(area.origin.y)];
+                let mut arrows = thumb::Lines::default();
+                for (curve, both, color) in &lines {
+                    let curve = map_curve(*curve, |[x, y]| [origin[0] + x, origin[1] + y]);
+                    arrows.curve(&curve, 1.7, *color, None);
+                    arrows.arrow_head(curve[3], curve_direction(&curve, 1.0), 8.0, *color);
+                    if *both {
+                        let [dx, dy] = curve_direction(&curve, 0.0);
+                        arrows.arrow_head(curve[0], [-dx, -dy], 8.0, *color);
+                    }
+                }
+                arrows.paint(window);
+                let _ = handoff;
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
+    ];
+    layer.extend(arrows.iter().map(|arrow| {
+        let link = &links[arrow.index];
+        let label = arrow.label;
+        let scale = tiles
+            .get(&link.from_pipeline_id)
+            .map_or(1.0, |tile| world::arrow_label_scale(tile.w));
+        let selector = format!("inter-arrow-pill:{}", arrow.index);
+        let name = |id: &str| {
+            model
+                .pipelines_v4
+                .tile(id)
+                .map_or_else(|| id.to_owned(), |tile| tile.title.clone())
+        };
+        let color = ink(arrow.index);
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .absolute()
+            .left(px(label.x.round()))
+            .top(px(label.y.round()))
+            .w(px(label.w))
+            .h(px(label.h))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(faded(
+                theme::mix(theme::accent(), theme::border(), 0.6),
+                color.a,
+            ))
+            .bg(theme::surface())
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(theme::FONT_MONO)
+            .text_size(px(world::ARROW_LABEL_SIZE * scale))
+            .text_color(color)
+            .tooltip(text_tooltip(format!(
+                "{} {} {} · {}",
+                name(&link.from_pipeline_id),
+                if link.bidirectional { "⇄" } else { "→" },
+                name(&link.to_pipeline_id),
+                link.label
+            )))
+            .child(link.label.clone())
+            .into_any_element()
+    }));
+    layer
+}
+
+// ------------------------------------------------------------------ floating bars
+
+fn floating(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .occlude()
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface())
+        .shadow(theme::card_shadow())
+}
+
+/// One control of a floating bar.
+fn tool(id: impl Into<SharedString>, selected: bool, enabled: bool) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .flex_shrink_0()
+        .h(px(26.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(if selected {
+            theme::border_strong()
+        } else {
+            gpui::transparent_black().into()
+        })
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(12.5))
+        .text_color(if selected {
+            theme::text()
+        } else {
+            theme::text_muted()
+        })
+        .when(selected, |tool| {
+            tool.bg(theme::surface_hover())
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .when(enabled, |tool| {
+            tool.tab_index(0)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::surface_raised()).text_color(theme::text()))
+                .focus_visible(|style| style.border_color(theme::accent()))
+        })
+        .when(!enabled, |tool| tool.opacity(0.45))
+}
+
+/// `Overview` and the pipelines and drawings that are open, the one in front marked (`R4`).
+fn open_tabs(
+    model: &AppModel,
+    front: Option<&str>,
+    cx: &mut Context<AppModel>,
+) -> gpui::Stateful<gpui::Div> {
+    let state = &model.pipelines_v4;
+    let mut tabs = bar_group("pipelines-canvas-tabs").child(
+        tool("pipelines-overview-tab", front.is_none(), true)
+            .on_click(cx.listener(|model, _, _, cx| model.zoom_out_pipelines_v4(cx)))
+            .child(icon(Icon::Grid, px(13.0), theme::text_muted()))
+            .child("Overview"),
+    );
+    for id in &state.open_pipeline_tabs {
+        let Some(tile) = state.tile(id) else {
+            continue;
+        };
+        let (open, close) = (id.clone(), id.clone());
+        let close_selector = format!("pipelines-close-tab:{id}");
+        tabs = tabs.child(
+            tool(
+                format!("pipelines-open-tab:{id}"),
+                front == Some(id.as_str()),
+                true,
+            )
+            .pr(px(4.0))
+            .on_click(cx.listener(move |model, _, _, cx| {
+                model.open_pipeline_in_v4(open.clone(), None, cx);
+            }))
+            .child(if tile.kind == GridTileKind::ArchitectureDrawing {
+                icon(Icon::Pencil, px(12.0), theme::warning()).into_any_element()
+            } else {
+                state_mark(format!("tab-state:{id}"), state_of(tile.urgency), px(13.0))
+            })
+            .child(div().max_w(px(150.0)).truncate().child(tile.title.clone()))
+            .child(
+                div()
+                    .id(SharedString::from(close_selector.clone()))
+                    .debug_selector(move || close_selector.clone())
+                    .size(px(17.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|style| style.bg(theme::border_strong()))
+                    .tooltip(text_tooltip("Close this tab"))
+                    .on_click(cx.listener(move |model, _, _, cx| {
+                        cx.stop_propagation();
+                        model.close_pipeline_tab_v4(&close, cx);
+                    }))
+                    .child(icon(Icon::X, px(10.0), theme::text_subtle())),
+            ),
+        );
+    }
+    tabs
+}
+
+fn bar_group(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    floating(id).p(px(3.0)).flex().items_center().gap(px(2.0))
+}
+
+fn toolbar(model: &AppModel, inside: Option<&str>, cx: &mut Context<AppModel>) -> AnyElement {
+    let state = &model.pipelines_v4;
+    let read_only = model.inspected_branch.clone();
+    let group = bar_group;
+
+    let tabs = open_tabs(model, inside, cx);
+    let mut bar = div()
+        .absolute()
+        .top(px(12.0))
+        .left(px(12.0))
+        .right(px(12.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(tabs);
+
+    if let Some(tile) = inside.and_then(|id| state.tile(id)) {
+        if !tile.executions.is_empty() && read_only.is_none() {
+            let shown = match &state.zoom {
+                PipelinesZoom::InsidePipeline { execution_id, .. } => execution_id.as_deref(),
+                _ => None,
+            };
+            bar = bar.child(
+                group("pipelines-run-tabs")
+                    .child(bar_label("Runs"))
+                    .children(tile.executions.iter().take(4).map(|run| {
+                        let (pipeline, id) = (tile.id.clone(), run.execution_id.clone());
+                        tool(
+                            format!("pipelines-exec-tab:{id}"),
+                            shown == Some(run.execution_id.as_str()),
+                            true,
+                        )
+                        .px(px(7.0))
+                        .tooltip(text_tooltip(format!("{} · {}", run.label, run.status_text)))
+                        .on_click(cx.listener(move |model, _, _, cx| {
+                            model.show_pipeline_run_v4(&pipeline, &id, cx);
+                        }))
+                        .child(state_mark(
+                            format!("run-state:{}", run.execution_id),
+                            state_of(run.urgency),
+                            px(12.0),
+                        ))
+                        .child(run.label.clone())
+                    })),
+            );
+        }
+        if read_only.is_none() {
+            if super::run_form::runs_from_canvas(tile) {
+                let id = tile.id.clone();
+                bar = bar.child(
+                    group("pipelines-run-tools").child(
+                        tool("pipelines-run", false, true)
+                            .text_color(theme::accent())
+                            .tooltip(text_tooltip("Say what the run is about and start it"))
+                            .on_click(cx.listener(move |model, _, _, cx| {
+                                model.open_run_form(&id, cx);
+                            }))
+                            .child(icon(Icon::Play, px(12.0), theme::accent()))
+                            .child("Run"),
+                    ),
+                );
+            }
+            let id = tile.id.clone();
+            bar = if tile.is_editable() {
+                bar.child(
+                    group("pipelines-edit-tools").child(
+                        tool("pipelines-add-agent", false, true)
+                            .on_click(cx.listener(move |model, _, _, cx| {
+                                model.add_agent_to_v4_pipeline(&id, cx);
+                            }))
+                            .child("+ Agent"),
+                    ),
+                )
+            } else {
+                bar.child(
+                    group("pipelines-default-note")
+                        .tooltip(text_tooltip(
+                            "The app runs these stages for every feature the Forge hands over",
+                        ))
+                        .child(bar_label("part of the app · starts from the Forge")),
+                )
+            };
+        }
+    } else if read_only.is_none() && model.workspace.read(cx).project_id.is_some() {
+        let link = match &state.link_mode {
+            None => "Link pipelines".to_owned(),
+            Some(LinkMode::Pick) => "Click the pipeline that sends…".to_owned(),
+            Some(LinkMode::From(_)) => "Click the pipeline that receives…".to_owned(),
+        };
+        bar = bar.child(
+            group("pipelines-create-tools")
+                .child(
+                    tool("agents-new-pipeline", false, true)
+                        .tooltip(text_tooltip("New pipeline in this project"))
+                        .on_click(cx.listener(|model, _, _, cx| model.create_new_v4_pipeline(cx)))
+                        .child("+ Pipeline"),
+                )
+                .child(
+                    tool("pipelines-new-drawing", false, true)
+                        .tooltip(text_tooltip("New architecture drawing in this project"))
+                        .on_click(cx.listener(|model, _, _, cx| {
+                            model.create_drawing_from_pipelines(cx);
+                        }))
+                        .child("+ Drawing"),
+                )
+                .child(
+                    tool("pipelines-link", state.link_mode.is_some(), true)
+                        .tooltip(text_tooltip(
+                            "Start one pipeline when another one sends its result",
+                        ))
+                        .on_click(
+                            cx.listener(|model, _, _, cx| model.toggle_pipeline_link_mode(cx)),
+                        )
+                        .child(link),
+                ),
+        );
+    }
+    if let Some(branch) = read_only {
+        bar = bar.child(
+            group("pipelines-readonly-branch-tag")
+                .border_color(theme::mix(theme::accent(), theme::border(), 0.5))
+                .child(
+                    div()
+                        .pl(px(8.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(theme::text_muted())
+                        .child(icon(Icon::GitBranch, px(12.0), theme::accent()))
+                        .child(
+                            div()
+                                .text_color(theme::text())
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(branch),
+                        )
+                        .child("read-only"),
+                )
+                .child(
+                    tool("pipelines-back-to-branch", false, true)
+                        .text_color(theme::accent())
+                        .on_click(cx.listener(|model, _, window, cx| {
+                            model.dispatch_ui_command(
+                                crate::shell_commands::UiCommand::InspectBranch(None),
+                                "pipelines-toolbar",
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child("Back to the current branch"),
+                ),
+        );
+    }
+    bar.into_any_element()
+}
+
+fn bar_label(text: &'static str) -> AnyElement {
+    div()
+        .px(px(7.0))
+        .text_size(px(12.0))
+        .text_color(theme::text_subtle())
+        .child(text)
+        .into_any_element()
+}
+
+/// Line samples, not dots: the legend shows the strokes the canvas uses.
+fn legend(inside: bool) -> AnyElement {
+    let entry = |sample: AnyElement, text: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(sample)
+            .child(text)
+            .into_any_element()
+    };
+    let line = |color: gpui::Rgba, dash: bool, heads: (bool, bool)| {
+        canvas(
+            |_, _, _| (),
+            move |area, _, window, _| {
+                let y = f32::from(area.origin.y) + f32::from(area.size.height) * 0.5;
+                let (left, right) = (
+                    f32::from(area.origin.x),
+                    f32::from(area.origin.x + area.size.width),
+                );
+                let curve = [[left, y], [left + 8.0, y], [right - 8.0, y], [right, y]];
+                let mut sample = thumb::Lines::default();
+                sample.curve(&curve, 1.8, color, dash.then_some([5.0, 4.0]));
+                if heads.0 {
+                    sample.arrow_head([left, y], [-1.0, 0.0], 7.0, color);
+                }
+                if heads.1 {
+                    sample.arrow_head([right, y], [1.0, 0.0], 7.0, color);
+                }
+                sample.paint(window);
+            },
+        )
+        .w(px(28.0))
+        .h(px(10.0))
+        .into_any_element()
+    };
+    let mark = |text: &'static str, ink: gpui::Rgba| badge(text, ink);
+    floating("pipelines-v4-legend")
+        .absolute()
+        .left(px(12.0))
+        .bottom(px(12.0))
+        .max_w(gpui::relative(0.66))
+        .px(px(10.0))
+        .py(px(7.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(14.0))
+        .gap_y(px(5.0))
+        .text_size(px(11.5))
+        .text_color(theme::text_muted())
+        .children(if inside {
+            vec![
+                entry(line(theme::edge(), false, (false, true)), "artifact"),
+                entry(line(theme::purple(), true, (true, true)), "question"),
+                entry(
+                    line(theme::warning(), false, (false, true)),
+                    "from another project",
+                ),
+                entry(mark("G", theme::success()), "guaranteed by the app"),
+                entry(mark("P", theme::warning()), "only asked in the prompt"),
+            ]
+        } else {
+            vec![
+                entry(
+                    line(theme::accent(), false, (false, true)),
+                    "starts the next one",
+                ),
+                entry(line(theme::accent(), false, (true, true)), "asks and waits"),
+                entry(badge("default", theme::text_muted()), "comes with the app"),
+                entry(badge("yours", theme::purple()), "made by you"),
+                entry(badge("drawing", theme::warning()), "architecture"),
+            ]
+        })
+        .into_any_element()
+}
+
+fn zoom_box(
+    model: &AppModel,
+    placed: &[PlacedTile],
+    inside: Option<&str>,
+    right: f32,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let scale = inside
+        .and_then(|id| placed.iter().find(|tile| tile.id == id))
+        .map_or(model.pipelines_v4.stage.camera.k, |tile| {
+            tile.projection.scale
+        });
+    let button = |id: &'static str, glyph: Icon, tip: &'static str| {
+        tool(id, false, true)
+            .w(px(26.0))
+            .px_0()
+            .justify_center()
+            .tooltip(text_tooltip(tip))
+            .child(icon(glyph, px(13.0), theme::text_muted()))
+    };
+    floating("pipelines-zoom-box")
+        .absolute()
+        .right(px(right))
+        .bottom(px(12.0))
+        .p(px(3.0))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .child(
+            button("pipelines-zoom-out-btn", Icon::Minus, "Zoom out").on_click(cx.listener(
+                |model, _, _, cx| model.zoom_pipelines_canvas(1.0 / 1.25, None, cx),
+            )),
+        )
+        .child(
+            div()
+                .debug_selector(|| "pipelines-zoom-label".into())
+                .w(px(42.0))
+                .flex()
+                .justify_center()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.0))
+                .text_color(theme::text_muted())
+                .child(format!("{}%", (scale * 100.0).round())),
+        )
+        .child(
+            button("pipelines-zoom-in-btn", Icon::Plus, "Zoom in").on_click(cx.listener(
+                |model, _, _, cx| model.zoom_pipelines_canvas(1.25, None, cx),
+            )),
+        )
+        .child(
+            button("agents-fit", Icon::Maximize, "Fit to the screen")
+                .on_click(cx.listener(|model, _, _, cx| model.fit_pipelines_v4(cx))),
+        )
+        .child(info_tip(
+            "pipelines-canvas-help",
+            "Drag the background or scroll to move; hold Ctrl and scroll to zoom. Click a pipeline to enter it and drag a tile or a block to arrange it. The arrangement is yours: it stays on this computer.",
+        ))
+        .into_any_element()
+}
+
+/// The drawing itself, with the tools it always had, once the camera has landed on its tile.
+fn drawing_editor(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let front = match &model.pipelines_v4.zoom {
+        PipelinesZoom::InsideDrawing { drawing_id } => Some(drawing_id.clone()),
+        _ => None,
+    };
     div()
         .id("pipelines-v4-drawing")
         .debug_selector(|| "pipelines-v4-drawing".into())
@@ -2316,72 +1419,56 @@ fn inside_drawing_canvas(
         .flex_col()
         .child(
             div()
-                .px_4()
-                .py(px(6.0))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .py(px(8.0))
                 .border_b_1()
                 .border_color(theme::border())
-                .bg(theme::surface_raised())
                 .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(btn(
-                            "pipelines-drawing-back",
-                            "← Overview",
-                            ButtonVariant::Ghost,
-                            true,
-                            cx,
-                            |model, cx| model.zoom_out_pipelines_v4(1000.0, cx),
-                        ))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_subtle())
-                        .child("Architecture drawing · native canvas tools"),
-                ),
+                .child(open_tabs(model, front.as_deref(), cx).shadow(Vec::new())),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .flex()
                 .child(crate::canvas_view::canvas_panel(model, cx)),
         )
         .into_any_element()
 }
 
-fn micro_badge(
-    scope_id: &str,
-    text: impl Into<SharedString>,
-    color: gpui::Rgba,
-    tip: &'static str,
-) -> AnyElement {
-    let label: SharedString = text.into();
-    let badge_id = SharedString::from(format!("micro-badge:{scope_id}:{label}"));
-    div()
-        .id(badge_id)
-        .px(px(4.0))
-        .py(px(1.0))
-        .rounded_sm()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::surface_raised())
-        .font_family(theme::FONT_MONO)
-        .text_size(px(10.0))
-        .text_color(color)
-        .tooltip(crate::widgets::text_tooltip(tip))
-        .child(label)
-        .into_any_element()
+impl super::PipelinesV4State {
+    /// Progress of the dot that crosses a line when a turn passes (`N162`).
+    pub(crate) fn handoff_progress(&self, now: Instant) -> Option<f32> {
+        if motion::reduced_motion() {
+            return None;
+        }
+        let seconds = now
+            .saturating_duration_since(self.handoff_started_at?)
+            .as_secs_f32();
+        (seconds <= HANDOFF_SECONDS)
+            .then(|| motion::ease_in_out_cubic((seconds / HANDOFF_SECONDS).clamp(0.0, 1.0)))
+    }
+
+    fn handoff_in_flight(&self, now: Instant) -> bool {
+        self.handoff_progress(now).is_some()
+    }
+
+    /// Whether a block on screen pulses: an open pipeline with an agent working or waiting for
+    /// the developer. The overview rests.
+    pub(crate) fn has_live_canvas_motion(&self) -> bool {
+        !motion::reduced_motion()
+            && self
+                .selected_pipeline_id()
+                .and_then(|id| self.tile(id))
+                .is_some_and(|tile| {
+                    tile.node_runtime.values().any(|state| {
+                        matches!(
+                            state.urgency,
+                            Some(TileUrgency::Running | TileUrgency::NeedsYou)
+                        )
+                    })
+                })
+    }
 }

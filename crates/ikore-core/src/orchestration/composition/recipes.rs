@@ -215,6 +215,9 @@ pub struct StagePreparation {
     pub review: Option<std::sync::Arc<ReviewBoundary>>,
     /// Findings from rejected stage verifiers when re-running the stage (P24).
     pub verification_findings: Vec<crate::stage_verifiers::StageVerificationFinding>,
+    /// The text the developer wrote over the candidate, by canonical path (`F28-Q58`). It takes
+    /// the place of the agent's in every reconstructed file.
+    pub developer_edits: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for StagePreparation {
@@ -993,6 +996,7 @@ pub fn prepare(stage: Stage, inputs: &StageInputs) -> Result<StagePreparation, C
         extra_instructions: extra,
         review: None,
         verification_findings: Vec::new(),
+        developer_edits: BTreeMap::new(),
     })
 }
 
@@ -1407,9 +1411,13 @@ pub fn reconstruct_artifacts(
         };
         artifacts.push(ReconstructedArtifact {
             artifact_key: group.artifact_key.clone(),
-            relative_path: path,
             kind,
-            content: reconstructed.content,
+            content: path
+                .as_ref()
+                .and_then(|path| preparation.developer_edits.get(&path.canonical_key()))
+                .cloned()
+                .unwrap_or(reconstructed.content),
+            relative_path: path,
         });
     }
     Ok(artifacts)

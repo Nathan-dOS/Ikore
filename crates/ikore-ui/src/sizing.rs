@@ -31,7 +31,7 @@ pub(crate) const STATUS_BAR_HEIGHT: Pixels = px(28.0);
 /// Icon + label navigation rail on the left (`N305`, `R141`).
 pub(crate) const NAV_RAIL_WIDTH: Pixels = px(74.0);
 /// Right work panel when expanded (`300 px` v4 spec).
-pub(crate) const CONTEXT_RAIL_WIDTH: Pixels = px(300.0);
+pub(crate) const CONTEXT_RAIL_WIDTH: Pixels = px(322.0);
 /// Window width under which the right panel auto-hides (`N211`: hides completely, no 48px strip).
 /// With the 240 px sidebar open, `1080 + 240 = 1320`: both side panels fit at `1440×900`, the
 /// right panel folds first at `1280×800`, and both fold at `960×640`.

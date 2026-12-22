@@ -522,6 +522,19 @@ impl PersistenceService {
         )?)
     }
 
+    /// Whether the developer asked for this execution after the automatic rounds of the one
+    /// before it ran out.
+    pub(crate) fn retries_exhausted_rounds(
+        db: &Connection,
+        execution_id: &str,
+    ) -> Result<bool, PersistenceServiceError> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM stage_executions e JOIN stage_failure_requests f ON f.stage_execution_id=e.predecessor_execution_id WHERE e.id=?1 AND f.error_code='loop_exhausted' AND f.decision='retry_stage')",
+            [execution_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Reserves one automatic return round against the loop reserve (`N217`, `F28-Q57`).
     pub(crate) fn reserve_loop_round(
         db: &Connection,

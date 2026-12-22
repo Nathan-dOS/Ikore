@@ -392,7 +392,7 @@ impl AppModel {
                 (true, "Toggled projects sidebar".into())
             }
             UiCommand::ToggleWorkPanel => {
-                self.toggle_context_rail(cx);
+                self.toggle_work_panel(window, cx);
                 (true, "Toggled work panel".into())
             }
             UiCommand::SelectWorkPanelTab(tab) => {
@@ -825,11 +825,8 @@ impl AppModel {
         let active = self.active_branch_name(cx);
         self.inspected_branch = branch.filter(|b| active.as_deref() != Some(b.as_str()));
         self.capture_current_project_place(cx);
-        if self.core.is_some() {
-            self.refresh_pipelines_v4(cx);
-        } else {
-            self.recompute_v4_preflight(cx);
-        }
+        self.refresh_pipelines_v4(cx);
+        self.recompute_v4_preflight(cx);
         cx.notify();
     }
 
@@ -950,6 +947,10 @@ impl AppModel {
             self.navigate_with_transition(AppView::Agents, false, cx);
             return true;
         }
+        if let Some((project, kind, id)) = self.waiting_runs(cx).into_iter().next() {
+            self.open_sidebar_session(&project, kind, id, Some(window), cx);
+            return true;
+        }
         let steps = crate::flow::next_steps(self, cx);
         if let Some(first) = steps.into_iter().next() {
             self.run_next_step(first.target, window, cx);
@@ -957,17 +958,49 @@ impl AppModel {
         }
         self.push_header_notice(
             crate::session::HeaderNoticeKind::Notice,
-            "Nothing currently needs your attention.",
+            "Nothing waits for you.",
             cx,
         );
         false
     }
 
-    /// Total count of items needing the developer across active checkpoints, failures,
-    /// clarifications, and CLI fallbacks.
+    /// Everything that waits for the developer: the decisions of the open project and the runs
+    /// of every project.
     pub(crate) fn total_needs_you_count(&self, cx: &gpui::App) -> usize {
         let badges = self.sidebar_badges(cx);
-        badges.engine_pending_decisions + badges.agent_fallbacks + badges.clarifications
+        badges.engine_pending_decisions
+            + badges.agent_fallbacks
+            + badges.clarifications
+            + self.waiting_runs(cx).len()
+    }
+
+    /// Runs that wait for the developer and that the decisions of the open project do not count
+    /// yet: its pipeline runs, and any run of another project.
+    pub(crate) fn waiting_runs(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<(String, ikore_core::persistence_service::SessionKind, String)> {
+        use ikore_core::persistence_service::{SessionKind, SessionStatus};
+        let open = self.open_project_id(cx);
+        self.projects_sidebar
+            .projects
+            .iter()
+            .flat_map(|entry| {
+                let is_open = Some(&entry.project.id) == open.as_ref();
+                entry
+                    .sessions
+                    .iter()
+                    .filter(move |session| {
+                        session.status == SessionStatus::NeedsYou
+                            && match session.kind {
+                                SessionKind::Pipeline => true,
+                                SessionKind::Pulsation => !is_open,
+                                SessionKind::Feature | SessionKind::Conversation => false,
+                            }
+                    })
+                    .map(|session| (entry.project.id.clone(), session.kind, session.id.clone()))
+            })
+            .collect()
     }
 }
 

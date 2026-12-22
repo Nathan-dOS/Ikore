@@ -19,6 +19,10 @@ param(
     [string[]]$Quadrants = @('all'),
     [string]$OutputDir = '',
     [string]$PrototypeHtml = '',
+    # A project the `4b-project` scenario opens with the real core, instead of the demonstration.
+    [string]$Workspace = '',
+    # Rests the pointer on this pixel of the capture (`x,y`) before it is taken, for cards and tooltips.
+    [string]$PointerAt = '',
     [ValidateRange(5, 120)]
     [int]$TimeoutSeconds = 25
 )
@@ -185,6 +189,30 @@ namespace IkoreVisualQa
             }
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+        [DllImport("user32.dll")]
+        private static extern bool ScreenToClient(IntPtr window, ref POINT point);
+
+        // Moves the pointer the window sees, not the one of the desktop.
+        public static void RestPointer(IntPtr hwnd, int x, int y)
+        {
+            EnsureDpiAware();
+            const uint WM_MOUSEMOVE = 0x0200;
+            RECT rect;
+            GetWindowRect(hwnd, out rect);
+            POINT point;
+            point.X = rect.Left + x;
+            point.Y = rect.Top + y;
+            ScreenToClient(hwnd, ref point);
+            IntPtr place = new IntPtr((point.Y << 16) | (point.X & 0xFFFF));
+            PostMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, place);
+        }
+
         public static bool RequestClose(IntPtr hwnd)
         {
             const uint WM_CLOSE = 0x0010;
@@ -202,7 +230,8 @@ $envKeys = @(
     'IKORE_DATA_DIR', 'HVC_DATA_DIR',
     'IKORE_VISUAL_QA_SCENARIO', 'IKORE_VISUAL_QA_THEME',
     'IKORE_VISUAL_QA_REDUCED_MOTION', 'IKORE_VISUAL_QA_WINDOW_SIZE',
-    'IKORE_VISUAL_QA_READY_FILE', 'IKORE_VISUAL_QA_EXIT_AFTER_MS'
+    'IKORE_VISUAL_QA_READY_FILE', 'IKORE_VISUAL_QA_EXIT_AFTER_MS',
+    'IKORE_VISUAL_QA_WORKSPACE'
 )
 $savedEnv = @{}
 foreach ($k in $envKeys) {
@@ -232,6 +261,7 @@ try {
                     $env:IKORE_VISUAL_QA_REDUCED_MOTION = $quad.Reduced
                     $env:IKORE_VISUAL_QA_WINDOW_SIZE = $winSize
                     $env:IKORE_VISUAL_QA_READY_FILE = $readyFile
+                    $env:IKORE_VISUAL_QA_WORKSPACE = $Workspace
                     $env:IKORE_VISUAL_QA_EXIT_AFTER_MS = (($TimeoutSeconds + 5) * 1000).ToString()
 
                     $proc = Start-Process -FilePath $resolvedBinary -PassThru -WindowStyle Normal
@@ -260,6 +290,10 @@ try {
                     $hwnd = [IkoreVisualQa.Capture]::FindVisibleWindow([uint32]$proc.Id)
                     if ($hwnd -eq [IntPtr]::Zero) {
                         throw "Could not find visible GPUI window for PID $($proc.Id) ($pngName)"
+                    }
+                    if ($PointerAt -match '^(\d+),(\d+)$') {
+                        [IkoreVisualQa.Capture]::RestPointer($hwnd, [int]$Matches[1], [int]$Matches[2])
+                        Start-Sleep -Milliseconds 900
                     }
                     $dims = [IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, $pngPath)
                     [void][IkoreVisualQa.Capture]::RequestClose($hwnd)

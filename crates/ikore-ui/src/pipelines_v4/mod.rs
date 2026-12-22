@@ -1,23 +1,22 @@
-//! Feature 28 Sublayer 4B: Unified `Pipelines` screen (`N179`, `N184`, `N303`, `R146`).
+//! Feature 28 Sublayer 4B: the unified `Pipelines` screen (`N179`, `N184`, `N303`, `R146`).
 //!
-//! Combines pipeline graphs, architecture drawings (`N184`), simultaneous CLI terminals
-//! (`N164`), and per-owner live resource monitoring (`I38–I40`) inside the v4 shell, with:
-//! - 2-level animated zoom flight (`620 ms` in / `560 ms` out / `380 ms` fit, `N175`)
-//! - Drag-snap-swap grid cells (`R3`) and per-developer local positions (`N182`)
-//! - Free Excalidraw-like node positioning (`N160`) and 3-level agent blocks (`N161`)
-//! - Multiline `Instructions` editor + incremental personal Skills Chest (`Subcamada-4B` §4.1)
-//! - Strict YAML exact-line errors (`I20`), `WouldReformat` confirmation (`F28-Q56`), and
-//!   human `Edit and approve` on `Implementation` staged candidates (`F28-Q58`).
+//! Pipelines, architecture drawings, terminals and resources live in one place. This module holds
+//! the state; `world` the geometry, `stage` the camera and the pointer, `load` what comes from the
+//! core, `nav` moving around, `actions` editing, and the other modules what is painted.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
-use gpui::{AppContext as _, Context, Entity};
+use gpui::{AppContext as _, Context, Entity, Task};
+use ikore_contracts::identity::AgentId;
 use ikore_contracts::pipeline_file::{AgentBlockV1, LinkKind, PipelineFileV1, PipelineInputPort};
 use ikore_contracts::validation::{MAX_PIPELINE_FILE_BYTES, MAX_TEXT_BYTES};
+use ikore_core::companion_drawings::CanvasSceneV1;
 use ikore_core::host::resources::{
     DetailedResourceSnapshot, ProcessIdentity, ResourceView, SubsystemKind,
 };
+use ikore_core::persistence_service::{EditableCandidate, StagedCandidateFile};
 use ikore_core::pipeline_files::graph::validate_graph;
 use ikore_core::pipeline_files::registry::{DefinitionState, DefinitionStorage};
 use ikore_core::pipeline_files::{
@@ -25,14 +24,27 @@ use ikore_core::pipeline_files::{
 };
 
 use crate::app_model::AppModel;
-use crate::motion;
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod actions;
+pub(crate) mod agent_panel;
+pub(crate) mod blocks;
 pub(crate) mod canvas_view;
+pub(crate) mod demo;
+pub(crate) mod load;
+pub(crate) mod nav;
+pub(crate) mod notices;
 pub(crate) mod resources_tab;
+pub(crate) mod run_form;
+pub(crate) mod run_panel;
+pub(crate) mod stage;
 pub(crate) mod terminals_tab;
 pub(crate) mod thumb;
+pub(crate) mod world;
+
+/// The default pipeline made of the stages of a pulsation (`N7`). It is not a file, so its tile
+/// has an id of its own.
+pub(crate) const IMPLEMENTATION: &str = "implementation";
 
 /// Top tabs of the unified `Pipelines` screen (`N179`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,73 +85,6 @@ pub(crate) enum PipelinesZoom {
     InsideDrawing {
         drawing_id: String,
     },
-}
-
-/// Camera zoom-flight animation matching `Prototipo-v4-Pipelines.html` (`N175`):
-/// `k = exp(ln(k0) + (ln(k1) - ln(k0)) * e - bump * sin(PI * u))`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct CameraFlight {
-    pub(crate) start_pan: [f32; 2],
-    pub(crate) start_zoom: f32,
-    pub(crate) target_pan: [f32; 2],
-    pub(crate) target_zoom: f32,
-    pub(crate) duration: Duration,
-    pub(crate) started_at: Instant,
-    pub(crate) bump: f32,
-}
-
-impl CameraFlight {
-    pub(crate) const ZOOM_IN_DURATION: Duration = Duration::from_millis(620);
-    pub(crate) const ZOOM_OUT_DURATION: Duration = Duration::from_millis(560);
-    pub(crate) const FIT_DURATION: Duration = Duration::from_millis(380);
-
-    pub(crate) fn new(
-        start_pan: [f32; 2],
-        start_zoom: f32,
-        target_pan: [f32; 2],
-        target_zoom: f32,
-        duration: Duration,
-        viewport_extent: f32,
-        now: Instant,
-    ) -> Self {
-        let dx = target_pan[0] - start_pan[0];
-        let dy = target_pan[1] - start_pan[1];
-        let dist = (dx * dx + dy * dy).sqrt();
-        let bump = if motion::reduced_motion() {
-            0.0
-        } else {
-            (dist / viewport_extent.max(320.0) * 0.7).clamp(0.0, 0.7)
-        };
-        Self {
-            start_pan,
-            start_zoom: start_zoom.max(0.1),
-            target_pan,
-            target_zoom: target_zoom.max(0.1),
-            duration: if motion::reduced_motion() {
-                motion::REDUCED_FADE
-            } else {
-                duration
-            },
-            started_at: now,
-            bump,
-        }
-    }
-
-    /// Samples `(pan, zoom, done)` at `now`.
-    pub(crate) fn sample(&self, now: Instant) -> ([f32; 2], f32, bool) {
-        let total = self.duration.as_secs_f32().max(0.001);
-        let u =
-            (now.saturating_duration_since(self.started_at).as_secs_f32() / total).clamp(0.0, 1.0);
-        if u >= 1.0 {
-            return (self.target_pan, self.target_zoom, true);
-        }
-        let e = motion::ease_in_out_cubic(u);
-        let x = self.start_pan[0] + (self.target_pan[0] - self.start_pan[0]) * e;
-        let y = self.start_pan[1] + (self.target_pan[1] - self.start_pan[1]) * e;
-        let log_k = self.start_zoom.ln() + (self.target_zoom.ln() - self.start_zoom.ln()) * e
-            - self.bump * (std::f32::consts::PI * u).sin();
-        ([x, y], log_k.exp().clamp(0.2, 3.0), false)
-    }
 }
 
 /// Parallel execution certainty badge on agent blocks (`N53`-style discipline).
@@ -348,9 +293,8 @@ pub(crate) fn evaluate_preflight(
         items.push(PreflightItem {
             code: "branch_readonly",
             severity: PreflightSeverity::Block,
-            message:
-                "Inspecting another branch read-only. Switch to the active branch before running."
-                    .into(),
+            message: "This is another branch, to look at. Go back to yours to run a pipeline."
+                .into(),
         });
     }
     if !allowed_models.is_empty() {
@@ -364,8 +308,8 @@ pub(crate) fn evaluate_preflight(
                         code: "disallowed_model",
                         severity: PreflightSeverity::Block,
                         message: format!(
-                            "Agent `{}` uses `{backend}/{model}`, which is outside this project's allowed models.",
-                            agent.id
+                            "{} uses {model}, which this project does not allow.",
+                            blocks::agent_title(agent).0
                         ),
                     });
                 }
@@ -378,23 +322,23 @@ pub(crate) fn evaluate_preflight(
         items.push(PreflightItem {
             code: "quota_near_limit",
             severity: PreflightSeverity::Warning,
-            message: format!("Provider quota is at {pct}%. Runs may pause for quota reset."),
+            message: format!(
+                "The account closest to its limit is at {pct}%. A run may wait for the quota to come back."
+            ),
         });
     }
     if cli_cap > 0 && active_cli_units >= cli_cap {
         items.push(PreflightItem {
             code: "cli_slots_full",
             severity: PreflightSeverity::Warning,
-            message: format!(
-                "All {cli_cap} CLI slots are in use ({active_cli_units}/{cli_cap}); this run will wait in queue."
-            ),
+            message: format!("All {cli_cap} CLIs are busy. A new run waits for one of them."),
         });
     }
     if !file.input.inputs.is_empty() && !has_initial_input {
         items.push(PreflightItem {
             code: "missing_first_input",
             severity: PreflightSeverity::Warning,
-            message: "Provide the initial case report/input before starting this pipeline.".into(),
+            message: "Say what the run is about before you start it.".into(),
         });
     }
     for overlap in detect_write_scope_overlaps(file) {
@@ -407,8 +351,8 @@ pub(crate) fn evaluate_preflight(
     items
 }
 
-/// Urgent status shown in a grid tile header (never inside the thumbnail, `R2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// State of a run or an agent, the most urgent first (`N165`, `R2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TileUrgency {
     NeedsYou,
     Failed,
@@ -438,8 +382,6 @@ pub(crate) struct NodeRuntimeView {
     pub(crate) cross_project_source: Option<String>,
     pub(crate) branch_exclusive: bool,
     pub(crate) sky_searches: Vec<String>,
-    pub(crate) guaranteed_rules: Vec<String>,
-    pub(crate) prompt_requests: Vec<String>,
     pub(crate) active_handoff_to: Option<String>,
 }
 
@@ -447,9 +389,17 @@ pub(crate) struct NodeRuntimeView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExecutionTabItem {
     pub(crate) execution_id: String,
+    /// `#43`.
     pub(crate) label: String,
+    /// What the run is for, when it says it.
+    pub(crate) title: Option<String>,
     pub(crate) urgency: TileUrgency,
     pub(crate) status_text: String,
+    pub(crate) elapsed: Option<String>,
+    pub(crate) trigger: Option<String>,
+    /// Files the run holds until it ends (`N35`).
+    pub(crate) files_held: Vec<String>,
+    pub(crate) paused: bool,
 }
 
 /// One tile in the unified `Pipelines` overview grid (`N171`, `N184`, `N303`).
@@ -458,21 +408,40 @@ pub(crate) struct PipelineTileEntry {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) kind: GridTileKind,
-    #[allow(dead_code)]
     pub(crate) storage: DefinitionStorage,
-    #[allow(dead_code)]
     pub(crate) state: DefinitionState,
     pub(crate) content_sha256: String,
     pub(crate) urgency: TileUrgency,
     pub(crate) header_badge: String,
     pub(crate) changed_on_branch: bool,
     pub(crate) is_default_copy: bool,
+    /// The pipeline is part of the app, not a file: it is shown and never edited.
+    pub(crate) fixed: bool,
     pub(crate) file: Option<PipelineFileV1>,
     pub(crate) problems: Vec<PipelineFileProblem>,
     pub(crate) node_runtime: HashMap<String, NodeRuntimeView>,
     pub(crate) executions: Vec<ExecutionTabItem>,
-    /// Compact preview shapes for an architecture drawing tile (`N184`).
-    pub(crate) drawing_preview: Vec<(f32, f32, f32, f32, bool)>,
+    /// The drawing itself, for an architecture drawing tile (`N184`).
+    pub(crate) drawing: Option<Arc<CanvasSceneV1>>,
+}
+
+impl PipelineTileEntry {
+    pub(crate) fn has_run(&self) -> bool {
+        !self.executions.is_empty()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.drawing.is_none()
+            && self
+                .file
+                .as_ref()
+                .is_none_or(|file| file.agents.is_empty() && file.actions.is_empty())
+    }
+
+    /// Whether the developer may change its definition here.
+    pub(crate) fn is_editable(&self) -> bool {
+        !self.fixed && self.kind != GridTileKind::ArchitectureDrawing && self.file.is_some()
+    }
 }
 
 /// Directed arrow drawn over the overview grid connecting two linked pipelines (`N172`).
@@ -603,23 +572,9 @@ impl PipelinesLocalLayout {
             .unwrap_or((fallback_idx % cols, fallback_idx / cols))
     }
 
-    /// Returns free canvas position of `agent_id` in `pipeline_id`, spawning ahead of previous (`N160`).
-    pub(crate) fn node_pos(
-        &self,
-        pipeline_id: &str,
-        agent_id: &str,
-        fallback_idx: usize,
-    ) -> [f32; 2] {
-        if let Some(pos) = self
-            .node_positions
-            .get(pipeline_id)
-            .and_then(|map| map.get(agent_id))
-        {
-            return *pos;
-        }
-        let col = fallback_idx % 4;
-        let row = fallback_idx / 4;
-        [48.0 + col as f32 * 250.0, 64.0 + row as f32 * 188.0]
+    /// Where the developer left a block; nothing while it keeps its automatic place (`N160`).
+    pub(crate) fn saved_node_pos(&self, pipeline_id: &str, agent_id: &str) -> Option<[f32; 2]> {
+        self.node_positions.get(pipeline_id)?.get(agent_id).copied()
     }
 
     /// Saves a developer-dragged node position locally (`N160`, `N182`).
@@ -630,22 +585,15 @@ impl PipelinesLocalLayout {
             .insert(agent_id.to_string(), pos);
     }
 
-    /// Spawns a new block directly ahead of the rightmost/previous node (`N160`).
-    pub(crate) fn spawn_ahead_pos(&self, pipeline_id: &str, existing_ids: &[String]) -> [f32; 2] {
-        let mut max_x = 48.0f32;
-        let mut last_y = 64.0f32;
-        for (idx, id) in existing_ids.iter().enumerate() {
-            let [x, y] = self.node_pos(pipeline_id, id, idx);
-            if x >= max_x {
-                max_x = x;
-                last_y = y;
-            }
-        }
-        if existing_ids.is_empty() {
-            [48.0, 64.0]
-        } else {
-            [max_x + 250.0, last_y]
-        }
+    /// The place of a new block, right after the last one of the pipeline (`N160`).
+    pub(crate) fn spawn_ahead_pos(&self, pipeline_id: &str, file: &PipelineFileV1) -> [f32; 2] {
+        let graph = world::PipelineGraph::new(pipeline_id, file, self, &HashMap::new());
+        graph
+            .nodes
+            .iter()
+            .map(|node| node.rect)
+            .max_by(|a, b| a.right().total_cmp(&b.right()))
+            .map_or([40.0, 190.0], |last| [last.right() + 64.0, last.y])
     }
 }
 
@@ -872,45 +820,47 @@ pub(crate) fn agent_input_sources(
     let receives_initial = file.input.delivery.iter().any(|id| id.as_str() == agent_id);
     if receives_initial {
         rows.push(AgentInputSourceView {
-            source_label: "Pipeline input".into(),
-            artifact_name: "Initial case report".into(),
+            source_label: "the start".into(),
+            artifact_name: "request".into(),
             visible: true,
-            note: "Delivered directly at execution start (per run, never saved in Instructions)."
-                .into(),
+            note: "What the run is about, handed to this agent when it starts.".into(),
         });
     } else if hidden {
         rows.push(AgentInputSourceView {
-            source_label: "Pipeline input".into(),
-            artifact_name: "Initial case report".into(),
+            source_label: "the start".into(),
+            artifact_name: "request".into(),
             visible: false,
-            note: "Explicitly hidden from this agent (`hiddenFrom`).".into(),
+            note: "The pipeline keeps what the run is about from this agent.".into(),
         });
     } else if !file.input.delivery.is_empty() {
         // Matches Layer 3 `engine.rs:1591-1615` (`N3`, `N71`): every non-hidden agent receives
         // the pipeline input as visible context even when delivered directly to an earlier step.
         rows.push(AgentInputSourceView {
-            source_label: "Pipeline input".into(),
-            artifact_name: "Initial case report".into(),
+            source_label: "the start".into(),
+            artifact_name: "request".into(),
             visible: true,
-            note: "Visible context per run (delivered directly to an earlier step; never saved in Instructions)."
-                .into(),
+            note:
+                "What the run is about. An earlier agent starts with it and this one can read it."
+                    .into(),
         });
     }
 
     for link in &file.links {
         if link.to.as_str() == agent_id {
-            let artifact = link
-                .artifact
-                .clone()
-                .unwrap_or_else(|| "stage handoff".into());
+            let artifact = link.artifact.clone().unwrap_or_else(|| "result".into());
             let note = match link.kind {
-                LinkKind::Forward => format!("Authorized artifact from `{}`.", link.from),
+                LinkKind::Forward => {
+                    format!("What {} delivers.", blocks::readable_id(link.from.as_str()))
+                }
                 LinkKind::ReviewerReturnsToAuthor => {
-                    format!("Targeted failing excerpt returned by `{}`.", link.from)
+                    format!(
+                        "What {} sent back to be fixed.",
+                        blocks::readable_id(link.from.as_str())
+                    )
                 }
             };
             rows.push(AgentInputSourceView {
-                source_label: link.from.as_str().to_string(),
+                source_label: blocks::readable_id(link.from.as_str()),
                 artifact_name: artifact,
                 visible: true,
                 note,
@@ -925,10 +875,13 @@ pub(crate) fn agent_input_sources(
             .any(|target| target.as_str() == agent_id)
         {
             rows.push(AgentInputSourceView {
-                source_label: caller.id.as_str().to_string(),
-                artifact_name: "Consultation request".into(),
+                source_label: blocks::readable_id(caller.id.as_str()),
+                artifact_name: "question".into(),
                 visible: true,
-                note: format!("On-demand consultation query from `{}`.", caller.id),
+                note: format!(
+                    "{} may ask while it works.",
+                    blocks::readable_id(caller.id.as_str())
+                ),
             });
         }
     }
@@ -942,7 +895,21 @@ pub(crate) struct WouldReformatPrompt {
     pub(crate) original_yaml: String,
     pub(crate) reformatted_yaml: String,
     pub(crate) reason: String,
-    pub(crate) pending_generic: Option<(String, String)>,
+    pub(crate) pending: PendingReformat,
+}
+
+/// What waits for the answer of a [`WouldReformatPrompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingReformat {
+    /// The instructions of the agent open in the panel.
+    Instructions,
+    /// Adding a generic agent: its catalog id and its id in the pipeline.
+    Generic {
+        generic_id: String,
+        agent_id: String,
+    },
+    /// A new version of the whole definition.
+    File(Box<PipelineFileV1>),
 }
 
 /// Active multiline `Instructions` editor + undo stack for an open agent tab (`Subcamada-4B` §4.1).
@@ -955,6 +922,9 @@ pub(crate) struct AgentInstructionsEditor {
     pub(crate) undo_stack: Vec<String>,
     pub(crate) live_edit_execution_id: Option<String>,
     pub(crate) live_edit_scope: Option<NodeEditStart>,
+    pub(crate) name_input: Entity<NativeTextInput>,
+    /// The list of models to choose from is open.
+    pub(crate) model_list_open: bool,
     pub(crate) skill_name_input: Entity<NativeTextInput>,
     pub(crate) edit_skill_name_input: Entity<NativeTextInput>,
     pub(crate) skill_search_input: Entity<NativeTextInput>,
@@ -971,28 +941,35 @@ impl AgentInstructionsEditor {
     pub(crate) fn new(
         pipeline_id: String,
         agent_id: String,
+        name: String,
         original_instructions: String,
         initial_draft: String,
         cx: &mut Context<AppModel>,
     ) -> Self {
         let init_clone = initial_draft.clone();
         let input = cx.new(move |cx| {
-            let mut field = NativeTextInput::new(
-                "Write the step methodology once. Case reports arrive per execution.",
-                cx,
-            )
-            .enter_inserts_newline()
-            .max_rows(10);
+            let mut field = NativeTextInput::new("How this step always works", cx)
+                .enter_inserts_newline()
+                .compact()
+                .max_rows(16);
             field.set_value(init_clone, cx);
             field
         });
-        let skill_name_input = cx.new(|cx| NativeTextInput::new("Skill name (local to you)", cx));
-        let edit_skill_name_input = cx.new(|cx| NativeTextInput::new("Rename skill", cx));
-        let skill_search_input = cx.new(|cx| NativeTextInput::new("Search your skills…", cx));
+        let name_input = cx.new(|cx| {
+            let mut input = NativeTextInput::new("Name of the agent", cx).compact();
+            input.set_value(name, cx);
+            input
+        });
+        let skill_name_input = cx.new(|cx| NativeTextInput::new("Name of the skill", cx).compact());
+        let edit_skill_name_input =
+            cx.new(|cx| NativeTextInput::new("Name of the skill", cx).compact());
+        let skill_search_input =
+            cx.new(|cx| NativeTextInput::new("Search your skills", cx).compact());
         let editing_skill_body = cx.new(|cx| {
-            NativeTextInput::new("Edit skill text (local chest copy)", cx)
+            NativeTextInput::new("Text of the skill", cx)
                 .enter_inserts_newline()
-                .max_rows(5)
+                .compact()
+                .max_rows(8)
         });
         cx.observe(&input, |model, observed, cx| {
             let next = observed.read(cx).value().to_string();
@@ -1020,6 +997,7 @@ impl AgentInstructionsEditor {
             cx.notify();
         })
         .detach();
+        cx.observe(&name_input, |_, _, cx| cx.notify()).detach();
         cx.observe(&skill_name_input, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&edit_skill_name_input, |_, _, cx| cx.notify())
@@ -1037,6 +1015,8 @@ impl AgentInstructionsEditor {
             undo_stack: Vec::new(),
             live_edit_execution_id: None,
             live_edit_scope: None,
+            name_input,
+            model_list_open: false,
             skill_name_input,
             edit_skill_name_input,
             skill_search_input,
@@ -1076,7 +1056,7 @@ impl AgentInstructionsEditor {
         self.cached_size_check = None;
         self.input
             .update(cx, |input, cx| input.set_value(original, cx));
-        self.feedback = Some(("Reverted unsaved changes.".into(), false));
+        self.feedback = Some(("Your changes were dropped.".into(), false));
     }
 
     pub(crate) fn size_check(
@@ -1095,35 +1075,123 @@ impl AgentInstructionsEditor {
     }
 }
 
-/// Interactive `F28-Q58` staged candidate editor shown when `Implementation` exhausts its loop.
+/// The files of a paused stage while the developer edits them (`F28-Q58`).
 pub(crate) struct StagedEditApproveState {
-    pub(crate) checkpoint_id: String,
-    pub(crate) expected_state_version: u64,
-    #[allow(dead_code)]
-    pub(crate) execution_id: String,
-    pub(crate) diagnostic: String,
-    pub(crate) files: Vec<ikore_core::persistence_service::StagedCandidateFile>,
+    pub(crate) candidate: EditableCandidate,
+    pub(crate) files: Vec<StagedCandidateFile>,
     pub(crate) original_contents: HashMap<String, String>,
     pub(crate) selected_path: Option<String>,
     pub(crate) editor: Entity<NativeTextInput>,
-    pub(crate) findings: Vec<String>,
-    pub(crate) status_note: Option<(String, bool)>,
-    pub(crate) checking: bool,
+    pub(crate) error: Option<String>,
+    /// The host has the edit and did not answer yet.
+    pub(crate) sending: bool,
+}
+
+/// A definition with changes that are not in its file, and the version of the file they start
+/// from.
+#[derive(Debug, Clone)]
+pub(crate) struct UnsavedFile {
+    pub(crate) file: PipelineFileV1,
+    pub(crate) base_sha256: String,
+}
+
+impl UnsavedFile {
+    /// Puts the new agents and their links on the version that is in the file now.
+    pub(crate) fn rebase(&mut self, current: &PipelineFileV1, sha256: &str) {
+        let known = |id: &AgentId| current.agents.iter().any(|agent| &agent.id == id);
+        let mut file = current.clone();
+        for agent in self.file.agents.iter().filter(|agent| !known(&agent.id)) {
+            file.agents.push(agent.clone());
+        }
+        let links: Vec<_> = self
+            .file
+            .links
+            .iter()
+            .filter(|link| !(known(&link.from) && known(&link.to)))
+            .filter(|link| {
+                [&link.from, &link.to]
+                    .iter()
+                    .all(|end| file.agents.iter().any(|agent| &agent.id == *end))
+            })
+            .cloned()
+            .collect();
+        file.links.extend(links);
+        self.file = file;
+        self.base_sha256 = sha256.to_owned();
+    }
 }
 
 /// One CLI terminal tile displayed in the simultaneous `Terminals` tab (`N164`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TerminalTileEntry {
     pub(crate) run_id: String,
     pub(crate) execution_id: String,
+    /// `Implementation #43`.
     pub(crate) execution_label: String,
+    pub(crate) project: String,
+    pub(crate) elapsed: Option<String>,
+    /// Work of the app, not started by the developer.
+    pub(crate) background: bool,
     pub(crate) pipeline_id: String,
     pub(crate) agent_id: String,
     pub(crate) agent_name: String,
-    pub(crate) backend_label: String,
+    pub(crate) role: String,
+    pub(crate) model: String,
     pub(crate) urgency: TileUrgency,
     pub(crate) status_label: String,
     pub(crate) lines: Vec<String>,
+    /// CPU percent and bytes of memory, when the last measurement has the process.
+    pub(crate) usage: Option<(f32, u64)>,
+}
+
+/// Which terminals the tab lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TerminalsFilter {
+    #[default]
+    All,
+    NeedsYou,
+    Running,
+    Background,
+}
+
+impl TerminalsFilter {
+    pub(crate) const ALL: [Self; 4] = [Self::All, Self::NeedsYou, Self::Running, Self::Background];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::NeedsYou => "needs-you",
+            Self::Running => "running",
+            Self::Background => "background",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::NeedsYou => "Needs you",
+            Self::Running => "Running",
+            Self::Background => "Background",
+        }
+    }
+
+    pub(crate) fn takes(self, tile: &TerminalTileEntry) -> bool {
+        match self {
+            Self::All => true,
+            Self::NeedsYou => tile.urgency == TileUrgency::NeedsYou,
+            Self::Running => tile.urgency == TileUrgency::Running,
+            Self::Background => tile.background,
+        }
+    }
+}
+
+/// The two clicks that link pipelines (`N10`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LinkMode {
+    /// Waiting for the pipeline that sends its result.
+    Pick,
+    /// Waiting for the one that starts with the result of this one.
+    From(String),
 }
 
 /// Pending safe confirmation in the `Resources` tab (`UF7`, `Enter` never destructive).
@@ -1141,12 +1209,11 @@ pub(crate) struct ResourceActionConfirm {
 pub(crate) enum ResourceConfirmKind {
     CancelRun,
     RestartOwner,
+    /// Removes the project's copy of a default pipeline (`H5`).
+    RestoreDefault,
 }
 
-/// Active free-canvas node drag: `(pipeline_id, agent_id, start_mouse, orig_pos, moved)` (`N160`).
-pub(crate) type DraggingNodeState = (String, String, [f32; 2], [f32; 2], bool);
-
-/// Complete Sublayer 4B `Pipelines` screen state attached to [`AppModel`].
+/// Everything the `Pipelines` screen remembers, attached to [`AppModel`].
 pub(crate) struct PipelinesV4State {
     pub(crate) active_tab: PipelinesTab,
     pub(crate) zoom: PipelinesZoom,
@@ -1154,48 +1221,71 @@ pub(crate) struct PipelinesV4State {
     pub(crate) tiles: Vec<PipelineTileEntry>,
     pub(crate) inter_arrows: Vec<InterPipelineArrow>,
     pub(crate) layout: PipelinesLocalLayout,
-    pub(crate) camera_pan: [f32; 2],
-    pub(crate) camera_zoom: f32,
-    pub(crate) flight: Option<CameraFlight>,
-    pub(crate) hovered_node: Option<(String, String)>,
+    /// The camera and what the pointer is moving.
+    pub(crate) stage: stage::CanvasStage,
     pub(crate) selected_node: Option<(String, String)>,
-    /// Active tile drag in Overview grid: `(tile_id, start_mouse, moved)` (`R3`).
-    pub(crate) dragging_tile: Option<(String, [f32; 2], bool)>,
-    /// Active free-canvas node drag (`N160`).
-    pub(crate) dragging_node: Option<DraggingNodeState>,
+    pub(crate) link_mode: Option<LinkMode>,
+    /// The run chosen in each pipeline; the others show their newest.
+    pub(crate) shown_runs: HashMap<String, String>,
+    /// Definitions with an agent added and not saved yet: a refresh keeps them.
+    pub(crate) unsaved_files: HashMap<String, UnsavedFile>,
+    /// The demonstration of the visual checks: nothing is read from or written to the core.
+    pub(crate) demo: bool,
+    pub(crate) demo_candidate: Vec<StagedCandidateFile>,
+    /// The demonstration shows another branch, so leaving it brings its own tiles back.
+    pub(crate) demo_on_branch: bool,
+    pub(crate) load_task: Option<Task<()>>,
+    pub(crate) loaded_at: Option<Instant>,
+    /// Something changed while a refresh was running.
+    pub(crate) load_again: bool,
+    /// A drawing was asked for and opens as soon as it exists.
+    pub(crate) open_new_drawing: bool,
+    /// The drawing being opened is framed once its editor has a size.
+    pub(crate) frame_drawing: bool,
     pub(crate) skills_chest: SkillsChestStore,
     pub(crate) instructions_editor: Option<AgentInstructionsEditor>,
     /// Unsaved per-agent instruction drafts preserved across accumulated agent tabs (`N174`, `M2`).
     pub(crate) draft_instructions: HashMap<(String, String), String>,
     pub(crate) generic_agents: Vec<GenericAgentView>,
     pub(crate) generic_preview: Option<(String, Vec<GenericUse>)>,
-    pub(crate) yaml_problems: Vec<PipelineFileProblem>,
+    /// What the last refused save found, and in which pipeline.
+    pub(crate) yaml_problems: Option<(String, Vec<PipelineFileProblem>)>,
     pub(crate) would_reformat: Option<WouldReformatPrompt>,
+    /// Paused stages of `Implementation` the developer may edit and approve (`F28-Q58`).
+    pub(crate) editable_candidates: Vec<EditableCandidate>,
     pub(crate) staged_edit_approve: Option<StagedEditApproveState>,
+    /// Edits of paused stages the developer closed without sending, by checkpoint.
+    pub(crate) staged_drafts: HashMap<String, StagedEditApproveState>,
+    /// One more round was asked for and the core did not answer yet.
+    pub(crate) asking_round: bool,
+    pub(crate) run_form: Option<run_form::RunForm>,
+    /// `(backend, model)` pairs the project allows (`N38`).
+    pub(crate) allowed_models: Vec<(String, String)>,
     pub(crate) preflight_items: Vec<PreflightItem>,
     pub(crate) terminals_search: Entity<NativeTextInput>,
-    pub(crate) terminals_filter: Option<TileUrgency>,
+    pub(crate) terminals_filter: TerminalsFilter,
     pub(crate) terminal_tiles: Vec<TerminalTileEntry>,
+    pub(crate) selected_terminal: Option<String>,
     pub(crate) cli_active_units: u32,
     pub(crate) cli_cap: u32,
     pub(crate) cli_queued: u32,
     pub(crate) resource_view_guard: Option<ResourceView>,
     pub(crate) resource_snapshot: Option<DetailedResourceSnapshot>,
+    pub(crate) resource_tick: Option<Task<()>>,
+    /// `(free, total)` bytes of the disk of the open project.
+    pub(crate) disk: Option<(u64, u64)>,
     pub(crate) resource_confirm: Option<ResourceActionConfirm>,
     pub(crate) banner_notice: Option<(String, bool)>,
-    #[allow(dead_code)]
-    pub(crate) link_mode_source: Option<String>,
-    pub(crate) anim_clock_start: Instant,
-    pub(crate) handoff_started_at: Instant,
+    /// When the pipeline on screen was opened: a turn passes once along its line (`N162`).
+    pub(crate) handoff_started_at: Option<Instant>,
 }
 
 impl PipelinesV4State {
     pub(crate) fn new(cx: &mut Context<AppModel>) -> Self {
-        let terminals_search = cx
-            .new(|cx| NativeTextInput::new("Filter terminals by execution, agent, or output…", cx));
+        let terminals_search =
+            cx.new(|cx| NativeTextInput::new("Search runs, agents or output", cx).compact());
         cx.observe(&terminals_search, |_, _, cx| cx.notify())
             .detach();
-        let now = Instant::now();
         Self {
             active_tab: PipelinesTab::Canvas,
             zoom: PipelinesZoom::Overview,
@@ -1203,40 +1293,52 @@ impl PipelinesV4State {
             tiles: Vec::new(),
             inter_arrows: Vec::new(),
             layout: PipelinesLocalLayout::default(),
-            camera_pan: [0.0, 0.0],
-            camera_zoom: 1.0,
-            flight: None,
-            hovered_node: None,
+            stage: stage::CanvasStage::default(),
             selected_node: None,
-            dragging_tile: None,
-            dragging_node: None,
+            link_mode: None,
+            shown_runs: HashMap::new(),
+            unsaved_files: HashMap::new(),
+            demo: false,
+            demo_candidate: Vec::new(),
+            demo_on_branch: false,
+            load_task: None,
+            loaded_at: None,
+            load_again: false,
+            open_new_drawing: false,
+            frame_drawing: false,
             skills_chest: SkillsChestStore::default(),
             instructions_editor: None,
             draft_instructions: HashMap::new(),
             generic_agents: Vec::new(),
             generic_preview: None,
-            yaml_problems: Vec::new(),
+            yaml_problems: None,
             would_reformat: None,
+            editable_candidates: Vec::new(),
             staged_edit_approve: None,
+            staged_drafts: HashMap::new(),
+            asking_round: false,
+            run_form: None,
+            allowed_models: Vec::new(),
             preflight_items: Vec::new(),
             terminals_search,
-            terminals_filter: None,
+            terminals_filter: TerminalsFilter::All,
             terminal_tiles: Vec::new(),
+            selected_terminal: None,
             cli_active_units: 0,
             cli_cap: 4,
             cli_queued: 0,
             resource_view_guard: None,
             resource_snapshot: None,
+            resource_tick: None,
+            disk: None,
             resource_confirm: None,
             banner_notice: None,
-            link_mode_source: None,
-            anim_clock_start: now,
-            handoff_started_at: now,
+            handoff_started_at: None,
         }
     }
 
     pub(crate) fn has_v4_workspace(&self) -> bool {
-        !self.tiles.is_empty() || self.active_tab != PipelinesTab::Canvas
+        self.demo || !self.tiles.is_empty() || self.active_tab != PipelinesTab::Canvas
     }
 
     pub(crate) fn tile(&self, id: &str) -> Option<&PipelineTileEntry> {
@@ -1247,119 +1349,18 @@ impl PipelinesV4State {
         self.tiles.iter_mut().find(|t| t.id == id)
     }
 
+    /// A dialog covers the canvas: its bars step aside.
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.run_form.is_some()
+            || self.staged_edit_approve.is_some()
+            || self.would_reformat.is_some()
+    }
+
     pub(crate) fn selected_pipeline_id(&self) -> Option<&str> {
         match &self.zoom {
             PipelinesZoom::InsidePipeline { pipeline_id, .. } => Some(pipeline_id.as_str()),
             _ => None,
         }
-    }
-
-    /// Starts the `620 ms` animated zoom flight into a pipeline (`N175`).
-    pub(crate) fn zoom_into_pipeline(
-        &mut self,
-        pipeline_id: String,
-        execution_id: Option<String>,
-        viewport_extent: f32,
-        now: Instant,
-    ) {
-        if !self.open_pipeline_tabs.contains(&pipeline_id) {
-            self.open_pipeline_tabs.push(pipeline_id.clone());
-        }
-        let tile_idx = self
-            .tiles
-            .iter()
-            .position(|t| t.id == pipeline_id)
-            .unwrap_or(0);
-        let (col, row) = self.layout.cell_of(&pipeline_id, tile_idx, 3);
-        let start_pan = [-(col as f32 * 48.0), -(row as f32 * 36.0)];
-        let chosen_exec = execution_id.or_else(|| {
-            self.tile(&pipeline_id)
-                .and_then(|t| t.executions.first().map(|e| e.execution_id.clone()))
-        });
-        self.zoom = PipelinesZoom::InsidePipeline {
-            pipeline_id,
-            execution_id: chosen_exec,
-        };
-        self.handoff_started_at = now;
-        self.camera_pan = start_pan;
-        self.camera_zoom = 0.62;
-        self.flight = Some(CameraFlight::new(
-            start_pan,
-            0.62,
-            [0.0, 0.0],
-            1.0,
-            CameraFlight::ZOOM_IN_DURATION,
-            viewport_extent,
-            now,
-        ));
-    }
-
-    /// Starts the `560 ms` animated zoom-out flight back to the overview grid (`N175`, `Esc`).
-    pub(crate) fn zoom_out_to_overview(&mut self, viewport_extent: f32, now: Instant) {
-        self.zoom = PipelinesZoom::Overview;
-        self.hovered_node = None;
-        self.camera_pan = [0.0, 0.0];
-        self.camera_zoom = 1.28;
-        self.flight = Some(CameraFlight::new(
-            [0.0, 0.0],
-            1.28,
-            [0.0, 0.0],
-            1.0,
-            CameraFlight::ZOOM_OUT_DURATION,
-            viewport_extent,
-            now,
-        ));
-    }
-
-    /// Starts the `380 ms` animated fit-to-screen camera flight (`N175`).
-    pub(crate) fn fit_camera(&mut self, viewport_extent: f32, now: Instant) {
-        self.flight = Some(CameraFlight::new(
-            self.camera_pan,
-            self.camera_zoom,
-            [0.0, 0.0],
-            1.0,
-            CameraFlight::FIT_DURATION,
-            viewport_extent,
-            now,
-        ));
-    }
-
-    /// Advances active camera flight; returns true while frames should keep ticking.
-    pub(crate) fn tick_flight(&mut self, now: Instant) -> bool {
-        let Some(flight) = self.flight else {
-            return false;
-        };
-        let (pan, zoom, done) = flight.sample(now);
-        self.camera_pan = pan;
-        self.camera_zoom = zoom;
-        if done {
-            self.flight = None;
-            false
-        } else {
-            true
-        }
-    }
-
-    /// Returns whether any visible block inside the currently opened pipeline is actively
-    /// pulsing (`Running` / `NeedsYou`, `1.5 s` soft pulse, `0%` idle cost when resting).
-    pub(crate) fn has_live_canvas_motion(&self) -> bool {
-        if motion::reduced_motion() {
-            return false;
-        }
-        if self.flight.is_some() {
-            return true;
-        }
-        if let PipelinesZoom::InsidePipeline { pipeline_id, .. } = &self.zoom
-            && let Some(tile) = self.tile(pipeline_id)
-        {
-            return tile.node_runtime.values().any(|rt| {
-                matches!(
-                    rt.urgency,
-                    Some(TileUrgency::Running | TileUrgency::NeedsYou)
-                ) || rt.active_handoff_to.is_some()
-            });
-        }
-        false
     }
 }
 
@@ -1449,7 +1450,8 @@ mod tests {
         let encoded = layout.to_json_string().unwrap();
         let decoded = PipelinesLocalLayout::from_json_str(&encoded).unwrap();
         assert_eq!(decoded, layout);
-        assert_eq!(decoded.node_pos("a", "agent-1", 0), [120.5, 240.0]);
+        assert_eq!(decoded.saved_node_pos("a", "agent-1"), Some([120.5, 240.0]));
+        assert_eq!(decoded.saved_node_pos("a", "agent-2"), None);
     }
 
     #[test]
@@ -1565,31 +1567,5 @@ mod tests {
             instructions_copy,
             "Reproduce the bug with a minimal test. Include stack trace."
         );
-    }
-
-    #[test]
-    fn camera_flight_matches_endpoints_and_logarithmic_mid_dip_n175() {
-        let _guard = crate::motion::MotionTestGuard::new();
-        crate::motion::set_qa_motion_override(Some(false));
-        let t0 = Instant::now();
-        let flight = CameraFlight::new(
-            [0.0, 0.0],
-            1.0,
-            [600.0, 300.0],
-            1.0,
-            CameraFlight::ZOOM_IN_DURATION,
-            1000.0,
-            t0,
-        );
-        let (_, z_mid, done_mid) = flight.sample(t0 + Duration::from_millis(310));
-        assert!(!done_mid);
-        assert!(
-            z_mid < 0.95,
-            "expected logarithmic mid-flight dip, got {z_mid}"
-        );
-        let (p_end, z_end, done_end) = flight.sample(t0 + Duration::from_millis(620));
-        assert!(done_end);
-        assert_eq!(p_end, [600.0, 300.0]);
-        assert!((z_end - 1.0).abs() < 0.001);
     }
 }

@@ -36,12 +36,12 @@ pub(crate) enum PaletteGroup {
 impl PaletteGroup {
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Commands => "COMMANDS",
-            Self::Screens => "SCREENS",
-            Self::Projects => "PROJECTS",
-            Self::Pipelines => "PIPELINES",
-            Self::Executions => "EXECUTIONS",
-            Self::Agents => "AGENTS",
+            Self::Commands => "Command",
+            Self::Screens => "Screen",
+            Self::Projects => "Project",
+            Self::Pipelines => "Pipeline",
+            Self::Executions => "Run",
+            Self::Agents => "Agent",
         }
     }
 }

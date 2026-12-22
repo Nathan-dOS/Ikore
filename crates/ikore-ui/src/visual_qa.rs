@@ -9,17 +9,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
-use ikore_core::persistence_service::{
-    HitlCheckpoint, Project, ProjectSessions, Pulsation, PulsationStage, PulsationStatus,
-    SessionEntry, SessionKind, SessionState,
-};
+use ikore_core::persistence_service::{Pulsation, PulsationStage, PulsationStatus};
 use serde_json::json;
 
 use crate::app_model::{AppModel, AppView};
 use crate::motion;
-use crate::projects_sidebar::SidebarBranchEntry;
+use crate::pipelines_v4::{IMPLEMENTATION, PipelinesTab, demo};
 use crate::theme::{self, ThemeMode};
-use crate::work_panel::AgentInspectorTab;
 
 const SETTLE_FRAMES: u32 = 4;
 
@@ -36,6 +32,13 @@ pub(crate) enum VisualQaScenario {
     PipelinesAgentEditor,
     PipelinesTerminals,
     PipelinesResources,
+    PipelinesEditApprove,
+    PipelinesBranch,
+    PipelinesDrawing,
+    PipelinesEmpty,
+    PipelinesRunForm,
+    /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core: no demonstration.
+    PipelinesProject,
 }
 
 impl VisualQaScenario {
@@ -51,6 +54,12 @@ impl VisualQaScenario {
             "4b-agent-editor" => Some(Self::PipelinesAgentEditor),
             "4b-terminals" => Some(Self::PipelinesTerminals),
             "4b-resources" => Some(Self::PipelinesResources),
+            "4b-edit-approve" => Some(Self::PipelinesEditApprove),
+            "4b-branch" => Some(Self::PipelinesBranch),
+            "4b-drawing" => Some(Self::PipelinesDrawing),
+            "4b-empty" => Some(Self::PipelinesEmpty),
+            "4b-run-form" => Some(Self::PipelinesRunForm),
+            "4b-project" => Some(Self::PipelinesProject),
             _ => None,
         }
     }
@@ -67,6 +76,12 @@ impl VisualQaScenario {
             Self::PipelinesAgentEditor => "4b-agent-editor",
             Self::PipelinesTerminals => "4b-terminals",
             Self::PipelinesResources => "4b-resources",
+            Self::PipelinesEditApprove => "4b-edit-approve",
+            Self::PipelinesBranch => "4b-branch",
+            Self::PipelinesDrawing => "4b-drawing",
+            Self::PipelinesEmpty => "4b-empty",
+            Self::PipelinesRunForm => "4b-run-form",
+            Self::PipelinesProject => "4b-project",
         }
     }
 }
@@ -81,6 +96,8 @@ pub(crate) struct VisualQaSession {
     settled_frames: u32,
     ready_written: bool,
     started_at: Instant,
+    /// The core the app started with, put aside: a scenario reads and writes nothing.
+    core: Option<std::sync::Arc<ikore_core::AppCore>>,
 }
 
 impl VisualQaSession {
@@ -115,6 +132,7 @@ impl VisualQaSession {
             settled_frames: 0,
             ready_written: false,
             started_at: Instant::now(),
+            core: None,
         })
     }
 
@@ -132,261 +150,57 @@ impl VisualQaSession {
     }
 }
 
-/// Deterministic offline dataset representing three realistic projects, branches, and executions
-/// across all v4 sidebar states (`NeedsYou`, `Failed`, `Running`, `WaitingQuota`, `Cancelled`, `Completed`).
-pub(crate) fn sample_projects() -> (Vec<ProjectSessions>, Vec<(String, Vec<SidebarBranchEntry>)>) {
-    let projects = vec![
-        ProjectSessions {
-            project: Project {
-                id: "proj-ikore".into(),
-                name: "ikore-desktop".into(),
-                workspace_path: "C:/offline-fixture/ikore-desktop".into(),
-                is_archived: false,
-                created_at: "2026-12-01T10:00:00Z".into(),
-                updated_at: "2026-12-21T11:50:00Z".into(),
-                last_opened_at: Some("2026-12-21T11:50:00Z".into()),
-            },
-            state: SessionState::Waiting,
-            sessions: vec![
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-43".into(),
-                    title: "Auth token refresh #43".into(),
-                    detail: "review".into(),
-                    state: SessionState::Waiting,
-                    pinned: true,
-                    updated_at: "2m ago".into(),
-                },
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-42".into(),
-                    title: "Pipeline zoom flight #42".into(),
-                    detail: "code".into(),
-                    state: SessionState::Running,
-                    pinned: false,
-                    updated_at: "12m".into(),
-                },
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-41".into(),
-                    title: "YAML strict validator #41".into(),
-                    detail: "test".into(),
-                    state: SessionState::Failed,
-                    pinned: false,
-                    updated_at: "18m ago".into(),
-                },
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-40".into(),
-                    title: "Theme token sweep #40".into(),
-                    detail: "waiting quota".into(),
-                    state: SessionState::Waiting,
-                    pinned: false,
-                    updated_at: "24m ago".into(),
-                },
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-39".into(),
-                    title: "Legacy strip cleanup #39".into(),
-                    detail: "cancelled".into(),
-                    state: SessionState::Done,
-                    pinned: false,
-                    updated_at: "1h ago".into(),
-                },
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-38".into(),
-                    title: "Unified vector icon set #38".into(),
-                    detail: "done".into(),
-                    state: SessionState::Done,
-                    pinned: false,
-                    updated_at: "3h ago".into(),
-                },
-            ],
-        },
-        ProjectSessions {
-            project: Project {
-                id: "proj-payments".into(),
-                name: "payments-api".into(),
-                workspace_path: "C:/offline-fixture/payments-api".into(),
-                is_archived: false,
-                created_at: "2026-11-20T09:00:00Z".into(),
-                updated_at: "2026-12-21T10:15:00Z".into(),
-                last_opened_at: None,
-            },
-            state: SessionState::Running,
-            sessions: vec![
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-pay-14".into(),
-                    title: "Webhook idempotency #14".into(),
-                    detail: "test".into(),
-                    state: SessionState::Running,
-                    pinned: false,
-                    updated_at: "7m".into(),
-                },
-                SessionEntry {
-                    kind: SessionKind::Pulsation,
-                    id: "exec-pay-13".into(),
-                    title: "Ledger export #13".into(),
-                    detail: "done".into(),
-                    state: SessionState::Done,
-                    pinned: false,
-                    updated_at: "5h ago".into(),
-                },
-            ],
-        },
-        ProjectSessions {
-            project: Project {
-                id: "proj-docs".into(),
-                name: "docs-portal".into(),
-                workspace_path: "C:/offline-fixture/docs-portal".into(),
-                is_archived: false,
-                created_at: "2026-10-11T08:00:00Z".into(),
-                updated_at: "2026-12-20T18:40:00Z".into(),
-                last_opened_at: None,
-            },
-            state: SessionState::Done,
-            sessions: vec![SessionEntry {
-                kind: SessionKind::Pulsation,
-                id: "exec-docs-7".into(),
-                title: "API changelog refresh #7".into(),
-                detail: "done".into(),
-                state: SessionState::Done,
-                pinned: false,
-                updated_at: "1d ago".into(),
-            }],
-        },
-    ];
-
-    let branches = vec![
-        (
-            "proj-ikore".into(),
-            vec![
-                SidebarBranchEntry {
-                    name: "feat/f28-shell".into(),
-                    active: true,
-                    execution_ids: vec![
-                        "exec-43".into(),
-                        "exec-42".into(),
-                        "exec-41".into(),
-                        "exec-40".into(),
-                        "exec-39".into(),
-                    ],
-                },
-                SidebarBranchEntry {
-                    name: "main".into(),
-                    active: false,
-                    execution_ids: vec!["exec-38".into()],
-                },
-            ],
-        ),
-        (
-            "proj-payments".into(),
-            vec![SidebarBranchEntry {
-                name: "main".into(),
-                active: true,
-                execution_ids: vec!["exec-pay-14".into(), "exec-pay-13".into()],
-            }],
-        ),
-        (
-            "proj-docs".into(),
-            vec![SidebarBranchEntry {
-                name: "main".into(),
-                active: true,
-                execution_ids: vec!["exec-docs-7".into()],
-            }],
-        ),
-    ];
-
-    (projects, branches)
-}
-
+/// Opens the demonstration project: the sidebar, the runs and the pipelines of the prototype.
 pub(crate) fn seed_offline_shell_fixture(model: &mut AppModel, cx: &mut Context<AppModel>) {
-    let (projects, branches) = sample_projects();
+    let (projects, branches) = demo::projects();
+    let started = |id: &str| {
+        projects
+            .iter()
+            .flat_map(|entry| &entry.sessions)
+            .find(|session| session.id == id)
+            .and_then(|session| session.run.as_ref())
+            .map(|run| run.started_at.clone())
+            .unwrap_or_default()
+    };
+    let pulsations = [
+        (
+            demo::RUN,
+            "Settle the sidebar order",
+            PulsationStatus::Running,
+            PulsationStage::Test,
+        ),
+        (
+            "exec-41",
+            "Group the runs by branch",
+            PulsationStatus::Done,
+            PulsationStage::Integrator,
+        ),
+    ]
+    .map(|(id, name, status, stage)| Pulsation {
+        terminal_reason: None,
+        id: id.into(),
+        project_id: demo::PROJECT.into(),
+        feature_name: name.into(),
+        status,
+        stage,
+        created_at: started(id),
+        updated_at: started(id),
+    });
     model.projects_sidebar.projects = projects;
     model.projects_sidebar.branches_by_project = branches.into_iter().collect();
-    model.projects_sidebar.open = true;
-
     model.workspace.update(cx, |ws, _| {
-        ws.project_id = Some("proj-ikore".into());
-        ws.root_path = Some("C:/offline-fixture/ikore-desktop".into());
+        ws.project_id = Some(demo::PROJECT.into());
+        ws.root_path = Some("C:/offline-fixture/ikore".into());
     });
-
-    model.pulsations.update(cx, |p, _| {
-        p.project_id = Some("proj-ikore".into());
-        p.pulsations = vec![
-            Pulsation {
-                terminal_reason: None,
-                id: "exec-43".into(),
-                project_id: "proj-ikore".into(),
-                feature_name: "Auth token refresh #43".into(),
-                status: PulsationStatus::Checkpoint,
-                stage: PulsationStage::Test,
-                created_at: "2026-12-21T11:30:00Z".into(),
-                updated_at: "2026-12-21T11:52:00Z".into(),
-            },
-            Pulsation {
-                terminal_reason: None,
-                id: "exec-42".into(),
-                project_id: "proj-ikore".into(),
-                feature_name: "Pipeline zoom flight #42".into(),
-                status: PulsationStatus::Running,
-                stage: PulsationStage::Code,
-                created_at: "2026-12-21T11:40:00Z".into(),
-                updated_at: "2026-12-21T11:52:00Z".into(),
-            },
-            Pulsation {
-                terminal_reason: Some("Verification rejected".into()),
-                id: "exec-41".into(),
-                project_id: "proj-ikore".into(),
-                feature_name: "YAML strict validator #41".into(),
-                status: PulsationStatus::Failed,
-                stage: PulsationStage::Test,
-                created_at: "2026-12-21T11:10:00Z".into(),
-                updated_at: "2026-12-21T11:34:00Z".into(),
-            },
-            Pulsation {
-                terminal_reason: Some("Cancelled by user".into()),
-                id: "exec-39".into(),
-                project_id: "proj-ikore".into(),
-                feature_name: "Legacy strip cleanup #39".into(),
-                status: PulsationStatus::Idle,
-                stage: PulsationStage::Code,
-                created_at: "2026-12-21T10:15:00Z".into(),
-                updated_at: "2026-12-21T10:50:00Z".into(),
-            },
-            Pulsation {
-                terminal_reason: None,
-                id: "exec-38".into(),
-                project_id: "proj-ikore".into(),
-                feature_name: "Unified vector icon set #38".into(),
-                status: PulsationStatus::Done,
-                stage: PulsationStage::Integrator,
-                created_at: "2026-12-21T08:00:00Z".into(),
-                updated_at: "2026-12-21T08:50:00Z".into(),
-            },
-        ];
-        p.active_pulsation_id = Some("exec-43".into());
-        p.awaiting_hitl = 1;
-        p.awaiting_failure = 1;
-        p.running_jobs = 1;
-        p.hitl_checkpoints = vec![HitlCheckpoint {
-            pulsation_id: "exec-43".into(),
-            checkpoint_id: "cp-43-test".into(),
-            state_version: 4,
-        }];
-    });
-
-    model.work_panel.open_agent_tab(AgentInspectorTab {
-        key: "agent-architect".into(),
-        label: "Architect".into(),
-        role: "Architect".into(),
-        status: "Ready".into(),
-        model: "local-fixture".into(),
-        summary: "Offline visual QA fixture agent tab (N174 accumulable tabs).".into(),
+    model.pulsations.update(cx, |state, _| {
+        state.project_id = Some(demo::PROJECT.into());
+        state.pulsations = pulsations.to_vec();
+        state.active_pulsation_id = Some(demo::RUN.into());
+        state.running_jobs = 1;
     });
     model.work_panel.tab = crate::work_panel::WorkPanelTab::Execution;
+    model.seed_pipelines_demo(false, cx);
+    model.set_status_message("Session saved");
 }
 
 impl AppModel {
@@ -408,6 +222,13 @@ impl AppModel {
             let theme_override = qa.theme_override;
             let rm_override = qa.reduced_motion_override;
             qa.applied = true;
+            let real = scenario == VisualQaScenario::PipelinesProject;
+            if !real {
+                let core = self.detach_core();
+                if let Some(qa) = self.visual_qa.as_mut() {
+                    qa.core = core;
+                }
+            }
 
             if let Some(mode) = theme_override {
                 self.theme_mode = mode;
@@ -419,119 +240,39 @@ impl AppModel {
                 motion::set_qa_motion_override(Some(rm));
             }
 
-            seed_offline_shell_fixture(self, cx);
-
-            match scenario {
-                VisualQaScenario::ShellOverview => {
-                    self.projects_sidebar.open = true;
-                    self.set_context_rail_collapsed(false, cx);
-                    self.select_view(AppView::Pulsations, cx);
+            if real {
+                if let Ok(path) = std::env::var("IKORE_VISUAL_QA_WORKSPACE") {
+                    self.open_selected_workspace(path, cx);
                 }
-                VisualQaScenario::ShellLearning => {
-                    self.projects_sidebar.open = false;
-                    self.set_context_rail_collapsed(false, cx);
-                    self.select_view(AppView::Learning, cx);
-                }
-                VisualQaScenario::ShellPalette => {
-                    self.projects_sidebar.open = true;
-                    self.set_context_rail_collapsed(false, cx);
-                    self.select_view(AppView::Agents, cx);
-                    self.open_command_palette(window, cx);
-                    self.command_palette.input.update(cx, |input, cx| {
-                        input.set_value("pipe", cx);
-                    });
-                }
-                VisualQaScenario::ShellCollapsedPanel => {
-                    self.projects_sidebar.open = true;
-                    self.shell_motion.entered_from_home = true;
-                    self.set_context_rail_collapsed(true, cx);
-                    self.set_inspected_branch(Some("main".into()), cx);
-                    self.select_view(AppView::Pulsations, cx);
-                }
-                VisualQaScenario::ShellHome => {
-                    self.projects_sidebar.open = false;
-                    self.select_view(AppView::Home, cx);
-                }
-                VisualQaScenario::PipelinesOverview => {
-                    self.projects_sidebar.open = true;
-                    self.set_context_rail_collapsed(false, cx);
-                    self.seed_pipelines_v4_prototype_fixture(true, cx);
-                    self.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Canvas, cx);
-                    self.select_view(AppView::Agents, cx);
-                }
-                VisualQaScenario::PipelinesInside => {
-                    self.projects_sidebar.open = false;
-                    self.set_context_rail_collapsed(false, cx);
-                    self.seed_pipelines_v4_prototype_fixture(true, cx);
-                    self.select_view(AppView::Agents, cx);
-                    self.open_pipeline_in_v4(
-                        "implementation".into(),
-                        Some("exec-43".into()),
-                        1200.0,
-                        cx,
-                    );
-                    // Snap flight end for crisp deterministic screenshot.
-                    self.pipelines_v4.flight = None;
-                    self.pipelines_v4.camera_zoom = 1.0;
-                    self.pipelines_v4.camera_pan = [0.0, 0.0];
-                }
-                VisualQaScenario::PipelinesAgentEditor => {
-                    self.projects_sidebar.open = false;
-                    self.set_context_rail_collapsed(false, cx);
-                    self.seed_pipelines_v4_prototype_fixture(true, cx);
-                    self.select_view(AppView::Agents, cx);
-                    self.open_pipeline_in_v4(
-                        "implementation".into(),
-                        Some("exec-43".into()),
-                        1200.0,
-                        cx,
-                    );
-                    self.pipelines_v4.flight = None;
-                    self.pipelines_v4.camera_zoom = 1.0;
-                    self.pipelines_v4.camera_pan = [0.0, 0.0];
-                    self.open_v4_agent_inspector(
-                        "implementation".into(),
-                        "coder".into(),
-                        Some(window),
-                        cx,
-                    );
-                    if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                        ed.skills_drawer_open = true;
-                    }
-                }
-                VisualQaScenario::PipelinesTerminals => {
-                    self.projects_sidebar.open = true;
-                    self.set_context_rail_collapsed(true, cx);
-                    self.seed_pipelines_v4_prototype_fixture(true, cx);
-                    self.select_view(AppView::Agents, cx);
-                    self.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Terminals, cx);
-                }
-                VisualQaScenario::PipelinesResources => {
-                    self.projects_sidebar.open = true;
-                    self.set_context_rail_collapsed(true, cx);
-                    self.seed_pipelines_v4_prototype_fixture(true, cx);
-                    self.select_view(AppView::Agents, cx);
-                    self.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Resources, cx);
-                    // Preserve real OS telemetry while showing representative execution owners in QA screenshots.
-                    let sample = crate::pipelines_v4::actions::offline_sample_resource_snapshot();
-                    if let Some(snap) = self.pipelines_v4.resource_snapshot.as_mut() {
-                        if snap.light.owners.is_empty() {
-                            snap.light.owners = sample.light.owners;
-                            snap.light.active_cli_units = sample.light.active_cli_units;
-                            snap.light.global_cli_cap = sample.light.global_cli_cap;
-                        }
-                        if snap.external_owners.len() <= 1 {
-                            for extra in sample.external_owners.into_iter().skip(1) {
-                                snap.external_owners.push(extra);
-                            }
-                        }
-                    }
-                }
+                self.select_view(AppView::Agents, cx);
+            } else {
+                seed_offline_shell_fixture(self, cx);
+                self.show_visual_qa_scenario(scenario, window, cx);
             }
             window.request_animation_frame();
             return;
         }
 
+        let Some(scenario) = self.visual_qa.as_ref().map(|qa| qa.scenario) else {
+            return;
+        };
+        if scenario == VisualQaScenario::PipelinesProject {
+            let loading = self.pipelines_v4.tiles.is_empty()
+                || self.pipelines_v4.load_task.is_some()
+                || self.canvas.busy;
+            if loading {
+                // A project without a session opens on Home.
+                if self.open_project_id(cx).is_some() && self.active_view() != AppView::Agents {
+                    self.select_view(AppView::Agents, cx);
+                }
+                window.request_animation_frame();
+                return;
+            }
+            self.projects_sidebar.open = true;
+        } else {
+            // The app may still be reading its empty database when the scenario starts.
+            self.set_status_message("Session saved");
+        }
         let Some(qa) = self.visual_qa.as_mut() else {
             return;
         };
@@ -563,5 +304,104 @@ impl AppModel {
                 );
             }
         }
+    }
+
+    fn show_visual_qa_scenario(
+        &mut self,
+        scenario: VisualQaScenario,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let implementation = |model: &mut Self, cx: &mut Context<Self>| {
+            model.open_pipeline_in_v4(IMPLEMENTATION.into(), Some(demo::RUN.into()), cx);
+        };
+        // Which side surfaces start open, as the prototype has them on each screen.
+        let (sidebar, panel) = match scenario {
+            VisualQaScenario::ShellLearning | VisualQaScenario::ShellHome => (false, true),
+            VisualQaScenario::ShellCollapsedPanel
+            | VisualQaScenario::PipelinesTerminals
+            | VisualQaScenario::PipelinesResources => (true, false),
+            _ => (true, true),
+        };
+        self.projects_sidebar.open = sidebar;
+        self.set_context_rail_collapsed(!panel, cx);
+        match scenario {
+            VisualQaScenario::ShellOverview => self.select_view(AppView::Pulsations, cx),
+            VisualQaScenario::ShellLearning => self.select_view(AppView::Learning, cx),
+            VisualQaScenario::ShellHome => self.select_view(AppView::Home, cx),
+            VisualQaScenario::ShellCollapsedPanel => {
+                self.shell_motion.entered_from_home = true;
+                self.select_view(AppView::Pulsations, cx);
+            }
+            VisualQaScenario::ShellPalette => {
+                self.select_view(AppView::Agents, cx);
+                self.open_command_palette(window, cx);
+                self.command_palette.input.update(cx, |input, cx| {
+                    input.set_value("pipe", cx);
+                });
+            }
+            VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
+            VisualQaScenario::PipelinesProject => {}
+            VisualQaScenario::PipelinesInside => {
+                self.select_view(AppView::Agents, cx);
+                implementation(self, cx);
+            }
+            VisualQaScenario::PipelinesAgentEditor => {
+                self.select_view(AppView::Agents, cx);
+                implementation(self, cx);
+                self.open_v4_agent_inspector(
+                    IMPLEMENTATION.into(),
+                    "code".into(),
+                    Some(window),
+                    cx,
+                );
+                if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+                    editor.skills_drawer_open = true;
+                }
+            }
+            VisualQaScenario::PipelinesTerminals => {
+                self.select_view(AppView::Agents, cx);
+                self.select_pipelines_tab(PipelinesTab::Terminals, cx);
+            }
+            VisualQaScenario::PipelinesResources => {
+                self.select_view(AppView::Agents, cx);
+                self.select_pipelines_tab(PipelinesTab::Resources, cx);
+            }
+            VisualQaScenario::PipelinesEditApprove => {
+                self.seed_pipelines_demo(true, cx);
+                self.pulsations.update(cx, |state, _| {
+                    if let Some(run) = state.pulsations.first_mut() {
+                        run.status = PulsationStatus::Checkpoint;
+                        run.stage = PulsationStage::Code;
+                    }
+                });
+                self.select_view(AppView::Agents, cx);
+                implementation(self, cx);
+                self.open_staged_edit_approve_v4(cx);
+            }
+            VisualQaScenario::PipelinesBranch => {
+                self.select_view(AppView::Agents, cx);
+                self.set_inspected_branch(Some("feat/canvas-zoom".into()), cx);
+                implementation(self, cx);
+            }
+            VisualQaScenario::PipelinesDrawing => {
+                self.select_view(AppView::Agents, cx);
+                self.canvas.set_active(Some(demo::open_drawing()), cx);
+                self.canvas.list_collapsed = true;
+                self.open_pipeline_in_v4("drawing:architecture".into(), None, cx);
+            }
+            VisualQaScenario::PipelinesRunForm => {
+                self.select_view(AppView::Agents, cx);
+                self.open_pipeline_in_v4("security-review".into(), None, cx);
+                self.open_run_form("security-review", cx);
+            }
+            VisualQaScenario::PipelinesEmpty => {
+                self.select_view(AppView::Agents, cx);
+                self.pipelines_v4.tiles.clear();
+                self.pipelines_v4.inter_arrows.clear();
+            }
+        }
+        // A capture shows the screen at rest, not halfway through a flight.
+        self.pipelines_v4.finish_flight();
     }
 }

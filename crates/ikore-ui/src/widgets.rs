@@ -974,6 +974,158 @@ pub(crate) fn pipeline_stepper(
         .into_any_element()
 }
 
+/// The state of a run, a pipeline or a project as one small sign, the same on every surface
+/// (`N165`). Red belongs to failures alone, and the orange disc to what waits for the developer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StateMark {
+    NeedsYou,
+    Failed,
+    Running,
+    WaitingQuota,
+    Unconfirmed,
+    Queued,
+    Cancelled,
+    Done,
+    Never,
+}
+
+pub(crate) fn state_mark(id: impl Into<SharedString>, mark: StateMark, size: Pixels) -> AnyElement {
+    let disc = |share: f32, color: gpui::Rgba| {
+        div()
+            .flex_shrink_0()
+            .size(size)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(size * share).rounded_full().bg(color))
+            .into_any_element()
+    };
+    let ring = |color: gpui::Rgba, dashed: bool| {
+        div()
+            .flex_shrink_0()
+            .size(size)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(size * 0.78)
+                    .rounded_full()
+                    .border(px(1.5))
+                    .when(dashed, |ring| ring.border_dashed())
+                    .border_color(color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!dashed, |ring| {
+                        ring.child(div().w(size * 0.34).h(px(1.5)).bg(color))
+                    }),
+            )
+            .into_any_element()
+    };
+    match mark {
+        StateMark::NeedsYou => div()
+            .flex_shrink_0()
+            .size(size)
+            .rounded_full()
+            .bg(theme::needs())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(size * 0.72)
+            .line_height(size)
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(theme::surface())
+            .child("?")
+            .into_any_element(),
+        StateMark::Failed => disc(0.68, theme::danger()),
+        StateMark::Cancelled => disc(0.68, theme::gray()),
+        StateMark::Running => crate::animated_icon::status_glyph(
+            id,
+            crate::animated_icon::StatusGlyph::Loading,
+            size,
+            theme::running(),
+        ),
+        StateMark::WaitingQuota => icon(Icon::Clock, size, theme::warning()).into_any_element(),
+        StateMark::Unconfirmed => ring(theme::warning(), true),
+        StateMark::Queued => ring(theme::gray(), false),
+        StateMark::Never => ring(theme::text_subtle(), true),
+        StateMark::Done => icon(Icon::Check, size, theme::success()).into_any_element(),
+    }
+}
+
+/// The icon of a dense bar: 26 px, where [`icon_button`] takes 36.
+pub(crate) fn small_icon_button(
+    id: impl Into<SharedString>,
+    glyph: Icon,
+    tooltip: impl Into<Tooltip>,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let selector = id.clone();
+    let tooltip = tooltip.into();
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .flex_shrink_0()
+        .size(px(26.0))
+        .rounded(px(theme::RADIUS_BTN))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .tab_index(0)
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::surface_hover()))
+                .on_click(cx.listener(move |model, _, window, cx| {
+                    handler(model, window, cx);
+                }))
+        })
+        .child(icon(glyph, px(14.0), theme::text_muted()))
+        .into_any_element()
+}
+
+/// The compact button of panels, cards and floating bars: 26 px tall, where the 36 px [`btn`] of
+/// forms would shout. It is returned open so a caller may add an icon or a tooltip.
+pub(crate) fn small_btn(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let selector = id.clone();
+    let ghost = matches!(variant, ButtonVariant::Ghost);
+    let button = button_frame(div().id(id), variant, enabled)
+        .debug_selector(move || selector.to_string())
+        .h(px(26.0))
+        .px(px(9.0))
+        .py_0()
+        .gap(px(6.0))
+        .rounded(px(theme::RADIUS_BTN))
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(label.into());
+    if !enabled {
+        return button.when(ghost, |button| button.bg(gpui::transparent_black()));
+    }
+    button
+        .tab_index(0)
+        .on_click(cx.listener(move |model, _, window, cx| {
+            handler(model, window, cx);
+        }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

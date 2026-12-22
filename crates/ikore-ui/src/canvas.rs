@@ -50,6 +50,8 @@ pub(crate) struct CanvasUi {
     pub renaming: bool,
     pub confirm_delete: bool,
     pub list_collapsed: bool,
+    /// The Companion button rests on the right end of the bottom bar.
+    pub corner_taken: bool,
     pub split: Entity<SplitPaneState>,
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
     pub focus: FocusHandle,
@@ -98,6 +100,7 @@ impl CanvasUi {
             renaming: false,
             confirm_delete: false,
             list_collapsed: false,
+            corner_taken: false,
             split: cx.new(|_| SplitPaneState::new(240., 180., 400., 300.)),
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
@@ -147,7 +150,11 @@ impl CanvasUi {
             || self.renaming
     }
 
-    fn set_active(&mut self, drawing: Option<CompanionDrawing>, cx: &mut Context<AppModel>) {
+    pub(crate) fn set_active(
+        &mut self,
+        drawing: Option<CompanionDrawing>,
+        cx: &mut Context<AppModel>,
+    ) {
         self.editing_label = None;
         self.label_focus_generation = self.label_focus_generation.saturating_add(1);
         self.renaming = false;
@@ -880,6 +887,8 @@ impl AppModel {
         let selected = active.as_ref().map(|d| d.id.clone());
         let generation = self.canvas.generation;
         let replace_document = !matches!(&action, CanvasAction::Refresh);
+        // A new drawing starts on the ground of the theme in use; the developer changes it after.
+        let light = crate::theme::mode() == crate::theme::ThemeMode::Light;
         self.canvas.busy = true;
         self.canvas.error = None;
         let runtime = core.runtime_handle().clone();
@@ -895,12 +904,23 @@ impl AppModel {
                     };
                     match action {
                         CanvasAction::New => {
-                            selection = Some(
+                            let mut drawing = service
+                                .create(&request_project, "Untitled drawing")
+                                .map_err(|e| e.to_string())?;
+                            if light {
+                                drawing.scene.background_mode = CanvasBackgroundMode::Light;
                                 service
-                                    .create(&request_project, "Untitled drawing")
-                                    .map_err(|e| e.to_string())?
-                                    .id,
-                            )
+                                    .save(
+                                        &request_project,
+                                        &drawing.id,
+                                        drawing.revision,
+                                        &drawing.title,
+                                        &drawing.scene,
+                                        &drawing.viewport,
+                                    )
+                                    .map_err(|e| e.to_string())?;
+                            }
+                            selection = Some(drawing.id)
                         }
                         CanvasAction::Open(id) => selection = Some(id),
                         CanvasAction::Duplicate | CanvasAction::ExportCopy => {

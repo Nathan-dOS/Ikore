@@ -1,663 +1,457 @@
-//! Icon-based pipeline thumbnails (`N303`, `R146`) and inter-pipeline overlay arrows (`N172`)
-//! painted natively via GPUI `canvas` (`paint_quad`, `PathBuilder` / `paint_path`).
-//!
-//! Strictly obeys:
-//! - `N303`: agent = circle + center dot, checkpoint agent = diamond + center dot,
-//!   app action node = rounded square + horizontal dash, `R = clamp(near * 0.36, 8, 14)`.
-//! - `R146`: semantic link colors preserved (gray artifact + midpoint open arrow when `len > 60`,
-//!   purple dashed consultation arching up, curved reviewer return, dashed self-loop on node,
-//!   yellow cross-project warning, orange branch-exclusive node outline).
-//! - `R2`: ZERO live execution status rendered inside thumbnails (status lives in tile header).
-
-use std::collections::HashMap;
+//! Painting of the canvas lines and icon thumbnails (`N303`, `R146`): curves, arrow heads, the
+//! dot grid, the thumbnail of a pipeline and the miniature of a drawing. A thumbnail shows the
+//! shape of the work and never its state (`R2`); the state is in the tile's header.
 
 use gpui::{
-    AnyElement, Bounds, PathBuilder, Pixels, Point, Rgba, Window, canvas, fill, point, prelude::*,
-    px, size,
+    BorderStyle, Bounds, FillOptions, PathBuilder, PathStyle, Pixels, Point, Rgba, Window, fill,
+    point, px, quad, size,
 };
-use ikore_contracts::pipeline_file::LinkKind;
+use ikore_core::companion_drawings::{
+    CanvasElementKindV1, CanvasElementV1, CanvasSceneV1, CanvasSemanticColor, CanvasStrokeStyle,
+    geometry::{connector_world_points, paint_order},
+};
 
-use super::{GridTileKind, InterPipelineArrow, PipelineTileEntry, PipelinesLocalLayout};
+use super::world::{
+    Curve, EdgeKind, GraphNode, NodeShape, Point2, Projection, Rect, Thumbnail, curve_direction,
+    curve_point, map_curve,
+};
 use crate::theme;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ThumbNodeKind {
-    Agent,
-    CheckpointAgent,
-    AppAction,
-}
-
-#[derive(Debug, Clone)]
-struct ThumbNode {
-    id: String,
-    pos: [f32; 2],
-    kind: ThumbNodeKind,
-    has_self_loop: bool,
-    branch_exclusive: bool,
-    cross_project: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ThumbEdgeKind {
-    Forward,
-    Consultation,
-    ReviewerReturn,
-}
-
-#[derive(Debug, Clone)]
-struct ThumbEdge {
-    from_idx: usize,
-    to_idx: usize,
-    kind: ThumbEdgeKind,
-    cross_project: bool,
-}
-
-fn build_thumb_graph(
-    tile: &PipelineTileEntry,
-    layout: &PipelinesLocalLayout,
-) -> (Vec<ThumbNode>, Vec<ThumbEdge>) {
-    let Some(file) = tile.file.as_ref() else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut nodes = Vec::with_capacity(file.agents.len() + file.actions.len());
-    let mut idx_by_id: HashMap<&str, usize> = HashMap::new();
-
-    for (i, agent) in file.agents.iter().enumerate() {
-        let pos = layout.node_pos(&tile.id, agent.id.as_str(), i);
-        let rt = tile.node_runtime.get(agent.id.as_str());
-        let has_reviewer_back = file.links.iter().any(|l| {
-            l.kind == LinkKind::ReviewerReturnsToAuthor && l.to.as_str() == agent.id.as_str()
-        });
-        let self_loop = agent.loop_config.as_ref().is_some_and(|l| l.enabled) && !has_reviewer_back;
-        let cross_project = rt.is_some_and(|r| r.cross_project_source.is_some());
-        let branch_exclusive = rt.is_some_and(|r| r.branch_exclusive);
-        idx_by_id.insert(agent.id.as_str(), nodes.len());
-        nodes.push(ThumbNode {
-            id: agent.id.as_str().to_string(),
-            pos,
-            kind: if agent.checkpoint.is_some() {
-                ThumbNodeKind::CheckpointAgent
-            } else {
-                ThumbNodeKind::Agent
-            },
-            has_self_loop: self_loop,
-            branch_exclusive,
-            cross_project,
-        });
+/// `color` seen through `alpha`.
+pub(crate) fn faded(color: Rgba, alpha: f32) -> Rgba {
+    Rgba {
+        a: color.a * alpha,
+        ..color
     }
+}
 
-    let base_idx = file.agents.len();
-    for (j, action) in file.actions.iter().enumerate() {
-        let pos = layout.node_pos(&tile.id, action.id.as_str(), base_idx + j);
-        idx_by_id.insert(action.id.as_str(), nodes.len());
-        nodes.push(ThumbNode {
-            id: action.id.as_str().to_string(),
-            pos,
-            kind: ThumbNodeKind::AppAction,
-            has_self_loop: false,
-            branch_exclusive: false,
-            cross_project: false,
-        });
-    }
+fn at(p: Point2) -> Point<Pixels> {
+    point(px(p[0]), px(p[1]))
+}
 
-    // Propagate cross-project warning downstream to every reachable node & edge (`N75`, `N162`).
-    let mut forward_adj: HashMap<usize, Vec<usize>> = HashMap::new();
-    for link in &file.links {
-        if link.kind == LinkKind::Forward
-            && let (Some(&u), Some(&v)) = (
-                idx_by_id.get(link.from.as_str()),
-                idx_by_id.get(link.to.as_str()),
-            )
-        {
-            forward_adj.entry(u).or_default().push(v);
-        }
-    }
-    let mut cp_stack: Vec<usize> = nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| n.cross_project.then_some(i))
-        .collect();
-    while let Some(u) = cp_stack.pop() {
-        if let Some(nexts) = forward_adj.get(&u) {
-            for &v in nexts {
-                if !nodes[v].cross_project {
-                    nodes[v].cross_project = true;
-                    cp_stack.push(v);
-                }
+type Dash = Option<[f32; 2]>;
+
+/// The lines of one layer of the canvas, gathered by colour and width. The renderer pays for
+/// every path it paints, however short, and pays again when shapes come between two of them:
+/// a layer paints all its lines first, then its shapes.
+#[derive(Default)]
+pub(crate) struct Lines {
+    fills: Vec<(Rgba, PathBuilder)>,
+    strokes: Vec<(Rgba, f32, Dash, PathBuilder)>,
+}
+
+impl Lines {
+    fn stroke(&mut self, width: f32, color: Rgba, dash: Dash) -> &mut PathBuilder {
+        let known = self
+            .strokes
+            .iter()
+            .position(|(ink, wide, dashes, _)| *ink == color && *wide == width && *dashes == dash);
+        let index = known.unwrap_or_else(|| {
+            let mut path = PathBuilder::stroke(px(width));
+            if let Some([on, off]) = dash {
+                path = path.dash_array(&[px(on), px(off)]);
             }
-        }
+            self.strokes.push((color, width, dash, path));
+            self.strokes.len() - 1
+        });
+        &mut self.strokes[index].3
     }
 
-    let mut edges = Vec::with_capacity(file.links.len());
-    for link in &file.links {
-        if let (Some(&from_idx), Some(&to_idx)) = (
-            idx_by_id.get(link.from.as_str()),
-            idx_by_id.get(link.to.as_str()),
-        ) {
-            let cross = nodes[from_idx].cross_project || nodes[to_idx].cross_project;
-            edges.push(ThumbEdge {
-                from_idx,
-                to_idx,
-                kind: match link.kind {
-                    LinkKind::Forward => ThumbEdgeKind::Forward,
-                    LinkKind::ReviewerReturnsToAuthor => ThumbEdgeKind::ReviewerReturn,
-                },
-                cross_project: cross,
-            });
-        }
-    }
-    for agent in &file.agents {
-        if let Some(&from_idx) = idx_by_id.get(agent.id.as_str()) {
-            for target in &agent.permissions.consult_agents {
-                if let Some(&to_idx) = idx_by_id.get(target.as_str()) {
-                    edges.push(ThumbEdge {
-                        from_idx,
-                        to_idx,
-                        kind: ThumbEdgeKind::Consultation,
-                        cross_project: nodes[from_idx].cross_project,
-                    });
-                }
-            }
-        }
-    }
-    let _ = &nodes.first().map(|n| &n.id);
-    (nodes, edges)
-}
-
-/// Renders the exact `N303` / `R146` icon thumbnail (or architecture drawing miniature for `N184`).
-pub(crate) fn pipeline_thumbnail(
-    tile: &PipelineTileEntry,
-    layout: &PipelinesLocalLayout,
-) -> AnyElement {
-    if tile.kind == GridTileKind::ArchitectureDrawing {
-        let preview = tile.drawing_preview.clone();
-        return canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                paint_drawing_thumbnail(bounds, &preview, window);
-            },
-        )
-        .w_full()
-        .h(px(74.0))
-        .into_any_element();
+    pub(crate) fn curve(&mut self, curve: &Curve, width: f32, color: Rgba, dash: Dash) {
+        let path = self.stroke(width, color, dash);
+        path.move_to(at(curve[0]));
+        path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
     }
 
-    let (nodes, edges) = build_thumb_graph(tile, layout);
-    let edge_color = theme::edge();
-    let purple = theme::purple();
-    let warning = theme::warning();
-    let needs = theme::needs();
-    let text_muted = theme::text_muted();
-    let surface = theme::surface();
-
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            paint_icon_thumbnail(
-                bounds, &nodes, &edges, edge_color, purple, warning, needs, text_muted, surface,
-                window,
-            );
-        },
-    )
-    .w_full()
-    .h(px(74.0))
-    .into_any_element()
-}
-
-fn paint_drawing_thumbnail(
-    bounds: Bounds<Pixels>,
-    shapes: &[(f32, f32, f32, f32, bool)],
-    window: &mut Window,
-) {
-    let w = f32::from(bounds.size.width).max(1.0);
-    let h = f32::from(bounds.size.height).max(1.0);
-    let ox = f32::from(bounds.origin.x);
-    let oy = f32::from(bounds.origin.y);
-    let palette = [theme::accent(), theme::success(), theme::warning()];
-    let default_shapes = [
-        (0.10, 0.34, 0.22, 0.32, false),
-        (0.40, 0.34, 0.22, 0.32, false),
-        (0.70, 0.34, 0.20, 0.32, true),
-    ];
-    let items: &[(f32, f32, f32, f32, bool)] = if shapes.is_empty() {
-        &default_shapes
-    } else {
-        shapes
-    };
-
-    // Connecting lines between consecutive miniature shapes.
-    for pair in items.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
-        let p0 = point(px(ox + (a.0 + a.2) * w), px(oy + (a.1 + a.3 * 0.5) * h));
-        let p1 = point(px(ox + b.0 * w), px(oy + (b.1 + b.3 * 0.5) * h));
-        stroke_line(window, p0, p1, px(1.3), theme::edge());
-    }
-
-    for (idx, &(rx, ry, rw, rh, is_oval)) in items.iter().enumerate() {
-        let color = palette[idx % palette.len()];
-        let rect = Bounds::new(
-            point(px(ox + rx * w), px(oy + ry * h)),
-            size(px((rw * w).max(12.0)), px((rh * h).max(10.0))),
-        );
-        let radius = if is_oval {
-            rect.size.height * 0.5
-        } else {
-            px(4.0)
+    fn polyline(&mut self, points: &[Point2], closed: bool, width: f32, color: Rgba) {
+        let Some((first, rest)) = points.split_first() else {
+            return;
         };
-        window.paint_quad(gpui::quad(
-            rect,
-            radius,
-            theme::mix(color, theme::surface(), 0.14),
+        let path = self.stroke(width, color, None);
+        path.move_to(at(*first));
+        for next in rest {
+            path.line_to(at(*next));
+        }
+        if closed {
+            path.close();
+        }
+    }
+
+    fn polygon(&mut self, points: &[Point2], color: Rgba) {
+        let Some((first, rest)) = points.split_first() else {
+            return;
+        };
+        let known = self.fills.iter().position(|(ink, _)| *ink == color);
+        let index = known.unwrap_or_else(|| {
+            // Heads that meet on the same tip add up instead of cutting holes in each other.
+            let filled = PathStyle::Fill(FillOptions::non_zero());
+            self.fills
+                .push((color, PathBuilder::fill().with_style(filled)));
+            self.fills.len() - 1
+        });
+        let path = &mut self.fills[index].1;
+        path.move_to(at(*first));
+        for next in rest {
+            path.line_to(at(*next));
+        }
+        path.close();
+    }
+
+    /// A solid arrow head whose tip is `tip`, pointing along `direction`.
+    pub(crate) fn arrow_head(&mut self, tip: Point2, direction: Point2, length: f32, color: Rgba) {
+        let [dx, dy] = direction;
+        let base = [tip[0] - dx * length, tip[1] - dy * length];
+        let half = length * 0.45;
+        // Always the same way round: the fill counts on it.
+        self.polygon(
+            &[
+                tip,
+                [base[0] - dy * half, base[1] + dx * half],
+                [base[0] + dy * half, base[1] - dx * half],
+            ],
+            color,
+        );
+    }
+
+    /// An open arrow head, the mark on the long links of a thumbnail (`N303`).
+    fn open_head(&mut self, tip: Point2, direction: Point2, length: f32, width: f32, color: Rgba) {
+        let [dx, dy] = direction;
+        let base = [tip[0] - dx * length, tip[1] - dy * length];
+        let half = length * 0.6;
+        self.polyline(
+            &[
+                [base[0] - dy * half, base[1] + dx * half],
+                tip,
+                [base[0] + dy * half, base[1] - dx * half],
+            ],
+            false,
+            width,
+            color,
+        );
+    }
+
+    pub(crate) fn paint(self, window: &mut Window) {
+        for (color, path) in self.fills {
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+        for (color, _, _, path) in self.strokes {
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}
+
+/// The dot grid that travels with the camera (`N160`).
+pub(crate) fn paint_grid(window: &mut Window, area: Bounds<Pixels>, camera: super::world::Camera) {
+    let mut step = 5.0 * camera.k;
+    while step < 17.0 {
+        step *= 2.0;
+    }
+    while step > 40.0 {
+        step *= 0.5;
+    }
+    let (left, top) = (f32::from(area.origin.x), f32::from(area.origin.y));
+    let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
+    let color = theme::grid();
+    // One layer: the dots never overlap, so nobody has to work out their order.
+    window.paint_layer(area, |window| {
+        let mut x = camera.x.rem_euclid(step);
+        while x < width {
+            let mut y = camera.y.rem_euclid(step);
+            while y < height {
+                window.paint_quad(fill(
+                    Bounds::new(point(px(left + x), px(top + y)), size(px(1.5), px(1.5))),
+                    color,
+                ));
+                y += step;
+            }
+            x += step;
+        }
+    });
+}
+
+fn ink(node: &GraphNode) -> Rgba {
+    if node.branch_only {
+        theme::needs()
+    } else if node.cross_project {
+        theme::warning()
+    } else {
+        theme::text()
+    }
+}
+
+/// The links of a thumbnail: they go under every icon.
+pub(crate) fn thumbnail_links(
+    lines: &mut Lines,
+    tile: Point2,
+    k: f32,
+    thumbnail: &Thumbnail,
+    nodes: &[GraphNode],
+    alpha: f32,
+) {
+    let place = |p: Point2| [tile[0] + p[0] * k, tile[1] + p[1] * k];
+    let line = (1.9 * k).clamp(1.0, 2.2);
+    let radius = (thumbnail.radius * k).max(4.2);
+    for edge in &thumbnail.edges {
+        let curve = map_curve(edge.curve, place);
+        let color = faded(
+            match edge.kind {
+                EdgeKind::Consultation => theme::purple(),
+                _ if edge.cross_project => theme::warning(),
+                _ => theme::text_muted(),
+            },
+            alpha,
+        );
+        let dash = (edge.kind == EdgeKind::Consultation).then_some([3.0, 2.6]);
+        lines.curve(&curve, line, color, dash);
+        if edge.arrow {
+            lines.open_head(
+                curve_point(&curve, 0.5),
+                curve_direction(&curve, 0.5),
+                (6.5 * k).max(3.6),
+                line,
+                color,
+            );
+        }
+    }
+    for (node, center) in nodes.iter().zip(&thumbnail.centers) {
+        if node.self_loop {
+            // The dashed handle under an agent that may repeat its own work.
+            let [x, y] = place(*center);
+            let handle = [
+                [x - radius * 0.7, y + radius * 0.5],
+                [x - radius * 1.1, y + radius * 2.5],
+                [x + radius * 1.1, y + radius * 2.5],
+                [x + radius * 0.7, y + radius * 0.5],
+            ];
+            let color = faded(theme::text_muted(), alpha);
+            lines.curve(&handle, line * 0.9, color, Some([3.0, 2.0]));
+        }
+    }
+}
+
+/// The outline of the checkpoints of a thumbnail (`N303`), over its links.
+pub(crate) fn thumbnail_outlines(
+    lines: &mut Lines,
+    tile: Point2,
+    k: f32,
+    thumbnail: &Thumbnail,
+    nodes: &[GraphNode],
+    alpha: f32,
+) {
+    let line = (1.9 * k).clamp(1.0, 2.2);
+    let d = (thumbnail.radius * k).max(4.2) + 1.4;
+    let checkpoints = nodes
+        .iter()
+        .zip(&thumbnail.centers)
+        .filter(|(node, _)| node.shape == NodeShape::Checkpoint);
+    for (node, center) in checkpoints {
+        let [x, y] = [tile[0] + center[0] * k, tile[1] + center[1] * k];
+        let diamond = [[x, y - d], [x + d, y], [x, y + d], [x - d, y]];
+        lines.polygon(&diamond, faded(theme::surface(), alpha));
+        lines.polyline(&diamond, true, line * 1.05, faded(ink(node), alpha));
+    }
+}
+
+/// The icons of a thumbnail, over all its lines.
+pub(crate) fn thumbnail_icons(
+    window: &mut Window,
+    tile: Point2,
+    k: f32,
+    thumbnail: &Thumbnail,
+    nodes: &[GraphNode],
+    alpha: f32,
+) {
+    let line = (1.9 * k).clamp(1.0, 2.2);
+    let radius = (thumbnail.radius * k).max(4.2);
+    let paper = faded(theme::surface(), alpha);
+    for (node, center) in nodes.iter().zip(&thumbnail.centers) {
+        let [x, y] = [tile[0] + center[0] * k, tile[1] + center[1] * k];
+        let ink = faded(ink(node), alpha);
+        match node.shape {
+            NodeShape::Agent => {
+                disc(window, [x, y], radius, paper, line * 1.05, ink);
+                disc(window, [x, y], radius * 0.34, ink, 0.0, ink);
+            }
+            NodeShape::Checkpoint => disc(window, [x, y], radius * 0.26, ink, 0.0, ink),
+            NodeShape::Action => {
+                let (w, h) = (radius, radius * 0.82);
+                window.paint_quad(quad(
+                    Bounds::new(at([x - w, y - h]), size(px(w * 2.0), px(h * 2.0))),
+                    px(radius * 0.24),
+                    paper,
+                    px(line * 1.05),
+                    ink,
+                    BorderStyle::Solid,
+                ));
+                bar(window, [x, y], radius * 0.68, line * 1.05, ink);
+            }
+        }
+    }
+}
+
+/// A short level line, as a shape: it goes over other shapes.
+fn bar(window: &mut Window, center: Point2, length: f32, width: f32, ink: Rgba) {
+    window.paint_quad(fill(
+        Bounds::new(
+            at([center[0] - length * 0.5, center[1] - width * 0.5]),
+            size(px(length), px(width)),
+        ),
+        ink,
+    ));
+}
+
+fn disc(window: &mut Window, center: Point2, radius: f32, fill: Rgba, border: f32, ink: Rgba) {
+    window.paint_quad(quad(
+        Bounds::new(
+            at([center[0] - radius, center[1] - radius]),
+            size(px(radius * 2.0), px(radius * 2.0)),
+        ),
+        px(radius),
+        fill,
+        px(border),
+        ink,
+        BorderStyle::Solid,
+    ));
+}
+
+/// The arrows and diamonds of an architecture drawing, small.
+pub(crate) fn drawing_lines(
+    lines: &mut Lines,
+    origin: Point2,
+    projection: Projection,
+    scene: &CanvasSceneV1,
+) {
+    let place = |p: Point2| {
+        let [x, y] = projection.point(p);
+        [origin[0] + x, origin[1] + y]
+    };
+    for element in paint_order(scene) {
+        let color = drawing_ink(element);
+        if let Some([from, to]) = connector_world_points(element) {
+            let (from, to) = (place(from), place(to));
+            lines.polyline(&[from, to], false, 1.2, color);
+            if matches!(element.shape, CanvasElementKindV1::Arrow { .. }) {
+                let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+                let length = dx.hypot(dy).max(0.001);
+                lines.arrow_head(to, [dx / length, dy / length], 5.0, color);
+            }
+        } else if matches!(element.shape, CanvasElementKindV1::Diamond) {
+            let rect = drawing_rect(element, &place);
+            let [cx, cy] = rect.center();
+            let points = [
+                [cx, rect.y],
+                [rect.right(), cy],
+                [cx, rect.bottom()],
+                [rect.x, cy],
+            ];
+            lines.polygon(&points, faded(color, 0.08));
+            lines.polyline(&points, true, 1.2, color);
+        }
+    }
+}
+
+fn drawing_ink(element: &CanvasElementV1) -> Rgba {
+    let background = if theme::is_dark() {
+        ikore_core::companion_drawings::CanvasBackgroundMode::Dark
+    } else {
+        ikore_core::companion_drawings::CanvasBackgroundMode::Light
+    };
+    match element.stroke_color {
+        CanvasSemanticColor::Neutral => theme::text_muted(),
+        other => gpui::rgb(other.rgb(background)),
+    }
+}
+
+fn drawing_rect(element: &CanvasElementV1, place: &impl Fn(Point2) -> Point2) -> Rect {
+    let [x, y] = place([element.x, element.y]);
+    let [right, bottom] = place([element.x + element.width, element.y + element.height]);
+    Rect::new(x, y, right - x, bottom - y)
+}
+
+/// The boxes and ellipses of an architecture drawing, small and without their text.
+pub(crate) fn drawing_shapes(
+    window: &mut Window,
+    origin: Point2,
+    projection: Projection,
+    scene: &CanvasSceneV1,
+) {
+    let place = |p: Point2| {
+        let [x, y] = projection.point(p);
+        [origin[0] + x, origin[1] + y]
+    };
+    for element in paint_order(scene) {
+        if connector_world_points(element).is_some() {
+            continue;
+        }
+        let rect = drawing_rect(element, &place);
+        let color = drawing_ink(element);
+        let dashed = element.stroke_style != CanvasStrokeStyle::Solid;
+        let tint = faded(color, if dashed { 0.0 } else { 0.08 });
+        let radius = match element.shape {
+            CanvasElementKindV1::Ellipse => rect.w.min(rect.h) * 0.5,
+            CanvasElementKindV1::Rectangle { .. } => 4.0,
+            CanvasElementKindV1::Diamond => continue,
+            // The text of a drawing is not readable this small: a quiet line stands for it.
+            _ => {
+                let quiet = faded(theme::text_subtle(), 0.5);
+                bar(window, rect.center(), rect.w, 1.6, quiet);
+                continue;
+            }
+        };
+        window.paint_quad(quad(
+            Bounds::new(at([rect.x, rect.y]), size(px(rect.w), px(rect.h))),
+            px(radius),
+            tint,
             px(1.2),
             color,
-            gpui::BorderStyle::Solid,
+            if dashed {
+                BorderStyle::Dashed
+            } else {
+                BorderStyle::Solid
+            },
         ));
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_icon_thumbnail(
-    bounds: Bounds<Pixels>,
-    nodes: &[ThumbNode],
-    edges: &[ThumbEdge],
-    edge_color: Rgba,
-    purple: Rgba,
-    warning: Rgba,
-    needs: Rgba,
-    text_muted: Rgba,
-    surface: Rgba,
-    window: &mut Window,
-) {
-    if nodes.is_empty() {
-        return;
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipelines_v4::blocks::type_size;
 
-    let pad_x = 18.0f32;
-    let pad_y = 14.0f32;
-    let avail_w = (f32::from(bounds.size.width) - pad_x * 2.0).max(20.0);
-    let avail_h = (f32::from(bounds.size.height) - pad_y * 2.0).max(20.0);
-    let ox = f32::from(bounds.origin.x) + pad_x;
-    let oy = f32::from(bounds.origin.y) + pad_y;
-
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for n in nodes {
-        min_x = min_x.min(n.pos[0]);
-        max_x = max_x.max(n.pos[0]);
-        min_y = min_y.min(n.pos[1]);
-        max_y = max_y.max(n.pos[1]);
-    }
-    let span_x = (max_x - min_x).max(1.0);
-    let span_y = (max_y - min_y).max(1.0);
-    let scale = (avail_w / span_x).min(avail_h / span_y).min(1.0);
-    let used_w = (max_x - min_x) * scale;
-    let used_h = (max_y - min_y) * scale;
-    let off_x = ox + (avail_w - used_w) * 0.5;
-    let off_y = oy + (avail_h - used_h) * 0.5;
-
-    let pts: Vec<[f32; 2]> = nodes
-        .iter()
-        .map(|n| {
-            [
-                off_x + (n.pos[0] - min_x) * scale,
-                off_y + (n.pos[1] - min_y) * scale,
-            ]
-        })
-        .collect();
-
-    // Exact `N303` radius calculation from `Prototipo-v4-Pipelines.html` (`thumbSVG`):
-    // `R = clamp(near * 0.36, 8, 14)` scaled slightly for compact 74px height.
-    let mut near = f32::INFINITY;
-    for i in 0..pts.len() {
-        for j in (i + 1)..pts.len() {
-            let d = ((pts[i][0] - pts[j][0]).powi(2) + (pts[i][1] - pts[j][1]).powi(2)).sqrt();
-            if d > 1.0 && d < near {
-                near = d;
-            }
+    /// The grid of the latency scenario paints a handful of paths, not one for each link: the
+    /// renderer pays for every path (`ADR-039`).
+    #[test]
+    fn a_whole_grid_of_thumbnails_shares_its_paths() {
+        let (tiles, _, layout) = crate::performance_pipelines_v4::build_scale_tiles();
+        let (mut links, mut outlines) = (Lines::default(), Lines::default());
+        let mut edges = 0;
+        for tile in &tiles {
+            let view = crate::pipelines_v4::stage::TileView::new(tile, &layout);
+            edges += view.thumbnail.edges.len();
+            let nodes = &view.graph.nodes;
+            thumbnail_links(&mut links, [0.0, 0.0], 0.4, &view.thumbnail, nodes, 1.0);
+            thumbnail_outlines(&mut outlines, [0.0, 0.0], 0.4, &view.thumbnail, nodes, 1.0);
         }
+        assert!(edges >= 100, "{edges} links");
+        let paths = [&links, &outlines].map(|lines| lines.strokes.len() + lines.fills.len());
+        assert!(paths.iter().sum::<usize>() <= 6, "{paths:?}");
     }
-    let r = if near.is_finite() {
-        (near * 0.36).clamp(6.0, 11.0)
-    } else {
-        10.0
-    };
 
-    // 1. Paint semantic edges underneath nodes (`R146`).
-    for edge in edges {
-        let p0 = pts[edge.from_idx];
-        let p1 = pts[edge.to_idx];
-        let dx = p1[0] - p0[0];
-        let dy = p1[1] - p0[1];
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < 1.0 {
-            continue;
-        }
-        let stroke = if edge.cross_project {
-            warning
-        } else {
-            match edge.kind {
-                ThumbEdgeKind::Consultation => purple,
-                ThumbEdgeKind::Forward | ThumbEdgeKind::ReviewerReturn => edge_color,
-            }
+    #[test]
+    fn a_flight_draws_few_letter_sizes_and_lands_on_one_it_has() {
+        let sizes = |flying: bool| {
+            (20..=72)
+                .map(|scale| f32::from(type_size(13.5 * scale as f32 * 0.01, flying)))
+                .map(|size| (size * 2.0) as u32)
+                .collect::<std::collections::BTreeSet<_>>()
         };
-
-        match edge.kind {
-            ThumbEdgeKind::Consultation => {
-                // Purple dashed arc curving upward (`R146`).
-                let ctrl = [(p0[0] + p1[0]) * 0.5, p0[1].min(p1[1]) - 16.0];
-                stroke_dashed_quad_bezier(window, p0, ctrl, p1, px(1.3), stroke, 4.0, 3.0);
-            }
-            ThumbEdgeKind::ReviewerReturn => {
-                // Curved return arc curving below/right (`N303`, `R146`).
-                let ctrl = [(p0[0] + p1[0]) * 0.5, p0[1].max(p1[1]) + 18.0];
-                stroke_quad_bezier(window, p0, ctrl, p1, px(1.3), stroke);
-                // Small return arrow at apex.
-                let mid = quad_bezier_point(p0, ctrl, p1, 0.5);
-                let tan = quad_bezier_tangent(p0, ctrl, p1, 0.5);
-                paint_open_chevron(window, mid, tan, 4.0, stroke);
-            }
-            ThumbEdgeKind::Forward => {
-                stroke_line(
-                    window,
-                    point(px(p0[0]), px(p0[1])),
-                    point(px(p1[0]), px(p1[1])),
-                    px(1.35),
-                    stroke,
-                );
-                // Open chevron arrow at midpoint on long links (`len > 48`, scaled from `60`).
-                if len > 48.0 {
-                    let mid = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
-                    paint_open_chevron(window, mid, [dx / len, dy / len], 4.0, stroke);
-                }
-            }
-        }
-    }
-
-    // 2. Paint self-loop dashed loops (`N303`) & icons on top.
-    for (idx, node) in nodes.iter().enumerate() {
-        let [cx, cy] = pts[idx];
-        let stroke = if node.branch_exclusive {
-            needs
-        } else if node.cross_project {
-            warning
-        } else {
-            text_muted
-        };
-
-        if node.has_self_loop {
-            let p0 = [cx - r * 0.55, cy + r * 0.75];
-            let ctrl = [cx, cy + r * 2.15];
-            let p1 = [cx + r * 0.55, cy + r * 0.75];
-            stroke_dashed_quad_bezier(window, p0, ctrl, p1, px(1.2), edge_color, 3.0, 2.5);
-        }
-
-        match node.kind {
-            ThumbNodeKind::Agent => {
-                // Circle `r = R` + center dot `r = 0.34 * R`.
-                let box_bounds = Bounds::new(
-                    point(px(cx - r), px(cy - r)),
-                    size(px(r * 2.0), px(r * 2.0)),
-                );
-                window.paint_quad(gpui::quad(
-                    box_bounds,
-                    px(r),
-                    surface,
-                    px(1.5),
-                    stroke,
-                    gpui::BorderStyle::Solid,
-                ));
-                let dot_r = (r * 0.34).max(2.0);
-                window.paint_quad(
-                    fill(
-                        Bounds::new(
-                            point(px(cx - dot_r), px(cy - dot_r)),
-                            size(px(dot_r * 2.0), px(dot_r * 2.0)),
-                        ),
-                        stroke,
-                    )
-                    .corner_radii(px(dot_r)),
-                );
-            }
-            ThumbNodeKind::CheckpointAgent => {
-                // Rotated diamond `r + 2` + center dot `0.24 * R`.
-                let d = r + 1.5;
-                let mut fill_path = PathBuilder::fill();
-                fill_path.move_to(point(px(cx), px(cy - d)));
-                fill_path.line_to(point(px(cx + d), px(cy)));
-                fill_path.line_to(point(px(cx), px(cy + d)));
-                fill_path.line_to(point(px(cx - d), px(cy)));
-                fill_path.close();
-                if let Ok(p) = fill_path.build() {
-                    window.paint_path(p, surface);
-                }
-                let mut stroke_path = PathBuilder::stroke(px(1.5));
-                stroke_path.move_to(point(px(cx), px(cy - d)));
-                stroke_path.line_to(point(px(cx + d), px(cy)));
-                stroke_path.line_to(point(px(cx), px(cy + d)));
-                stroke_path.line_to(point(px(cx - d), px(cy)));
-                stroke_path.close();
-                if let Ok(p) = stroke_path.build() {
-                    window.paint_path(p, stroke);
-                }
-                let dot_r = (r * 0.28).max(1.8);
-                window.paint_quad(
-                    fill(
-                        Bounds::new(
-                            point(px(cx - dot_r), px(cy - dot_r)),
-                            size(px(dot_r * 2.0), px(dot_r * 2.0)),
-                        ),
-                        stroke,
-                    )
-                    .corner_radii(px(dot_r)),
-                );
-            }
-            ThumbNodeKind::AppAction => {
-                // Rounded rect `2R × 1.64R` + horizontal dash `±0.32R`.
-                let hw = r;
-                let hh = r * 0.82;
-                window.paint_quad(gpui::quad(
-                    Bounds::new(
-                        point(px(cx - hw), px(cy - hh)),
-                        size(px(hw * 2.0), px(hh * 2.0)),
-                    ),
-                    px(3.0),
-                    surface,
-                    px(1.5),
-                    stroke,
-                    gpui::BorderStyle::Solid,
-                ));
-                let dash = (r * 0.36).max(2.5);
-                stroke_line(
-                    window,
-                    point(px(cx - dash), px(cy)),
-                    point(px(cx + dash), px(cy)),
-                    px(1.5),
-                    stroke,
-                );
-            }
-        }
-    }
-}
-
-/// Paints inter-pipeline overlay arrows (`N172`) across grid tiles given each tile's cell geometry.
-pub(crate) fn inter_pipeline_arrows_overlay(
-    arrows: Vec<InterPipelineArrow>,
-    tile_centers: HashMap<String, [f32; 2]>,
-) -> AnyElement {
-    let accent = theme::accent();
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let ox = f32::from(bounds.origin.x);
-            let oy = f32::from(bounds.origin.y);
-            for arrow in &arrows {
-                let (Some(&a), Some(&b)) = (
-                    tile_centers.get(&arrow.from_pipeline_id),
-                    tile_centers.get(&arrow.to_pipeline_id),
-                ) else {
-                    continue;
-                };
-                let p0 = [ox + a[0], oy + a[1]];
-                let p1 = [ox + b[0], oy + b[1]];
-                let dx = p1[0] - p0[0];
-                let dy = p1[1] - p0[1];
-                let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                let ux = dx / len;
-                let uy = dy / len;
-                // Trim ends precisely to tile rectangle border so arrows painted ABOVE tiles
-                // start and end cleanly on tile edges with visible arrowheads (`N172`).
-                let half_w = 122.0f32;
-                let half_h = 72.0f32;
-                let trim_box = |vx: f32, vy: f32| -> f32 {
-                    let tx = if vx.abs() > 0.001 {
-                        half_w / vx.abs()
-                    } else {
-                        f32::INFINITY
-                    };
-                    let ty = if vy.abs() > 0.001 {
-                        half_h / vy.abs()
-                    } else {
-                        f32::INFINITY
-                    };
-                    tx.min(ty).min(len * 0.42)
-                };
-                let trim = trim_box(ux, uy);
-                let s0 = [p0[0] + ux * trim, p0[1] + uy * trim];
-                let s1 = [p1[0] - ux * trim, p1[1] - uy * trim];
-                stroke_line(
-                    window,
-                    point(px(s0[0]), px(s0[1])),
-                    point(px(s1[0]), px(s1[1])),
-                    px(1.6),
-                    accent,
-                );
-                paint_open_chevron(window, s1, [ux, uy], 5.5, accent);
-                if arrow.bidirectional {
-                    paint_open_chevron(window, s0, [-ux, -uy], 5.5, accent);
-                }
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
-}
-
-pub(crate) fn stroke_line(
-    window: &mut Window,
-    from: Point<Pixels>,
-    to: Point<Pixels>,
-    width: Pixels,
-    color: Rgba,
-) {
-    let mut path = PathBuilder::stroke(width);
-    path.move_to(from);
-    path.line_to(to);
-    if let Ok(p) = path.build() {
-        window.paint_path(p, color);
-    }
-}
-
-pub(crate) fn quad_bezier_point(p0: [f32; 2], c: [f32; 2], p1: [f32; 2], t: f32) -> [f32; 2] {
-    let mt = 1.0 - t;
-    [
-        mt * mt * p0[0] + 2.0 * mt * t * c[0] + t * t * p1[0],
-        mt * mt * p0[1] + 2.0 * mt * t * c[1] + t * t * p1[1],
-    ]
-}
-
-pub(crate) fn quad_bezier_tangent(p0: [f32; 2], c: [f32; 2], p1: [f32; 2], t: f32) -> [f32; 2] {
-    let dx = 2.0 * (1.0 - t) * (c[0] - p0[0]) + 2.0 * t * (p1[0] - c[0]);
-    let dy = 2.0 * (1.0 - t) * (c[1] - p0[1]) + 2.0 * t * (p1[1] - c[1]);
-    let len = (dx * dx + dy * dy).sqrt().max(0.001);
-    [dx / len, dy / len]
-}
-
-pub(crate) fn stroke_quad_bezier(
-    window: &mut Window,
-    p0: [f32; 2],
-    c: [f32; 2],
-    p1: [f32; 2],
-    width: Pixels,
-    color: Rgba,
-) {
-    let mut path = PathBuilder::stroke(width);
-    path.move_to(point(px(p0[0]), px(p0[1])));
-    for step in 1..=14 {
-        let pt = quad_bezier_point(p0, c, p1, step as f32 / 14.0);
-        path.line_to(point(px(pt[0]), px(pt[1])));
-    }
-    if let Ok(p) = path.build() {
-        window.paint_path(p, color);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stroke_dashed_quad_bezier(
-    window: &mut Window,
-    p0: [f32; 2],
-    c: [f32; 2],
-    p1: [f32; 2],
-    width: Pixels,
-    color: Rgba,
-    dash_px: f32,
-    gap_px: f32,
-) {
-    let steps = 20usize;
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        pts.push(quad_bezier_point(p0, c, p1, i as f32 / steps as f32));
-    }
-    let mut draw = true;
-    let mut remaining = dash_px;
-    let mut path = PathBuilder::stroke(width);
-    let mut any = false;
-    for pair in pts.windows(2) {
-        let mut a = pair[0];
-        let b = pair[1];
-        let mut seg_len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-        while seg_len > 0.01 {
-            let take = seg_len.min(remaining);
-            let frac = take / seg_len;
-            let next = [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
-            if draw {
-                path.move_to(point(px(a[0]), px(a[1])));
-                path.line_to(point(px(next[0]), px(next[1])));
-                any = true;
-            }
-            a = next;
-            seg_len -= take;
-            remaining -= take;
-            if remaining <= 0.01 {
-                draw = !draw;
-                remaining = if draw { dash_px } else { gap_px };
-            }
-        }
-    }
-    if any && let Ok(p) = path.build() {
-        window.paint_path(p, color);
-    }
-}
-
-pub(crate) fn paint_open_chevron(
-    window: &mut Window,
-    tip: [f32; 2],
-    dir: [f32; 2],
-    size_px: f32,
-    color: Rgba,
-) {
-    let bx = tip[0] - dir[0] * size_px;
-    let by = tip[1] - dir[1] * size_px;
-    let px_n = -dir[1] * (size_px * 0.65);
-    let py_n = dir[0] * (size_px * 0.65);
-    let mut path = PathBuilder::stroke(px(1.4));
-    path.move_to(point(px(bx + px_n), px(by + py_n)));
-    path.line_to(point(px(tip[0]), px(tip[1])));
-    path.line_to(point(px(bx - px_n), px(by - py_n)));
-    if let Ok(p) = path.build() {
-        window.paint_path(p, color);
+        let flying = sizes(true);
+        assert!(flying.len() <= 8, "{flying:?}");
+        let resting = f32::from(type_size(13.5 * 0.72, false));
+        assert!(flying.contains(&((resting * 2.0) as u32)), "{resting}");
     }
 }

@@ -10,7 +10,8 @@
 //!   Undo, edit/rename/delete without touching inserted copy)
 //! - Simultaneous `Terminals` tab & bottom dock pipeline filtering (`N164`)
 //! - Per-owner `Resources` tab (zero grand total `N119`, `ResourceView` drop `I39`, safe cancel `UF7`)
-//! - `F28-Q58` staged candidate `Edit and approve` flow (0 model calls)
+//! - `F28-Q58` staged candidate `Edit and approve` flow; its checks run in the core, in
+//!   `ikore-test-support/tests/f28_edit_and_approve.rs`
 //! - `ADR-039` 4B scale fixture (`15 pipelines / 120 blocks`).
 
 use std::time::Instant;
@@ -22,7 +23,7 @@ use ikore_core::terminals::TerminalRunStatus;
 use crate::agent_console::follow::Priority;
 use crate::agents::AgentIdentifier;
 use crate::app_model::{AppModel, AppView};
-use crate::pipelines_v4::{PipelinesTab, PipelinesZoom, TileUrgency, WouldReformatPrompt};
+use crate::pipelines_v4::{PipelinesTab, PipelinesZoom, TerminalsFilter, WouldReformatPrompt};
 use crate::work_panel::WorkPanelTab;
 
 fn test_window(cx: &mut gpui::TestAppContext) -> (gpui::Entity<AppModel>, &mut VisualTestContext) {
@@ -39,7 +40,7 @@ fn overview_renders_n303_tiles_architecture_drawing_and_zooms_cleanly(
     visual.update(|_, cx| {
         model.update(cx, |m, cx| {
             crate::visual_qa::seed_offline_shell_fixture(m, cx);
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
+            m.seed_pipelines_demo(false, cx);
             m.select_view(AppView::Agents, cx);
         });
     });
@@ -63,7 +64,8 @@ fn overview_renders_n303_tiles_architecture_drawing_and_zooms_cleanly(
     // Open Architecture Drawing -> native drawing canvas opens inside Pipelines (`N184`).
     visual.update(|_, cx| {
         model.update(cx, |m, cx| {
-            m.open_pipeline_in_v4("drawing:architecture".into(), None, 1200.0, cx);
+            m.open_pipeline_in_v4("drawing:architecture".into(), None, cx);
+            m.pipelines_v4.finish_flight();
         });
     });
     visual.run_until_parked();
@@ -87,11 +89,11 @@ fn zoom_into_pipeline_opens_accumulable_agent_tabs_and_updates_breadcrumb(
     visual.update(|window, cx| {
         model.update(cx, |m, cx| {
             crate::visual_qa::seed_offline_shell_fixture(m, cx);
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
+            m.seed_pipelines_demo(false, cx);
             m.select_view(AppView::Agents, cx);
-            m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), 1200.0, cx);
-            m.pipelines_v4.flight = None;
-            m.open_v4_agent_inspector("implementation".into(), "coder".into(), Some(window), cx);
+            m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+            m.pipelines_v4.finish_flight();
+            m.open_v4_agent_inspector("implementation".into(), "code".into(), Some(window), cx);
             m.open_v4_agent_inspector("implementation".into(), "tests".into(), Some(window), cx);
         });
     });
@@ -100,7 +102,7 @@ fn zoom_into_pipeline_opens_accumulable_agent_tabs_and_updates_breadcrumb(
     assert!(visual.debug_bounds("pipelines-v4-inside").is_some());
     assert!(
         visual
-            .debug_bounds("pipeline-node:implementation:coder")
+            .debug_bounds("pipeline-node:implementation:code")
             .is_some()
     );
     assert!(
@@ -124,7 +126,7 @@ fn zoom_into_pipeline_opens_accumulable_agent_tabs_and_updates_breadcrumb(
             m.work_panel
                 .agent_tabs
                 .iter()
-                .any(|t| t.key == "v4:implementation:coder")
+                .any(|t| t.key == "v4:implementation:code")
         );
         assert!(
             m.work_panel
@@ -142,10 +144,10 @@ fn instructions_editor_acceptance_utf8_cancel_limit_default_restore_and_q56(
     let (model, visual) = test_window(cx);
     visual.update(|window, cx| {
         model.update(cx, |m, cx| {
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
+            m.seed_pipelines_demo(false, cx);
             m.select_view(AppView::Agents, cx);
-            m.open_pipeline_in_v4("implementation".into(), None, 1200.0, cx);
-            m.open_v4_agent_inspector("implementation".into(), "coder".into(), Some(window), cx);
+            m.open_pipeline_in_v4("implementation".into(), None, cx);
+            m.open_v4_agent_inspector("implementation".into(), "code".into(), Some(window), cx);
         });
     });
 
@@ -173,7 +175,7 @@ fn instructions_editor_acceptance_utf8_cancel_limit_default_restore_and_q56(
                 .unwrap()
                 .agents
                 .iter()
-                .find(|a| a.id.as_str() == "coder")
+                .find(|a| a.id.as_str() == "code")
                 .unwrap()
                 .instructions
                 .clone();
@@ -239,12 +241,12 @@ fn instructions_editor_acceptance_utf8_cancel_limit_default_restore_and_q56(
                 .unwrap()
                 .agents
                 .iter()
-                .find(|a| a.id.as_str() == "coder")
+                .find(|a| a.id.as_str() == "code")
                 .unwrap()
                 .instructions
                 .clone();
             assert_ne!(restored, utf8_markdown);
-            assert!(restored.contains("Implement the approved plan"));
+            assert!(restored.contains("Writes the code of the plan"));
         });
     });
 
@@ -256,7 +258,7 @@ fn instructions_editor_acceptance_utf8_cancel_limit_default_restore_and_q56(
                 original_yaml: "# hand comment\nschemaVersion: 1\n".into(),
                 reformatted_yaml: "schemaVersion: 1\nname: Implementation\n".into(),
                 reason: "File contains custom formatting.".into(),
-                pending_generic: None,
+                pending: crate::pipelines_v4::PendingReformat::Instructions,
             });
             cx.notify();
         });
@@ -282,12 +284,11 @@ fn skills_chest_acceptance_clean_profile_selection_insert_replace_undo_and_indep
     let (model, visual) = test_window(cx);
     visual.update(|window, cx| {
         model.update(cx, |m, cx| {
-            // Clean profile: `include_sample_skills = false` -> empty chest.
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
-            assert!(m.pipelines_v4.skills_chest.skills.is_empty());
+            m.seed_pipelines_demo(false, cx);
+            m.pipelines_v4.skills_chest = Default::default();
             m.select_view(AppView::Agents, cx);
-            m.open_pipeline_in_v4("implementation".into(), None, 1200.0, cx);
-            m.open_v4_agent_inspector("implementation".into(), "coder".into(), Some(window), cx);
+            m.open_pipeline_in_v4("implementation".into(), None, cx);
+            m.open_v4_agent_inspector("implementation".into(), "code".into(), Some(window), cx);
         });
     });
 
@@ -375,36 +376,44 @@ fn terminals_tab_and_bottom_dock_pipeline_filtering_n164(cx: &mut gpui::TestAppC
     let (model, visual) = test_window(cx);
     visual.update(|_, cx| {
         model.update(cx, |m, cx| {
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
+            m.seed_pipelines_demo(false, cx);
             m.select_view(AppView::Agents, cx);
             m.select_pipelines_tab(PipelinesTab::Terminals, cx);
         });
     });
     visual.run_until_parked();
     assert!(visual.debug_bounds("pipelines-terminals-tab").is_some());
-    assert!(visual.debug_bounds("terminal-tile:run-42-fixer").is_some());
-    assert!(visual.debug_bounds("terminal-tile:run-43-coder").is_some());
+    let tile = |visual: &mut VisualTestContext, id: &'static str| visual.debug_bounds(id).is_some();
+    assert!(tile(visual, "terminal-tile:run-43-tests"));
+    assert!(tile(visual, "terminal-tile:run-store-12-reviewer"));
 
-    // Filter by urgency (`Failed`) -> only failed tile matches.
-    visual.update(|_, cx| {
-        model.update(cx, |m, cx| {
-            m.pipelines_v4.terminals_filter = Some(TileUrgency::Failed);
-            cx.notify();
-        });
+    // "Needs you" leaves only the run that waits, of whatever project it is.
+    model.update(visual, |m, cx| {
+        m.pipelines_v4.terminals_filter = TerminalsFilter::NeedsYou;
+        cx.notify();
     });
     visual.run_until_parked();
-    assert!(visual.debug_bounds("terminal-tile:run-41-audit").is_some());
+    let listed = model.read_with(visual, |m, _| {
+        let state = &m.pipelines_v4;
+        state
+            .terminal_tiles
+            .iter()
+            .filter(|tile| state.terminals_filter.takes(tile))
+            .map(|tile| tile.project.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(listed, ["loja-api"]);
 
     // Switch back to Canvas, zoom into `implementation`, and open bottom dock with 2 pipelines ->
     // dock filters strictly to `implementation` (`N164`).
     visual.update(|_, cx| {
         model.update(cx, |m, cx| {
             m.select_pipelines_tab(PipelinesTab::Canvas, cx);
-            m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), 1200.0, cx);
-            m.pipelines_v4.flight = None;
+            m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+            m.pipelines_v4.finish_flight();
             let impl_agent = AgentIdentifier::PipelineStep {
                 pipeline_id: "implementation".into(),
-                step_id: "coder".into(),
+                step_id: "code".into(),
             };
             let other_agent = AgentIdentifier::PipelineStep {
                 pipeline_id: "bugfix".into(),
@@ -434,7 +443,7 @@ fn terminals_tab_and_bottom_dock_pipeline_filtering_n164(cx: &mut gpui::TestAppC
     assert!(visual.debug_bounds("agent-dock-all-terminals").is_some());
     assert!(
         visual
-            .debug_bounds("agent-dock-tab:pipeline:implementation/coder")
+            .debug_bounds("agent-dock-tab:pipeline:implementation/code")
             .is_some()
     );
     assert!(
@@ -445,100 +454,101 @@ fn terminals_tab_and_bottom_dock_pipeline_filtering_n164(cx: &mut gpui::TestAppC
     );
 }
 
+/// Stopping a run asks first wherever it is asked, and measuring ends with the tab (`UF7`,
+/// `I39`).
 #[gpui::test]
-fn resources_tab_per_owner_safe_confirm_and_view_guard_drop_i39_uf7(cx: &mut gpui::TestAppContext) {
+fn stopping_a_run_asks_first_on_the_resources_tab_and_from_the_panel(
+    cx: &mut gpui::TestAppContext,
+) {
     let (model, visual) = test_window(cx);
-    visual.update(|_, cx| {
-        model.update(cx, |m, cx| {
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
-            m.select_view(AppView::Agents, cx);
-            m.select_pipelines_tab(PipelinesTab::Resources, cx);
-        });
+    model.update(visual, |m, cx| {
+        crate::visual_qa::seed_offline_shell_fixture(m, cx);
+        m.select_view(AppView::Agents, cx);
+        m.select_pipelines_tab(PipelinesTab::Resources, cx);
     });
     visual.run_until_parked();
     assert!(visual.debug_bounds("pipelines-resources-tab").is_some());
-    assert!(
-        visual
-            .debug_bounds("resource-owner:exec-42:fixer")
-            .is_some()
-    );
     assert!(visual.debug_bounds("resource-owner:owner:app").is_some());
     assert!(visual.debug_bounds("resource-owner:owner:ollama").is_some());
+    assert!(visual.debug_bounds("resources-confirm-banner").is_none());
 
-    // Request cancel -> safe confirmation banner (`UF7`), then confirm -> stops owner cleanly.
-    visual.update(|_, cx| {
-        model.update(cx, |m, cx| {
-            m.request_resource_action_confirm(
-                "exec-42:fixer".into(),
-                "Bugfix #42 · Fixer".into(),
-                Some("exec-42".into()),
-                None,
-                None,
-                crate::pipelines_v4::ResourceConfirmKind::CancelRun,
-                cx,
-            );
-        });
+    // From the panel, on another screen: the question comes to the front.
+    model.update(visual, |m, cx| {
+        m.select_pipelines_tab(PipelinesTab::Canvas, cx);
+        assert!(m.pipelines_v4.resource_view_guard.is_none());
+        m.select_view(AppView::Pulsations, cx);
     });
     visual.run_until_parked();
+    let stop = visual.debug_bounds("panel-run-stop").unwrap();
+    visual.simulate_click(stop.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(
+        model.read_with(visual, |m, _| m.active_view()),
+        AppView::Agents
+    );
     assert!(visual.debug_bounds("resources-confirm-banner").is_some());
-    visual.update(|_, cx| {
+    // `Esc` keeps the run.
+    visual.update(|window, cx| {
         model.update(cx, |m, cx| {
+            assert!(m.handle_shell_escape(window, cx));
+            assert!(m.pipelines_v4.resource_confirm.is_none());
+            m.ask_to_stop_run(crate::pipelines_v4::demo::RUN, cx);
             m.confirm_resource_action(cx);
-            assert!(
-                !m.pipelines_v4
-                    .resource_snapshot
-                    .as_ref()
-                    .unwrap()
-                    .light
-                    .owners
-                    .iter()
-                    .any(|o| o.owner_id == "exec-42:fixer")
+            assert_eq!(
+                m.pipelines_v4.banner_notice,
+                Some(("Implementation #43 was stopped.".into(), false))
             );
-            // Leaving Resources tab drops `ResourceView` subscriber immediately (`I39`).
-            m.select_pipelines_tab(PipelinesTab::Canvas, cx);
-            assert!(m.pipelines_v4.resource_view_guard.is_none());
         });
     });
 }
 
 #[gpui::test]
-fn q58_staged_edit_approve_and_scale_fixture_15_pipelines_120_blocks(
+fn edit_and_approve_needs_a_change_and_the_scale_scenario_has_120_blocks(
     cx: &mut gpui::TestAppContext,
 ) {
     let (model, visual) = test_window(cx);
-    visual.update(|_, cx| {
-        model.update(cx, |m, cx| {
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
-            m.select_view(AppView::Agents, cx);
-            m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), 1200.0, cx);
-            m.pipelines_v4.flight = None;
-            m.open_staged_edit_approve_v4(cx);
-        });
+    model.update(visual, |m, cx| {
+        m.seed_pipelines_demo(true, cx);
+        m.select_view(AppView::Agents, cx);
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        m.pipelines_v4.finish_flight();
     });
+    visual.run_until_parked();
+    // The canvas says what stopped and offers the two ways on (`F28-Q58`).
+    assert!(visual.debug_bounds("pipelines-q58-banner").is_some());
+    model.update(visual, |m, cx| m.open_staged_edit_approve_v4(cx));
     visual.run_until_parked();
     assert!(visual.debug_bounds("pipelines-q58-editor").is_some());
 
-    // Failing check refuses approval and keeps edits; fixing passes with 0 model calls.
-    visual.update(|_, cx| {
-        model.update(cx, |m, cx| {
-            assert!(!m.submit_staged_edit_approve_v4(cx));
-            assert!(m.pipelines_v4.staged_edit_approve.is_some());
-            let ed = m
-                .pipelines_v4
-                .staged_edit_approve
-                .as_ref()
-                .unwrap()
-                .editor
-                .clone();
-            ed.update(cx, |inp, cx| {
-                inp.set_value(
-                    "pub fn refresh_token(exp_secs: u64) -> bool {\n    exp_secs >= 60\n}\n",
-                    cx,
-                );
-            });
-            assert!(m.submit_staged_edit_approve_v4(cx));
-            assert!(m.pipelines_v4.staged_edit_approve.is_none());
-        });
+    model.update(visual, |m, cx| {
+        // Approving the agent's own version again would fail the same check.
+        assert!(!m.submit_staged_edit_approve_v4(cx));
+        let staged = m.pipelines_v4.staged_edit_approve.as_ref().unwrap();
+        assert!(staged.error.is_some());
+        let (editor, paths) = (
+            staged.editor.clone(),
+            staged
+                .files
+                .iter()
+                .map(|file| file.relative_path.clone())
+                .collect::<Vec<_>>(),
+        );
+        // What was typed in one file survives a look at the other.
+        editor.update(cx, |input, cx| input.set_value("my version\n", cx));
+        m.select_staged_file_v4(paths[1].clone(), cx);
+        assert_ne!(editor.read(cx).value(), "my version\n");
+        m.select_staged_file_v4(paths[0].clone(), cx);
+        assert_eq!(editor.read(cx).value(), "my version\n");
+        // Leaving the editor keeps the text for the next time.
+        m.zoom_out_pipelines_v4(cx);
+        assert!(m.pipelines_v4.staged_edit_approve.is_none());
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        m.open_staged_edit_approve_v4(cx);
+        let staged = m.pipelines_v4.staged_edit_approve.as_ref().unwrap();
+        assert_eq!(staged.editor.read(cx).value(), "my version\n");
+        assert!(m.submit_staged_edit_approve_v4(cx));
+        assert!(m.pipelines_v4.staged_edit_approve.is_none());
+        assert!(m.pipelines_v4.editable_candidates.is_empty());
     });
 
     // Verify ADR-039 4B scale fixture builds 15 pipelines × 8 blocks = 120 blocks cleanly.
@@ -572,37 +582,41 @@ fn adversarial_remediation_draft_preservation_visibility_and_new_pipeline(
     let (model, visual) = test_window(cx);
     visual.update(|window, cx| {
         model.update(cx, |m, cx| {
-            m.seed_pipelines_v4_prototype_fixture(false, cx);
+            m.seed_pipelines_demo(false, cx);
             m.select_view(AppView::Agents, cx);
-            m.open_pipeline_in_v4("implementation".into(), None, 1200.0, cx);
-            m.pipelines_v4.flight = None;
+            m.open_pipeline_in_v4("implementation".into(), None, cx);
+            m.pipelines_v4.finish_flight();
 
-            // H4: Non-delivery, non-hidden agent (`coder`) still sees pipeline input as visible (`N3`, `N71`),
-            // while `hiddenFrom` agent (`docs`) sees it as hidden.
-            let file = m
+            let mut file = m
                 .pipelines_v4
                 .tile("implementation")
                 .unwrap()
                 .file
-                .as_ref()
+                .clone()
                 .unwrap();
-            let coder_inputs = crate::pipelines_v4::agent_input_sources(file, "coder");
+            file.input
+                .hidden_from
+                .push(ikore_contracts::identity::AgentId::try_from("reviewer".to_owned()).unwrap());
+            // H4: Non-delivery, non-hidden agent (`coder`) still sees pipeline input as visible (`N3`, `N71`),
+            // while `hiddenFrom` agent (`reviewer`) sees it as hidden.
+            let file = &file;
+            let coder_inputs = crate::pipelines_v4::agent_input_sources(file, "code");
             assert!(
                 coder_inputs
                     .iter()
-                    .any(|s| s.source_label == "Pipeline input" && s.visible),
+                    .any(|s| s.source_label == "the start" && s.visible),
                 "non-hidden downstream agent must see Pipeline input as visible"
             );
-            let docs_inputs = crate::pipelines_v4::agent_input_sources(file, "docs");
+            let docs_inputs = crate::pipelines_v4::agent_input_sources(file, "reviewer");
             assert!(
                 docs_inputs
                     .iter()
-                    .any(|s| s.source_label == "Pipeline input" && !s.visible),
+                    .any(|s| s.source_label == "the start" && !s.visible),
                 "hiddenFrom agent must mark Pipeline input as hidden"
             );
 
             // M2: Unsaved draft in `coder` survives switching to `tests` and back via accumulated tabs.
-            m.open_v4_agent_inspector("implementation".into(), "coder".into(), Some(window), cx);
+            m.open_v4_agent_inspector("implementation".into(), "code".into(), Some(window), cx);
             let coder_input = m
                 .pipelines_v4
                 .instructions_editor
@@ -614,7 +628,7 @@ fn adversarial_remediation_draft_preservation_visibility_and_new_pipeline(
                 inp.set_value("Unsaved coder draft across tab switch", cx);
             });
             m.open_v4_agent_inspector("implementation".into(), "tests".into(), Some(window), cx);
-            m.focus_work_panel_agent_tab("v4:implementation:coder", window, cx);
+            m.focus_work_panel_agent_tab("v4:implementation:code", window, cx);
             let restored_draft = m
                 .pipelines_v4
                 .instructions_editor
@@ -643,5 +657,24 @@ fn adversarial_remediation_draft_preservation_visibility_and_new_pipeline(
                 Some("custom-pipeline-1")
             );
         });
+    });
+}
+
+#[gpui::test]
+fn the_companion_button_never_covers_a_dialog(cx: &mut gpui::TestAppContext) {
+    use crate::companion_dock_view::gives_way_to_dialog;
+
+    let (model, visual) = test_window(cx);
+    model.update(visual, |m, cx| {
+        m.seed_pipelines_demo(true, cx);
+        m.select_view(AppView::Agents, cx);
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        assert!(!gives_way_to_dialog(m, false));
+        m.open_staged_edit_approve_v4(cx);
+        assert!(gives_way_to_dialog(m, false));
+        // Beside the canvas, on the foot of the panel, it covers nothing.
+        assert!(!gives_way_to_dialog(m, true));
+        m.close_staged_edit_v4(cx);
+        assert!(!gives_way_to_dialog(m, false));
     });
 }

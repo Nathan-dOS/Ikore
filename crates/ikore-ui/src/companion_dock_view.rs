@@ -145,7 +145,15 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
     let dock = &model.companion_dock;
     let width = f32::from(window.viewport_size().width);
     // The agent dock takes the bottom of the window; the windows fit above it.
-    let height = f32::from(window.viewport_size().height) - f32::from(model.agent_dock_inset());
+    // With the right panel open there is no terminal under the Companion's corner.
+    let panel_open = model.active_view() != crate::app_model::AppView::Home
+        && !crate::context_rail::effective_collapsed(model, window, cx).0;
+    let inset = if panel_open {
+        px(2.0)
+    } else {
+        model.agent_dock_inset()
+    };
+    let height = f32::from(window.viewport_size().height) - f32::from(inset);
     let visible = dock.visible_windows(width);
     let has_project = dock.project_id.is_some();
     let show_history = dock.open && (dock.history_open || visible.is_empty());
@@ -166,13 +174,21 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
         (Some(persistence), None) => Some(persistence.clone()),
         (None, other) => other.clone(),
     };
+    if gives_way_to_dialog(model, panel_open) {
+        return div().into_any_element();
+    }
     let mut stack = div()
         .id("companion-dock")
         .debug_selector(|| "companion-dock".into())
         .absolute()
-        .right(px(12.0))
+        .right(if panel_open { px(18.0) } else { px(12.0) })
         // Above the status bar, and above the agent dock when it shows (ADR-040, 9.6).
-        .bottom(px(34.0) + model.agent_dock_inset())
+        .bottom(if panel_open {
+            // Centred on the strip the panel keeps for it.
+            px(35.0 + (crate::context_rail::COMPANION_STRIP - LAUNCHER_HEIGHT) / 2.0) + inset
+        } else {
+            px(38.0) + inset
+        })
         .max_w(px((width - 24.0).max(100.0)))
         .flex()
         .flex_col()
@@ -328,22 +344,62 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
                     },
                 ))
             })
-            .child(button(
-                "dock-launcher",
-                format!(
-                    "Companion{}",
-                    if dock.pending.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {}", dock.pending.len())
-                    }
-                ),
-                true,
-                cx,
-                |model, cx| model.toggle_companion_dock(cx),
-            )),
+            .child(launcher(dock.pending.len(), cx)),
     );
+    // A dialog covers the Companion too, and keeps its own buttons in reach.
+    if model.command_palette.open || model.settings_modal.open || canvas_dialog(model) {
+        return stack.into_any_element();
+    }
     deferred(stack).with_priority(12).into_any_element()
+}
+
+fn canvas_dialog(model: &AppModel) -> bool {
+    model.active_view() == crate::app_model::AppView::Agents && model.pipelines_v4.has_dialog()
+}
+
+/// Without the right panel the button rests on the canvas, where the dialogs have their own
+/// buttons: it leaves until the dialog closes.
+pub(crate) fn gives_way_to_dialog(model: &AppModel, panel_open: bool) -> bool {
+    canvas_dialog(model) && !panel_open && !model.companion_dock.open
+}
+
+const LAUNCHER_HEIGHT: f32 = 30.0;
+
+/// The way to the Companion from every screen, with how many decisions wait in it.
+fn launcher(pending: usize, cx: &mut Context<AppModel>) -> AnyElement {
+    div()
+        .id("dock-launcher")
+        .debug_selector(|| "dock-launcher".into())
+        .tab_index(0)
+        .h(px(LAUNCHER_HEIGHT))
+        .px(px(12.0))
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(theme::border_strong())
+        .bg(theme::surface_raised())
+        .shadow(theme::card_shadow())
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .text_size(px(13.0))
+        .text_color(theme::text())
+        .cursor_pointer()
+        .hover(|style| style.border_color(theme::accent()))
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .on_click(cx.listener(|model, _, _, cx| {
+            model.toggle_companion_dock(cx);
+            cx.stop_propagation();
+        }))
+        .child(crate::widgets::icon(
+            crate::app_model::AppView::Chat.icon(),
+            px(13.0),
+            theme::accent(),
+        ))
+        .child(match pending {
+            0 => "Companion".to_owned(),
+            count => format!("Companion · {count}"),
+        })
+        .into_any_element()
 }
 
 fn title_for(model: &AppModel, item: &DockWindow, cx: &Context<AppModel>) -> String {

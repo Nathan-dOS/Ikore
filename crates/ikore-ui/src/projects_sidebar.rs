@@ -1,15 +1,7 @@
-//! The v4 Projects sidebar (`Projects → Branches → Executions`), with strict priority sorting
-//! and a 3-second reorder debounce + hover freeze (`UF2`, `N165`, `N236`).
+//! The projects sidebar: every project, its branches and its runs (`UF2`, `N165`, `N236`).
 //!
-//! Priority order (highest first):
-//! 1. `NeedsYou` (amber)
-//! 2. `Failed` (red — the only status rendered in red)
-//! 3. `Running` (blue + running duration)
-//! 4. `WaitingQuota` (amber)
-//! 5. `Unconfirmed` (accent)
-//! 6. `Queued` (subtle)
-//! 7. `Cancelled` (neutral gray — never red)
-//! 8. `Completed` (green + relative finish age)
+//! What asks for the developer comes first, then failures, then what runs. The order waits
+//! three seconds before it changes and never changes under the pointer.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -18,18 +10,25 @@ use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, IntoElement, Pixels, SharedString, Subscription,
     Task, Window, div, prelude::*, px,
 };
-use ikore_core::persistence_service::{ProjectSessions, SessionEntry, SessionKind, SessionState};
+use ikore_core::persistence_service::{
+    ProjectSessions, SessionEntry, SessionKind, SessionState, SessionStatus,
+};
 
 use crate::app_model::{AppModel, AppView};
 use crate::icons::Icon;
 use crate::shell_commands::UiCommand;
 use crate::theme;
+use crate::widgets::{StateMark, state_mark};
 
-pub(crate) const PROJECTS_SIDEBAR_WIDTH: Pixels = px(240.0);
+pub(crate) const PROJECTS_SIDEBAR_WIDTH: Pixels = px(262.0);
 /// Window width under which the sidebar stays closed so the centre view keeps its minimum width.
 pub(crate) const PROJECTS_SIDEBAR_MIN_WINDOW: Pixels = px(1000.0);
 /// Sessions of each kind listed under a project.
-const SESSIONS_PER_KIND: usize = 5;
+const SESSIONS_PER_KIND: usize = 8;
+/// Runs shown under a branch before "+2 runs".
+const RUNS_SHOWN: usize = 4;
+/// Branches listed besides the current one.
+const OTHER_BRANCHES: usize = 4;
 /// Reorder debounce window (`UF2`, `N165`): never jump items under the user's cursor.
 pub(crate) const REORDER_DEBOUNCE: Duration = Duration::from_secs(3);
 
@@ -48,76 +47,52 @@ pub(crate) enum ExecutionPriority {
 
 impl ExecutionPriority {
     pub(crate) fn from_session(session: &SessionEntry) -> Self {
-        let detail = session.detail.to_ascii_lowercase();
-        match session.state {
-            SessionState::Waiting => {
-                if detail.contains("quota") {
-                    Self::WaitingQuota
-                } else if detail.contains("unconfirmed") {
-                    Self::Unconfirmed
-                } else {
-                    Self::NeedsYou
-                }
-            }
-            SessionState::Failed => Self::Failed,
-            SessionState::Running => Self::Running,
-            SessionState::Done => {
-                if detail.contains("cancel") {
-                    Self::Cancelled
-                } else {
-                    Self::Completed
-                }
-            }
-            SessionState::Idle => {
-                if detail.contains("cancel") {
-                    Self::Cancelled
-                } else if detail.contains("queue") {
-                    Self::Queued
-                } else if detail.contains("unconfirmed") {
-                    Self::Unconfirmed
-                } else if detail.contains("quota") {
-                    Self::WaitingQuota
-                } else {
-                    Self::Completed
-                }
-            }
+        match session.status {
+            SessionStatus::NeedsYou => Self::NeedsYou,
+            SessionStatus::Failed => Self::Failed,
+            SessionStatus::Running => Self::Running,
+            SessionStatus::WaitingQuota => Self::WaitingQuota,
+            SessionStatus::Unconfirmed => Self::Unconfirmed,
+            SessionStatus::Queued | SessionStatus::Idle => Self::Queued,
+            SessionStatus::Cancelled => Self::Cancelled,
+            SessionStatus::Completed => Self::Completed,
         }
     }
 
-    pub(crate) fn color(self) -> gpui::Rgba {
+    pub(crate) fn mark(self) -> StateMark {
         match self {
-            Self::NeedsYou => theme::needs(),
-            Self::Failed => theme::danger(),
-            Self::Running => theme::running(),
-            Self::WaitingQuota => theme::amber(),
-            Self::Unconfirmed => theme::accent(),
-            Self::Queued => theme::text_muted(),
-            Self::Cancelled => theme::gray(),
-            Self::Completed => theme::success(),
+            Self::NeedsYou => StateMark::NeedsYou,
+            Self::Failed => StateMark::Failed,
+            Self::Running => StateMark::Running,
+            Self::WaitingQuota => StateMark::WaitingQuota,
+            Self::Unconfirmed => StateMark::Unconfirmed,
+            Self::Queued => StateMark::Queued,
+            Self::Cancelled => StateMark::Cancelled,
+            Self::Completed => StateMark::Done,
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "needs you",
             Self::Failed => "failed",
             Self::Running => "running",
-            Self::WaitingQuota => "waiting quota",
-            Self::Unconfirmed => "unconfirmed",
+            Self::WaitingQuota => "waiting for quota",
+            Self::Unconfirmed => "not confirmed",
             Self::Queued => "queued",
             Self::Cancelled => "cancelled",
-            Self::Completed => "completed",
+            Self::Completed => "done",
         }
     }
 }
 
-/// Optional branch metadata attached to a project in the tree (used for multi-branch workspaces
-/// and visual QA fixtures).
+/// A branch of the open project and the runs that belong to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SidebarBranchEntry {
     pub(crate) name: String,
     pub(crate) active: bool,
+    /// What is different there, in a few words.
+    pub(crate) note: Option<String>,
     pub(crate) execution_ids: Vec<String>,
 }
 
@@ -235,15 +210,18 @@ impl SidebarOrderGuard {
 pub(crate) struct ProjectsSidebar {
     pub(crate) open: bool,
     pub(crate) projects: Vec<ProjectSessions>,
-    /// Optional explicit branch groupings per project ID (when absent, a single active branch
-    /// node is synthesized for the project's sessions).
+    /// The branches of a project, the current one first. Only the open project reads its own.
     pub(crate) branches_by_project: HashMap<String, Vec<SidebarBranchEntry>>,
+    /// The branch names of the open project as Git last gave them.
+    branch_names: Option<BranchNames>,
     pub(crate) error: Option<SharedString>,
-    /// Projects the developer folded or unfolded by hand. The open project starts unfolded and
-    /// the others folded.
+    /// Projects the developer folded or unfolded by hand. The open project and the ones where
+    /// something runs or waits start unfolded.
     toggled: HashSet<String>,
     /// Folded branch keys (`"{project_id}:{branch}"`).
     folded_branches: HashSet<String>,
+    /// Branches showing all their runs, by the same key.
+    expanded_branches: HashSet<String>,
     /// 3 s reorder debounce & hover freeze guard (`UF2`, `N165`).
     pub(crate) order_guard: SidebarOrderGuard,
     /// Tracks whether the user manually toggled the sidebar so view defaults don't fight them.
@@ -256,6 +234,17 @@ pub(crate) struct ProjectsSidebar {
     focus: Option<SidebarFocus>,
 }
 
+/// Asking Git costs a few processes, so the names are read now and then, not on every poll.
+#[derive(Clone)]
+struct BranchNames {
+    project_id: String,
+    current: String,
+    local: Vec<String>,
+    read_at: std::time::Instant,
+}
+
+const BRANCHES_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Where the focus of the sidebar lives, and where it goes when the sidebar loses it.
 struct SidebarFocus {
     panel: FocusHandle,
@@ -267,8 +256,9 @@ struct SidebarFocus {
 }
 
 impl ProjectsSidebar {
-    pub(crate) fn unfolded(&self, project_id: &str, open_project: bool) -> bool {
-        open_project != self.toggled.contains(project_id)
+    pub(crate) fn unfolded(&self, entry: &ProjectSessions, open_project: bool) -> bool {
+        let live = matches!(entry.state, SessionState::Waiting | SessionState::Running);
+        (open_project || live) != self.toggled.contains(&entry.project.id)
     }
 
     pub(crate) fn branch_unfolded(&self, project_id: &str, branch: &str) -> bool {
@@ -297,101 +287,138 @@ impl ProjectsSidebar {
     }
 }
 
+/// The current branch and a few others, each with the runs that started on it. A run that does
+/// not say its branch belongs to the current one.
+fn branch_entries(
+    current: &str,
+    local: &[String],
+    sessions: &[SessionEntry],
+) -> Vec<SidebarBranchEntry> {
+    let others: Vec<&String> = local
+        .iter()
+        .filter(|name| name.as_str() != current)
+        .take(OTHER_BRANCHES)
+        .collect();
+    let elsewhere = |session: &SessionEntry| {
+        let branch = session.run.as_ref()?.branch.as_ref()?;
+        others.iter().find(|name| **name == branch).copied()
+    };
+    let runs_on = |branch: Option<&String>| {
+        sessions
+            .iter()
+            .filter(|session| session.run.is_some() && elsewhere(session) == branch)
+            .map(|session| session.id.clone())
+            .collect()
+    };
+    let mut entries = vec![SidebarBranchEntry {
+        name: current.to_owned(),
+        active: true,
+        note: None,
+        execution_ids: runs_on(None),
+    }];
+    for name in &others {
+        entries.push(SidebarBranchEntry {
+            name: (*name).clone(),
+            active: false,
+            note: None,
+            execution_ids: runs_on(Some(name)),
+        });
+    }
+    entries
+}
+
 /// The sidebar is open and the window has room for it.
 pub(crate) fn sidebar_shown(model: &AppModel, window: &Window) -> bool {
     model.projects_sidebar.open && window.viewport_size().width >= PROJECTS_SIDEBAR_MIN_WINDOW
 }
 
-fn state_color(state: SessionState) -> gpui::Rgba {
-    match state {
-        SessionState::Waiting => theme::needs(),
-        SessionState::Running => theme::running(),
-        SessionState::Failed => theme::danger(),
-        SessionState::Done => theme::success(),
-        SessionState::Idle => theme::text_subtle(),
-    }
-}
-
-fn session_glyph(id: impl Into<SharedString>, priority: ExecutionPriority) -> AnyElement {
-    let glyph = match priority {
-        ExecutionPriority::NeedsYou | ExecutionPriority::WaitingQuota => {
-            crate::animated_icon::StatusGlyph::Attention
-        }
-        ExecutionPriority::Running => crate::animated_icon::StatusGlyph::Loading,
-        ExecutionPriority::Failed => crate::animated_icon::StatusGlyph::Error,
-        ExecutionPriority::Completed => crate::animated_icon::StatusGlyph::Success,
-        ExecutionPriority::Unconfirmed
-        | ExecutionPriority::Queued
-        | ExecutionPriority::Cancelled => crate::animated_icon::StatusGlyph::Idle,
-    };
-    crate::animated_icon::status_glyph(id, glyph, px(12.0), priority.color())
-}
-
-fn project_glyph(id: impl Into<SharedString>, state: SessionState) -> AnyElement {
-    let glyph = match state {
-        SessionState::Waiting => crate::animated_icon::StatusGlyph::Attention,
-        SessionState::Running => crate::animated_icon::StatusGlyph::Loading,
-        SessionState::Failed => crate::animated_icon::StatusGlyph::Error,
-        SessionState::Done => crate::animated_icon::StatusGlyph::Success,
-        SessionState::Idle => crate::animated_icon::StatusGlyph::Idle,
-    };
-    crate::animated_icon::status_glyph(id, glyph, px(12.0), state_color(state))
-}
-
 fn kind_label(kind: SessionKind) -> &'static str {
     match kind {
-        SessionKind::Pulsation => "Execution",
+        SessionKind::Pulsation => "Implementation run",
+        SessionKind::Pipeline => "Pipeline run",
         SessionKind::Feature => "Feature",
         SessionKind::Conversation => "Conversation",
     }
 }
 
-fn state_label(state: SessionState) -> &'static str {
-    match state {
-        SessionState::Waiting => "waiting on you",
-        SessionState::Running => "running",
-        SessionState::Failed => "failed",
-        SessionState::Done => "done",
-        SessionState::Idle => "idle",
+/// Compact time of a session: how long it runs, or how long ago it ended.
+pub(crate) fn session_time(session: &SessionEntry, priority: ExecutionPriority) -> Option<String> {
+    let run = session.run.as_ref()?;
+    match priority {
+        ExecutionPriority::Completed | ExecutionPriority::Cancelled | ExecutionPriority::Failed => {
+            let ended = run.finished_at.as_deref().unwrap_or(&session.updated_at);
+            Some(match crate::time::elapsed_since(ended)?.as_str() {
+                "now" => "just now".to_owned(),
+                elapsed => format!("{elapsed} ago"),
+            })
+        }
+        _ => crate::time::elapsed_since(&run.started_at),
     }
 }
 
-/// Compact timing hint for running (`12m`) or completed (`finished 3h ago`) executions.
-fn session_time_hint(session: &SessionEntry, priority: ExecutionPriority) -> Option<String> {
-    let ts = session.updated_at.trim();
-    if ts.is_empty() {
-        return None;
+/// The second line of a run: who has the turn, or how it ended.
+fn session_turn(session: &SessionEntry, priority: ExecutionPriority) -> (String, String) {
+    let Some(run) = &session.run else {
+        return (session.detail.clone(), String::new());
+    };
+    let role = |agent: &ikore_core::persistence_service::SessionAgent| {
+        crate::pipelines_v4::blocks::readable_id(&agent.id)
+    };
+    let mut models: Vec<&str> = Vec::new();
+    for model in run.agents.iter().filter_map(|agent| agent.model.as_deref()) {
+        if !models.contains(&model) {
+            models.push(model);
+        }
     }
-    match priority {
-        ExecutionPriority::Running => {
-            if ts.ends_with('m') || ts.ends_with('s') || ts.ends_with('h') {
-                Some(ts.to_string())
+    // One chip per row: the names of the agents need the room more than a second model does.
+    let models = match models.as_slice() {
+        [] => String::new(),
+        [only] => only.trim_start_matches("claude-").to_owned(),
+        [first, rest @ ..] => {
+            format!("{} +{}", first.trim_start_matches("claude-"), rest.len())
+        }
+    };
+    let who = match run.agents.as_slice() {
+        [] => priority.label().to_owned(),
+        [first, ..] => {
+            let names: Vec<&str> = run
+                .agents
+                .iter()
+                .filter_map(|agent| agent.name.as_deref())
+                .collect();
+            if names.is_empty() {
+                role(first)
             } else {
-                Some(crate::time::format_timestamp(ts))
+                format!("{} · {}", names.join(" + "), role(first))
             }
         }
-        ExecutionPriority::Completed => {
-            if ts.starts_with("finished ") {
-                Some(ts.to_string())
-            } else if ts.ends_with(" ago") {
-                Some(format!("finished {ts}"))
-            } else {
-                Some(format!("finished {}", crate::time::format_timestamp(ts)))
-            }
-        }
-        _ => None,
-    }
+    };
+    let who = match (priority, run.waiting_until.as_deref()) {
+        (ExecutionPriority::WaitingQuota, Some(until)) => match crate::time::clock_label(until) {
+            Some(time) => format!("back at {time} · {who}"),
+            None => who,
+        },
+        _ => who,
+    };
+    (who, models)
 }
 
 /// What resting on a session says: its kind, where it stands and when it last changed.
-fn session_summary(session: &SessionEntry, open_project: bool) -> String {
+fn session_summary(
+    session: &SessionEntry,
+    priority: ExecutionPriority,
+    open_project: bool,
+) -> String {
     let mut summary = format!(
-        "{} · {} · {} · updated {}",
+        "{} · {} · {}",
+        session.title,
         kind_label(session.kind),
-        session.detail,
-        state_label(session.state),
-        crate::time::format_timestamp(&session.updated_at)
+        priority.label()
     );
+    if let Some(time) = session_time(session, priority) {
+        summary.push_str(" · ");
+        summary.push_str(&time);
+    }
     if !open_project {
         summary.push_str(". Opens its project.");
     }
@@ -400,14 +427,10 @@ fn session_summary(session: &SessionEntry, open_project: bool) -> String {
 
 /// Sorts sessions strictly by [`ExecutionPriority`] (`NeedsYou` > `Failed` > `Running` >
 /// `WaitingQuota` > `Unconfirmed` > `Queued` > `Cancelled` > `Completed`), preserving order on ties.
-pub(crate) fn sort_sessions_by_priority<'a>(sessions: &'a [SessionEntry]) -> Vec<&'a SessionEntry> {
-    let mut indexed: Vec<(usize, ExecutionPriority, &'a SessionEntry)> = sessions
-        .iter()
-        .enumerate()
-        .map(|(idx, s)| (idx, ExecutionPriority::from_session(s), s))
-        .collect();
-    indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-    indexed.into_iter().map(|(_, _, s)| s).collect()
+pub(crate) fn sort_sessions_by_priority(sessions: &[SessionEntry]) -> Vec<&SessionEntry> {
+    let mut sorted: Vec<&SessionEntry> = sessions.iter().collect();
+    sorted.sort_by_key(|session| ExecutionPriority::from_session(session));
+    sorted
 }
 
 /// The sidebar element, or `None` while it is closed or the window is too narrow for it.
@@ -425,18 +448,32 @@ pub(crate) fn projects_sidebar(
         .active_branch_name(cx)
         .unwrap_or_else(|| "main".into());
     let inspected_branch = model.inspected_branch.clone();
+    let shown_run = crate::pipelines_v4::run_panel::shown_run(model, cx)
+        .and_then(|shown| shown.run.map(|run| run.execution_id.clone()));
     let selected = [
-        model.pulsations.read(cx).active_pulsation_id.clone(),
-        model.forge.selected_feature.clone().map(SharedString::from),
-        model.chat.read(cx).active_conversation.clone(),
+        model
+            .pulsations
+            .read(cx)
+            .active_pulsation_id
+            .as_ref()
+            .map(ToString::to_string),
+        shown_run,
+        model.forge.selected_feature.clone(),
+        model
+            .chat
+            .read(cx)
+            .active_conversation
+            .as_ref()
+            .map(ToString::to_string),
     ];
     let is_selected = |session: &SessionEntry| {
         let selected = match session.kind {
             SessionKind::Pulsation => &selected[0],
-            SessionKind::Feature => &selected[1],
-            SessionKind::Conversation => &selected[2],
+            SessionKind::Pipeline => &selected[1],
+            SessionKind::Feature => &selected[2],
+            SessionKind::Conversation => &selected[3],
         };
-        selected.as_ref().map(AsRef::as_ref) == Some(session.id.as_str())
+        selected.as_deref() == Some(session.id.as_str())
     };
 
     // Snapshot projects and resolve debounced display order without borrowing `model` twice.
@@ -473,7 +510,6 @@ pub(crate) fn projects_sidebar(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_1()
         .on_hover(cx.listener(|model, hovered, _, cx| {
             model.set_projects_sidebar_hovered(*hovered, cx);
         }));
@@ -481,8 +517,9 @@ pub(crate) fn projects_sidebar(
     if projects.is_empty() {
         list = list.child(
             div()
-                .px_2()
-                .text_sm()
+                .px(px(12.0))
+                .py(px(6.0))
+                .text_size(px(12.5))
                 .text_color(theme::text_muted())
                 .child(if loading {
                     "Reading projects…"
@@ -492,76 +529,91 @@ pub(crate) fn projects_sidebar(
         );
     }
 
-    for entry in &projects {
-        let is_open = open_project.as_ref().map(AsRef::as_ref) == Some(entry.project.id.as_str());
-        let unfolded = model.projects_sidebar.unfolded(&entry.project.id, is_open);
-        list = list.child(project_row(entry, is_open, unfolded, cx));
-        if !unfolded {
-            continue;
-        }
-        if entry.sessions.is_empty() && !branches_map.contains_key(&entry.project.id) {
-            list = list.child(
-                div()
-                    .pl(px(28.0))
-                    .py_1()
-                    .text_xs()
-                    .text_color(theme::text_subtle())
-                    .child("No work yet."),
-            );
-            continue;
-        }
-
-        let ordered_ids = ordered_by_scope
-            .get(&entry.project.id)
-            .cloned()
-            .unwrap_or_default();
-        let by_id: HashMap<&str, &SessionEntry> =
-            entry.sessions.iter().map(|s| (s.id.as_str(), s)).collect();
-
-        let branches: Vec<SidebarBranchEntry> =
-            if let Some(explicit) = branches_map.get(&entry.project.id) {
-                explicit.clone()
-            } else {
-                let branch_name = if is_open {
-                    active_branch.clone()
-                } else {
-                    "main".into()
-                };
-                vec![SidebarBranchEntry {
-                    name: branch_name,
-                    active: true,
-                    execution_ids: ordered_ids.clone(),
-                }]
+    for (index, entry) in projects.iter().enumerate() {
+        let project_id = entry.project.id.as_str();
+        let is_open = open_project.as_ref().map(AsRef::as_ref) == Some(project_id);
+        let unfolded = model.projects_sidebar.unfolded(entry, is_open);
+        let mut block = div()
+            .flex_shrink_0()
+            .py(px(6.0))
+            .when(index > 0, |block| {
+                block.border_t_1().border_color(theme::border())
+            })
+            .flex()
+            .flex_col()
+            .child(project_row(entry, is_open, unfolded, cx));
+        if unfolded {
+            let ordered = ordered_by_scope
+                .get(project_id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let by_id: HashMap<&str, &SessionEntry> =
+                entry.sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+            let sessions = |runs: bool| {
+                ordered
+                    .iter()
+                    .filter_map(|id| by_id.get(id.as_str()).copied())
+                    .filter(|session| session.run.is_some() == runs)
+                    .collect::<Vec<_>>()
             };
-
-        for branch in &branches {
-            let branch_open = model
-                .projects_sidebar
-                .branch_unfolded(&entry.project.id, &branch.name);
-            let is_inspected = is_open && inspected_branch.as_deref() == Some(branch.name.as_str());
-            list = list.child(branch_row(
-                &entry.project.id,
-                branch,
-                is_open,
-                branch_open,
-                is_inspected,
-                cx,
-            ));
-            if !branch_open {
-                continue;
-            }
-            let branch_id_set: HashSet<&str> =
-                branch.execution_ids.iter().map(String::as_str).collect();
-            for id in &ordered_ids {
-                if !branch_id_set.contains(id.as_str()) {
+            let runs = sessions(true);
+            let others = sessions(false);
+            // Only the open project knows its branch; the runs of the others stand alone.
+            let known = branches_map.get(project_id).cloned();
+            let named = is_open || known.is_some();
+            let branches = known.unwrap_or_else(|| {
+                vec![SidebarBranchEntry {
+                    name: active_branch.clone(),
+                    active: true,
+                    note: None,
+                    execution_ids: runs.iter().map(|run| run.id.clone()).collect(),
+                }]
+            });
+            for branch in &branches {
+                let branch_open = !named
+                    || model
+                        .projects_sidebar
+                        .branch_unfolded(project_id, &branch.name);
+                let inspected =
+                    is_open && inspected_branch.as_deref() == Some(branch.name.as_str());
+                if named {
+                    block = block.child(branch_row(
+                        project_id,
+                        branch,
+                        is_open,
+                        branch_open,
+                        inspected,
+                        cx,
+                    ));
+                }
+                if !branch_open {
                     continue;
                 }
-                if let Some(session) = by_id.get(id.as_str()) {
-                    let row_selected = is_open && is_selected(session);
-                    list = list.child(session_row(entry, session, is_open, row_selected, cx));
+                let on_branch: Vec<&SessionEntry> = runs
+                    .iter()
+                    .copied()
+                    .filter(|run| branch.execution_ids.contains(&run.id))
+                    .collect();
+                if on_branch.is_empty() && branch.active {
+                    block = block.child(quiet_line("No run yet"));
+                }
+                let key = format!("{project_id}:{}", branch.name);
+                let all = model.projects_sidebar.expanded_branches.contains(&key);
+                let visible = if all { on_branch.len() } else { RUNS_SHOWN };
+                for run in on_branch.iter().take(visible) {
+                    let selected = is_open && inspected_branch.is_none() && is_selected(run);
+                    block = block.child(run_row(entry, run, is_open, selected, cx));
+                }
+                if on_branch.len() > RUNS_SHOWN {
+                    block = block.child(more_runs(key, on_branch.len() - RUNS_SHOWN, all, cx));
                 }
             }
+            for session in others {
+                let selected = is_open && is_selected(session);
+                block = block.child(session_row(entry, session, is_open, selected, cx));
+            }
         }
+        list = list.child(block);
     }
 
     Some(
@@ -572,34 +624,30 @@ pub(crate) fn projects_sidebar(
             .flex_shrink_0()
             .min_h_0()
             .pb_2()
-            .pr_2()
             .flex()
             .flex_col()
-            .gap_2()
             .child(
                 div()
-                    .px_2()
-                    .pt_2()
+                    .flex_shrink_0()
+                    .h(px(34.0))
+                    .px(px(10.0))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::text_subtle())
-                            .child("PROJECTS"),
-                    )
+                    .gap(px(5.0))
+                    .text_size(px(12.0))
+                    .text_color(theme::text_muted())
+                    .child("Projects and runs")
                     .child(crate::widgets::info_tip(
                         "projects-sidebar",
-                        "Projects, branches, and executions sorted by urgency (needs you, failed, running, waiting quota, unconfirmed, queued, cancelled, completed). Reordering waits 3 seconds and pauses while your pointer rests here. Clicking another branch inspects it read-only.",
+                        "What asks for you comes first, then failures and what is running. The list waits 3 seconds before it moves, and it never moves under your pointer. Click another branch to look at its pipelines without leaving yours.",
                     )),
             )
             .when_some(error, |panel, error| {
                 panel.child(
                     div()
-                        .px_2()
-                        .text_xs()
+                        .px(px(12.0))
+                        .pb(px(6.0))
+                        .text_size(px(12.0))
                         .text_color(theme::danger())
                         .child(error),
                 )
@@ -607,6 +655,48 @@ pub(crate) fn projects_sidebar(
             .child(list)
             .into_any_element(),
     )
+}
+
+fn quiet_line(text: &'static str) -> AnyElement {
+    div()
+        .pl(px(34.0))
+        .py(px(4.0))
+        .text_size(px(12.0))
+        .text_color(theme::text_subtle())
+        .child(text)
+        .into_any_element()
+}
+
+fn more_runs(key: String, hidden: usize, all: bool, cx: &mut Context<AppModel>) -> AnyElement {
+    let selector = format!("sidebar-more:{key}");
+    let text = match (all, hidden) {
+        (true, _) => "Show fewer".to_owned(),
+        (false, 1) => "+1 run".to_owned(),
+        (false, hidden) => format!("+{hidden} runs"),
+    };
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
+        .tab_index(0)
+        .ml(px(28.0))
+        .mr(px(8.0))
+        .px(px(30.0 - 24.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .text_size(px(12.0))
+        .text_color(theme::text_subtle())
+        .cursor_pointer()
+        .hover(|style| style.text_color(theme::text()))
+        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .on_click(cx.listener(move |model, _, _, cx| {
+            let expanded = &mut model.projects_sidebar.expanded_branches;
+            if !expanded.remove(&key) {
+                expanded.insert(key.clone());
+            }
+            cx.notify();
+        }))
+        .child(text)
+        .into_any_element()
 }
 
 fn branch_row(
@@ -622,39 +712,40 @@ fn branch_row(
     let bname = branch.name.clone();
     let inspect_name = branch.name.clone();
     let is_active = branch.active;
-    let chevron = if unfolded {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
     let ink = if is_inspected_readonly {
         theme::accent()
     } else if is_active {
-        theme::text_muted()
+        theme::text()
     } else {
-        theme::text_subtle()
+        theme::text_muted()
     };
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
         .tab_index(0)
-        .w_full()
         .min_w_0()
-        .pl(px(16.0))
-        .pr_2()
-        .py(px(3.0))
-        .rounded_md()
+        .h(px(23.0))
+        .pl(px(26.0))
+        .pr(px(10.0))
         .flex()
         .items_center()
-        .gap_1()
+        .gap(px(6.0))
         .cursor_pointer()
-        .text_xs()
+        .text_size(px(12.5))
         .when(is_inspected_readonly, |row| row.bg(theme::accent_soft()))
         .hover(|s| s.bg(theme::hover_bg()))
+        .focus_visible(|style| style.bg(theme::accent_soft()))
         .tooltip(crate::widgets::text_tooltip(if is_active {
-            format!("Active branch: {}", branch.name)
+            if unfolded {
+                "Current branch. Click to fold its runs.".to_owned()
+            } else {
+                "Current branch. Click to show its runs.".to_owned()
+            }
         } else {
-            format!("Inspect branch {} (read-only)", branch.name)
+            format!(
+                "Look at the pipelines of {} without leaving your branch",
+                branch.name
+            )
         }))
         .on_click(cx.listener(move |model, _, window, cx| {
             if is_open_project && !is_active {
@@ -675,39 +766,56 @@ fn branch_row(
                 model.toggle_sidebar_branch(&pid, &bname, cx);
             }
         }))
-        .child(crate::widgets::icon(
-            chevron,
-            px(11.0),
-            theme::text_subtle(),
-        ))
         .child(crate::animated_icon::AnimatedIcon::interactive(
             format!("sidebar-branch-icon:{project_id}:{}", branch.name),
             Icon::GitBranch,
             px(12.0),
-            ink,
+            if is_inspected_readonly {
+                theme::accent()
+            } else {
+                theme::text_muted()
+            },
         ))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(theme::FONT_MONO)
                 .text_color(ink)
                 .child(branch.name.clone()),
         )
-        .when(!is_active, |row| {
+        .when(is_active, |row| {
             row.child(
                 div()
+                    .flex_shrink_0()
+                    .h(px(16.0))
                     .px(px(4.0))
-                    .rounded_sm()
-                    .bg(theme::surface_raised())
-                    .text_color(if is_inspected_readonly {
-                        theme::accent()
-                    } else {
-                        theme::text_subtle()
-                    })
-                    .child("read-only"),
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(theme::mix(theme::accent(), theme::border(), 0.4))
+                    .flex()
+                    .items_center()
+                    .text_size(px(10.5))
+                    .text_color(theme::accent())
+                    .child("current"),
             )
+        })
+        .when(!is_active, |row| {
+            let note = if is_inspected_readonly {
+                "read-only".to_owned()
+            } else {
+                branch.note.clone().unwrap_or_default()
+            };
+            row.when(!note.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(theme::text_subtle())
+                        .child(format!("· {note}")),
+                )
+            })
         })
         .into_any_element()
 }
@@ -721,24 +829,53 @@ fn project_row(
     let id = entry.project.id.clone();
     let selector = format!("sidebar-project:{id}");
     let toggle_id = id.clone();
-    let live = matches!(entry.state, SessionState::Waiting | SessionState::Running);
     let path = entry.project.workspace_path.clone();
     let switch_id = id.clone();
+    let needs = entry
+        .sessions
+        .iter()
+        .filter(|session| ExecutionPriority::from_session(session) == ExecutionPriority::NeedsYou)
+        .count();
+    let state_id = format!("sidebar-project-state:{id}");
+    let mark = match entry.state {
+        SessionState::Waiting => StateMark::NeedsYou,
+        SessionState::Running => StateMark::Running,
+        _ => StateMark::Never,
+    };
+    let button = |selector: String, glyph: Icon, tip: &'static str| {
+        let debug = selector.clone();
+        div()
+            .id(SharedString::from(selector))
+            .debug_selector(move || debug.clone())
+            .tab_index(0)
+            .flex_shrink_0()
+            .size(px(22.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|style| style.bg(theme::surface_hover()))
+            .focus_visible(|style| style.bg(theme::accent_soft()))
+            .tooltip(crate::widgets::text_tooltip(tip))
+            .child(crate::animated_icon::AnimatedIcon::interactive(
+                format!("sidebar-project-icon:{}:{glyph:?}", entry.project.id),
+                glyph,
+                px(13.0),
+                theme::text_subtle(),
+            ))
+    };
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
         .tab_index(0)
-        .w_full()
         .min_w_0()
-        .px_2()
-        .py_1()
-        .rounded_md()
+        .h(px(30.0))
+        .pl(px(10.0))
+        .pr(px(6.0))
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.0))
         .cursor_pointer()
-        .text_sm()
-        .when(open_project, |row| row.font_weight(FontWeight::MEDIUM))
         .hover(|style| style.bg(theme::hover_bg()))
         .focus_visible(|style| style.bg(theme::accent_soft()))
         .tooltip(crate::widgets::text_tooltip(crate::widgets::display_path(
@@ -747,64 +884,226 @@ fn project_row(
         .on_click(cx.listener(move |model, _, _, cx| {
             model.toggle_sidebar_project(toggle_id.clone(), cx);
         }))
-        .child(crate::widgets::tree_row_label(
-            Some(unfolded),
-            entry.project.name.clone(),
-            if open_project {
-                theme::text()
-            } else {
-                theme::text_muted()
-            },
-        ))
-        .when(live, |row| {
-            let state_id = format!("sidebar-project-state:{id}");
-            let glyph_id = format!("sidebar-proj-glyph:{id}");
+        .child(
+            div()
+                .debug_selector(move || state_id.clone())
+                .flex_shrink_0()
+                .child(state_mark(
+                    format!("sidebar-project-mark:{id}"),
+                    mark,
+                    px(14.0),
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if open_project {
+                    theme::accent()
+                } else {
+                    theme::text()
+                })
+                .child(entry.project.name.clone()),
+        )
+        .when(needs > 0, |row| {
             row.child(
                 div()
-                    .debug_selector(move || state_id.clone())
-                    .child(project_glyph(glyph_id, entry.state)),
-            )
-        })
-        .when(!open_project, |row| {
-            let open_id = format!("sidebar-open:{id}");
-            let selector = open_id.clone();
-            row.child(
-                div()
-                    .id(SharedString::from(open_id))
-                    .debug_selector(move || selector.clone())
-                    .tab_index(0)
                     .flex_shrink_0()
-                    .size(px(22.0))
-                    .rounded_md()
+                    .min_w(px(21.0))
+                    .h(px(18.0))
+                    .px(px(6.0))
+                    .rounded_full()
+                    .bg(theme::needs_soft())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(|style| style.bg(theme::surface_hover()))
-                    .focus_visible(|style| style.bg(theme::accent_soft()))
-                    .tooltip(crate::widgets::text_tooltip("Open this project"))
-                    .on_click(cx.listener(move |model, _, window, cx| {
-                        model.dispatch_ui_command(
-                            UiCommand::SelectProject {
-                                project_id: switch_id.clone(),
-                                workspace_path: path.clone(),
-                            },
-                            "projects-sidebar",
-                            window,
-                            cx,
-                        );
-                        cx.stop_propagation();
-                    }))
-                    .child(crate::animated_icon::AnimatedIcon::interactive(
-                        format!("sidebar-open-icon:{id}"),
-                        Icon::FolderOpen,
-                        px(13.0),
-                        theme::text_muted(),
-                    )),
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::needs())
+                    .child(needs.to_string()),
+            )
+        })
+        .when(!unfolded, |row| {
+            row.child(crate::widgets::icon(
+                Icon::ChevronRight,
+                px(12.0),
+                theme::text_subtle(),
+            ))
+        })
+        .when(open_project, |row| {
+            row.child(
+                button(
+                    format!("sidebar-new:{}", entry.project.id),
+                    Icon::Plus,
+                    "New work in this project",
+                )
+                .on_click(cx.listener(|model, _, window, cx| {
+                    cx.stop_propagation();
+                    model.dispatch_ui_command(UiCommand::NewWork, "projects-sidebar", window, cx);
+                })),
+            )
+        })
+        .when(!open_project, |row| {
+            row.child(
+                button(
+                    format!("sidebar-open:{}", entry.project.id),
+                    Icon::FolderOpen,
+                    "Open this project",
+                )
+                .on_click(cx.listener(move |model, _, window, cx| {
+                    model.dispatch_ui_command(
+                        UiCommand::SelectProject {
+                            project_id: switch_id.clone(),
+                            workspace_path: path.clone(),
+                        },
+                        "projects-sidebar",
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                })),
             )
         })
         .into_any_element()
 }
 
+/// A row that shows the selection: a soft fill and a bar on its edge, readable in both themes.
+fn selectable_row(selector: String, selected: bool) -> gpui::Stateful<gpui::Div> {
+    let debug = selector.clone();
+    div()
+        .id(SharedString::from(selector))
+        .debug_selector(move || debug.clone())
+        .tab_index(0)
+        .min_w_0()
+        .border_l_2()
+        .border_color(if selected {
+            theme::accent().into()
+        } else {
+            gpui::transparent_black()
+        })
+        .cursor_pointer()
+        .when(selected, |row| row.bg(theme::accent_soft()))
+        .when(!selected, |row| {
+            row.hover(|style| style.bg(theme::hover_bg()))
+        })
+        .focus_visible(|style| style.bg(theme::accent_soft()))
+}
+
+/// A run in two lines: what runs and since when, then who has the turn and on which model.
+fn run_row(
+    entry: &ProjectSessions,
+    session: &SessionEntry,
+    open_project: bool,
+    selected: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let priority = ExecutionPriority::from_session(session);
+    let time = session_time(session, priority);
+    let (who, models) = session_turn(session, priority);
+    let number = session
+        .run
+        .as_ref()
+        .map(|run| run.number)
+        .filter(|number| *number > 0);
+    let project_id = entry.project.id.clone();
+    let (kind, id) = (session.kind, session.id.clone());
+    selectable_row(format!("sidebar-session:{}", session.id), selected)
+        .pl(px(32.0))
+        .pr(px(10.0))
+        .py(px(5.0))
+        .flex()
+        .gap(px(8.0))
+        .tooltip(crate::widgets::text_tooltip(session_summary(
+            session,
+            priority,
+            open_project,
+        )))
+        .on_click(cx.listener(move |model, _, window, cx| {
+            model.open_sidebar_session(&project_id, kind, id.clone(), Some(window), cx);
+        }))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(16.0))
+                .h(px(18.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(state_mark(
+                    format!("sidebar-sess-glyph:{}", session.id),
+                    priority.mark(),
+                    px(14.0),
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .h(px(18.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .text_color(if priority == ExecutionPriority::Cancelled {
+                                    theme::gray()
+                                } else {
+                                    theme::text()
+                                })
+                                .child(session.title.clone()),
+                        )
+                        .when_some(number, |line, number| {
+                            line.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(13.0))
+                                    .text_color(theme::text_subtle())
+                                    .child(format!("#{number}")),
+                            )
+                        })
+                        .when_some(time, |line, time| {
+                            line.child(div().flex_1()).child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(11.0))
+                                    .text_color(theme::text_subtle())
+                                    .child(time),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .h(px(18.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.0))
+                                .text_color(theme::text_muted())
+                                .child(who),
+                        )
+                        .child(crate::pipelines_v4::terminals_tab::model_chip(&models)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// A feature or a conversation: one quiet line under the runs of its project.
 fn session_row(
     entry: &ProjectSessions,
     session: &SessionEntry,
@@ -812,73 +1111,38 @@ fn session_row(
     selected: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    let selector = format!("sidebar-session:{}", session.id);
     let glyph = match session.kind {
-        SessionKind::Pulsation => AppView::Pulsations.icon(),
         SessionKind::Feature => AppView::Forge.icon(),
         SessionKind::Conversation => AppView::Chat.icon(),
+        SessionKind::Pulsation | SessionKind::Pipeline => AppView::Agents.icon(),
     };
     let priority = ExecutionPriority::from_session(session);
-    let time_hint = session_time_hint(session, priority);
     let project_id = entry.project.id.clone();
     let (kind, id) = (session.kind, session.id.clone());
-    div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector.clone())
-        .tab_index(0)
-        .w_full()
-        .min_w_0()
-        .pl(px(28.0))
-        .pr_2()
-        .py_1()
-        .rounded_md()
+    selectable_row(format!("sidebar-session:{}", session.id), selected)
+        .h(px(24.0))
+        .pl(px(24.0))
+        .pr(px(10.0))
         .flex()
         .items_center()
-        .gap_2()
-        .cursor_pointer()
-        .text_sm()
-        .when(selected, |row| row.bg(theme::surface_hover()))
-        .hover(|style| style.bg(theme::hover_bg()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+        .gap(px(8.0))
         .tooltip(crate::widgets::text_tooltip(session_summary(
             session,
+            priority,
             open_project,
         )))
         .on_click(cx.listener(move |model, _, window, cx| {
             model.open_sidebar_session(&project_id, kind, id.clone(), Some(window), cx);
         }))
-        .child(crate::widgets::icon(glyph, px(13.0), theme::text_subtle()))
+        .child(crate::widgets::icon(glyph, px(12.0), theme::text_subtle()))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(if priority == ExecutionPriority::Cancelled {
-                            theme::gray()
-                        } else if open_project {
-                            theme::text()
-                        } else {
-                            theme::text_muted()
-                        })
-                        .child(session.title.clone()),
-                )
-                .when_some(time_hint, |col, hint| {
-                    col.child(
-                        div()
-                            .text_xs()
-                            .font_family(theme::FONT_MONO)
-                            .text_color(theme::text_subtle())
-                            .truncate()
-                            .child(hint),
-                    )
-                }),
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(theme::text_muted())
+                .child(session.title.clone()),
         )
         .when(session.pinned, |row| {
             let selector = format!("sidebar-pinned:{}", session.id);
@@ -893,12 +1157,19 @@ fn session_row(
                     )),
             )
         })
-        .when(session.state != SessionState::Idle, |row| {
-            row.child(session_glyph(
-                format!("sidebar-sess-glyph:{}", session.id),
+        .when(
+            matches!(
                 priority,
-            ))
-        })
+                ExecutionPriority::NeedsYou | ExecutionPriority::Running
+            ),
+            |row| {
+                row.child(state_mark(
+                    format!("sidebar-sess-glyph:{}", session.id),
+                    priority.mark(),
+                    px(12.0),
+                ))
+            },
+        )
         .into_any_element()
 }
 
@@ -992,40 +1263,84 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Reads the recent sessions of every project.
+    /// Reads the recent sessions of every project. The history of the panel and the header read
+    /// them too, so a closed sidebar is kept up to date.
     pub(crate) fn refresh_projects_sidebar(&mut self, cx: &mut Context<Self>) {
-        if !self.projects_sidebar.open || self.projects_sidebar.loading {
+        if self.projects_sidebar.loading {
             return;
         }
         let Some(core) = self.core.clone() else {
             return;
         };
         self.projects_sidebar.loading = true;
+        let open_project = self.open_project_id(cx);
+        // A closed sidebar shows no branch: it only keeps the names it had.
+        let known = self
+            .projects_sidebar
+            .branch_names
+            .clone()
+            .filter(|names| Some(&names.project_id) == open_project.as_ref());
+        let fresh = known
+            .as_ref()
+            .is_some_and(|names| names.read_at.elapsed() < BRANCHES_FOR);
+        let ask_git = !fresh && (self.projects_sidebar.open || known.is_none());
         let runtime = core.runtime_handle().clone();
         self.projects_sidebar.task = Some(cx.spawn(async move |this, cx| {
             let read = runtime
                 .spawn_blocking(move || {
-                    core.persistence()
+                    let projects = core
+                        .persistence()
                         .project_sessions(SESSIONS_PER_KIND)
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string())?;
+                    let names = open_project.and_then(|id| {
+                        if !ask_git {
+                            return known;
+                        }
+                        let found = core.list_sky_branches(&id).ok()?;
+                        Some(BranchNames {
+                            project_id: id,
+                            current: found.current_branch,
+                            local: found.local_branches,
+                            read_at: std::time::Instant::now(),
+                        })
+                    });
+                    Ok::<_, String>((projects, names, core.persistence().cli_units()))
                 })
                 .await;
             let _ = this.update(cx, |model, cx| {
                 let sidebar = &mut model.projects_sidebar;
                 sidebar.loading = false;
                 let (projects, error) = match read {
-                    Ok(Ok(projects)) => (Some(projects), None),
+                    Ok(Ok(read)) => (Some(read), None),
                     Ok(Err(error)) => (None, Some(SharedString::from(error))),
                     Err(error) => (None, Some(SharedString::from(error.to_string()))),
                 };
-                let changed = sidebar.error != error
-                    || projects
-                        .as_ref()
-                        .is_some_and(|projects| *projects != sidebar.projects);
+                let mut changed = sidebar.error != error;
                 sidebar.error = error;
-                if let Some(projects) = projects {
+                let mut runs_moved = false;
+                if let Some((projects, names, units)) = projects {
+                    let branches: HashMap<_, _> = names
+                        .iter()
+                        .filter_map(|names| {
+                            let entry = projects
+                                .iter()
+                                .find(|entry| entry.project.id == names.project_id)?;
+                            Some((
+                                names.project_id.clone(),
+                                branch_entries(&names.current, &names.local, &entry.sessions),
+                            ))
+                        })
+                        .collect();
+                    runs_moved = projects != sidebar.projects;
+                    changed |= runs_moved || branches != sidebar.branches_by_project;
                     sidebar.projects = projects;
+                    sidebar.branches_by_project = branches;
+                    sidebar.branch_names = names;
+                    let state = &mut model.pipelines_v4;
+                    changed |= (state.cli_active_units, state.cli_cap) != units;
+                    (state.cli_active_units, state.cli_cap) = units;
                 }
+                model.follow_pipelines_v4(runs_moved, cx);
                 if changed {
                     cx.notify();
                 }
@@ -1151,6 +1466,19 @@ impl AppModel {
                     );
                 }
             }
+            SessionKind::Pipeline => {
+                self.select_view(AppView::Agents, cx);
+                let pipeline = self
+                    .projects_sidebar
+                    .projects
+                    .iter()
+                    .flat_map(|entry| &entry.sessions)
+                    .find(|session| session.id == id)
+                    .and_then(|session| session.run.as_ref()?.pipeline_id.clone());
+                if let Some(pipeline) = pipeline {
+                    self.open_pipeline_in_v4(pipeline, Some(id), cx);
+                }
+            }
             SessionKind::Feature => {
                 self.select_view(AppView::Forge, cx);
                 self.forge_action(crate::forge::ForgeAction::SelectFeature(id), cx);
@@ -1167,29 +1495,56 @@ impl AppModel {
 mod tests {
     use super::*;
 
-    fn mock_session(id: &str, state: SessionState, detail: &str) -> SessionEntry {
+    fn session(id: &str, status: SessionStatus) -> SessionEntry {
         SessionEntry {
             kind: SessionKind::Pulsation,
             id: id.into(),
             title: id.into(),
-            detail: detail.into(),
-            state,
+            detail: "Code".into(),
+            state: status.state(),
+            status,
             pinned: false,
-            updated_at: "now".into(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            run: Some(ikore_core::persistence_service::SessionRun {
+                number: 7,
+                pipeline_id: None,
+                branch: None,
+                agents: Vec::new(),
+                started_at: (chrono::Utc::now() - chrono::Duration::minutes(12)).to_rfc3339(),
+                finished_at: None,
+                waiting_until: None,
+                background: false,
+            }),
+        }
+    }
+
+    fn project(id: &str, state: SessionState) -> ProjectSessions {
+        ProjectSessions {
+            project: ikore_core::persistence_service::Project {
+                id: id.into(),
+                name: id.into(),
+                workspace_path: format!("C:/{id}"),
+                is_archived: false,
+                created_at: String::new(),
+                updated_at: String::new(),
+                last_opened_at: None,
+            },
+            sessions: Vec::new(),
+            state,
         }
     }
 
     #[test]
-    fn priority_order_matches_v4_spec_and_red_is_only_for_failed() {
+    fn what_asks_for_the_developer_comes_first_and_only_failures_are_red() {
         let items = vec![
-            mock_session("done", SessionState::Done, "ok"),
-            mock_session("cancelled", SessionState::Done, "cancelled by user"),
-            mock_session("queued", SessionState::Idle, "queued"),
-            mock_session("unconfirmed", SessionState::Waiting, "unconfirmed"),
-            mock_session("quota", SessionState::Waiting, "waiting quota"),
-            mock_session("running", SessionState::Running, "code"),
-            mock_session("failed", SessionState::Failed, "test"),
-            mock_session("needs", SessionState::Waiting, "review"),
+            session("done", SessionStatus::Completed),
+            session("cancelled", SessionStatus::Cancelled),
+            session("queued", SessionStatus::Queued),
+            session("unconfirmed", SessionStatus::Unconfirmed),
+            session("quota", SessionStatus::WaitingQuota),
+            session("running", SessionStatus::Running),
+            session("failed", SessionStatus::Failed),
+            session("needs", SessionStatus::NeedsYou),
         ];
         let sorted: Vec<&str> = sort_sessions_by_priority(&items)
             .into_iter()
@@ -1208,11 +1563,12 @@ mod tests {
                 "done",
             ]
         );
-        // Red (danger) is exclusively reserved for Failed; Cancelled uses neutral gray.
-        assert_eq!(ExecutionPriority::Failed.color(), theme::danger());
-        assert_eq!(ExecutionPriority::Cancelled.color(), theme::gray());
-        assert_ne!(ExecutionPriority::Cancelled.color(), theme::danger());
-        assert_ne!(ExecutionPriority::NeedsYou.color(), theme::danger());
+        let red: Vec<&str> = items
+            .iter()
+            .filter(|item| ExecutionPriority::from_session(item).mark() == StateMark::Failed)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(red, ["failed"]);
     }
 
     #[test]
@@ -1282,34 +1638,54 @@ mod tests {
     }
 
     #[test]
-    fn the_open_project_starts_unfolded_and_the_others_folded() {
+    fn the_open_project_and_the_live_ones_start_unfolded() {
         let mut sidebar = ProjectsSidebar::default();
-        assert!(sidebar.unfolded("open", true));
-        assert!(!sidebar.unfolded("other", false));
-        sidebar.toggled.insert("open".into());
-        sidebar.toggled.insert("other".into());
-        assert!(!sidebar.unfolded("open", true));
-        assert!(sidebar.unfolded("other", false));
+        let quiet = project("quiet", SessionState::Idle);
+        let live = project("live", SessionState::Waiting);
+        assert!(sidebar.unfolded(&quiet, true));
+        assert!(!sidebar.unfolded(&quiet, false));
+        assert!(sidebar.unfolded(&live, false));
+        sidebar.toggled.insert("quiet".into());
+        sidebar.toggled.insert("live".into());
+        assert!(!sidebar.unfolded(&quiet, true));
+        assert!(!sidebar.unfolded(&live, false));
     }
 
     #[test]
     fn a_session_says_where_it_stands_and_that_another_project_opens() {
-        let session = SessionEntry {
-            kind: SessionKind::Pulsation,
-            id: "pulse".into(),
-            title: "Add the report".into(),
-            detail: "test".into(),
-            state: SessionState::Waiting,
-            pinned: false,
-            updated_at: "now".into(),
-        };
+        let run = session("Add the report", SessionStatus::NeedsYou);
+        let priority = ExecutionPriority::from_session(&run);
         assert_eq!(
-            session_summary(&session, true),
-            "Execution · test · waiting on you · updated now"
+            session_summary(&run, priority, true),
+            "Add the report · Implementation run · needs you · 12m"
         );
         assert_eq!(
-            session_summary(&session, false),
-            "Execution · test · waiting on you · updated now. Opens its project."
+            session_summary(&run, priority, false),
+            "Add the report · Implementation run · needs you · 12m. Opens its project."
+        );
+    }
+
+    #[test]
+    fn a_run_stays_under_the_branch_it_started_on() {
+        let mut there = session("there", SessionStatus::Running);
+        there.run.as_mut().unwrap().branch = Some("feat/zoom".into());
+        let mut gone = session("gone", SessionStatus::Completed);
+        gone.run.as_mut().unwrap().branch = Some("feat/deleted".into());
+        let sessions = [session("here", SessionStatus::Running), there, gone];
+        let branches = branch_entries("main", &["feat/zoom".into(), "main".into()], &sessions);
+        let runs: Vec<(&str, bool, Vec<&str>)> = branches
+            .iter()
+            .map(|branch| {
+                let ids = branch.execution_ids.iter().map(String::as_str).collect();
+                (branch.name.as_str(), branch.active, ids)
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("main", true, vec!["here", "gone"]),
+                ("feat/zoom", false, vec!["there"]),
+            ]
         );
     }
 }

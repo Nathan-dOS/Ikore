@@ -520,7 +520,7 @@ pub(crate) fn field_control(
                 .rounded_md()
                 .border_1()
                 .border_color(theme::border_strong())
-                .bg(theme::canvas())
+                .bg(theme::surface())
                 .opacity(if enabled { 1.0 } else { 0.55 })
                 .child(
                     canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
@@ -582,7 +582,13 @@ pub(crate) fn compact_control(
         crate::widgets::ButtonVariant::Secondary,
         enabled,
     )
-    .gap_2()
+    .h(px(26.0))
+    .px(px(9.0))
+    .py_0()
+    .gap(px(6.0))
+    .rounded(px(theme::RADIUS_BTN))
+    .text_size(px(12.5))
+    .font_weight(gpui::FontWeight::NORMAL)
     .child(
         canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
             .absolute()

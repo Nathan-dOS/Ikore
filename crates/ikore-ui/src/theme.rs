@@ -380,12 +380,13 @@ pub fn agent_color(role: AgentRole) -> Rgba {
         AgentRole::TaskSpecifier => rgb(pick(0xb78cff, 0x7c5ce0)),
         AgentRole::ContractAgent => rgb(pick(0xf2c66d, 0xa87800)),
         AgentRole::BackendAgent => rgb(pick(0x54d6a2, 0x1f9d55)),
-        AgentRole::TestAgent => rgb(pick(0xff7b72, 0xd73a31)),
+        // Red is for failures alone (`N165`), so tests are orange.
+        AgentRole::TestAgent => rgb(pick(0xf5a97f, 0xd9661a)),
         AgentRole::Integrator => rgb(pick(0x67d9e8, 0x0891b2)),
         AgentRole::LearningAgent => rgb(pick(0xf08bd5, 0xb83280)),
         AgentRole::FeatureAgent => rgb(pick(0x6bded8, 0x0d9488)),
         AgentRole::Visualizer => rgb(pick(0xc4b5fd, 0x6d28d9)),
-        AgentRole::NotesScribe => rgb(pick(0xf5a97f, 0xd9661a)),
+        AgentRole::NotesScribe => rgb(pick(0xe0b98a, 0x9a6b2f)),
         // Retired role fallback so historical runs remain legible.
         _ => rgb(pick(0x8bd5ca, 0x0f766e)),
     }
@@ -397,12 +398,12 @@ pub fn agent_soft_color(role: AgentRole) -> Rgba {
         AgentRole::TaskSpecifier => rgb(pick(0x2d2145, 0xeee8fc)),
         AgentRole::ContractAgent => rgb(pick(0x40351f, 0xfbf0d4)),
         AgentRole::BackendAgent => rgb(pick(0x183c33, 0xe1f5e9)),
-        AgentRole::TestAgent => rgb(pick(0x421f24, 0xfbe5e3)),
+        AgentRole::TestAgent => rgb(pick(0x40291c, 0xfdeadb)),
         AgentRole::Integrator => rgb(pick(0x173740, 0xdff4f9)),
         AgentRole::LearningAgent => rgb(pick(0x3d2038, 0xfce7f3)),
         AgentRole::FeatureAgent => rgb(pick(0x163d3c, 0xccfbf1)),
         AgentRole::Visualizer => rgb(pick(0x2a2540, 0xede9fe)),
-        AgentRole::NotesScribe => rgb(pick(0x40291c, 0xfdeadb)),
+        AgentRole::NotesScribe => rgb(pick(0x3a2f20, 0xf6ecdc)),
         // Retired role fallback so historical runs remain legible.
         _ => rgb(pick(0x1c3a36, 0xe6f4f1)),
     }

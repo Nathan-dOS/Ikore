@@ -723,18 +723,32 @@ pub(crate) fn header_pill(model: &AppModel, cx: &mut Context<AppModel>) -> Optio
     let (text, color, icon, tooltip) = match worst_window(overview, now) {
         Some((quota, window)) => {
             let stale = quota.state == QuotaState::Stale;
+            // Red is for failures: an account that waits for its quota is a wait (`N165`).
             let (color, icon) = if stale {
                 (theme::text_muted(), None)
+            } else if window.used_percent >= 100.0 {
+                (theme::warning(), Some(Icon::Clock))
             } else {
                 tone(window.used_percent)
             };
             (
-                format!(
-                    "{} {} · {}",
-                    quota.backend.label(),
-                    window_title(window),
-                    percent(window.used_percent)
-                ),
+                match window
+                    .resets_at
+                    .filter(|_| !stale && window.used_percent >= 100.0)
+                {
+                    Some(back) => format!(
+                        "{} {} · back at {}",
+                        quota.backend.label(),
+                        percent(window.used_percent),
+                        back.with_timezone(&chrono::Local).format("%H:%M")
+                    ),
+                    None => format!(
+                        "{} {} · {}",
+                        quota.backend.label(),
+                        window_title(window),
+                        percent(window.used_percent)
+                    ),
+                },
                 color,
                 icon,
                 format!(
@@ -751,24 +765,29 @@ pub(crate) fn header_pill(model: &AppModel, cx: &mut Context<AppModel>) -> Optio
         ),
     };
     let open = model.quota.popover_open;
+    let calls = icon.is_some();
     Some(
         div()
             .id("header-quota")
             .debug_selector(|| "header-quota".into())
             .flex_shrink_0()
             .h(px(28.0))
-            .px_2()
+            .px(px(10.0))
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(6.0))
             .rounded_full()
             .border_1()
-            .border_color(if open {
-                theme::border_strong()
-            } else {
-                theme::border()
+            .border_color(match (open, calls) {
+                (true, _) => theme::border_strong(),
+                (false, true) => theme::mix(color, theme::border(), 0.45),
+                (false, false) => theme::border(),
             })
-            .bg(theme::surface())
+            .bg(if calls {
+                theme::mix(color, theme::surface(), 0.14)
+            } else {
+                theme::surface()
+            })
             .cursor_pointer()
             .hover(|style| style.bg(theme::surface_hover()))
             .tooltip(crate::widgets::text_tooltip(tooltip))
@@ -780,7 +799,7 @@ pub(crate) fn header_pill(model: &AppModel, cx: &mut Context<AppModel>) -> Optio
                 px(14.0),
                 color,
             ))
-            .child(div().text_xs().text_color(color).child(text))
+            .child(div().text_size(px(12.5)).text_color(color).child(text))
             .when(attention, |pill| {
                 pill.child(crate::widgets::status_dot(theme::accent()))
             })

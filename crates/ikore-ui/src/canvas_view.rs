@@ -58,7 +58,7 @@ fn action(
     selected: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    btn(
+    crate::widgets::small_btn(
         id,
         label,
         if selected {
@@ -68,8 +68,9 @@ fn action(
         },
         enabled,
         cx,
-        move |model, cx| model.canvas_action(command.clone(), cx),
+        move |model, _, cx| model.canvas_action(command.clone(), cx),
     )
+    .into_any_element()
 }
 
 /// Compact, keyboard-readable controls: the glyph identifies the tool and the full
@@ -104,9 +105,11 @@ fn tool_control(
         },
         enabled,
     )
-    .w(px(56.))
-    .h(px(36.))
-    .gap(px(6.))
+    .w(px(46.))
+    .h(px(28.))
+    .px(px(4.))
+    .py_0()
+    .gap(px(5.))
     .tab_index(0)
     .tooltip(move |_, cx| cx.new(|_| tooltip.clone()).into())
     .when(enabled, |button| {
@@ -119,7 +122,7 @@ fn tool_control(
             .debug_selector(move || glyph_debug.clone())
             .flex()
             .items_center()
-            .child(crate::widgets::icon(glyph, px(18.), ink)),
+            .child(crate::widgets::icon(glyph, px(15.), ink)),
     )
     .child(
         div()
@@ -496,6 +499,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .justify_between()
                 .gap_1()
                 .px_2()
+                .when(ui.corner_taken, |bar| bar.pr(px(140.0)))
                 .py_1()
                 .border_t_1()
                 .border_color(theme::border())
@@ -719,7 +723,7 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
             .flex_col()
             .gap_1()
             .child(format!(
-                "{} guidance warning(s). These draft checks do not prove process correctness.",
+                "To review: {}. These checks help with the draft and do not prove the process.",
                 editor.diagnostics.len()
             ));
         for warning in editor.diagnostics.iter().take(3) {
@@ -736,7 +740,7 @@ fn semantic_controls(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         }
         if editor.diagnostics.len() > 3 {
             guidance = guidance.child(format!(
-                "{} additional guidance warning(s) remain.",
+                "and {} more to review.",
                 editor.diagnostics.len() - 3
             ));
         }
@@ -809,8 +813,8 @@ fn styles(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         row = row.child(
             div()
                 .id(SharedString::from(format!("canvas-color-{index}")))
-                .size(px(24.))
-                .m_1()
+                .size(px(18.))
+                .m(px(3.))
                 .rounded_full()
                 .bg(rgb(value.rgb(ui.editor.scene.background_mode)))
                 .border_2()

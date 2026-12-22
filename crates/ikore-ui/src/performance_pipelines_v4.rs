@@ -1,10 +1,8 @@
 //! `ADR-039` 4B scale benchmark scenario (`pipelines-v4-scale`):
-//! Exercises the unified `Pipelines` screen with 15 pipelines / ~120 agent blocks,
-//! `N303`/`R146` icon thumbnails, inter-pipeline overlay arrows, and animated zoom flights
-//! completely offline with zero network/model traffic.
+//! the `Pipelines` screen with 15 pipelines and 120 agent blocks, icon thumbnails, arrows between
+//! pipelines and camera flights, offline and without a model.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use gpui::Context;
 use ikore_contracts::custom_pipeline::{StepAgent, StepTransport};
@@ -18,7 +16,7 @@ use crate::pipelines_v4::{
     PipelinesTab, TileUrgency, build_simple_pipeline_file,
 };
 
-fn build_scale_tiles() -> (
+pub(crate) fn build_scale_tiles() -> (
     Vec<PipelineTileEntry>,
     Vec<InterPipelineArrow>,
     PipelinesLocalLayout,
@@ -111,11 +109,12 @@ fn build_scale_tiles() -> (
             header_badge: format!("run #{p}"),
             changed_on_branch: p % 3 == 0,
             is_default_copy: false,
+            fixed: false,
             file: Some(file),
             problems: Vec::new(),
             node_runtime: rt,
             executions: Vec::new(),
-            drawing_preview: Vec::new(),
+            drawing: None,
         });
         if p > 0 && p % 3 == 0 {
             arrows.push(InterPipelineArrow {
@@ -135,6 +134,7 @@ fn build_scale_tiles() -> (
 pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>) -> usize {
     if frame == 0 {
         let (tiles, arrows, layout) = build_scale_tiles();
+        model.pipelines_v4.demo = true;
         model.pipelines_v4.tiles = tiles;
         model.pipelines_v4.inter_arrows = arrows;
         model.pipelines_v4.layout = layout;
@@ -155,23 +155,11 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
 
     // Exercise 620ms zoom-in and 560ms zoom-out flights smoothly across frames (`N175`).
     if frame == 25 {
-        model.pipelines_v4.zoom_into_pipeline(
-            "bench-pipeline-01".into(),
-            None,
-            1200.0,
-            Instant::now(),
-        );
+        model.open_pipeline_in_v4("bench-pipeline-01".into(), None, cx);
     } else if frame == 75 {
-        model
-            .pipelines_v4
-            .zoom_out_to_overview(1200.0, Instant::now());
+        model.zoom_out_pipelines_v4(cx);
     } else if frame == 105 {
-        model.pipelines_v4.zoom_into_pipeline(
-            "bench-pipeline-04".into(),
-            None,
-            1200.0,
-            Instant::now(),
-        );
+        model.open_pipeline_in_v4("bench-pipeline-04".into(), None, cx);
     }
 
     updated

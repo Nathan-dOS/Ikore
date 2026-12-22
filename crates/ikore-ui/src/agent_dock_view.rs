@@ -23,12 +23,14 @@ use crate::theme;
 
 /// How far a tab gives way on a narrow window: its dot, the start of its
 /// label and its close button.
-const TAB_MIN_WIDTH: f32 = 72.0;
+const TAB_MIN_WIDTH: f32 = 56.0;
 
 /// What a tab and the strip say about an agent.
 pub(crate) struct AgentSummary {
     pub(crate) agent: AgentIdentifier,
     pub(crate) label: String,
+    /// The label without its pipeline, for a place that already names it.
+    pub(crate) short: String,
     pub(crate) color: gpui::Rgba,
     /// The agent's latest run.
     pub(crate) run: Option<TerminalRun>,
@@ -36,6 +38,20 @@ pub(crate) struct AgentSummary {
 }
 
 impl AgentSummary {
+    fn mark(&self) -> crate::widgets::StateMark {
+        use crate::widgets::StateMark;
+        match self.run.as_ref().map(|run| run.status) {
+            None => StateMark::Never,
+            Some(TerminalRunStatus::Queued) => StateMark::Queued,
+            Some(TerminalRunStatus::AwaitingFallback) => StateMark::NeedsYou,
+            Some(TerminalRunStatus::Failed) => StateMark::Failed,
+            Some(TerminalRunStatus::Interrupted) => StateMark::Unconfirmed,
+            Some(TerminalRunStatus::Cancelled) => StateMark::Cancelled,
+            Some(TerminalRunStatus::Completed) => StateMark::Done,
+            Some(_) => StateMark::Running,
+        }
+    }
+
     /// Failed, or waiting for a fallback decision (9.5).
     pub(crate) fn needs_attention(&self) -> bool {
         self.run.as_ref().is_some_and(|run| {
@@ -66,6 +82,7 @@ pub(crate) fn summarize(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> 
                     Some(step) => format!("{step} · {}", descriptor.name),
                     None => descriptor.name.to_owned(),
                 },
+                short: descriptor.name.to_owned(),
                 color: theme::agent_color(*role),
                 run: config.and_then(|agent| agent.recent_runs.first().cloned()),
                 api: config.is_some_and(|agent| {
@@ -87,6 +104,10 @@ pub(crate) fn summarize(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> 
                     || "Free-form agent".to_owned(),
                     |slot| slot.slot.label.clone(),
                 ),
+                short: slot.map_or_else(
+                    || "Free-form agent".to_owned(),
+                    |slot| slot.slot.label.clone(),
+                ),
                 color: theme::accent(),
                 run: slot.and_then(|slot| slot.recent_runs.first().cloned()),
                 api: slot
@@ -102,7 +123,18 @@ pub(crate) fn summarize(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> 
             AgentSummary {
                 agent: agent.clone(),
                 label: agents.pipeline_step_label(pipeline_id, step_id),
-                color: theme::accent(),
+                short: model
+                    .pipelines_v4
+                    .tile(pipeline_id)
+                    .and_then(|tile| {
+                        let agents = &tile.file.as_ref()?.agents;
+                        agents.iter().find(|agent| agent.id.as_str() == step_id)
+                    })
+                    .map_or_else(
+                        || crate::pipelines_v4::blocks::readable_id(step_id),
+                        |agent| crate::pipelines_v4::blocks::agent_title(agent).0,
+                    ),
+                color: crate::pipelines_v4::blocks::role_color(step_id),
                 run: slot.and_then(|slot| slot.recent_runs.first().cloned()),
                 api: slot
                     .is_some_and(|slot| slot.slot.execution_mode == AgentExecutionMode::ApiDirect),
@@ -114,6 +146,7 @@ pub(crate) fn summarize(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> 
             AgentSummary {
                 agent: agent.clone(),
                 label: agents.verifier_tab_label(verifier_id),
+                short: agents.verifier_tab_label(verifier_id),
                 color: theme::purple(),
                 run: slot.and_then(|slot| slot.recent_runs.first().cloned()),
                 api: verifier.is_some_and(|v| {
@@ -126,7 +159,7 @@ pub(crate) fn summarize(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> 
 }
 
 /// The agent's runs, newest first, from the agents snapshot.
-fn agent_runs(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> Vec<TerminalRun> {
+pub(crate) fn agent_runs(model: &AppModel, agent: &AgentIdentifier, cx: &App) -> Vec<TerminalRun> {
     let agents = model.agents.read(cx);
     let Some(snapshot) = agents.snapshot.as_ref() else {
         return Vec::new();
@@ -227,15 +260,6 @@ pub(crate) fn time_label(
         1..=59 => format!("{minutes}m ago"),
         _ => format!("{}h ago", minutes / 60),
     })
-}
-
-fn status_color(status: TerminalRunStatus) -> gpui::Rgba {
-    match status {
-        TerminalRunStatus::Failed | TerminalRunStatus::Interrupted => theme::danger(),
-        TerminalRunStatus::AwaitingFallback | TerminalRunStatus::Cancelled => theme::warning(),
-        TerminalRunStatus::Completed => theme::success(),
-        _ => theme::running(),
-    }
 }
 
 /// `Running · 2:14`, from the run; the pulse adds the phase (M5).
@@ -344,7 +368,7 @@ fn dock_button(
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut Window, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
-    crate::widgets::icon_button(id, glyph, tooltip, false, None, true, cx, handler)
+    crate::widgets::small_icon_button(id, glyph, tooltip, true, cx, handler)
 }
 
 /// The dock under the current view, with its sash; `None` when it is hidden
@@ -408,13 +432,14 @@ pub(crate) fn dock(
     let dragging = model.agent_dock.drag.is_some();
     // In the bottom padding of `shell-center`, which `agent_dock_inset` sizes: the sash (or
     // the strip's top gap) and the dock, 8 px above the status bar.
-    let home = model.active_view() == AppView::Home;
+    let alone = model.active_view() == AppView::Home
+        || crate::context_rail::effective_collapsed(model, window, cx).0;
     Some(
         div()
             .id("agent-dock-area")
             .absolute()
             .left_0()
-            .right(if home { px(8.0) } else { px(0.0) })
+            .right(if alone { px(8.0) } else { px(0.0) })
             .bottom(px(8.0))
             .h(height + SASH_HEIGHT)
             .flex()
@@ -511,7 +536,7 @@ fn strip(
                 div()
                     .flex_1()
                     .text_color(theme::text_muted())
-                    .child("No agent activity yet"),
+                    .child("No agent has worked yet"),
             );
         }
         Some(summary) => {
@@ -645,44 +670,69 @@ fn host_phase(model: &AppModel, run: &TerminalRun, cx: &App) -> Option<String> {
     Some(line)
 }
 
+/// One agent of the dock: how its run goes, its name and, on the one in front, the way to close
+/// it. `named` says the dock already names the pipeline, so the tab only names the agent.
 fn tab(
     summary: &AgentSummary,
     shown: bool,
     marked: bool,
+    named: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let key = crate::agent_dock::agent_key(&summary.agent);
     let selector = format!("agent-dock-tab:{key}");
+    let group = SharedString::from(selector.clone());
     let pin = summary.agent.clone();
     let close = summary.agent.clone();
-    let status = summary.run.as_ref().map(|run| {
-        let mut text = crate::agents_view::run_status(run.status).to_owned();
-        if let Some(time) = run_time(run) {
-            text.push(' ');
-            text.push_str(&time);
-        }
-        (status_color(run.status), text)
-    });
+    let name = if named {
+        summary.short.clone()
+    } else {
+        summary.label.clone()
+    };
+    let tip = summary.run.as_ref().map_or_else(
+        || summary.label.clone(),
+        |run| {
+            let status = crate::agents_view::run_status(run.status);
+            match run_time(run) {
+                Some(time) => format!("{} · {status} · {time}", summary.label),
+                None => format!("{} · {status}", summary.label),
+            }
+        },
+    );
     // Tabs give way on a narrow window: their texts shorten, the close button and
     // the overflow control stay in reach (QA, 960x640).
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector.clone())
+        .group(group.clone())
         .flex()
         .min_w(px(TAB_MIN_WIDTH))
-        .max_w(px(240.0))
+        .max_w(px(220.0))
+        .h(px(26.0))
         .overflow_hidden()
         .items_center()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_xs()
+        .gap(px(5.0))
+        .relative()
+        .pl(px(6.0))
+        .pr(if shown { px(3.0) } else { px(6.0) })
+        .rounded(px(theme::RADIUS_BTN))
+        .border_1()
+        .border_color(if shown {
+            theme::border_strong().into()
+        } else {
+            gpui::transparent_black()
+        })
+        .text_size(px(12.5))
         .cursor_pointer()
-        .when(shown, |tab| tab.bg(theme::surface_hover()))
+        .when(shown, |tab| tab.bg(theme::surface_raised()))
         .hover(|style| style.bg(theme::surface_hover()))
+        .tooltip(crate::widgets::text_tooltip(tip))
         .on_click(cx.listener(move |model, _, _, cx| model.pin_agent_dock(pin.clone(), cx)))
-        .child(crate::widgets::status_dot(summary.color))
+        .child(crate::widgets::state_mark(
+            format!("agent-dock-tab-mark:{key}"),
+            summary.mark(),
+            px(12.0),
+        ))
         // A run started that the dock did not show (10.3, rule 1).
         .when(marked && !shown, |tab| {
             let selector = format!("agent-dock-tab-new:{key}");
@@ -704,18 +754,8 @@ fn tab(
                 } else {
                     theme::text_muted()
                 })
-                .child(summary.label.clone()),
+                .child(name),
         )
-        .when_some(status, |tab, (color, text)| {
-            tab.child(div().min_w_0().truncate().text_color(color).child(text))
-        })
-        .when(summary.needs_attention(), |tab| {
-            tab.child(crate::widgets::icon(
-                Icon::TriangleAlert,
-                px(12.0),
-                theme::warning(),
-            ))
-        })
         .child(
             div()
                 .id(SharedString::from(format!("agent-dock-tab-close:{key}")))
@@ -724,17 +764,63 @@ fn tab(
                     move || selector.clone()
                 })
                 .flex_shrink_0()
-                .px_1()
-                .rounded_sm()
-                .text_color(theme::text_subtle())
-                .hover(|style| style.text_color(theme::text()))
+                .size(px(16.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!shown, |close| {
+                    close
+                        .absolute()
+                        .right(px(3.0))
+                        .top(px(4.0))
+                        .bg(theme::surface_hover())
+                        .opacity(0.0)
+                        .group_hover(group, |style| style.opacity(1.0))
+                })
+                .hover(|style| style.bg(theme::surface_hover()))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     cx.stop_propagation();
                     model.close_agent_dock_tab(close.clone(), cx);
                 }))
-                .child("×"),
+                .child(crate::widgets::icon(
+                    Icon::X,
+                    px(10.0),
+                    theme::text_subtle(),
+                )),
         )
         .into_any_element()
+}
+
+/// The pipeline every tab of the dock belongs to, as the title of the dock: `Implementation #43`.
+fn dock_title(model: &AppModel, tabs: &[AgentSummary]) -> Option<String> {
+    let mut pipelines = tabs.iter().map(|tab| match &tab.agent {
+        AgentIdentifier::PipelineStep { pipeline_id, .. } => Some(pipeline_id.as_str()),
+        AgentIdentifier::Canonical(role) => {
+            pipeline_step(*role).map(|_| crate::pipelines_v4::IMPLEMENTATION)
+        }
+        AgentIdentifier::FreeForm(_) | AgentIdentifier::StageVerifier(_) => None,
+    });
+    let first = pipelines.next()??;
+    if !pipelines.all(|pipeline| pipeline == Some(first)) {
+        return None;
+    }
+    run_title(model, first)
+}
+
+/// `Implementation #43`: the run of a pipeline the canvas shows.
+fn run_title(model: &AppModel, pipeline: &str) -> Option<String> {
+    let state = &model.pipelines_v4;
+    let tile = state.tile(pipeline)?;
+    let shown = state.shown_execution(pipeline);
+    let run = tile
+        .executions
+        .iter()
+        .find(|run| Some(&run.execution_id) == shown.as_ref());
+    Some(match run {
+        Some(run) => format!("{} {}", tile.title, run.label),
+        None => tile.title.clone(),
+    })
 }
 
 fn expanded_dock(
@@ -756,28 +842,52 @@ fn expanded_dock(
         .unwrap_or_default();
     // The chip shows only for an older run: the latest needs no way back.
     let place = place.filter(|(index, _)| *index > 1);
+    let title = if tabs.is_empty() {
+        model
+            .pipelines_v4
+            .selected_pipeline_id()
+            .and_then(|pipeline| run_title(model, pipeline))
+    } else {
+        dock_title(model, tabs)
+    };
+    let named = title.is_some();
+    let on_canvas = model.active_view() == AppView::Agents
+        && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas;
     let header = div()
         .id("agent-dock-header")
-        .h(STRIP_HEIGHT)
+        .h(px(36.0))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap_1()
-        .px_1()
+        .gap(px(4.0))
+        .pl(px(12.0))
+        .pr(px(4.0))
         .border_b_1()
         .border_color(theme::border())
+        .when_some(title, |header, title| {
+            header.child(
+                div()
+                    .debug_selector(|| "agent-dock-pipeline-filter".into())
+                    .flex_shrink_0()
+                    .mr(px(4.0))
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child(title),
+            )
+        })
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap(px(2.0))
                 .overflow_hidden()
                 .children(tabs.iter().take(VISIBLE_TABS).map(|summary| {
                     let is_shown = shown.is_some_and(|shown| shown.agent == summary.agent);
                     let marked = model.agent_dock.follow.is_marked(&summary.agent);
-                    tab(summary, is_shown, marked, cx)
+                    tab(summary, is_shown, marked, named, cx)
                 }))
                 .when(overflow > 0, |row| {
                     row.child(
@@ -793,65 +903,32 @@ fn expanded_dock(
                     )
                 }),
         )
-        .when_some(
-            (model.active_view() == AppView::Agents
-                && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas)
-                .then(|| {
-                    model
-                        .pipelines_v4
-                        .selected_pipeline_id()
-                        .map(str::to_string)
-                })
-                .flatten(),
-            |header, pid| {
-                let title = model
-                    .pipelines_v4
-                    .tile(&pid)
-                    .map(|t| t.title.clone())
-                    .unwrap_or(pid);
-                header
-                    .child(
-                        div()
-                            .id("agent-dock-pipeline-filter")
-                            .debug_selector(|| "agent-dock-pipeline-filter".into())
-                            .flex_shrink_0()
-                            .px_2()
-                            .py(px(2.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme::border())
-                            .bg(theme::surface_raised())
-                            .text_size(px(10.0))
-                            .text_color(theme::text_muted())
-                            .child(format!("Pipeline · {title}")),
-                    )
-                    .child(crate::widgets::btn(
-                        "agent-dock-all-terminals",
-                        "All terminals",
-                        crate::widgets::ButtonVariant::Ghost,
-                        true,
-                        cx,
-                        |model, cx| {
-                            model.select_pipelines_tab(
-                                crate::pipelines_v4::PipelinesTab::Terminals,
-                                cx,
-                            );
-                        },
-                    ))
-            },
-        )
+        .when(on_canvas, |header| {
+            header.child(crate::widgets::small_btn(
+                "agent-dock-all-terminals",
+                "All terminals",
+                crate::widgets::ButtonVariant::Ghost,
+                true,
+                cx,
+                |model, _, cx| {
+                    model.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Terminals, cx);
+                },
+            ))
+        })
         .when_some(chip, |header, label| {
             header.child(switch_chip("agent-dock-switch-chip", &label, cx))
         })
         .when_some(place, |header, place| header.child(run_chip(place, cx)))
         .child(agent_follow_control("agent-dock-follow", following, cx))
         .when_some(
-            shown.map(|summary| summary.agent.clone()),
+            shown
+                .filter(|_| !on_canvas)
+                .map(|summary| summary.agent.clone()),
             |header, agent| {
                 header.child(dock_button(
                     "agent-dock-open",
                     Icon::Bot,
-                    crate::widgets::Tooltip::new("Open in Agents"),
+                    crate::widgets::Tooltip::new("Show it on the canvas"),
                     cx,
                     move |model, _, cx| model.open_agent_in_agents(agent.clone(), cx),
                 ))
@@ -875,10 +952,16 @@ fn expanded_dock(
     let body = match shown {
         None => div()
             .flex_1()
-            .p_2()
-            .text_xs()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
             .text_color(theme::text_muted())
-            .child("No agent activity yet")
+            .child(if on_canvas {
+                "No agent of this pipeline has a terminal yet."
+            } else {
+                "No agent has worked yet."
+            })
             .into_any_element(),
         Some(summary) if summary.api => api_lines(model, summary, "agent-dock-api", cx),
         Some(summary) => {
@@ -909,20 +992,23 @@ fn expanded_dock(
         .size_full()
         .min_h_0()
         .child(header)
-        .child(
-            div()
-                .id("agent-dock-now")
-                .debug_selector(|| "agent-dock-now".into())
-                .h(px(24.0))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .px_2()
-                .text_xs()
-                .text_color(theme::text_muted())
-                .truncate()
-                .child(now_line),
-        )
+        // A console says this on its own first line.
+        .when(shown.is_some_and(|summary| summary.api), |dock| {
+            dock.child(
+                div()
+                    .id("agent-dock-now")
+                    .debug_selector(|| "agent-dock-now".into())
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px(px(12.0))
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .truncate()
+                    .child(now_line),
+            )
+        })
         .child(
             div()
                 .id("agent-dock-console")
@@ -931,8 +1017,6 @@ fn expanded_dock(
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .px_1()
-                .pb_1()
                 .child(body),
         )
         .into_any_element()
@@ -970,15 +1054,20 @@ pub(crate) fn agent_follow_control(
         .flex_shrink_0()
         .items_center()
         .gap_1()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_xs()
+        .h(px(26.0))
+        .px(px(8.0))
+        .rounded(px(theme::RADIUS_BTN))
+        .text_size(px(12.5))
         .text_color(if following {
             theme::success()
         } else {
             theme::accent()
         })
+        .tooltip(crate::widgets::text_tooltip(if following {
+            "The terminal follows whoever has the turn"
+        } else {
+            "Follow whoever has the turn again"
+        }))
         .when(!following, |control| {
             control
                 .cursor_pointer()
@@ -990,11 +1079,7 @@ pub(crate) fn agent_follow_control(
         } else {
             theme::text_subtle()
         }))
-        .child(if following {
-            "Following"
-        } else {
-            "Pinned · Resume following"
-        })
+        .child(if following { "Following" } else { "Follow" })
         .into_any_element()
 }
 

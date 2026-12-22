@@ -1,52 +1,58 @@
-//! Sublayer 4B `Pipelines` actions, persistence bindings, offline fixtures, and Layer 3 bridges.
+//! What the developer changes on the `Pipelines` screen: definitions, agents, instructions,
+//! personal skills, the files of a paused stage and the processes that run.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use gpui::{AppContext as _, Context, Window};
 use ikore_contracts::custom_pipeline::{StepAgent, StepTransport};
 use ikore_contracts::identity::AgentId;
 use ikore_contracts::loop_contract::{LoopConfigV1, LoopSessionMode, LoopTriggersV1};
 use ikore_contracts::pipeline_file::{
-    ActionNodeKind, ActionNodeV1, AgentBlockV1, AgentCheckpointV1, AgentLinkV1, AgentPermissionsV1,
-    LinkKind, PathScopeV1, PipelineFileV1, PortTrigger,
+    AgentBlockV1, AgentCheckpointV1, AgentLinkV1, AgentPermissionsV1, LinkKind, PathScopeV1,
+    PipelineFileV1,
 };
-use ikore_core::host::resources::{
-    DetailedResourceSnapshot, LightResourceSnapshot, MemoryMetric, OwnerKind, OwnerResourceUsage,
-    ProcessIdentity, ResourceBand, SubsystemKind, SubsystemRestartOutcome, SystemMemory,
-    TerminationOutcome,
-};
+use ikore_core::host::resources::{SubsystemRestartOutcome, TerminationOutcome};
+use ikore_core::orchestration::catalog::STAGES;
 use ikore_core::persistence_service::{
-    EditAndApproveStagedCandidateOutcome, EditAndApproveStagedCandidateRequest,
-    StagedCandidateFile, StagedFileEdit,
+    CancelPulsationJobsRequest, EditAndApproveStagedCandidateRequest, StagedCandidateFile,
+    StagedFileEdit,
 };
-use ikore_core::pipeline_files::execution::{ExecutionStatus, NodeStatus};
 use ikore_core::pipeline_files::registry::{
-    DefinitionState, DefinitionStorage, SavePipelineDefinitionOutcome,
-    SavePipelineDefinitionRequest,
+    DefinitionChangeOutcome, DefinitionState, DefinitionStorage, SavePipelineDefinitionOutcome,
+    SavePipelineDefinitionRequest, definition_relative_path,
 };
 use ikore_core::pipeline_files::{
-    AddGenericOutcome, AddGenericRequest, NodeEditSaved, NodeEditStart, serialize_pipeline_yaml,
+    AddGenericOutcome, AddGenericRequest, NodeEditSaved, NodeEditStart, parse_pipeline_file,
+    serialize_pipeline_yaml,
 };
-use ikore_core::terminals::TerminalRunStatus;
+use ikore_core::terminals::{TerminalEvent, TerminalRun, TerminalRunStatus};
 
-use crate::app_model::AppModel;
-use crate::pipelines_v4::{
-    AgentInstructionsEditor, ExecutionTabItem, GridTileKind, InterPipelineArrow, NodeRuntimeView,
-    PipelineTileEntry, PipelinesLocalLayout, PipelinesTab, PipelinesZoom, ResourceActionConfirm,
-    ResourceConfirmKind, SkillsChestStore, StagedEditApproveState, TerminalTileEntry, TileUrgency,
+use super::{
+    AgentInstructionsEditor, GridTileKind, IMPLEMENTATION, PendingReformat, PipelineTileEntry,
+    PipelinesLocalLayout, PipelinesTab, PipelinesZoom, ResourceActionConfirm, ResourceConfirmKind,
+    SkillsChestStore, StagedEditApproveState, TerminalTileEntry, TileUrgency, UnsavedFile,
     WouldReformatPrompt, build_simple_pipeline_file, check_instructions_utf8_limits,
     detect_write_scope_overlaps, evaluate_preflight,
 };
+use crate::agents::AgentIdentifier;
+use crate::app_model::AppModel;
 use crate::text_input::NativeTextInput;
 use crate::work_panel::AgentInspectorTab;
 
-fn is_builtin_default_id(id: &str) -> bool {
-    id.starts_with("builtin:")
-        || matches!(id, "create-feature" | "implementation" | "bugfix" | "notes")
+/// Runs listed for each agent in `Terminals`, and lines kept of each.
+const TERMINALS_PER_AGENT: usize = 2;
+const TERMINAL_LINES: usize = 24;
+
+/// How writing a definition ended.
+enum Written {
+    /// It is in the file of this id: a default is saved under the id of its copy.
+    Saved(String),
+    /// The developer has to accept the standard form first (`F28-Q56`).
+    Asked,
+    Refused(String),
 }
 
-fn copy_id_for_builtin(id: &str) -> String {
+pub(super) fn copy_id_for_builtin(id: &str) -> String {
     if let Some(suffix) = id.strip_prefix("builtin:") {
         format!("{suffix}-copy")
     } else {
@@ -54,7 +60,7 @@ fn copy_id_for_builtin(id: &str) -> String {
     }
 }
 
-fn builtin_id_for_copy(id: &str) -> Option<String> {
+pub(super) fn builtin_id_for_copy(id: &str) -> Option<String> {
     let base = id.strip_suffix("-copy")?;
     let candidate = format!("builtin:{base}");
     if matches!(
@@ -72,15 +78,6 @@ fn builtin_id_for_copy(id: &str) -> Option<String> {
     }
 }
 
-fn urgency_from_node(status: NodeStatus) -> TileUrgency {
-    match status {
-        NodeStatus::Running => TileUrgency::Running,
-        NodeStatus::Completed | NodeStatus::Reused => TileUrgency::Done,
-        NodeStatus::Failed | NodeStatus::Interrupted => TileUrgency::Failed,
-        NodeStatus::Waiting | NodeStatus::Cancelled => TileUrgency::Idle,
-    }
-}
-
 fn urgency_from_terminal_status(status: TerminalRunStatus) -> TileUrgency {
     match status {
         TerminalRunStatus::Running | TerminalRunStatus::Starting | TerminalRunStatus::Queued => {
@@ -90,20 +87,6 @@ fn urgency_from_terminal_status(status: TerminalRunStatus) -> TileUrgency {
         TerminalRunStatus::Completed => TileUrgency::Done,
         TerminalRunStatus::Failed | TerminalRunStatus::Interrupted => TileUrgency::Failed,
         TerminalRunStatus::Cancelled => TileUrgency::Idle,
-    }
-}
-
-fn yaml_of_file(file: &PipelineFileV1) -> Result<String, String> {
-    serialize_pipeline_yaml(file)
-}
-
-fn urgency_from_execution(status: ExecutionStatus) -> TileUrgency {
-    match status {
-        ExecutionStatus::Running | ExecutionStatus::Queued => TileUrgency::Running,
-        ExecutionStatus::Paused => TileUrgency::WaitingQuota,
-        ExecutionStatus::Failed | ExecutionStatus::Interrupted => TileUrgency::Failed,
-        ExecutionStatus::Completed => TileUrgency::Done,
-        ExecutionStatus::Cancelled => TileUrgency::Idle,
     }
 }
 
@@ -211,554 +194,292 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Clears all project-scoped v4 state when switching workspaces (`H6.3`, `I39`).
+    /// Clears everything that belongs to a project when another one opens (`H6.3`, `I39`). The
+    /// personal skills and the tab on screen stay.
     pub(crate) fn reset_pipelines_v4_for_project_switch(&mut self, cx: &mut Context<Self>) {
         self.cancel_active_live_node_edit();
+        self.close_staged_edit_v4(cx);
         self.drop_pipelines_resource_view();
-        self.pipelines_v4.zoom = PipelinesZoom::Overview;
-        self.pipelines_v4.open_pipeline_tabs.clear();
-        self.pipelines_v4.tiles.clear();
-        self.pipelines_v4.inter_arrows.clear();
-        self.pipelines_v4.layout = PipelinesLocalLayout::default();
-        self.pipelines_v4.hovered_node = None;
-        self.pipelines_v4.selected_node = None;
-        self.pipelines_v4.dragging_tile = None;
-        self.pipelines_v4.dragging_node = None;
-        self.pipelines_v4.instructions_editor = None;
-        self.pipelines_v4.draft_instructions.clear();
-        self.pipelines_v4.generic_preview = None;
-        self.pipelines_v4.yaml_problems.clear();
-        self.pipelines_v4.would_reformat = None;
-        self.pipelines_v4.staged_edit_approve = None;
-        self.pipelines_v4.preflight_items.clear();
-        self.pipelines_v4.terminal_tiles.clear();
-        self.pipelines_v4.banner_notice = None;
+        let old = std::mem::replace(&mut self.pipelines_v4, super::PipelinesV4State::new(cx));
+        let state = &mut self.pipelines_v4;
+        state.active_tab = old.active_tab;
+        state.skills_chest = old.skills_chest;
+        state.stage = old.stage;
+        state.stage.reset();
+        state.staged_drafts = old.staged_drafts;
         self.hydrate_pipelines_v4_local_state(cx);
     }
 
-    /// Switches between `Canvas`, `Terminals`, and `Resources` tabs (`N179`, `I39`).
+    /// Follows the tab on screen: measuring only happens while `Resources` is open (`N179`,
+    /// `I39`).
     pub(crate) fn select_pipelines_tab(&mut self, tab: PipelinesTab, cx: &mut Context<Self>) {
         self.pipelines_v4.active_tab = tab;
-        if tab == PipelinesTab::Resources {
-            self.open_pipelines_resource_view(cx);
-        } else {
-            self.drop_pipelines_resource_view();
+        self.pipelines_v4.link_mode = None;
+        match tab {
+            PipelinesTab::Canvas => self.drop_pipelines_resource_view(),
+            PipelinesTab::Terminals => {
+                self.drop_pipelines_resource_view();
+                self.refresh_terminal_tiles(cx);
+            }
+            PipelinesTab::Resources => self.open_pipelines_resource_view(cx),
         }
         cx.notify();
     }
 
-    /// Subscribes to `ResourceView` while the `Resources` tab is visible (`I39`) and samples once.
+    /// Starts measuring what the app's processes use (`I39`).
     pub(crate) fn open_pipelines_resource_view(&mut self, cx: &mut Context<Self>) {
-        if let Some(core) = self.core.as_ref() {
-            if self.pipelines_v4.resource_view_guard.is_none() {
-                self.pipelines_v4.resource_view_guard =
-                    Some(core.persistence().open_resource_view());
-            }
-            if let Some(snap) = core.persistence().sample_resources_detailed() {
-                self.pipelines_v4.resource_snapshot = Some((*snap).clone());
-                self.pipelines_v4.cli_active_units = snap.light.active_cli_units;
-                self.pipelines_v4.cli_cap = snap.light.global_cli_cap;
-            }
-        } else if self.pipelines_v4.resource_snapshot.is_none() {
-            self.pipelines_v4.resource_snapshot = Some(offline_sample_resource_snapshot());
+        let Some(core) = self.pipelines_core() else {
+            return;
+        };
+        if self.pipelines_v4.resource_view_guard.is_none() {
+            self.pipelines_v4.resource_view_guard = Some(core.persistence().open_resource_view());
         }
-        cx.notify();
+        self.sample_pipeline_resources(cx);
+        self.schedule_resource_tick(cx);
     }
 
-    /// Refreshes live pipeline definitions, defaults, branch read-only diffs, generic agents,
-    /// and architecture drawings from Layer 3 when a backend `AppCore` is attached.
-    pub(crate) fn refresh_pipelines_v4(&mut self, cx: &mut Context<Self>) {
-        self.hydrate_pipelines_v4_local_state(cx);
-        let Some(core) = self.core.clone() else {
+    /// Measures once, off the interface thread.
+    pub(crate) fn sample_pipeline_resources(&mut self, cx: &mut Context<Self>) {
+        let Some(core) = self.pipelines_core() else {
             return;
         };
-        let Some(project_id) = self
-            .workspace
-            .read(cx)
-            .project_id
-            .as_ref()
-            .map(ToString::to_string)
-        else {
-            return;
-        };
-
-        let persistence = core.persistence();
-        let mut tiles = Vec::new();
-        let mut seen_ids = std::collections::HashSet::new();
-
-        // Optional branch read-only diff map (`R5`) when inspecting another branch.
-        let branch_defs: HashMap<String, Option<String>> =
-            if let Some(branch) = self.inspected_branch.as_deref() {
-                persistence
-                    .branch_pipeline_definitions(&project_id, branch)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|b| (b.pipeline_id, b.content_sha256))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
-
-        let load_node_runtime = |exec_id: Option<&str>| -> HashMap<String, NodeRuntimeView> {
-            let Some(eid) = exec_id else {
-                return HashMap::new();
-            };
-            let Ok(Some(view)) = persistence.pipeline_execution(eid) else {
-                return HashMap::new();
-            };
-            let mut map = HashMap::new();
-            for node in &view.nodes {
-                let summary = node
-                    .error
-                    .clone()
-                    .or_else(|| node.warning.clone())
-                    .or_else(|| node.progress.clone())
-                    .or_else(|| {
-                        node.output_text
-                            .as_ref()
-                            .and_then(|t| t.lines().next())
-                            .map(|l| l.chars().take(96).collect())
-                    })
-                    .unwrap_or_default();
-                map.insert(
-                    node.agent_id.clone(),
-                    NodeRuntimeView {
-                        status_label: node.status.as_db().to_string(),
-                        urgency: Some(urgency_from_node(node.status)),
-                        summary,
-                        ..Default::default()
-                    },
-                );
-            }
-            map
-        };
-
-        // 1. Repository / app definitions (user pipelines or customized default copies).
-        if let Ok(defs) = persistence.scan_pipeline_definitions(&project_id) {
-            for def in defs {
-                let execs = persistence
-                    .pipeline_executions(&project_id, &def.pipeline_id)
-                    .unwrap_or_default();
-                let urgency = execs
-                    .first()
-                    .map(|e| urgency_from_execution(e.status))
-                    .unwrap_or(if def.problems.is_empty() {
-                        TileUrgency::Idle
-                    } else {
-                        TileUrgency::Failed
-                    });
-                let header_badge = if !def.problems.is_empty() {
-                    format!("{} YAML issue(s)", def.problems.len())
-                } else if let Some(first) = execs.first() {
-                    format!(
-                        "{:?} · #{}",
-                        first.status,
-                        &first.id[..first.id.len().min(6)]
+        let root = self.workspace.read(cx).root_path.clone();
+        let runtime = core.runtime_handle().clone();
+        cx.spawn(async move |this, cx| {
+            let measured = runtime
+                .spawn_blocking(move || {
+                    let persistence = core.persistence();
+                    (
+                        persistence.sample_resources_detailed(),
+                        root.and_then(|root| {
+                            persistence.disk_space(std::path::Path::new(root.as_ref()))
+                        }),
                     )
-                } else {
-                    "ready".into()
-                };
-                let title = def
-                    .label
-                    .clone()
-                    .or(def.name.clone())
-                    .unwrap_or_else(|| def.pipeline_id.clone());
-                let executions = execs
-                    .iter()
-                    .take(5)
-                    .map(|e| ExecutionTabItem {
-                        execution_id: e.id.clone(),
-                        label: format!("#{}", &e.id[..e.id.len().min(6)]),
-                        urgency: urgency_from_execution(e.status),
-                        status_text: format!("{:?}", e.status),
-                    })
-                    .collect();
-                let is_default_copy = is_builtin_default_id(&def.pipeline_id)
-                    || builtin_id_for_copy(&def.pipeline_id).is_some();
-                let sha = def.content_sha256.unwrap_or_default();
-                let changed_on_branch = self.inspected_branch.is_some()
-                    && match branch_defs.get(&def.pipeline_id) {
-                        Some(b_sha) => b_sha.as_deref() != Some(sha.as_str()),
-                        None => true,
-                    };
-                let node_runtime = load_node_runtime(execs.first().map(|e| e.id.as_str()));
-                seen_ids.insert(def.pipeline_id.clone());
-                tiles.push(PipelineTileEntry {
-                    id: def.pipeline_id,
-                    title,
-                    kind: if is_default_copy {
-                        GridTileKind::DefaultPipeline
-                    } else {
-                        GridTileKind::UserPipeline
-                    },
-                    storage: def.storage,
-                    state: def.state,
-                    content_sha256: sha,
-                    urgency,
-                    header_badge,
-                    changed_on_branch,
-                    is_default_copy,
-                    file: def.file,
-                    problems: def.problems,
-                    node_runtime,
-                    executions,
-                    drawing_preview: Vec::new(),
-                });
-            }
-        }
-
-        // 2. Built-in default pipelines not yet shadowed by a local copy.
-        if let Ok(defaults) = persistence.default_pipelines(&project_id) {
-            for def in defaults {
-                let copy_id = copy_id_for_builtin(&def.pipeline_id);
-                if seen_ids.contains(&def.pipeline_id) || seen_ids.contains(&copy_id) {
-                    continue;
-                }
-                let execs = persistence
-                    .pipeline_executions(&project_id, &def.pipeline_id)
-                    .unwrap_or_default();
-                let urgency = execs
-                    .first()
-                    .map(|e| urgency_from_execution(e.status))
-                    .unwrap_or(TileUrgency::Idle);
-                let header_badge = if !def.enabled {
-                    "disabled".into()
-                } else if let Some(first) = execs.first() {
-                    format!("{:?}", first.status)
-                } else {
-                    "default".into()
-                };
-                let executions = execs
-                    .iter()
-                    .take(5)
-                    .map(|e| ExecutionTabItem {
-                        execution_id: e.id.clone(),
-                        label: format!("#{}", &e.id[..e.id.len().min(6)]),
-                        urgency: urgency_from_execution(e.status),
-                        status_text: format!("{:?}", e.status),
-                    })
-                    .collect();
-                let node_runtime = load_node_runtime(execs.first().map(|e| e.id.as_str()));
-                tiles.push(PipelineTileEntry {
-                    id: def.pipeline_id,
-                    title: def.file.name.clone(),
-                    kind: GridTileKind::DefaultPipeline,
-                    storage: DefinitionStorage::App,
-                    state: DefinitionState::Valid,
-                    content_sha256: String::new(),
-                    urgency,
-                    header_badge,
-                    changed_on_branch: false,
-                    is_default_copy: false,
-                    file: Some(def.file),
-                    problems: Vec::new(),
-                    node_runtime,
-                    executions,
-                    drawing_preview: Vec::new(),
-                });
-            }
-        }
-
-        // 3. Architecture drawings living on the exact same grid (`N184`).
-        if self.canvas.drawings.is_empty() {
-            let drawing_title = self
-                .canvas
-                .active
-                .as_ref()
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| "Architecture Map".into());
-            tiles.push(PipelineTileEntry {
-                id: "drawing:architecture".into(),
-                title: drawing_title,
-                kind: GridTileKind::ArchitectureDrawing,
-                storage: DefinitionStorage::Repository,
-                state: DefinitionState::Valid,
-                content_sha256: String::new(),
-                urgency: TileUrgency::Idle,
-                header_badge: "drawing".into(),
-                changed_on_branch: false,
-                is_default_copy: false,
-                file: None,
-                problems: Vec::new(),
-                node_runtime: HashMap::new(),
-                executions: Vec::new(),
-                drawing_preview: vec![
-                    (0.08, 0.30, 0.24, 0.38, false),
-                    (0.40, 0.24, 0.22, 0.48, false),
-                    (0.70, 0.32, 0.22, 0.34, true),
-                ],
-            });
-        } else {
-            for drawing in &self.canvas.drawings {
-                tiles.push(PipelineTileEntry {
-                    id: format!("drawing:{}", drawing.id),
-                    title: drawing.title.clone(),
-                    kind: GridTileKind::ArchitectureDrawing,
-                    storage: DefinitionStorage::Repository,
-                    state: DefinitionState::Valid,
-                    content_sha256: String::new(),
-                    urgency: TileUrgency::Idle,
-                    header_badge: format!("drawing · r{}", drawing.revision),
-                    changed_on_branch: false,
-                    is_default_copy: false,
-                    file: None,
-                    problems: Vec::new(),
-                    node_runtime: HashMap::new(),
-                    executions: Vec::new(),
-                    drawing_preview: vec![
-                        (0.08, 0.30, 0.24, 0.38, false),
-                        (0.40, 0.24, 0.22, 0.48, false),
-                        (0.70, 0.32, 0.22, 0.34, true),
-                    ],
-                });
-            }
-        }
-
-        // 4. Derive inter-pipeline overlay arrows (`N172`) from `PortTrigger::Pipelines` & `calls`.
-        let mut arrows = Vec::new();
-        for tile in &tiles {
-            let Some(file) = tile.file.as_ref() else {
-                continue;
+                })
+                .await;
+            let Ok((snapshot, disk)) = measured else {
+                return;
             };
-            if let PortTrigger::Pipelines { sources, .. } = &file.input.trigger {
-                for src in sources {
-                    arrows.push(InterPipelineArrow {
-                        from_pipeline_id: src.clone(),
-                        to_pipeline_id: tile.id.clone(),
-                        label: "handoff".into(),
-                        bidirectional: false,
-                    });
+            this.update(cx, |model, cx| {
+                let state = &mut model.pipelines_v4;
+                state.disk = disk;
+                if let Some(snapshot) = snapshot {
+                    state.cli_active_units = snapshot.light.active_cli_units;
+                    state.cli_cap = snapshot.light.global_cli_cap;
+                    state.resource_snapshot = Some((*snapshot).clone());
+                    model.refresh_terminal_tiles(cx);
                 }
-            }
-            for agent in &file.agents {
-                for call in &agent.calls {
-                    arrows.push(InterPipelineArrow {
-                        from_pipeline_id: tile.id.clone(),
-                        to_pipeline_id: call.pipeline.clone(),
-                        label: "call".into(),
-                        bidirectional: true,
-                    });
-                }
-            }
-        }
-
-        // 5. Generic agents catalog (`N12`, `N32`).
-        if let Ok(generics) = persistence.generic_agents() {
-            self.pipelines_v4.generic_agents = generics;
-        }
-
-        // 6. Live simultaneous `Terminals` tab tiles populated from real agent runs (`H6.1`).
-        if let Some(snapshot) = self.agents.read(cx).snapshot.as_ref() {
-            let mut live_terminals = Vec::new();
-            let push_runs = |out: &mut Vec<TerminalTileEntry>,
-                             runs: &[ikore_core::terminals::TerminalRun],
-                             events: &[ikore_core::terminals::TerminalEvent],
-                             default_label: &str,
-                             pipeline_id: &str,
-                             agent_id: &str| {
-                for run in runs.iter().take(2) {
-                    let backend_label = match (&run.backend, &run.model) {
-                        (Some(b), Some(m)) => format!("{b:?} · {m}"),
-                        (Some(b), None) => format!("{b:?}"),
-                        _ => "cli".into(),
-                    };
-                    let lines: Vec<String> = events
-                        .iter()
-                        .filter(|e| e.run_id == run.id && !e.content.trim().is_empty())
-                        .rev()
-                        .take(3)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .map(|e| e.content.lines().next().unwrap_or_default().to_string())
-                        .collect();
-                    let exec_id = run
-                        .pulsation_id
-                        .clone()
-                        .or_else(|| run.job_id.clone())
-                        .unwrap_or_else(|| run.id.clone());
-                    out.push(TerminalTileEntry {
-                        run_id: run.id.clone(),
-                        execution_id: exec_id.clone(),
-                        execution_label: format!(
-                            "{default_label} #{}",
-                            &exec_id[..exec_id.len().min(6)]
-                        ),
-                        pipeline_id: pipeline_id.to_string(),
-                        agent_id: agent_id.to_string(),
-                        agent_name: default_label.to_string(),
-                        backend_label,
-                        urgency: urgency_from_terminal_status(run.status),
-                        status_label: run.status.as_str().to_string(),
-                        lines,
-                    });
-                }
-            };
-            for ag in &snapshot.agents {
-                let role_name = format!("{:?}", ag.config.agent_role);
-                push_runs(
-                    &mut live_terminals,
-                    &ag.recent_runs,
-                    &ag.recent_events,
-                    &role_name,
-                    "implementation",
-                    &role_name.to_ascii_lowercase(),
-                );
-            }
-            for slot in &snapshot.automation_slots {
-                let pid = slot.slot.id.split('/').next().unwrap_or("implementation");
-                let aid = slot
-                    .slot
-                    .id
-                    .split('/')
-                    .nth(1)
-                    .unwrap_or(slot.slot.label.as_str());
-                push_runs(
-                    &mut live_terminals,
-                    &slot.recent_runs,
-                    &slot.recent_events,
-                    &slot.slot.label,
-                    pid,
-                    aid,
-                );
-            }
-            for slot in &snapshot.free_form_slots {
-                push_runs(
-                    &mut live_terminals,
-                    &slot.recent_runs,
-                    &slot.recent_events,
-                    &slot.slot.label,
-                    "free-form",
-                    &slot.slot.id,
-                );
-            }
-            self.pipelines_v4.terminal_tiles = live_terminals;
-        }
-
-        // 7. Surface any pending `loop_exhausted` checkpoint for `F28-Q58`.
-        if let Ok(Some((_, _, exec_id, _))) =
-            persistence.pending_loop_exhausted_checkpoint(&project_id)
-        {
-            let target_pid = persistence
-                .pipeline_execution(&exec_id)
-                .ok()
-                .flatten()
-                .map(|v| v.pipeline_id)
-                .unwrap_or_else(|| "implementation".into());
-            if let Some(tile) = tiles
-                .iter_mut()
-                .find(|t| t.id == target_pid || t.id == "implementation")
-            {
-                tile.urgency = TileUrgency::NeedsYou;
-                tile.header_badge = "needs you · loop exhausted".into();
-            }
-        }
-
-        self.pipelines_v4.tiles = tiles;
-        self.pipelines_v4.inter_arrows = arrows;
-        self.recompute_v4_preflight(cx);
-        cx.notify();
-    }
-
-    /// Recomputes pre-flight warnings/blockers for the currently opened pipeline (`4B` §4.3).
-    pub(crate) fn recompute_v4_preflight(&mut self, cx: &gpui::App) {
-        let Some(pid) = self.pipelines_v4.selected_pipeline_id().map(str::to_string) else {
-            self.pipelines_v4.preflight_items.clear();
-            return;
-        };
-        let Some(file) = self.pipelines_v4.tile(&pid).and_then(|t| t.file.clone()) else {
-            self.pipelines_v4.preflight_items.clear();
-            return;
-        };
-        let branch_readonly = self.inspected_branch.is_some();
-        let now = chrono::Utc::now();
-        let quota_pct = self
-            .quota
-            .overview
-            .as_ref()
-            .and_then(|ov| {
-                ov.backends
-                    .iter()
-                    .filter_map(|q| q.tightest(now))
-                    .map(|w| w.used_percent)
-                    .reduce(f64::max)
+                cx.notify();
             })
-            .map(|pct| pct.round().clamp(0.0, 100.0) as u8);
-        let _ = cx;
-        self.pipelines_v4.preflight_items = evaluate_preflight(
-            &file,
-            &[],
-            quota_pct,
-            self.pipelines_v4.cli_active_units,
-            self.pipelines_v4.cli_cap,
-            branch_readonly,
-            true,
-        );
+            .ok();
+        })
+        .detach();
     }
 
-    /// Opens a pipeline or architecture drawing from the overview grid (`620 ms` zoom flight, `N175`).
-    pub(crate) fn open_pipeline_in_v4(
-        &mut self,
-        tile_id: String,
-        execution_id: Option<String>,
-        viewport_extent: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let kind = self
-            .pipelines_v4
-            .tile(&tile_id)
-            .map(|t| t.kind)
-            .unwrap_or(GridTileKind::UserPipeline);
-        self.pipelines_v4.active_tab = PipelinesTab::Canvas;
-        self.drop_pipelines_resource_view();
-        if kind == GridTileKind::ArchitectureDrawing {
-            self.pipelines_v4.zoom = PipelinesZoom::InsideDrawing {
-                drawing_id: tile_id,
-            };
-            self.refresh_canvas(cx);
-        } else {
-            self.pipelines_v4.zoom_into_pipeline(
-                tile_id.clone(),
-                execution_id,
-                viewport_extent,
-                Instant::now(),
+    /// The terminals of every agent that works or just worked, by run (`N164`).
+    pub(crate) fn refresh_terminal_tiles(&mut self, cx: &mut Context<Self>) {
+        if self.pipelines_v4.demo {
+            return;
+        }
+        let Some(snapshot) = self.agents.read(cx).snapshot.clone() else {
+            return;
+        };
+        let (project, _) = self
+            .open_project_id(cx)
+            .map(|id| self.sidebar_project_name(&id, cx))
+            .unwrap_or_default();
+        let mut tiles = Vec::new();
+        let mut add = |runs: &[TerminalRun],
+                       events: &[TerminalEvent],
+                       pipeline_id: &str,
+                       agent_id: &str,
+                       label: &str| {
+            for run in runs.iter().take(TERMINALS_PER_AGENT) {
+                tiles.push(self.terminal_tile(
+                    run,
+                    events,
+                    &project,
+                    (pipeline_id, agent_id, label),
+                ));
+            }
+        };
+        for agent in &snapshot.agents {
+            let role = agent.config.agent_role;
+            let stage = STAGES
+                .iter()
+                .find(|(_, _, stage_role)| *stage_role == role)
+                .map(|(_, stage, _)| stage.to_ascii_lowercase());
+            let id = stage.unwrap_or_else(|| role.as_str().replace('_', "-"));
+            add(
+                &agent.recent_runs,
+                &agent.recent_events,
+                IMPLEMENTATION,
+                &id,
+                &super::blocks::readable_id(&id),
             );
-            self.agents.update(cx, |agents, _| {
-                agents.selected_pipeline = Some(tile_id);
-            });
-            self.recompute_v4_preflight(cx);
         }
-        cx.notify();
-    }
-
-    /// Closes one open pipeline tab from the top strip (`R4`), returning to Overview if active.
-    pub(crate) fn close_pipeline_tab_v4(&mut self, pipeline_id: &str, cx: &mut Context<Self>) {
-        self.pipelines_v4
-            .open_pipeline_tabs
-            .retain(|id| id != pipeline_id);
-        if self.pipelines_v4.selected_pipeline_id() == Some(pipeline_id) {
-            self.cancel_active_live_node_edit();
-            self.pipelines_v4
-                .zoom_out_to_overview(1000.0, Instant::now());
-            self.sync_viewing_execution(cx);
+        for slot in &snapshot.automation_slots {
+            // A stage verifier belongs to the stage it checks, not to a pipeline of its own.
+            let (pipeline, agent) = match AgentIdentifier::from_automation_slot(&slot.slot.id) {
+                Some(AgentIdentifier::PipelineStep {
+                    pipeline_id,
+                    step_id,
+                }) => (pipeline_id, step_id),
+                _ => (IMPLEMENTATION.to_owned(), slot.slot.id.clone()),
+            };
+            add(
+                &slot.recent_runs,
+                &slot.recent_events,
+                &pipeline,
+                &agent,
+                &slot.slot.label,
+            );
         }
+        for slot in &snapshot.free_form_slots {
+            add(
+                &slot.recent_runs,
+                &slot.recent_events,
+                "",
+                &slot.slot.id,
+                &slot.slot.label,
+            );
+        }
+        tiles.sort_by_key(|tile| tile.urgency);
+        self.pipelines_v4.terminal_tiles = tiles;
         cx.notify();
     }
 
-    /// Zooms back out to the overview grid (`560 ms`, `N175`, `Esc`).
-    pub(crate) fn zoom_out_pipelines_v4(&mut self, viewport_extent: f32, cx: &mut Context<Self>) {
-        self.cancel_active_live_node_edit();
-        self.pipelines_v4
-            .zoom_out_to_overview(viewport_extent, Instant::now());
-        self.sync_viewing_execution(cx);
-        cx.notify();
+    fn terminal_tile(
+        &self,
+        run: &TerminalRun,
+        events: &[TerminalEvent],
+        project: &str,
+        (pipeline_id, agent_id, label): (&str, &str, &str),
+    ) -> TerminalTileEntry {
+        let state = &self.pipelines_v4;
+        let tile = state.tile(pipeline_id);
+        let owner = run
+            .pulsation_id
+            .clone()
+            .or_else(|| {
+                tile.and_then(|tile| tile.executions.first())
+                    .map(|run| run.execution_id.clone())
+            })
+            .unwrap_or_else(|| run.id.clone());
+        let title = tile.map_or(label, |tile| tile.title.as_str());
+        let (execution_label, _, elapsed) = self.sidebar_run_name(&owner, title);
+        let block = tile.and_then(|tile| {
+            tile.file
+                .as_ref()?
+                .agents
+                .iter()
+                .find(|agent| agent.id.as_str() == agent_id)
+        });
+        let (agent_name, role) =
+            block.map_or_else(|| (label.to_owned(), None), super::blocks::agent_title);
+        let mut lines: Vec<String> = events
+            .iter()
+            .rev()
+            .filter(|event| event.run_id == run.id)
+            .flat_map(|event| event.content.lines().rev())
+            .map(str::trim_end)
+            .filter(|line| !line.trim().is_empty())
+            .take(TERMINAL_LINES)
+            .map(|line| line.chars().take(240).collect())
+            .collect();
+        lines.reverse();
+        let urgency = urgency_from_terminal_status(run.status);
+        let usage = state.resource_snapshot.as_ref().and_then(|snapshot| {
+            let owner_id = format!("terminal:{}", run.id);
+            let owner = snapshot
+                .light
+                .owners
+                .iter()
+                .find(|owner| owner.owner_id == owner_id)?;
+            Some((owner.cpu_percent as f32, owner.working_set_bytes))
+        });
+        TerminalTileEntry {
+            run_id: run.id.clone(),
+            execution_id: owner,
+            execution_label,
+            project: project.to_owned(),
+            elapsed: elapsed.or_else(|| {
+                crate::time::elapsed_since(run.started_at.as_deref().unwrap_or(&run.created_at))
+            }),
+            background: block.is_none() && !pipeline_id.is_empty(),
+            pipeline_id: pipeline_id.to_owned(),
+            agent_id: agent_id.to_owned(),
+            agent_name,
+            role: role.unwrap_or_default(),
+            model: run
+                .observed_model
+                .clone()
+                .or_else(|| run.model.clone())
+                .or_else(|| run.backend.map(|backend| backend.as_str().to_owned()))
+                .unwrap_or_default(),
+            urgency,
+            status_label: super::run_panel::state_text(urgency).to_owned(),
+            lines,
+            usage,
+        }
     }
 
-    /// Animates fit-to-screen (`380 ms`, `N175`).
-    pub(crate) fn fit_pipelines_v4(&mut self, viewport_extent: f32, cx: &mut Context<Self>) {
-        self.pipelines_v4
-            .fit_camera(viewport_extent, Instant::now());
-        cx.notify();
+    /// Checks what could stop the pipeline on screen before it runs (`4B` §4.3).
+    pub(crate) fn recompute_v4_preflight(&mut self, cx: &gpui::App) {
+        let state = &self.pipelines_v4;
+        let file = state
+            .selected_pipeline_id()
+            .and_then(|id| state.tile(id))
+            .filter(|tile| !tile.fixed)
+            .and_then(|tile| tile.file.clone());
+        let quota = self
+            .tightest_quota(cx)
+            .map(|(_, used, _)| used.round().clamp(0.0, 100.0) as u8);
+        self.pipelines_v4.preflight_items = file
+            .map(|file| {
+                evaluate_preflight(
+                    &file,
+                    &self.pipelines_v4.allowed_models,
+                    quota,
+                    self.pipelines_v4.cli_active_units,
+                    self.pipelines_v4.cli_cap,
+                    self.inspected_branch.is_some(),
+                    true,
+                )
+            })
+            .unwrap_or_default();
+    }
+
+    /// Shows the demonstration of another branch (`N49`), or of the active one.
+    pub(crate) fn show_demo_branch(&mut self) {
+        let branch = self.inspected_branch.clone();
+        if branch.is_none() && !self.pipelines_v4.demo_on_branch {
+            return;
+        }
+        self.pipelines_v4.demo_on_branch = branch.is_some();
+        let mut files = branch
+            .as_deref()
+            .map(super::demo::branch_files)
+            .unwrap_or_default();
+        let mut tiles = super::demo::tiles();
+        if branch.is_some() {
+            for tile in &mut tiles {
+                tile.executions.clear();
+                tile.node_runtime.clear();
+                let file = files.remove(&tile.id).or_else(|| tile.file.clone());
+                super::load::show_branch_file(tile, file, None);
+            }
+        }
+        self.pipelines_v4.tiles = tiles;
+    }
+
+    /// The runs of the demonstration, open in the dock.
+    pub(crate) fn show_demo_runs_in_dock(&mut self, runs: &[TerminalRun], cx: &mut Context<Self>) {
+        for run in runs {
+            if let Some(agent) = AgentIdentifier::from_automation_slot(&run.slot_id) {
+                self.focus_agent_in_dock(agent, Some(run.id.clone()), cx);
+            }
+        }
     }
 
     /// Swaps a tile into `(target_col, target_row)` in the overview grid (`R3`) and persists locally (`N182`).
@@ -782,231 +503,156 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Moves an agent node freely on the canvas (`N160`) and persists locally (`N182`, never repo YAML).
-    pub(crate) fn move_pipeline_node_v4(
-        &mut self,
-        pipeline_id: &str,
-        agent_id: &str,
-        pos: [f32; 2],
-        cx: &mut Context<Self>,
-    ) {
-        self.pipelines_v4.layout.set_node_pos(
-            pipeline_id,
-            agent_id,
-            [pos[0].max(16.0), pos[1].max(24.0)],
-        );
-        self.persist_pipelines_local_layout(cx);
-        cx.notify();
-    }
-
-    /// Creates a new repository pipeline scaffold (`M5.1`), saves to `.ikore/pipelines/<id>.yaml`
-    /// when a live backend is attached, and zooms directly into its editable graph.
+    /// Creates a pipeline in `.ikore/pipelines/`, ready to edit, and opens it (`M5.1`).
     pub(crate) fn create_new_v4_pipeline(&mut self, cx: &mut Context<Self>) {
-        if self.inspected_branch.is_some() {
-            self.pipelines_v4.banner_notice = Some((
-                "Inspecting another branch read-only. Return to the active branch to create a pipeline.".into(),
-                true,
-            ));
-            cx.notify();
+        if self.refuse_on_other_branch(cx) {
             return;
         }
-        let mut n = 1usize;
-        while self
-            .pipelines_v4
-            .tiles
-            .iter()
-            .any(|t| t.id == format!("custom-pipeline-{n}"))
-        {
-            n += 1;
-        }
-        let new_id = format!("custom-pipeline-{n}");
-        let title = format!("Custom Pipeline {n}");
+        let number = (1..)
+            .find(|n| {
+                self.pipelines_v4
+                    .tile(&format!("custom-pipeline-{n}"))
+                    .is_none()
+            })
+            .unwrap_or(1);
+        let id = format!("custom-pipeline-{number}");
+        let title = format!("Custom pipeline {number}");
         let file = build_simple_pipeline_file(
             &title,
             vec![
                 mk_agent(
-                    "intake",
-                    "Intake",
+                    "plan",
+                    "Plan",
                     "codex",
                     "gpt-5.4",
-                    "Inspect the incoming request and outline the step plan.",
+                    "Read the request and write the steps to take.",
                     &[],
                     false,
                     None,
                     &[],
                 ),
                 mk_agent(
-                    "worker",
-                    "Worker",
+                    "work",
+                    "Work",
                     "codex",
                     "gpt-5.4",
-                    "Execute the scoped work and summarize verifiable evidence.",
+                    "Do the planned work and say how it was checked.",
                     &["src"],
                     true,
                     None,
                     &[],
                 ),
             ],
-            vec![mk_link("intake", "worker", LinkKind::Forward, Some("plan"))],
+            vec![mk_link("plan", "work", LinkKind::Forward, None)],
             Vec::new(),
-            vec![AgentId::try_from("intake".to_string()).expect("valid static id")],
+            vec![AgentId::try_from("plan".to_string()).expect("valid static id")],
             Vec::new(),
         );
-
-        let mut content_sha256 = String::new();
-        let mut saved_file = Some(file.clone());
-        if let (Some(core), Some(project_id)) = (
-            self.core.clone(),
-            self.workspace
-                .read(cx)
-                .project_id
-                .as_ref()
-                .map(ToString::to_string),
-        ) && let Ok(yaml) = yaml_of_file(&file)
-        {
-            match core
-                .persistence()
-                .save_pipeline_definition(SavePipelineDefinitionRequest {
-                    project_id,
-                    pipeline_id: new_id.clone(),
-                    yaml,
-                    expected_sha256: None,
-                }) {
-                Ok(SavePipelineDefinitionOutcome::Saved { definition }) => {
-                    content_sha256 = definition.content_sha256.unwrap_or_default();
-                    saved_file = definition.file;
-                }
-                Ok(SavePipelineDefinitionOutcome::Invalid { problems }) => {
-                    self.pipelines_v4.yaml_problems = problems;
-                    cx.notify();
-                    return;
-                }
-                Ok(SavePipelineDefinitionOutcome::Conflict { .. }) => {
-                    self.pipelines_v4.banner_notice = Some((
-                        "A pipeline with this ID already exists on disk.".into(),
-                        true,
-                    ));
-                    cx.notify();
-                    return;
-                }
-                Err(err) => {
-                    self.pipelines_v4.banner_notice =
-                        Some((format!("Could not create pipeline: {err}"), true));
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-
         self.pipelines_v4.tiles.push(PipelineTileEntry {
-            id: new_id.clone(),
-            title,
+            id: id.clone(),
+            title: title.clone(),
             kind: GridTileKind::UserPipeline,
             storage: DefinitionStorage::Repository,
             state: DefinitionState::Valid,
-            content_sha256,
+            content_sha256: String::new(),
             urgency: TileUrgency::Idle,
-            header_badge: "ready".into(),
+            header_badge: "never ran".into(),
             changed_on_branch: false,
             is_default_copy: false,
-            file: saved_file,
+            fixed: false,
+            file: Some(file.clone()),
             problems: Vec::new(),
             node_runtime: HashMap::new(),
             executions: Vec::new(),
-            drawing_preview: Vec::new(),
+            drawing: None,
         });
-        self.pipelines_v4.banner_notice = Some((
-            format!("Created `{new_id}` under .ikore/pipelines/{new_id}.yaml."),
-            false,
-        ));
-        self.open_pipeline_in_v4(new_id, None, 1000.0, cx);
+        if self.save_pipeline_file(&id, file, cx) {
+            self.pipelines_v4.banner_notice = Some((
+                format!("{title} was created in .ikore/pipelines/{id}.yaml."),
+                false,
+            ));
+            self.open_pipeline_in_v4(id, None, cx);
+        } else {
+            self.pipelines_v4.tiles.retain(|tile| tile.id != id);
+        }
     }
 
-    /// Adds a new agent block directly ahead of the rightmost existing node (`N160`, `M5.2`).
+    /// Another branch is shown to be read (`N49`): an edit there says why it does nothing.
+    fn refuse_on_other_branch(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(branch) = self.inspected_branch.clone() else {
+            return false;
+        };
+        self.pipelines_v4.banner_notice = Some((
+            format!("You are looking at {branch}. Go back to your branch to change pipelines."),
+            true,
+        ));
+        cx.notify();
+        true
+    }
+
+    /// Adds an agent right after the last block and opens it (`N160`, `M5.2`). It reaches the
+    /// file when the developer saves its instructions.
     pub(crate) fn add_agent_to_v4_pipeline(&mut self, pipeline_id: &str, cx: &mut Context<Self>) {
-        if self.inspected_branch.is_some() {
-            self.pipelines_v4.banner_notice = Some((
-                "Inspecting another branch read-only. Return to the active branch to edit.".into(),
-                true,
-            ));
-            cx.notify();
+        if self.refuse_on_other_branch(cx) {
             return;
         }
-        let existing_ids: Vec<String> = self
+        let Some(mut file) = self
             .pipelines_v4
             .tile(pipeline_id)
-            .and_then(|t| t.file.as_ref())
-            .map(|f| f.agents.iter().map(|a| a.id.as_str().to_string()).collect())
-            .unwrap_or_default();
-        let mut next_num = existing_ids.len() + 1;
-        while existing_ids
-            .iter()
-            .any(|id| id == &format!("agent-{next_num}"))
-        {
-            next_num += 1;
-        }
-        let new_id_str = format!("agent-{next_num}");
-        let Ok(agent_id) = AgentId::try_from(new_id_str.clone()) else {
+            .filter(|tile| tile.is_editable())
+            .and_then(|tile| tile.file.clone())
+        else {
             return;
         };
-        let spawn = self
-            .pipelines_v4
-            .layout
-            .spawn_ahead_pos(pipeline_id, &existing_ids);
-        let prev_id = existing_ids.last().cloned();
-        if let Some(tile) = self.pipelines_v4.tile_mut(pipeline_id)
-            && let Some(file) = tile.file.as_mut()
-        {
-            file.agents.push(AgentBlockV1 {
-                id: agent_id.clone(),
-                display_name: Some(format!("Agent {next_num}")),
-                instructions:
-                    "Describe this step's fixed methodology. Case reports arrive per run.".into(),
-                agent: StepAgent {
-                    transport: StepTransport::Cli,
-                    backend: Some("codex".into()),
-                    model: Some("gpt-5.4".into()),
-                    model_profile: None,
-                    thinking_level: "medium".into(),
-                    api_route_id: None,
-                },
-                permissions: AgentPermissionsV1::default(),
-                limits: Default::default(),
-                loop_config: None,
-                fallback: Default::default(),
-                produces_summary: false,
-                allow_cli_subagents: false,
-                checkpoint: None,
-                calls: Vec::new(),
-            });
-            if let Some(prev) = prev_id
-                && let Ok(from_id) = AgentId::try_from(prev)
-            {
-                file.links.push(AgentLinkV1 {
-                    from: from_id,
-                    to: agent_id,
-                    kind: LinkKind::Forward,
-                    artifact: Some("handoff".into()),
-                });
-            }
+        let number = (file.agents.len() + 1..)
+            .find(|n| {
+                let id = format!("agent-{n}");
+                file.agents.iter().all(|agent| agent.id.as_str() != id)
+            })
+            .unwrap_or(1);
+        let id = format!("agent-{number}");
+        let place = self.pipelines_v4.layout.spawn_ahead_pos(pipeline_id, &file);
+        let previous = file.agents.last().map(|agent| agent.id.as_str().to_owned());
+        file.agents.push(mk_agent(
+            &id,
+            &format!("Agent {number}"),
+            "codex",
+            "gpt-5.4",
+            "Say how this step always works. What each run is about arrives with the run.",
+            &[],
+            false,
+            None,
+            &[],
+        ));
+        // The result goes on as text: a named artifact would need its type in the file.
+        if let Some(previous) = previous {
+            file.links
+                .push(mk_link(&previous, &id, LinkKind::Forward, None));
+        }
+        if let Some(tile) = self.pipelines_v4.tile_mut(pipeline_id) {
+            tile.file = Some(file.clone());
+            let base_sha256 = tile.content_sha256.clone();
+            self.pipelines_v4
+                .unsaved_files
+                .insert(pipeline_id.to_owned(), UnsavedFile { file, base_sha256 });
         }
         self.pipelines_v4
             .layout
-            .set_node_pos(pipeline_id, &new_id_str, spawn);
+            .set_node_pos(pipeline_id, &id, place);
         self.persist_pipelines_local_layout(cx);
-        self.open_v4_agent_inspector(pipeline_id.to_string(), new_id_str, None, cx);
-        // Mark the newly added block dirty so Save immediately writes it to repository YAML.
-        if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-            ed.original_text.clear();
-            ed.feedback = Some((
-                "New agent added. Review instructions and click Save to persist to YAML.".into(),
+        self.open_v4_agent_inspector(pipeline_id.to_owned(), id, None, cx);
+        // The new block is not in the file yet, so its instructions already count as a change.
+        if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+            editor.original_text.clear();
+            editor.feedback = Some((
+                "New agent. Review its instructions and save to write it to the file.".into(),
                 false,
             ));
         }
         cx.notify();
     }
 
-    /// Opens Level-3 agent inspector in the accumulable right work panel (`N174`, `N161`, `4B` §4.1).
+    /// Opens an agent in the right panel, next to the ones already open (`N174`, `N161`).
     pub(crate) fn open_v4_agent_inspector(
         &mut self,
         pipeline_id: String,
@@ -1014,520 +660,549 @@ impl AppModel {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        self.pipelines_v4.selected_node = Some((pipeline_id.clone(), agent_id.clone()));
-        let Some((label, status, model_name, instructions, summary)) =
+        let Some((name, tab, instructions)) =
             self.pipelines_v4.tile(&pipeline_id).and_then(|tile| {
-                let file = tile.file.as_ref()?;
-                let block = file.agents.iter().find(|a| a.id.as_str() == agent_id)?;
-                let rt = tile.node_runtime.get(&agent_id);
-                let label = block
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| block.id.as_str().to_string());
-                let status = rt
-                    .map(|r| r.status_label.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Ready".into());
-                let model_name = match (&block.agent.backend, &block.agent.model) {
-                    (Some(b), Some(m)) => format!("{b} · {m}"),
-                    (Some(b), None) => b.clone(),
-                    _ => "Project default".into(),
-                };
-                let summary = rt
-                    .map(|r| r.summary.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| {
-                        "Click Edit instructions to inspect or customize this step.".into()
-                    });
+                let block = tile
+                    .file
+                    .as_ref()?
+                    .agents
+                    .iter()
+                    .find(|agent| agent.id.as_str() == agent_id)?;
+                let run = tile.node_runtime.get(&agent_id);
+                let (label, role) = super::blocks::agent_title(block);
                 Some((
-                    label,
-                    status,
-                    model_name,
+                    label.clone(),
+                    AgentInspectorTab {
+                        key: format!("v4:{pipeline_id}:{agent_id}"),
+                        label,
+                        role: role.unwrap_or_else(|| tile.title.clone()),
+                        status: run.map(|run| run.status_label.clone()).unwrap_or_default(),
+                        model: super::blocks::model_label(block),
+                        summary: run.map(|run| run.summary.clone()).unwrap_or_default(),
+                    },
                     block.instructions.clone(),
-                    summary,
                 ))
             })
         else {
             return;
         };
-
-        let key = format!("v4:{pipeline_id}:{agent_id}");
-        self.work_panel.open_agent_tab(AgentInspectorTab {
-            key,
-            label,
-            role: agent_id.clone(),
-            status,
-            model: model_name,
-            summary,
-        });
-        self.set_context_rail_collapsed(false, cx);
-
-        // Reuse existing editor if already open for the same `(pipeline_id, agent_id)`, otherwise initialize.
-        // Never auto-lock live execution via `begin_node_edit` on inspect (`H3`); preserve drafts across tabs (`M2`).
-        let same_open = self
-            .pipelines_v4
-            .instructions_editor
-            .as_ref()
-            .is_some_and(|ed| ed.pipeline_id == pipeline_id && ed.agent_id == agent_id);
-        if !same_open {
-            if let Some(prev) = self.pipelines_v4.instructions_editor.as_ref() {
-                let prev_text = prev.input.read(cx).value().to_string();
-                if prev_text != prev.original_text {
-                    self.pipelines_v4
-                        .draft_instructions
-                        .insert((prev.pipeline_id.clone(), prev.agent_id.clone()), prev_text);
-                }
-            }
-            self.cancel_active_live_node_edit();
-            let initial_draft = self
-                .pipelines_v4
-                .draft_instructions
-                .get(&(pipeline_id.clone(), agent_id.clone()))
-                .cloned()
-                .unwrap_or_else(|| instructions.clone());
-            let editor = AgentInstructionsEditor::new(
-                pipeline_id.clone(),
-                agent_id.clone(),
-                instructions,
-                initial_draft,
-                cx,
-            );
-            self.pipelines_v4.instructions_editor = Some(editor);
+        self.pipelines_v4.selected_node = Some((pipeline_id.clone(), agent_id.clone()));
+        self.work_panel.open_agent_tab(tab);
+        if let Some(window) = window.as_deref() {
+            self.make_room_for_work_panel(window, cx);
         }
+        self.set_context_rail_collapsed(false, cx);
+        self.edit_agent_in_panel(pipeline_id, agent_id, name, instructions, cx);
         if let Some(window) = window {
             window.refresh();
         }
         cx.notify();
     }
 
-    /// Saves multiline `AgentBlockV1.instructions` (`Subcamada-4B` §4.1), validating UTF-8 byte limits
-    /// without truncating the draft, checking write overlaps, preserving defaults, and surfacing
-    /// `WouldReformat` (`F28-Q56`) before reformatting hand-written YAML.
+    /// Puts an agent's instructions in the editor of the panel. The draft of the agent that was
+    /// there is kept (`M2`), and a run is never held for an edit nobody asked for (`H3`).
+    fn edit_agent_in_panel(
+        &mut self,
+        pipeline_id: String,
+        agent_id: String,
+        name: String,
+        instructions: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = self.pipelines_v4.instructions_editor.as_ref() {
+            if open.pipeline_id == pipeline_id && open.agent_id == agent_id {
+                return;
+            }
+            let text = open.input.read(cx).value().to_string();
+            if text != open.original_text {
+                let key = (open.pipeline_id.clone(), open.agent_id.clone());
+                self.pipelines_v4.draft_instructions.insert(key, text);
+            }
+        }
+        self.cancel_active_live_node_edit();
+        let draft = self
+            .pipelines_v4
+            .draft_instructions
+            .get(&(pipeline_id.clone(), agent_id.clone()))
+            .cloned()
+            .unwrap_or_else(|| instructions.clone());
+        self.pipelines_v4.instructions_editor = Some(AgentInstructionsEditor::new(
+            pipeline_id,
+            agent_id,
+            name,
+            instructions,
+            draft,
+            cx,
+        ));
+    }
+
+    /// Saves the instructions in the editor (`4B` §4.1): the size limits and the write scopes are
+    /// checked first and the draft is never cut.
     pub(crate) fn save_v4_agent_instructions(
         &mut self,
         allow_reformat: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.inspected_branch.is_some() {
-            if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                ed.feedback = Some((
-                    "Inspecting another branch read-only. Switch back to the active branch before saving.".into(),
-                    true,
-                ));
-            }
-            cx.notify();
+        let Some(editor) = self.pipelines_v4.instructions_editor.as_ref() else {
             return false;
-        }
-        let Some((pipeline_id, agent_id, draft)) =
-            self.pipelines_v4.instructions_editor.as_ref().map(|ed| {
-                (
-                    ed.pipeline_id.clone(),
-                    ed.agent_id.clone(),
-                    ed.input.read(cx).value().to_string(),
-                )
-            })
+        };
+        let (pipeline_id, agent_id) = (editor.pipeline_id.clone(), editor.agent_id.clone());
+        let draft = editor.input.read(cx).value().to_string();
+        let live_run = editor.live_edit_execution_id.clone();
+        let Some(mut file) = self
+            .pipelines_v4
+            .tile(&pipeline_id)
+            .filter(|tile| tile.is_editable())
+            .and_then(|tile| tile.file.clone())
         else {
             return false;
         };
-        let Some(tile_snapshot) = self.pipelines_v4.tile(&pipeline_id).cloned() else {
+        let refusal = if self.inspected_branch.is_some() {
+            Some("You are looking at another branch. Go back to yours before you save.".to_owned())
+        } else {
+            check_instructions_utf8_limits(&draft, Some(&file), &agent_id).error
+        };
+        if let Some(refusal) = refusal {
+            return self.refuse_instructions(refusal, cx);
+        }
+        let Some(block) = file
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id.as_str() == agent_id)
+        else {
             return false;
         };
-        let Some(mut file) = tile_snapshot.file.clone() else {
-            return false;
-        };
-
-        // 1. Validate UTF-8 byte limits WITHOUT truncating draft (`4B` §4.1).
-        let size_check = check_instructions_utf8_limits(&draft, Some(&file), &agent_id);
-        if let Some(err) = size_check.error {
-            if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                ed.feedback = Some((err, true));
+        // A refresh brought another text for this agent while the developer was writing.
+        let on_file = block.instructions.clone();
+        let moved = self
+            .pipelines_v4
+            .instructions_editor
+            .as_ref()
+            .is_some_and(|editor| {
+                !editor.original_text.is_empty() && editor.original_text != on_file
+            });
+        if moved && on_file != draft {
+            if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+                editor.original_text = on_file;
             }
-            cx.notify();
-            return false;
+            return self.refuse_instructions(
+                "These instructions changed in the file while you were writing. Save again to put yours in their place."
+                    .into(),
+                cx,
+            );
+        }
+        block.instructions = draft.clone();
+        let block = block.clone();
+        if let Some(overlap) = detect_write_scope_overlaps(&file).first() {
+            return self.refuse_instructions(
+                format!("Two agents would write the same files. {}", overlap.reason),
+                cx,
+            );
         }
 
-        // 2. Apply instructions to candidate file & verify write scope overlaps.
-        let mut updated_block = None;
-        for block in &mut file.agents {
-            if block.id.as_str() == agent_id {
-                block.instructions = draft.clone();
-                updated_block = Some(block.clone());
-                break;
-            }
-        }
-        let overlaps = detect_write_scope_overlaps(&file);
-        if !overlaps.is_empty() {
-            if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                ed.feedback = Some((
-                    format!(
-                        "Save blocked by overlapping write scopes: {}",
-                        overlaps[0].reason
-                    ),
-                    true,
-                ));
-            }
-            cx.notify();
-            return false;
-        }
-
-        let Ok(candidate_yaml) = yaml_of_file(&file) else {
-            return false;
-        };
-
-        // 3. Persist to real Layer 3 repository / app storage when `AppCore` is attached.
-        let mut active_pipeline_id = pipeline_id.clone();
-        let mut created_builtin_copy = false;
-        if let (Some(core), Some(project_id)) = (
-            self.core.clone(),
-            self.workspace
-                .read(cx)
-                .project_id
-                .as_ref()
-                .map(ToString::to_string),
+        let saved_as = match self.write_definition(
+            &pipeline_id,
+            file,
+            PendingReformat::Instructions,
+            allow_reformat,
+            cx,
         ) {
-            let persistence = core.persistence();
-            // Built-in `builtin:*` IDs cannot be saved verbatim as repo files (`H5`): derive a valid copy ID.
-            let target_pipeline_id = if pipeline_id.starts_with("builtin:") {
-                created_builtin_copy = true;
-                copy_id_for_builtin(&pipeline_id)
-            } else {
-                pipeline_id.clone()
-            };
-
-            // Detect hand-formatted YAML comments/ordering (`F28-Q56`, `H7`) before rewriting.
-            if !allow_reformat && let Some(root) = self.workspace.read(cx).root_path.as_ref() {
-                let rel = ikore_core::pipeline_files::registry::definition_relative_path(
-                    &target_pipeline_id,
-                );
-                let disk_path = std::path::Path::new(root.as_ref()).join(&rel);
-                if let Ok(existing_text) = std::fs::read_to_string(&disk_path) {
-                    let canonical_existing =
-                        ikore_core::pipeline_files::parse_pipeline_file(existing_text.as_bytes())
-                            .ok()
-                            .and_then(|p| serialize_pipeline_yaml(&p.file).ok());
-                    let would_reformat =
-                        canonical_existing.as_deref() != Some(existing_text.as_str());
-                    if would_reformat {
-                        self.pipelines_v4.would_reformat = Some(WouldReformatPrompt {
-                            pipeline_id: pipeline_id.clone(),
-                            original_yaml: existing_text,
-                            reformatted_yaml: candidate_yaml,
-                            reason: "This pipeline file contains custom formatting, comments, or non-canonical syntax. Saving will rewrite it in canonical YAML.".into(),
-                            pending_generic: None,
-                        });
-                        cx.notify();
-                        return false;
+            Written::Saved(id) => id,
+            Written::Asked => return false,
+            Written::Refused(why) => return self.refuse_instructions(why, cx),
+        };
+        if let (Some(core), Some(run)) = (self.pipelines_core(), live_run) {
+            match core.persistence().save_node_edit(&run, block) {
+                Ok(NodeEditSaved::Invalid { problems }) => {
+                    let why = problems.first().map_or_else(
+                        || "The run did not accept the change.".to_owned(),
+                        |problem| problem.message.clone(),
+                    );
+                    self.pipelines_v4.yaml_problems = Some((pipeline_id.clone(), problems));
+                    return self.refuse_instructions(why, cx);
+                }
+                Ok(NodeEditSaved::ThisExecution { .. } | NodeEditSaved::OnlyOnRerun { .. }) => {
+                    if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+                        editor.live_edit_execution_id = None;
+                        editor.live_edit_scope = None;
                     }
+                }
+                Err(error) => {
+                    return self.refuse_instructions(
+                        format!("The file was saved, but the run kept the old version: {error}"),
+                        cx,
+                    );
                 }
             }
-
-            let expected_sha = if created_builtin_copy || tile_snapshot.content_sha256.is_empty() {
-                None
-            } else {
-                Some(tile_snapshot.content_sha256.clone())
-            };
-            match persistence.save_pipeline_definition(SavePipelineDefinitionRequest {
-                project_id: project_id.clone(),
-                pipeline_id: target_pipeline_id.clone(),
-                yaml: candidate_yaml,
-                expected_sha256: expected_sha,
-            }) {
-                Ok(SavePipelineDefinitionOutcome::Saved { definition }) => {
-                    if created_builtin_copy {
-                        let _ = persistence.set_default_pipeline_enabled(
-                            &project_id,
-                            &pipeline_id,
-                            false,
-                        );
-                        active_pipeline_id = target_pipeline_id.clone();
-                        if let Some(tile) = self.pipelines_v4.tile_mut(&pipeline_id) {
-                            tile.id = target_pipeline_id.clone();
-                            tile.storage = DefinitionStorage::Repository;
-                            tile.is_default_copy = true;
-                            tile.content_sha256 = definition.content_sha256.unwrap_or_default();
-                            tile.file = definition.file;
-                            tile.problems.clear();
-                        }
-                        for tab_id in &mut self.pipelines_v4.open_pipeline_tabs {
-                            if tab_id == &pipeline_id {
-                                *tab_id = target_pipeline_id.clone();
-                            }
-                        }
-                        if let PipelinesZoom::InsidePipeline {
-                            pipeline_id: ref mut zpid,
-                            ..
-                        } = self.pipelines_v4.zoom
-                            && zpid == &pipeline_id
-                        {
-                            *zpid = target_pipeline_id.clone();
-                        }
-                        if let Some((ref mut spid, _)) = self.pipelines_v4.selected_node
-                            && spid == &pipeline_id
-                        {
-                            *spid = target_pipeline_id.clone();
-                        }
-                        if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                            ed.pipeline_id = target_pipeline_id.clone();
-                        }
-                    } else if let Some(tile) = self.pipelines_v4.tile_mut(&pipeline_id) {
-                        tile.content_sha256 = definition.content_sha256.unwrap_or_default();
-                        tile.file = definition.file;
-                        tile.problems.clear();
-                    }
-                    self.pipelines_v4.yaml_problems.clear();
-                    // Forward explicit live node edit (`N8`, `N9`, `H3`) and inspect `NodeEditSaved::Invalid`.
-                    if let (Some(block), Some(exec_id)) = (
-                        updated_block,
-                        self.pipelines_v4
-                            .instructions_editor
-                            .as_ref()
-                            .and_then(|ed| ed.live_edit_execution_id.clone()),
-                    ) {
-                        match persistence.save_node_edit(&exec_id, block) {
-                            Ok(NodeEditSaved::Invalid { problems }) => {
-                                self.pipelines_v4.yaml_problems = problems.clone();
-                                let first = problems
-                                    .first()
-                                    .map(|p| p.message.clone())
-                                    .unwrap_or_else(|| "Live node edit failed validation.".into());
-                                if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                                    ed.feedback = Some((first, true));
-                                }
-                                cx.notify();
-                                return false;
-                            }
-                            Ok(
-                                NodeEditSaved::ThisExecution { .. }
-                                | NodeEditSaved::OnlyOnRerun { .. },
-                            ) => {
-                                if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                                    ed.live_edit_execution_id = None;
-                                    ed.live_edit_scope = None;
-                                }
-                            }
-                            Err(err) => {
-                                if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                                    ed.feedback = Some((
-                                        format!(
-                                            "Saved definition, but live execution edit failed: {err}"
-                                        ),
-                                        true,
-                                    ));
-                                }
-                                cx.notify();
-                                return false;
-                            }
-                        }
-                    }
-                }
-                Ok(SavePipelineDefinitionOutcome::Invalid { problems }) => {
-                    self.pipelines_v4.yaml_problems = problems.clone();
-                    let first = problems
-                        .first()
-                        .map(|p| {
-                            if let Some(line) = p.line {
-                                format!("Line {line}: {}", p.message)
-                            } else {
-                                p.message.clone()
-                            }
-                        })
-                        .unwrap_or_else(|| "Pipeline YAML failed strict validation.".into());
-                    if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                        ed.feedback = Some((first, true));
-                    }
-                    cx.notify();
-                    return false;
-                }
-                Ok(SavePipelineDefinitionOutcome::Conflict { .. }) => {
-                    if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                        ed.feedback = Some((
-                            "The pipeline file changed on disk while you were editing. Reload before saving.".into(),
-                            true,
-                        ));
-                    }
-                    cx.notify();
-                    return false;
-                }
-                Err(err) => {
-                    if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-                        ed.feedback = Some((format!("Could not save pipeline: {err}"), true));
-                    }
-                    cx.notify();
-                    return false;
-                }
-            }
-        } else if let Some(tile) = self.pipelines_v4.tile_mut(&pipeline_id) {
-            tile.file = Some(file);
         }
-
-        // 4. Default copy warning & update saved baseline (`4B` §4.1).
-        let mut msg = "Instructions saved to pipeline definition.".to_string();
-        if let Some(tile) = self.pipelines_v4.tile_mut(&active_pipeline_id)
-            && tile.kind == GridTileKind::DefaultPipeline
-        {
-            tile.is_default_copy = true;
-            msg = "Saved to your project copy. The built-in default stays intact — use Restore anytime.".into();
+        let copied = saved_as != pipeline_id;
+        for id in [pipeline_id, saved_as] {
+            self.pipelines_v4
+                .draft_instructions
+                .remove(&(id, agent_id.clone()));
         }
-        self.pipelines_v4.would_reformat = None;
-        self.pipelines_v4
-            .draft_instructions
-            .remove(&(pipeline_id, agent_id.clone()));
-        self.pipelines_v4
-            .draft_instructions
-            .remove(&(active_pipeline_id, agent_id));
-        if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
-            ed.original_text = draft.clone();
-            ed.last_observed_text = draft;
-            ed.cached_size_check = None;
-            ed.undo_stack.clear();
-            ed.feedback = Some((msg, false));
+        if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+            editor.original_text.clone_from(&draft);
+            editor.last_observed_text = draft;
+            editor.cached_size_check = None;
+            editor.undo_stack.clear();
+            editor.feedback = Some((
+                if copied {
+                    "Saved to your project's own copy. The default stays as it was: Restore brings it back."
+                } else {
+                    "Instructions saved."
+                }
+                .into(),
+                false,
+            ));
         }
         cx.notify();
         true
     }
 
-    /// Confirms a pending `WouldReformat` prompt (`F28-Q56`, `H7`).
+    fn refuse_instructions(&mut self, why: String, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+            editor.feedback = Some((why, true));
+        }
+        cx.notify();
+        false
+    }
+
+    /// Saves a whole definition and says on the canvas when it could not.
+    pub(crate) fn save_pipeline_file(
+        &mut self,
+        pipeline_id: &str,
+        file: PipelineFileV1,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let pending = PendingReformat::File(Box::new(file.clone()));
+        match self.write_definition(pipeline_id, file, pending, false, cx) {
+            Written::Saved(_) => true,
+            Written::Asked => false,
+            Written::Refused(why) => {
+                self.pipelines_v4.banner_notice = Some((why, true));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Writes a definition to the repository. A default becomes the project's own copy (`H5`),
+    /// and a file with comments or its own order is only rewritten after asking (`F28-Q56`).
+    fn write_definition(
+        &mut self,
+        pipeline_id: &str,
+        file: PipelineFileV1,
+        pending: PendingReformat,
+        allow_reformat: bool,
+        cx: &mut Context<Self>,
+    ) -> Written {
+        let (Some(core), Some(project_id)) = (self.pipelines_core(), self.open_project_id(cx))
+        else {
+            if let Some(tile) = self.pipelines_v4.tile_mut(pipeline_id) {
+                tile.is_default_copy |= tile.kind == GridTileKind::DefaultPipeline;
+                tile.file = Some(file);
+            }
+            self.pipelines_v4.unsaved_files.remove(pipeline_id);
+            return Written::Saved(pipeline_id.to_owned());
+        };
+        let yaml = match serialize_pipeline_yaml(&file) {
+            Ok(yaml) => yaml,
+            Err(error) => return Written::Refused(error),
+        };
+        let builtin = pipeline_id.starts_with("builtin:");
+        let target = if builtin {
+            copy_id_for_builtin(pipeline_id)
+        } else {
+            pipeline_id.to_owned()
+        };
+        if !allow_reformat && let Some(original) = self.hand_formatted_definition(&target, cx) {
+            self.pipelines_v4.would_reformat = Some(WouldReformatPrompt {
+                pipeline_id: pipeline_id.to_owned(),
+                original_yaml: original,
+                reformatted_yaml: yaml,
+                reason: "This file has comments or an order of its own. Saving writes it again in the standard form.".into(),
+                pending,
+            });
+            cx.notify();
+            return Written::Asked;
+        }
+        let persistence = core.persistence();
+        let expected_sha256 = self
+            .pipelines_v4
+            .tile(pipeline_id)
+            .map(|tile| tile.content_sha256.clone())
+            .filter(|sha256| !builtin && !sha256.is_empty());
+        let definition = match persistence.save_pipeline_definition(SavePipelineDefinitionRequest {
+            project_id: project_id.clone(),
+            pipeline_id: target.clone(),
+            yaml,
+            expected_sha256,
+        }) {
+            Ok(SavePipelineDefinitionOutcome::Saved { definition }) => definition,
+            Ok(SavePipelineDefinitionOutcome::Invalid { problems }) => {
+                let why = problems.first().map_or_else(
+                    || "The pipeline did not pass the checks of its format.".to_owned(),
+                    |problem| match problem.line {
+                        Some(line) => format!("Line {line}: {}", problem.message),
+                        None => problem.message.clone(),
+                    },
+                );
+                self.pipelines_v4.yaml_problems = Some((pipeline_id.to_owned(), problems));
+                return Written::Refused(why);
+            }
+            Ok(SavePipelineDefinitionOutcome::Conflict { .. }) => {
+                self.refresh_pipelines_v4(cx);
+                return Written::Refused(
+                    "The file changed on disk while you were editing. It was read again: review and save once more."
+                        .into(),
+                );
+            }
+            Err(error) => return Written::Refused(format!("Could not save the file: {error}")),
+        };
+        if builtin {
+            let _ = persistence.set_default_pipeline_enabled(&project_id, pipeline_id, false);
+            self.rename_open_pipeline(pipeline_id, &target);
+            self.persist_pipelines_local_layout(cx);
+        }
+        self.pipelines_v4.unsaved_files.remove(pipeline_id);
+        self.pipelines_v4.yaml_problems = None;
+        if let Some(tile) = self.pipelines_v4.tile_mut(&target) {
+            tile.storage = DefinitionStorage::Repository;
+            tile.is_default_copy |= builtin;
+            tile.content_sha256 = definition.content_sha256.unwrap_or_default();
+            tile.file = definition.file;
+            tile.problems.clear();
+        }
+        cx.notify();
+        Written::Saved(target)
+    }
+
+    /// The text of a definition that saving would change beyond its content.
+    fn hand_formatted_definition(&self, pipeline_id: &str, cx: &gpui::App) -> Option<String> {
+        let root = self.workspace.read(cx).root_path.clone()?;
+        let path = std::path::Path::new(root.as_ref()).join(definition_relative_path(pipeline_id));
+        let text = std::fs::read_to_string(path).ok()?;
+        let standard = parse_pipeline_file(text.as_bytes())
+            .ok()
+            .and_then(|parsed| serialize_pipeline_yaml(&parsed.file).ok());
+        (standard.as_deref() != Some(text.as_str())).then_some(text)
+    }
+
+    /// Everything on screen that names a pipeline follows it to its new id.
+    fn rename_open_pipeline(&mut self, from: &str, to: &str) {
+        let state = &mut self.pipelines_v4;
+        if let Some(tile) = state.tile_mut(from) {
+            tile.id = to.to_owned();
+        }
+        for tab in state.open_pipeline_tabs.iter_mut().filter(|id| *id == from) {
+            *tab = to.to_owned();
+        }
+        if let PipelinesZoom::InsidePipeline { pipeline_id, .. } = &mut state.zoom
+            && pipeline_id == from
+        {
+            *pipeline_id = to.to_owned();
+        }
+        if let Some((pipeline_id, _)) = &mut state.selected_node
+            && pipeline_id == from
+        {
+            *pipeline_id = to.to_owned();
+        }
+        if let Some(editor) = &mut state.instructions_editor
+            && editor.pipeline_id == from
+        {
+            editor.pipeline_id = to.to_owned();
+        }
+        if let Some(run) = state.shown_runs.remove(from) {
+            state.shown_runs.insert(to.to_owned(), run);
+        }
+        state.draft_instructions = std::mem::take(&mut state.draft_instructions)
+            .into_iter()
+            .map(|((pipeline, agent), text)| {
+                let pipeline = if pipeline == from {
+                    to.to_owned()
+                } else {
+                    pipeline
+                };
+                ((pipeline, agent), text)
+            })
+            .collect();
+        if let Some(cell) = state.layout.tile_cells.remove(from) {
+            state.layout.tile_cells.insert(to.to_owned(), cell);
+        }
+        if let Some(places) = state.layout.node_positions.remove(from) {
+            state.layout.node_positions.insert(to.to_owned(), places);
+        }
+        self.work_panel
+            .rename_agent_tabs(&format!("v4:{from}:"), &format!("v4:{to}:"));
+    }
+
+    /// Writes the standard form the developer just accepted (`F28-Q56`, `H7`).
     pub(crate) fn confirm_would_reformat_v4(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.pipelines_v4.would_reformat.take() else {
             return;
         };
-        if let Some((generic_id, agent_id)) = prompt.pending_generic {
-            let _ = self.add_generic_to_v4_pipeline(
-                &prompt.pipeline_id,
-                &generic_id,
-                &agent_id,
-                true,
-                cx,
-            );
-        } else if self
-            .pipelines_v4
-            .instructions_editor
-            .as_ref()
-            .is_some_and(|ed| ed.pipeline_id == prompt.pipeline_id)
-        {
-            let _ = self.save_v4_agent_instructions(true, cx);
-        } else {
-            self.pipelines_v4.banner_notice = Some((
-                "The open editor no longer matches the pending reformat target; reopen the agent and save again.".into(),
-                true,
-            ));
-            cx.notify();
+        let refused = match prompt.pending {
+            PendingReformat::Generic {
+                generic_id,
+                agent_id,
+            } => {
+                let _ = self.add_generic_to_v4_pipeline(
+                    &prompt.pipeline_id,
+                    &generic_id,
+                    &agent_id,
+                    true,
+                    cx,
+                );
+                None
+            }
+            PendingReformat::File(file) => {
+                let pending = PendingReformat::File(file.clone());
+                match self.write_definition(&prompt.pipeline_id, *file, pending, true, cx) {
+                    Written::Refused(why) => Some(why),
+                    Written::Saved(_) | Written::Asked => None,
+                }
+            }
+            PendingReformat::Instructions
+                if self
+                    .pipelines_v4
+                    .instructions_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.pipeline_id == prompt.pipeline_id) =>
+            {
+                let _ = self.save_v4_agent_instructions(true, cx);
+                None
+            }
+            PendingReformat::Instructions => {
+                Some("The agent was closed in the meantime. Open it and save again.".to_owned())
+            }
+        };
+        if let Some(why) = refused {
+            self.pipelines_v4.banner_notice = Some((why, true));
         }
+        cx.notify();
     }
 
-    /// Cancels a pending `WouldReformat` prompt without modifying the file (`F28-Q56`).
+    /// Leaves the file exactly as the developer wrote it (`F28-Q56`).
     pub(crate) fn cancel_would_reformat_v4(&mut self, cx: &mut Context<Self>) {
         self.pipelines_v4.would_reformat = None;
         self.pipelines_v4.banner_notice = Some((
-            "Reformat cancelled; the original pipeline YAML was left untouched.".into(),
+            "Nothing was written. The file is as you left it.".into(),
             false,
         ));
         cx.notify();
     }
 
-    /// Restores a modified default pipeline copy back to the built-in default (`4B` §4.1, `H5`).
+    /// Restoring removes a file of the project, so it asks first (`UF7`).
+    pub(crate) fn ask_to_restore_default(&mut self, pipeline_id: &str, cx: &mut Context<Self>) {
+        if self.refuse_on_other_branch(cx) {
+            return;
+        }
+        let Some(title) = self
+            .pipelines_v4
+            .tile(pipeline_id)
+            .map(|tile| tile.title.clone())
+        else {
+            return;
+        };
+        self.pipelines_v4.resource_confirm = Some(ResourceActionConfirm {
+            owner_id: pipeline_id.to_owned(),
+            label: title,
+            execution_id: None,
+            process_identity: None,
+            subsystem: None,
+            action: ResourceConfirmKind::RestoreDefault,
+        });
+        if self.active_view() != crate::app_model::AppView::Agents {
+            self.select_view(crate::app_model::AppView::Agents, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes back from the project's copy of a default to the default itself (`4B` §4.1, `H5`).
     pub(crate) fn restore_default_pipeline_v4(
         &mut self,
         pipeline_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let mut restored_id = pipeline_id.to_string();
-        if let (Some(core), Some(project_id)) = (
-            self.core.clone(),
-            self.workspace
-                .read(cx)
-                .project_id
-                .as_ref()
-                .map(ToString::to_string),
-        ) {
+        let mut restored = pipeline_id.to_owned();
+        let mut file = None;
+        if let (Some(core), Some(project_id)) = (self.pipelines_core(), self.open_project_id(cx)) {
             let persistence = core.persistence();
-            let sha = self
+            let sha256 = self
                 .pipelines_v4
                 .tile(pipeline_id)
-                .map(|t| t.content_sha256.clone())
+                .map(|tile| tile.content_sha256.clone())
                 .unwrap_or_default();
-            if !sha.is_empty() {
-                let _ = persistence.remove_pipeline_definition(&project_id, pipeline_id, &sha);
-            }
-            let target_builtin =
-                builtin_id_for_copy(pipeline_id).unwrap_or_else(|| pipeline_id.to_string());
-            if target_builtin.starts_with("builtin:") {
-                let _ =
-                    persistence.set_default_pipeline_enabled(&project_id, &target_builtin, true);
-            }
-            if let Ok(defaults) = persistence.default_pipelines(&project_id)
-                && let Some(def) = defaults
-                    .into_iter()
-                    .find(|d| d.pipeline_id == target_builtin)
-                && let Some(tile) = self.pipelines_v4.tile_mut(pipeline_id)
-            {
-                tile.id = target_builtin.clone();
-                tile.storage = DefinitionStorage::App;
-                tile.file = Some(def.file);
-                tile.is_default_copy = false;
-                tile.content_sha256.clear();
-                restored_id = target_builtin.clone();
-            }
-            if restored_id != pipeline_id {
-                for tab_id in &mut self.pipelines_v4.open_pipeline_tabs {
-                    if tab_id == pipeline_id {
-                        *tab_id = restored_id.clone();
-                    }
+            let refused = if sha256.is_empty() {
+                None
+            } else {
+                match persistence.remove_pipeline_definition(&project_id, pipeline_id, &sha256) {
+                    Ok(DefinitionChangeOutcome::Applied) => None,
+                    Ok(DefinitionChangeOutcome::Conflict { .. }) => Some(
+                        "Your copy changed on disk and was read again. Look at it before you remove it."
+                            .to_owned(),
+                    ),
+                    Ok(DefinitionChangeOutcome::Refused { reason }) => Some(reason),
+                    Err(error) => Some(format!("Could not remove your copy: {error}")),
                 }
-                if let PipelinesZoom::InsidePipeline {
-                    pipeline_id: ref mut zpid,
-                    ..
-                } = self.pipelines_v4.zoom
-                    && zpid == pipeline_id
-                {
-                    *zpid = restored_id.clone();
-                }
-                if let Some((ref mut spid, _)) = self.pipelines_v4.selected_node
-                    && spid == pipeline_id
-                {
-                    *spid = restored_id.clone();
-                }
-                if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut()
-                    && ed.pipeline_id == pipeline_id
-                {
-                    ed.pipeline_id = restored_id.clone();
-                }
+            };
+            if let Some(why) = refused {
+                self.pipelines_v4.banner_notice = Some((why, true));
+                self.refresh_pipelines_v4(cx);
+                cx.notify();
+                return;
             }
-        } else if let Some(tile) = self.pipelines_v4.tile_mut(pipeline_id) {
-            tile.is_default_copy = false;
-            if let Some(default_tile) = build_prototype_tiles()
+            let builtin =
+                builtin_id_for_copy(pipeline_id).unwrap_or_else(|| pipeline_id.to_owned());
+            if builtin.starts_with("builtin:") {
+                let _ = persistence.set_default_pipeline_enabled(&project_id, &builtin, true);
+            }
+            file = persistence
+                .default_pipelines(&project_id)
+                .unwrap_or_default()
                 .into_iter()
-                .find(|t| t.id == pipeline_id)
-            {
-                tile.file = default_tile.file;
+                .find(|default| default.pipeline_id == builtin)
+                .map(|default| default.file);
+            if file.is_some() && builtin != pipeline_id {
+                self.rename_open_pipeline(pipeline_id, &builtin);
+                self.persist_pipelines_local_layout(cx);
+                restored = builtin;
             }
+        } else if self.pipelines_v4.demo {
+            file = super::demo::tiles()
+                .into_iter()
+                .find(|tile| tile.id == pipeline_id)
+                .and_then(|tile| tile.file);
         }
-        // Sync open instructions editor if it was pointing to this restored pipeline.
-        if let Some(ed) = self.pipelines_v4.instructions_editor.as_ref()
-            && (ed.pipeline_id == restored_id || ed.pipeline_id == pipeline_id)
+        self.pipelines_v4.unsaved_files.remove(pipeline_id);
+        let mut title = restored.clone();
+        if let (Some(file), Some(tile)) = (file.clone(), self.pipelines_v4.tile_mut(&restored)) {
+            tile.is_default_copy = false;
+            tile.storage = DefinitionStorage::App;
+            tile.content_sha256.clear();
+            tile.problems.clear();
+            tile.title.clone_from(&file.name);
+            tile.file = Some(file);
+            title.clone_from(&tile.title);
+        }
+        if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut()
+            && editor.pipeline_id == restored
+            && let Some(text) = file.iter().flat_map(|file| &file.agents).find_map(|agent| {
+                (agent.id.as_str() == editor.agent_id).then(|| agent.instructions.clone())
+            })
         {
-            let aid = ed.agent_id.clone();
-            if let Some(restored_text) = self
-                .pipelines_v4
-                .tile(&restored_id)
-                .and_then(|t| t.file.as_ref())
-                .and_then(|f| f.agents.iter().find(|a| a.id.as_str() == aid))
-                .map(|a| a.instructions.clone())
-                && let Some(ed_mut) = self.pipelines_v4.instructions_editor.as_mut()
-            {
-                ed_mut.original_text = restored_text.clone();
-                ed_mut.last_observed_text = restored_text.clone();
-                ed_mut.cached_size_check = None;
-                ed_mut
-                    .input
-                    .update(cx, |input, cx| input.set_value(restored_text, cx));
-                ed_mut.feedback = Some(("Restored built-in default pipeline.".into(), false));
-            }
+            editor.original_text.clone_from(&text);
+            editor.last_observed_text.clone_from(&text);
+            editor.cached_size_check = None;
+            editor
+                .input
+                .update(cx, |input, cx| input.set_value(text, cx));
+            editor.feedback = Some(("The default is back.".into(), false));
         }
-        self.pipelines_v4.banner_notice = Some((
-            format!("Restored `{restored_id}` to built-in default."),
-            false,
-        ));
+        self.pipelines_v4.banner_notice =
+            Some((format!("{title} is the default of the app again."), false));
+        self.refresh_pipelines_v4(cx);
         cx.notify();
     }
 
@@ -1693,15 +1368,7 @@ impl AppModel {
         allow_reformat: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(core) = self.core.clone() else {
-            return false;
-        };
-        let Some(project_id) = self
-            .workspace
-            .read(cx)
-            .project_id
-            .as_ref()
-            .map(ToString::to_string)
+        let (Some(core), Some(project_id)) = (self.pipelines_core(), self.open_project_id(cx))
         else {
             return false;
         };
@@ -1738,8 +1405,11 @@ impl AppModel {
                     pipeline_id: pipeline_id.to_string(),
                     original_yaml: original,
                     reformatted_yaml: yaml,
-                    reason: "Adding this generic agent will reformat the hand-edited YAML file. Review the preview before confirming.".into(),
-                    pending_generic: Some((generic_id.to_string(), agent_id.to_string())),
+                    reason: "This file has comments or an order of its own. Adding the agent writes it again in the standard form.".into(),
+                    pending: PendingReformat::Generic {
+                        generic_id: generic_id.to_string(),
+                        agent_id: agent_id.to_string(),
+                    },
                 });
                 cx.notify();
                 false
@@ -1751,28 +1421,29 @@ impl AppModel {
                     tile.content_sha256 = definition.content_sha256.unwrap_or_default();
                 }
                 self.pipelines_v4.banner_notice = Some((
-                    format!("Added generic agent `{agent_id}` to `{pipeline_id}`."),
+                    format!("{} was added.", super::blocks::readable_id(agent_id)),
                     false,
                 ));
                 cx.notify();
                 true
             }
             Ok(AddGenericOutcome::Invalid { problems }) => {
-                self.pipelines_v4.yaml_problems = problems;
+                self.pipelines_v4.yaml_problems = Some((pipeline_id.to_owned(), problems));
                 cx.notify();
                 false
             }
             Ok(AddGenericOutcome::Conflict { .. }) => {
                 self.pipelines_v4.banner_notice = Some((
-                    "Pipeline file changed on disk; refresh before adding generic agent.".into(),
+                    "The file changed on disk and was read again. Add the agent once more.".into(),
                     true,
                 ));
+                self.refresh_pipelines_v4(cx);
                 cx.notify();
                 false
             }
             Err(err) => {
                 self.pipelines_v4.banner_notice =
-                    Some((format!("Could not add generic agent: {err}"), true));
+                    Some((format!("Could not add the agent: {err}"), true));
                 cx.notify();
                 false
             }
@@ -1785,7 +1456,7 @@ impl AppModel {
         generic_id: String,
         cx: &mut Context<Self>,
     ) {
-        if let Some(core) = self.core.as_ref()
+        if let Some(core) = self.pipelines_core()
             && let Ok(uses) = core.persistence().generic_agent_uses(&generic_id)
         {
             self.pipelines_v4.generic_preview = Some((generic_id, uses));
@@ -1793,523 +1464,302 @@ impl AppModel {
         }
     }
 
-    /// Opens the `F28-Q58` human `Edit and approve` panel for a `loop_exhausted` checkpoint.
+    /// Opens the files of the paused stage for the developer to edit (`F28-Q58`).
     pub(crate) fn open_staged_edit_approve_v4(&mut self, cx: &mut Context<Self>) {
-        if let Some(core) = self.core.clone() {
-            let Some(project_id) = self
-                .workspace
-                .read(cx)
-                .project_id
-                .as_ref()
-                .map(ToString::to_string)
-            else {
+        let Some(candidate) = self.pipelines_v4.editable_candidate().cloned() else {
+            self.pipelines_v4.banner_notice = Some((
+                "No paused stage waits for you in this project.".into(),
+                false,
+            ));
+            cx.notify();
+            return;
+        };
+        if let Some(draft) = self
+            .pipelines_v4
+            .staged_drafts
+            .remove(&candidate.checkpoint_id)
+            .filter(|draft| {
+                draft.candidate.expected_state_version == candidate.expected_state_version
+            })
+        {
+            self.pipelines_v4.staged_edit_approve = Some(draft);
+            cx.notify();
+            return;
+        }
+        let files = match self.pipelines_core() {
+            Some(core) => core
+                .persistence()
+                .list_staged_candidate_files(&candidate.execution_id),
+            None => Ok(self.pipelines_v4.demo_candidate.clone()),
+        };
+        let files = match files {
+            Ok(files) if !files.is_empty() => files,
+            Ok(_) => {
                 self.pipelines_v4.banner_notice = Some((
-                    "Open a project before editing staged candidates.".into(),
+                    "The files of this version are gone. Ask for one more round instead.".into(),
                     true,
                 ));
                 cx.notify();
                 return;
-            };
-            let persistence = core.persistence();
-            match persistence.pending_loop_exhausted_checkpoint(&project_id) {
-                Ok(Some((checkpoint_id, expected_state_version, execution_id, diagnostic))) => {
-                    let files = persistence
-                        .list_staged_candidate_files(&execution_id)
-                        .unwrap_or_default();
-                    let original_contents: HashMap<String, String> = files
-                        .iter()
-                        .map(|f| (f.relative_path.clone(), f.content.clone()))
-                        .collect();
-                    let first_path = files.first().map(|f| f.relative_path.clone());
-                    let first_content =
-                        files.first().map(|f| f.content.clone()).unwrap_or_default();
-                    let editor = cx.new(move |cx| {
-                        let mut input = NativeTextInput::new("Edit staged candidate file…", cx)
-                            .enter_inserts_newline()
-                            .max_rows(12);
-                        input.set_value(first_content, cx);
-                        input
-                    });
-                    cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                    self.pipelines_v4.staged_edit_approve = Some(StagedEditApproveState {
-                        checkpoint_id,
-                        expected_state_version,
-                        execution_id,
-                        diagnostic,
-                        files,
-                        original_contents,
-                        selected_path: first_path,
-                        editor,
-                        findings: Vec::new(),
-                        status_note: None,
-                        checking: false,
-                    });
-                }
-                Ok(None) => {
-                    self.pipelines_v4.banner_notice = Some((
-                        "No pending loop-exhausted checkpoint found for this project.".into(),
-                        false,
-                    ));
-                }
-                Err(err) => {
-                    self.pipelines_v4.banner_notice = Some((
-                        format!("Could not load pending loop-exhausted checkpoint: {err}"),
-                        true,
-                    ));
-                }
             }
-            cx.notify();
-            return;
-        }
-
-        // Offline visual QA fallback (only when `self.core` is `None`).
-        let sample = StagedCandidateFile {
-            relative_path: "src/auth/refresh.rs".into(),
-            content: "pub fn refresh_token(exp_secs: u64) -> bool {\n    exp_secs > 30\n}\n".into(),
-            sha256: "offline-staged-sha256".into(),
-            author_kind: "agent".into(),
+            Err(error) => {
+                self.pipelines_v4.banner_notice =
+                    Some((format!("Could not read the files: {error}"), true));
+                cx.notify();
+                return;
+            }
         };
-        let mut original_contents = HashMap::new();
-        original_contents.insert(sample.relative_path.clone(), sample.content.clone());
-        let init = sample.content.clone();
-        let editor = cx.new(move |cx| {
-            let mut input = NativeTextInput::new("Edit staged candidate file…", cx)
+        let first = files[0].clone();
+        let editor = cx.new(|cx| {
+            let mut input = NativeTextInput::new("", cx)
                 .enter_inserts_newline()
-                .max_rows(12);
-            input.set_value(init, cx);
+                .compact()
+                .fills();
+            input.set_value(first.content.clone(), cx);
             input
         });
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         self.pipelines_v4.staged_edit_approve = Some(StagedEditApproveState {
-            checkpoint_id: "cp-43-loop".into(),
-            expected_state_version: 3,
-            execution_id: "exec-43".into(),
-            diagnostic: "Implementation exhausted 3/3 automatic rounds: host check `auth_expiry_guard` failed.".into(),
-            files: vec![sample],
-            original_contents,
-            selected_path: Some("src/auth/refresh.rs".into()),
+            candidate,
+            original_contents: files
+                .iter()
+                .map(|file| (file.relative_path.clone(), file.content.clone()))
+                .collect(),
+            selected_path: Some(first.relative_path),
+            files,
             editor,
-            findings: vec!["auth_expiry_guard: expected threshold >= 60s before refresh".into()],
-            status_note: Some((
-                "Editing staged candidate directly. Deterministic host checks run on submit — zero model calls.".into(),
-                false,
-            )),
-            checking: false,
+            error: None,
+            sending: false,
         });
         cx.notify();
     }
 
-    /// Switches the active staged candidate file inside the `F28-Q58` editor (`H2.5`), preserving edits.
-    pub(crate) fn select_staged_file_v4(&mut self, relative_path: String, cx: &mut Context<Self>) {
-        let Some(state) = self.pipelines_v4.staged_edit_approve.as_mut() else {
+    /// Closes the editor of a paused stage. What the developer changed waits for the next time.
+    pub(crate) fn close_staged_edit_v4(&mut self, cx: &mut Context<Self>) {
+        let Some(mut staged) = self.pipelines_v4.staged_edit_approve.take() else {
             return;
         };
-        let current_content = state.editor.read(cx).value().to_string();
-        if let Some(prev_path) = state.selected_path.clone()
-            && let Some(prev_file) = state
-                .files
-                .iter_mut()
-                .find(|f| f.relative_path == prev_path)
-        {
-            prev_file.content = current_content;
+        staged.keep_text(cx);
+        staged.error = None;
+        if staged.edits().next().is_some() && !staged.sending {
+            self.pipelines_v4
+                .staged_drafts
+                .insert(staged.candidate.checkpoint_id.clone(), staged);
+            self.pipelines_v4.banner_notice = Some((
+                "Your edits are kept. Open Edit and approve to go on.".into(),
+                false,
+            ));
         }
-        let next_content = state
-            .files
-            .iter()
-            .find(|f| f.relative_path == relative_path)
-            .map(|f| f.content.clone())
-            .unwrap_or_default();
-        state.selected_path = Some(relative_path);
-        state
-            .editor
-            .update(cx, |inp, cx| inp.set_value(next_content, cx));
         cx.notify();
     }
 
-    /// Submits human edits on the staged candidate (`F28-Q58`): runs deterministic host checks
-    /// with ZERO model calls; refuses approval if checks fail, keeping staged edits intact.
-    pub(crate) fn submit_staged_edit_approve_v4(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(state) = self.pipelines_v4.staged_edit_approve.as_mut() else {
-            return false;
+    /// Shows another file of the paused stage, keeping what was typed in this one.
+    pub(crate) fn select_staged_file_v4(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(staged) = self.pipelines_v4.staged_edit_approve.as_mut() else {
+            return;
         };
-        if state.checking {
-            return false;
-        }
-        let current_content = state.editor.read(cx).value().to_string();
-        if let Some(sel_path) = state.selected_path.clone()
-            && let Some(file) = state.files.iter_mut().find(|f| f.relative_path == sel_path)
-        {
-            file.content = current_content;
-        }
-        // Only submit files the developer actually modified so untouched agent files keep agent provenance (`H2.5`).
-        let edits: Vec<StagedFileEdit> = state
+        staged.keep_text(cx);
+        let content = staged
             .files
             .iter()
-            .filter(|f| {
-                state
-                    .original_contents
-                    .get(&f.relative_path)
-                    .map(String::as_str)
-                    != Some(f.content.as_str())
-            })
-            .map(|f| StagedFileEdit {
-                relative_path: f.relative_path.clone(),
-                content: f.content.clone(),
-            })
-            .collect();
-        let req = EditAndApproveStagedCandidateRequest {
-            checkpoint_id: state.checkpoint_id.clone(),
-            expected_state_version: state.expected_state_version,
-            command_id: format!("cmd-q58-{}", uuid::Uuid::new_v4().simple()),
-            edits,
-        };
+            .find(|file| file.relative_path == path)
+            .map(|file| file.content.clone())
+            .unwrap_or_default();
+        staged.selected_path = Some(path);
+        staged
+            .editor
+            .update(cx, |input, cx| input.set_value(content, cx));
+        cx.notify();
+    }
 
-        if let Some(core) = self.core.clone() {
-            state.checking = true;
-            state.status_note = Some((
-                "Running deterministic host checks (0 model calls)…".into(),
-                false,
-            ));
-            cx.notify();
-            let bg = cx.background_executor().spawn(async move {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| format!("Failed to start check runtime: {e}"))?;
-                rt.block_on(core.persistence().edit_and_approve_staged_candidate(req))
-                    .map_err(|e| e.to_string())
-            });
-            cx.spawn(async move |entity, cx| {
-                let outcome = bg.await;
-                let _ = entity.update(cx, |model, cx| {
-                    if let Some(st) = model.pipelines_v4.staged_edit_approve.as_mut() {
-                        st.checking = false;
-                    }
-                    match outcome {
-                        Ok(EditAndApproveStagedCandidateOutcome::Approved { .. }) => {
-                            model.pipelines_v4.staged_edit_approve = None;
-                            model.pipelines_v4.banner_notice = Some((
-                                "Host checks passed — staged edits recorded with human provenance and checkpoint approved.".into(),
-                                false,
-                            ));
-                            model.refresh_pipelines_v4(cx);
-                        }
-                        Ok(EditAndApproveStagedCandidateOutcome::ChecksFailed { findings, .. }) => {
-                            if let Some(st) = model.pipelines_v4.staged_edit_approve.as_mut() {
-                                st.findings = findings;
-                                st.status_note = Some((
-                                    "Host checks still fail — approval refused, your staged edits were kept.".into(),
-                                    true,
-                                ));
-                            }
-                            cx.notify();
-                        }
-                        Err(err) => {
-                            if let Some(st) = model.pipelines_v4.staged_edit_approve.as_mut() {
-                                st.status_note = Some((format!("Edit and approve error: {err}"), true));
-                            }
-                            cx.notify();
-                        }
-                    }
-                });
-            })
-            .detach();
-            return true;
-        }
-
-        // Offline visual QA deterministic check (`>= 60` passes).
-        let text = self
+    /// Hands the edited files to the host, which checks them again without calling a model and
+    /// goes on with the pipeline when they pass (`F28-Q58`). Files nobody touched stay the
+    /// agent's (`H2.5`).
+    pub(crate) fn submit_staged_edit_approve_v4(&mut self, cx: &mut Context<Self>) -> bool {
+        let core = self.pipelines_core();
+        let Some(staged) = self
             .pipelines_v4
             .staged_edit_approve
-            .as_ref()
-            .map(|s| s.editor.read(cx).value().to_string())
-            .unwrap_or_default();
-        if text.contains("60") {
-            self.pipelines_v4.staged_edit_approve = None;
-            if let Some(tile) = self.pipelines_v4.tile_mut("implementation") {
-                tile.urgency = TileUrgency::Done;
-                tile.header_badge = "approved · human edit".into();
-            }
-            self.pipelines_v4.banner_notice = Some((
-                "Host check `auth_expiry_guard` passed — staged edits approved without calling any model.".into(),
-                false,
-            ));
+            .as_mut()
+            .filter(|staged| !staged.sending)
+        else {
+            return false;
+        };
+        staged.keep_text(cx);
+        let edits: Vec<StagedFileEdit> = staged
+            .edits()
+            .map(|file| StagedFileEdit {
+                relative_path: file.relative_path.clone(),
+                content: file.content.clone(),
+            })
+            .collect();
+        if edits.is_empty() {
+            staged.error = Some("Change a file before you approve it.".into());
             cx.notify();
-            true
-        } else {
-            if let Some(st) = self.pipelines_v4.staged_edit_approve.as_mut() {
-                st.findings =
-                    vec!["auth_expiry_guard: expected threshold >= 60s before refresh".into()];
-                st.status_note = Some((
-                    "Host check failed — approval refused and your staged edits remain intact."
-                        .into(),
-                    true,
-                ));
-            }
-            cx.notify();
-            false
+            return false;
         }
+        let Some(core) = core else {
+            self.finish_staged_edit(Ok(()), cx);
+            return true;
+        };
+        staged.sending = true;
+        staged.error = None;
+        let checkpoint_id = staged.candidate.checkpoint_id.clone();
+        let request = EditAndApproveStagedCandidateRequest {
+            checkpoint_id: checkpoint_id.clone(),
+            expected_state_version: staged.candidate.expected_state_version,
+            edits,
+        };
+        let runtime = core.runtime_handle().clone();
+        cx.spawn(async move |this, cx| {
+            let sent = runtime
+                .spawn_blocking(move || {
+                    core.persistence()
+                        .edit_and_approve_staged_candidate(request)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            this.update(cx, |model, cx| {
+                let open = model
+                    .pipelines_v4
+                    .staged_edit_approve
+                    .as_ref()
+                    .is_some_and(|staged| staged.candidate.checkpoint_id == checkpoint_id);
+                if open {
+                    model.finish_staged_edit(sent, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+        true
     }
 
-    /// Requests safe confirmation before cancelling a run or restarting an owner in `Resources` (`UF7`, `M1`).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn request_resource_action_confirm(
-        &mut self,
-        owner_id: String,
-        label: String,
-        execution_id: Option<String>,
-        process_identity: Option<ProcessIdentity>,
-        subsystem: Option<SubsystemKind>,
-        action: ResourceConfirmKind,
-        cx: &mut Context<Self>,
-    ) {
-        self.pipelines_v4.resource_confirm = Some(ResourceActionConfirm {
-            owner_id,
-            label,
-            execution_id,
-            process_identity,
-            subsystem,
-            action,
-        });
+    /// The answer of the host to an edit: the run goes on, or the editor says why not.
+    fn finish_staged_edit(&mut self, sent: Result<(), String>, cx: &mut Context<Self>) {
+        if let Err(why) = sent {
+            if let Some(staged) = self.pipelines_v4.staged_edit_approve.as_mut() {
+                staged.sending = false;
+                staged.error = Some(why);
+            }
+        } else {
+            self.pipelines_v4.staged_edit_approve = None;
+            self.pipelines_v4.editable_candidates.clear();
+            self.pipelines_v4.banner_notice = Some((
+                "Your version is being checked. The pipeline goes on when it passes.".into(),
+                false,
+            ));
+        }
+        self.refresh_pipelines_v4(cx);
         cx.notify();
     }
 
-    /// Executes a confirmed resource termination/cancel or subsystem restart safely (`I40`, `M1`).
+    /// Stops the run or restarts the service the developer confirmed (`I40`, `M1`, `UF7`).
     pub(crate) fn confirm_resource_action(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.pipelines_v4.resource_confirm.take() else {
             return;
         };
-        match confirm.action {
-            ResourceConfirmKind::RestartOwner => {
-                if let (Some(core), Some(sub)) = (self.core.as_ref(), confirm.subsystem) {
-                    match core.persistence().restart_subsystem(sub) {
-                        Ok(SubsystemRestartOutcome::Restarted { message, .. }) => {
-                            self.pipelines_v4.banner_notice = Some((message, false));
-                        }
-                        Ok(SubsystemRestartOutcome::Unsupported { message, .. }) => {
-                            self.pipelines_v4.banner_notice = Some((message, true));
-                        }
-                        Err(err) => {
-                            self.pipelines_v4.banner_notice = Some((
-                                format!("Could not restart `{}`: {err}", confirm.label),
-                                true,
-                            ));
-                        }
+        if confirm.action == ResourceConfirmKind::RestoreDefault {
+            return self.restore_default_pipeline_v4(&confirm.owner_id, cx);
+        }
+        let label = confirm.label.clone();
+        let (text, failed) = match (self.pipelines_core(), confirm.action) {
+            (_, ResourceConfirmKind::RestoreDefault) => return,
+            (None, ResourceConfirmKind::CancelRun) => (format!("{label} was stopped."), false),
+            (None, ResourceConfirmKind::RestartOwner) => (format!("{label} restarted."), false),
+            (Some(core), ResourceConfirmKind::RestartOwner) => {
+                match confirm
+                    .subsystem
+                    .map(|subsystem| core.persistence().restart_subsystem(subsystem))
+                {
+                    Some(Ok(SubsystemRestartOutcome::Restarted { message, .. })) => {
+                        (message, false)
                     }
-                } else {
-                    self.pipelines_v4.banner_notice =
-                        Some((format!("Restart requested for `{}`.", confirm.label), false));
+                    Some(Ok(SubsystemRestartOutcome::Unsupported { message, .. })) => {
+                        (message, true)
+                    }
+                    Some(Err(error)) => (format!("Could not restart {label}: {error}"), true),
+                    None => (format!("{label} cannot be restarted by itself."), true),
                 }
             }
-            ResourceConfirmKind::CancelRun => {
-                if let Some(core) = self.core.as_ref() {
-                    if let Some(ident) = confirm.process_identity.as_ref() {
-                        match core.persistence().terminate_execution_process(ident) {
-                            Ok(TerminationOutcome::Cancelled { .. }) => {
-                                if let Some(snap) = self.pipelines_v4.resource_snapshot.as_mut() {
-                                    snap.light.owners.retain(|o| o.owner_id != confirm.owner_id);
-                                }
-                                self.pipelines_v4.banner_notice = Some((
-                                    format!(
-                                        "Safely stopped `{}` via its Job Object; repository files stay intact.",
-                                        confirm.label
-                                    ),
-                                    false,
-                                ));
-                            }
-                            Ok(TerminationOutcome::Refused { message, .. }) => {
-                                self.pipelines_v4.banner_notice = Some((message, true));
-                            }
-                            Err(err) => {
-                                self.pipelines_v4.banner_notice = Some((
-                                    format!("Could not stop `{}`: {err}", confirm.label),
-                                    true,
-                                ));
-                            }
-                        }
-                    } else if let Some(exec_id) = confirm.execution_id.as_deref() {
-                        match core.persistence().stop_pipeline_execution(exec_id) {
-                            Ok(_) => {
-                                if let Some(snap) = self.pipelines_v4.resource_snapshot.as_mut() {
-                                    snap.light.owners.retain(|o| o.owner_id != confirm.owner_id);
-                                }
-                                self.pipelines_v4.banner_notice = Some((
-                                    format!(
-                                        "Safely stopped `{}` via its Job Object; repository files stay intact.",
-                                        confirm.label
-                                    ),
-                                    false,
-                                ));
-                            }
-                            Err(err) => {
-                                self.pipelines_v4.banner_notice = Some((
-                                    format!("Could not stop `{}`: {err}", confirm.label),
-                                    true,
-                                ));
-                            }
-                        }
-                    }
-                } else {
-                    if let Some(snap) = self.pipelines_v4.resource_snapshot.as_mut() {
-                        snap.light.owners.retain(|o| o.owner_id != confirm.owner_id);
-                    }
-                    self.pipelines_v4.banner_notice = Some((
-                        format!(
-                            "Safely stopped `{}` via its Job Object; repository files stay intact.",
-                            confirm.label
-                        ),
+            (Some(core), ResourceConfirmKind::CancelRun) => {
+                let persistence = core.persistence();
+                let run = confirm.execution_id.as_deref();
+                let is_pulsation = run.is_some_and(|run| {
+                    self.pulsations
+                        .read(cx)
+                        .pulsations
+                        .iter()
+                        .any(|pulsation| pulsation.id == run)
+                });
+                let stopped = match (confirm.process_identity.as_ref(), run) {
+                    (Some(process), _) => match persistence.terminate_execution_process(process) {
+                        Ok(TerminationOutcome::Cancelled { .. }) => Ok(()),
+                        Ok(TerminationOutcome::Refused { message, .. }) => Err(message),
+                        Err(error) => Err(error.to_string()),
+                    },
+                    (None, Some(run)) if is_pulsation => persistence
+                        .cancel_pulsation_jobs(CancelPulsationJobsRequest {
+                            pulsation_id: run.to_owned(),
+                        })
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                    (None, Some(run)) => persistence
+                        .stop_pipeline_execution(run)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                    (None, None) => Err("it has no process to stop".to_owned()),
+                };
+                match stopped {
+                    Ok(()) => (
+                        format!("{label} was stopped. The files it wrote stay as they are."),
                         false,
-                    ));
+                    ),
+                    Err(error) => (format!("Could not stop {label}: {error}"), true),
                 }
             }
+        };
+        if !failed
+            && confirm.action == ResourceConfirmKind::CancelRun
+            && let Some(snapshot) = self.pipelines_v4.resource_snapshot.as_mut()
+        {
+            snapshot
+                .light
+                .owners
+                .retain(|owner| owner.owner_id != confirm.owner_id);
         }
-        cx.notify();
-    }
-
-    /// Seeds the rich deterministic 4B offline fixture matching `Prototipo-v4-Pipelines.html`
-    /// (6 grid tiles incl. Architecture Drawing, 4 inter-pipeline arrows, 4 live terminals,
-    /// per-owner resource rows, and 2 personal skills) with ZERO real model/network calls (`F28-C4-D01`).
-    pub(crate) fn seed_pipelines_v4_prototype_fixture(
-        &mut self,
-        include_sample_skills: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let tiles = build_prototype_tiles();
-        let mut layout = PipelinesLocalLayout::default();
-        // Carefully balanced free-canvas positions (`N160`) with clean link corridors.
-        for (id, pos) in [
-            ("intake", [24.0, 96.0]),
-            ("plan", [304.0, 96.0]),
-            ("coder", [584.0, 96.0]),
-            ("architect", [584.0, 300.0]),
-            ("tests", [876.0, 24.0]),
-            ("docs", [876.0, 212.0]),
-            ("reviewer", [1168.0, 110.0]),
-            ("commit", [1456.0, 110.0]),
-        ] {
-            layout.set_node_pos("implementation", id, pos);
-        }
-        for (id, pos) in [
-            ("repro", [48.0, 112.0]),
-            ("fixer", [312.0, 112.0]),
-            ("verifier", [576.0, 112.0]),
-        ] {
-            layout.set_node_pos("bugfix", id, pos);
-        }
-
-        self.pipelines_v4.layout = layout;
-        self.pipelines_v4.tiles = tiles;
-        self.pipelines_v4.inter_arrows = vec![
-            InterPipelineArrow {
-                from_pipeline_id: "create-feature".into(),
-                to_pipeline_id: "implementation".into(),
-                label: "feature brief".into(),
-                bidirectional: false,
-            },
-            InterPipelineArrow {
-                from_pipeline_id: "bugfix".into(),
-                to_pipeline_id: "implementation".into(),
-                label: "verified repro".into(),
-                bidirectional: false,
-            },
-            InterPipelineArrow {
-                from_pipeline_id: "implementation".into(),
-                to_pipeline_id: "release-audit".into(),
-                label: "PR ready".into(),
-                bidirectional: false,
-            },
-            InterPipelineArrow {
-                from_pipeline_id: "implementation".into(),
-                to_pipeline_id: "docs-sync".into(),
-                label: "diff summary".into(),
-                bidirectional: false,
-            },
-        ];
-        self.pipelines_v4.terminal_tiles = vec![
-            TerminalTileEntry {
-                run_id: "run-42-fixer".into(),
-                execution_id: "exec-42".into(),
-                execution_label: "Pipeline zoom flight #42".into(),
-                pipeline_id: "bugfix".into(),
-                agent_id: "fixer".into(),
-                agent_name: "Fixer".into(),
-                backend_label: "codex · gpt-5.4".into(),
-                urgency: TileUrgency::Running,
-                status_label: "running · 2m 14s".into(),
-                lines: vec![
-                    "$ cargo nextest run -E 'test(camera_flight)'".into(),
-                    "PASS [0.42s] ikore-ui pipelines_v4::tests::camera_flight_matches_endpoints".into(),
-                    "Verifying logarithmic mid-dip easing across 620ms zoom-in…".into(),
-                ],
-            },
-            TerminalTileEntry {
-                run_id: "run-43-coder".into(),
-                execution_id: "exec-43".into(),
-                execution_label: "Auth token refresh #43".into(),
-                pipeline_id: "implementation".into(),
-                agent_id: "coder".into(),
-                agent_name: "Coder".into(),
-                backend_label: "claude · sonnet-4.5".into(),
-                urgency: TileUrgency::NeedsYou,
-                status_label: "round 3 of 3 · loop exhausted".into(),
-                lines: vec![
-                    "Host check `auth_expiry_guard` failed after round 3/3.".into(),
-                    "Staged candidate preserved at stage_candidates/exec-43/reconstructed/.".into(),
-                    "Waiting on developer: More round · Edit and approve · Stop.".into(),
-                ],
-            },
-            TerminalTileEntry {
-                run_id: "run-43-tests".into(),
-                execution_id: "exec-43".into(),
-                execution_label: "Auth token refresh #43".into(),
-                pipeline_id: "implementation".into(),
-                agent_id: "tests".into(),
-                agent_name: "Test Writer".into(),
-                backend_label: "codex · gpt-5.4".into(),
-                urgency: TileUrgency::Running,
-                status_label: "running · 1m 08s".into(),
-                lines: vec![
-                    "Running integration fixture assertions in tests/auth_refresh.rs…".into(),
-                    "4 passed, 0 failed, waiting on staged candidate approval.".into(),
-                ],
-            },
-            TerminalTileEntry {
-                run_id: "run-41-audit".into(),
-                execution_id: "exec-41".into(),
-                execution_label: "YAML strict validator #41".into(),
-                pipeline_id: "release-audit".into(),
-                agent_id: "auditor".into(),
-                agent_name: "Release Auditor".into(),
-                backend_label: "gemini · 2.5-pro".into(),
-                urgency: TileUrgency::Failed,
-                status_label: "failed · 18m ago".into(),
-                lines: vec![
-                    "Error: unknown field `layout` at line 14 (coordinates belong in local preferences).".into(),
-                    "Process exited cleanly with status 2.".into(),
-                ],
-            },
-        ];
-        self.pipelines_v4.cli_active_units = 3;
-        self.pipelines_v4.cli_cap = 4;
-        self.pipelines_v4.cli_queued = 1;
-        self.pipelines_v4.resource_snapshot = Some(offline_sample_resource_snapshot());
-
-        if include_sample_skills && self.pipelines_v4.skills_chest.skills.is_empty() {
-            let _ = self.pipelines_v4.skills_chest.save_skill(
-                "Strict diff checklist".into(),
-                "1. Inspect modified public contracts.\n2. Confirm zero unrelated file edits.\n3. List exact failing lines if rejecting.".into(),
-            );
-            let _ = self.pipelines_v4.skills_chest.save_skill(
-                "Minimal reproducer".into(),
-                "Write a self-contained deterministic test reproducing the failure before changing production code.".into(),
-            );
-        }
+        self.pipelines_v4.banner_notice = Some((text, failed));
+        self.refresh_pipelines_v4(cx);
         cx.notify();
     }
 }
 
+impl StagedEditApproveState {
+    /// The files the developer changed.
+    pub(crate) fn edits(&self) -> impl Iterator<Item = &StagedCandidateFile> {
+        self.files
+            .iter()
+            .filter(|file| self.original_contents.get(&file.relative_path) != Some(&file.content))
+    }
+
+    /// Moves what the editor has into the file it belongs to.
+    fn keep_text(&mut self, cx: &gpui::App) {
+        let text = self.editor.read(cx).value().to_string();
+        if let Some(file) = self
+            .files
+            .iter_mut()
+            .find(|file| Some(&file.relative_path) == self.selected_path.as_ref())
+        {
+            file.content = text;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn mk_agent(
+pub(crate) fn mk_agent(
     id: &str,
     display_name: &str,
     backend: &str,
@@ -2364,642 +1814,11 @@ fn mk_agent(
     }
 }
 
-fn mk_link(from: &str, to: &str, kind: LinkKind, artifact: Option<&str>) -> AgentLinkV1 {
+pub(crate) fn mk_link(from: &str, to: &str, kind: LinkKind, artifact: Option<&str>) -> AgentLinkV1 {
     AgentLinkV1 {
         from: AgentId::try_from(from.to_string()).expect("valid from"),
         to: AgentId::try_from(to.to_string()).expect("valid to"),
         kind,
         artifact: artifact.map(str::to_string),
-    }
-}
-
-pub(crate) fn build_prototype_tiles() -> Vec<PipelineTileEntry> {
-    // 1. Implementation (default pipeline, full N303/R146 feature coverage)
-    let impl_file = build_simple_pipeline_file(
-        "Implementation",
-        vec![
-            mk_agent(
-                "intake",
-                "Spec Intake",
-                "codex",
-                "gpt-5.4",
-                "Read the incoming feature brief and verify scope constraints before planning.\nDo not edit repository files.",
-                &[],
-                false,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "plan",
-                "Architect Plan",
-                "claude",
-                "sonnet-4.5",
-                "Produce an ordered implementation plan split into non-overlapping write scopes.",
-                &[],
-                true,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "coder",
-                "Coder",
-                "claude",
-                "sonnet-4.5",
-                "Implement the approved plan strictly inside `src/`.\nPreserve public contracts and run deterministic unit tests before delivering.",
-                &["src"],
-                false,
-                Some(3),
-                &["architect"],
-            ),
-            mk_agent(
-                "architect",
-                "Domain Consultant",
-                "gemini",
-                "2.5-pro",
-                "Answer architectural boundary questions concisely without modifying files.",
-                &[],
-                false,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "tests",
-                "Test Writer",
-                "codex",
-                "gpt-5.4",
-                "Add unit, integration, and boundary tests inside `tests/` covering every acceptance criterion.",
-                &["tests"],
-                false,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "docs",
-                "Docs Sync",
-                "codex",
-                "gpt-5.4",
-                "Update technical notes in `docs/` matching the verified implementation.",
-                &["docs"],
-                false,
-                Some(2),
-                &[],
-            ),
-            mk_agent(
-                "reviewer",
-                "Reviewer",
-                "claude",
-                "sonnet-4.5",
-                "Audit diff correctness, boundary conditions, and test proof. Return targeted excerpts if rejecting.",
-                &[],
-                true,
-                None,
-                &[],
-            ),
-        ],
-        vec![
-            mk_link("intake", "plan", LinkKind::Forward, Some("scope_brief")),
-            mk_link("plan", "coder", LinkKind::Forward, Some("approved_plan")),
-            mk_link("coder", "tests", LinkKind::Forward, Some("patch_diff")),
-            mk_link("coder", "docs", LinkKind::Forward, Some("patch_diff")),
-            mk_link("tests", "reviewer", LinkKind::Forward, Some("test_report")),
-            mk_link("docs", "reviewer", LinkKind::Forward, Some("docs_diff")),
-            mk_link(
-                "reviewer",
-                "coder",
-                LinkKind::ReviewerReturnsToAuthor,
-                Some("failing_excerpt"),
-            ),
-            mk_link(
-                "reviewer",
-                "commit",
-                LinkKind::Forward,
-                Some("approved_patch"),
-            ),
-        ],
-        vec![ActionNodeV1 {
-            id: AgentId::try_from("commit".to_string()).expect("valid static action id"),
-            action: ActionNodeKind::Commit,
-            base_branch: None,
-            linked_issue: None,
-            timeout_minutes: None,
-        }],
-        vec![AgentId::try_from("intake".to_string()).expect("valid static agent id")],
-        vec![AgentId::try_from("docs".to_string()).expect("valid static agent id")],
-    );
-
-    let mut impl_rt = HashMap::new();
-    impl_rt.insert(
-        "intake".into(),
-        NodeRuntimeView {
-            status_label: "done".into(),
-            urgency: Some(TileUrgency::Done),
-            summary: "Verified 4 acceptance criteria from brief.".into(),
-            sky_searches: vec!["auth::token_refresh".into()],
-            guaranteed_rules: vec!["Read-only workspace".into(), "No shell commands".into()],
-            prompt_requests: vec!["Extract acceptance checklist".into()],
-            ..Default::default()
-        },
-    );
-    impl_rt.insert(
-        "plan".into(),
-        NodeRuntimeView {
-            status_label: "approved".into(),
-            urgency: Some(TileUrgency::Done),
-            summary: "Human checkpoint approved (3 files scoped).".into(),
-            guaranteed_rules: vec!["Human checkpoint gate".into()],
-            ..Default::default()
-        },
-    );
-    impl_rt.insert(
-        "coder".into(),
-        NodeRuntimeView {
-            status_label: "needs you · loop exhausted".into(),
-            urgency: Some(TileUrgency::NeedsYou),
-            summary: "Staged candidate ready for human Edit and approve.".into(),
-            prior_name: Some("Backend Implementer".into()),
-            loop_round: 3,
-            loop_max: 3,
-            sky_searches: vec!["refresh_token".into(), "session_expiry".into()],
-            guaranteed_rules: vec![
-                "Write scope restricted to `src/`".into(),
-                "Host check `auth_expiry_guard` enforced".into(),
-                "Git commit blocked (host-owned)".into(),
-            ],
-            prompt_requests: vec!["Keep diff minimal and idiomatic".into()],
-            ..Default::default()
-        },
-    );
-    impl_rt.insert(
-        "tests".into(),
-        NodeRuntimeView {
-            status_label: "running".into(),
-            urgency: Some(TileUrgency::Running),
-            summary: "Running 4 boundary assertions in tests/auth_refresh.rs.".into(),
-            cross_project_source: Some("payments-api".into()),
-            guaranteed_rules: vec!["Write scope restricted to `tests/`".into()],
-            ..Default::default()
-        },
-    );
-    impl_rt.insert(
-        "reviewer".into(),
-        NodeRuntimeView {
-            status_label: "waiting".into(),
-            urgency: Some(TileUrgency::Idle),
-            summary: "Waiting on Coder & Test Writer deliverables.".into(),
-            guaranteed_rules: vec!["Human checkpoint gate".into()],
-            ..Default::default()
-        },
-    );
-
-    // 2. Bugfix & Triage (active pulse + handoff dot)
-    let bugfix_file = build_simple_pipeline_file(
-        "Bugfix & Triage",
-        vec![
-            mk_agent(
-                "repro",
-                "Reproducer",
-                "codex",
-                "gpt-5.4",
-                "Reproduce the reported failure deterministically with a focused failing test.",
-                &["tests"],
-                false,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "fixer",
-                "Fixer",
-                "codex",
-                "gpt-5.4",
-                "Fix the root cause with minimal surface changes and verify all regression checks.",
-                &["src"],
-                false,
-                Some(2),
-                &[],
-            ),
-            mk_agent(
-                "verifier",
-                "Verifier",
-                "claude",
-                "sonnet-4.5",
-                "Validate full test suite and prepare concise verification proof.",
-                &[],
-                true,
-                None,
-                &[],
-            ),
-        ],
-        vec![
-            mk_link("repro", "fixer", LinkKind::Forward, Some("failing_test")),
-            mk_link("fixer", "verifier", LinkKind::Forward, Some("fix_patch")),
-        ],
-        Vec::new(),
-        vec![AgentId::try_from("repro".to_string()).expect("valid static agent id")],
-        Vec::new(),
-    );
-    let mut bugfix_rt = HashMap::new();
-    bugfix_rt.insert(
-        "repro".into(),
-        NodeRuntimeView {
-            status_label: "done".into(),
-            urgency: Some(TileUrgency::Done),
-            summary: "Delivered failing_test artifact.".into(),
-            active_handoff_to: Some("fixer".into()),
-            sky_searches: vec!["CameraFlight::sample".into()],
-            guaranteed_rules: vec!["Protected test paths".into()],
-            ..Default::default()
-        },
-    );
-    bugfix_rt.insert(
-        "fixer".into(),
-        NodeRuntimeView {
-            status_label: "running".into(),
-            urgency: Some(TileUrgency::Running),
-            summary: "Validating logarithmic mid-dip easing at 620 ms.".into(),
-            loop_round: 1,
-            loop_max: 2,
-            guaranteed_rules: vec!["Write scope `src/`".into()],
-            ..Default::default()
-        },
-    );
-
-    // 3. Create Feature
-    let feature_file = build_simple_pipeline_file(
-        "Create Feature",
-        vec![
-            mk_agent(
-                "discover",
-                "Discovery",
-                "claude",
-                "sonnet-4.5",
-                "Map impacted modules via Sky and draft feature brief.",
-                &[],
-                false,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "spec",
-                "Specification",
-                "claude",
-                "sonnet-4.5",
-                "Write testable acceptance criteria and invariants.",
-                &[],
-                true,
-                None,
-                &[],
-            ),
-        ],
-        vec![mk_link(
-            "discover",
-            "spec",
-            LinkKind::Forward,
-            Some("brief"),
-        )],
-        Vec::new(),
-        vec![AgentId::try_from("discover".to_string()).expect("valid static agent id")],
-        Vec::new(),
-    );
-
-    // 4. Release Audit (user pipeline + branch-exclusive node)
-    let audit_file = build_simple_pipeline_file(
-        "Release Audit",
-        vec![
-            mk_agent(
-                "auditor",
-                "Release Auditor",
-                "gemini",
-                "2.5-pro",
-                "Verify strict YAML contracts, crate boundaries, and release smoke results.",
-                &[],
-                false,
-                None,
-                &[],
-            ),
-            mk_agent(
-                "signoff",
-                "Sign-off Gate",
-                "claude",
-                "sonnet-4.5",
-                "Summarize release readiness and await human sign-off.",
-                &[],
-                true,
-                None,
-                &[],
-            ),
-        ],
-        vec![mk_link(
-            "auditor",
-            "signoff",
-            LinkKind::Forward,
-            Some("audit_log"),
-        )],
-        Vec::new(),
-        vec![AgentId::try_from("auditor".to_string()).expect("valid static agent id")],
-        Vec::new(),
-    );
-    let mut audit_rt = HashMap::new();
-    audit_rt.insert(
-        "auditor".into(),
-        NodeRuntimeView {
-            status_label: "failed".into(),
-            urgency: Some(TileUrgency::Failed),
-            summary: "Strict YAML check flagged unknown field at line 14.".into(),
-            branch_exclusive: true,
-            ..Default::default()
-        },
-    );
-
-    // 5. Docs & Changelog (waiting quota)
-    let docs_file = build_simple_pipeline_file(
-        "Docs & Changelog",
-        vec![mk_agent(
-            "scribe",
-            "Release Scribe",
-            "codex",
-            "gpt-5.4",
-            "Draft changelog entries from merged execution summaries.",
-            &["docs"],
-            false,
-            None,
-            &[],
-        )],
-        Vec::new(),
-        Vec::new(),
-        vec![AgentId::try_from("scribe".to_string()).expect("valid static agent id")],
-        Vec::new(),
-    );
-
-    vec![
-        PipelineTileEntry {
-            id: "create-feature".into(),
-            title: "Create Feature".into(),
-            kind: GridTileKind::DefaultPipeline,
-            storage: DefinitionStorage::App,
-            state: DefinitionState::Valid,
-            content_sha256: "sha-create-feature".into(),
-            urgency: TileUrgency::Done,
-            header_badge: "done · #38".into(),
-            changed_on_branch: false,
-            is_default_copy: false,
-            file: Some(feature_file),
-            problems: Vec::new(),
-            node_runtime: HashMap::new(),
-            executions: vec![ExecutionTabItem {
-                execution_id: "exec-38".into(),
-                label: "#38".into(),
-                urgency: TileUrgency::Done,
-                status_text: "Done".into(),
-            }],
-            drawing_preview: Vec::new(),
-        },
-        PipelineTileEntry {
-            id: "implementation".into(),
-            title: "Implementation".into(),
-            kind: GridTileKind::DefaultPipeline,
-            storage: DefinitionStorage::Repository,
-            state: DefinitionState::Valid,
-            content_sha256: "sha-implementation".into(),
-            urgency: TileUrgency::NeedsYou,
-            header_badge: "needs you · #43".into(),
-            changed_on_branch: true,
-            is_default_copy: false,
-            file: Some(impl_file),
-            problems: Vec::new(),
-            node_runtime: impl_rt,
-            executions: vec![
-                ExecutionTabItem {
-                    execution_id: "exec-43".into(),
-                    label: "#43".into(),
-                    urgency: TileUrgency::NeedsYou,
-                    status_text: "Needs you".into(),
-                },
-                ExecutionTabItem {
-                    execution_id: "exec-40".into(),
-                    label: "#40".into(),
-                    urgency: TileUrgency::WaitingQuota,
-                    status_text: "Waiting quota".into(),
-                },
-                ExecutionTabItem {
-                    execution_id: "exec-38".into(),
-                    label: "#38".into(),
-                    urgency: TileUrgency::Done,
-                    status_text: "Done".into(),
-                },
-            ],
-            drawing_preview: Vec::new(),
-        },
-        PipelineTileEntry {
-            id: "release-audit".into(),
-            title: "Release Audit".into(),
-            kind: GridTileKind::UserPipeline,
-            storage: DefinitionStorage::Repository,
-            state: DefinitionState::Valid,
-            content_sha256: "sha-release-audit".into(),
-            urgency: TileUrgency::Failed,
-            header_badge: "failed · #41".into(),
-            changed_on_branch: true,
-            is_default_copy: false,
-            file: Some(audit_file),
-            problems: Vec::new(),
-            node_runtime: audit_rt,
-            executions: vec![ExecutionTabItem {
-                execution_id: "exec-41".into(),
-                label: "#41".into(),
-                urgency: TileUrgency::Failed,
-                status_text: "Failed".into(),
-            }],
-            drawing_preview: Vec::new(),
-        },
-        PipelineTileEntry {
-            id: "bugfix".into(),
-            title: "Bugfix & Triage".into(),
-            kind: GridTileKind::DefaultPipeline,
-            storage: DefinitionStorage::App,
-            state: DefinitionState::Valid,
-            content_sha256: "sha-bugfix".into(),
-            urgency: TileUrgency::Running,
-            header_badge: "running · #42".into(),
-            changed_on_branch: false,
-            is_default_copy: false,
-            file: Some(bugfix_file),
-            problems: Vec::new(),
-            node_runtime: bugfix_rt,
-            executions: vec![ExecutionTabItem {
-                execution_id: "exec-42".into(),
-                label: "#42".into(),
-                urgency: TileUrgency::Running,
-                status_text: "Running".into(),
-            }],
-            drawing_preview: Vec::new(),
-        },
-        PipelineTileEntry {
-            id: "docs-sync".into(),
-            title: "Docs & Changelog".into(),
-            kind: GridTileKind::UserPipeline,
-            storage: DefinitionStorage::Repository,
-            state: DefinitionState::Valid,
-            content_sha256: "sha-docs-sync".into(),
-            urgency: TileUrgency::WaitingQuota,
-            header_badge: "quota · #40".into(),
-            changed_on_branch: false,
-            is_default_copy: false,
-            file: Some(docs_file),
-            problems: Vec::new(),
-            node_runtime: HashMap::new(),
-            executions: vec![ExecutionTabItem {
-                execution_id: "exec-40".into(),
-                label: "#40".into(),
-                urgency: TileUrgency::WaitingQuota,
-                status_text: "Waiting quota".into(),
-            }],
-            drawing_preview: Vec::new(),
-        },
-        PipelineTileEntry {
-            id: "drawing:architecture".into(),
-            title: "Architecture Map".into(),
-            kind: GridTileKind::ArchitectureDrawing,
-            storage: DefinitionStorage::Repository,
-            state: DefinitionState::Valid,
-            content_sha256: String::new(),
-            urgency: TileUrgency::Idle,
-            header_badge: "drawing".into(),
-            changed_on_branch: false,
-            is_default_copy: false,
-            file: None,
-            problems: Vec::new(),
-            node_runtime: HashMap::new(),
-            executions: Vec::new(),
-            drawing_preview: vec![
-                (0.08, 0.30, 0.24, 0.38, false),
-                (0.40, 0.24, 0.22, 0.48, false),
-                (0.70, 0.32, 0.22, 0.34, true),
-            ],
-        },
-    ]
-}
-
-/// Deterministic offline resource snapshot reporting memory **strictly per owner** (never summed, `N119`).
-pub(crate) fn offline_sample_resource_snapshot() -> DetailedResourceSnapshot {
-    let mb = |n: u64| n * 1024 * 1024;
-    let gb = |n: u64| n * 1024 * 1024 * 1024;
-    DetailedResourceSnapshot {
-        light: LightResourceSnapshot {
-            sampled_at_ms: 1_766_300_000_000,
-            memory_metric: MemoryMetric::WorkingSet,
-            memory_metric_header: "Working Set (per owner)".into(),
-            system_memory: SystemMemory {
-                total_bytes: gb(32),
-                available_bytes: gb(14),
-            },
-            ram_band: ResourceBand::Green,
-            load_band: ResourceBand::Amber,
-            active_cli_units: 3,
-            active_cpu_units: 2,
-            global_cli_cap: 4,
-            cpu_knee_warning: false,
-            owners: vec![
-                OwnerResourceUsage {
-                    owner_id: "exec-42:fixer".into(),
-                    kind: OwnerKind::Execution,
-                    label: "Bugfix #42 · Fixer".into(),
-                    project_id: Some("proj-ikore".into()),
-                    execution_id: Some("exec-42".into()),
-                    agent_id: Some("fixer".into()),
-                    background: false,
-                    active_processes: 2,
-                    cpu_percent: 18.4,
-                    working_set_bytes: mb(312),
-                    private_bytes: mb(248),
-                    processes: Vec::new(),
-                },
-                OwnerResourceUsage {
-                    owner_id: "exec-43:tests".into(),
-                    kind: OwnerKind::Execution,
-                    label: "Implementation #43 · Test Writer".into(),
-                    project_id: Some("proj-ikore".into()),
-                    execution_id: Some("exec-43".into()),
-                    agent_id: Some("tests".into()),
-                    background: false,
-                    active_processes: 3,
-                    cpu_percent: 24.1,
-                    working_set_bytes: mb(486),
-                    private_bytes: mb(390),
-                    processes: Vec::new(),
-                },
-                OwnerResourceUsage {
-                    owner_id: "exec-pay-14:worker".into(),
-                    kind: OwnerKind::Execution,
-                    label: "Webhook #14 · Verifier (background)".into(),
-                    project_id: Some("proj-payments".into()),
-                    execution_id: Some("exec-pay-14".into()),
-                    agent_id: Some("verifier".into()),
-                    background: true,
-                    active_processes: 1,
-                    cpu_percent: 6.2,
-                    working_set_bytes: mb(194),
-                    private_bytes: mb(142),
-                    processes: Vec::new(),
-                },
-            ],
-        },
-        external_owners: vec![
-            OwnerResourceUsage {
-                owner_id: "owner:app".into(),
-                kind: OwnerKind::App,
-                label: "Ikore Desktop (UI + Host)".into(),
-                project_id: None,
-                execution_id: None,
-                agent_id: None,
-                background: false,
-                active_processes: 1,
-                cpu_percent: 2.3,
-                working_set_bytes: mb(218),
-                private_bytes: mb(164),
-                processes: Vec::new(),
-            },
-            OwnerResourceUsage {
-                owner_id: "owner:sky".into(),
-                kind: OwnerKind::Sky,
-                label: "Sky Semantic Indexer".into(),
-                project_id: Some("proj-ikore".into()),
-                execution_id: None,
-                agent_id: None,
-                background: true,
-                active_processes: 1,
-                cpu_percent: 1.1,
-                working_set_bytes: mb(148),
-                private_bytes: mb(112),
-                processes: Vec::new(),
-            },
-            OwnerResourceUsage {
-                owner_id: "owner:ollama".into(),
-                kind: OwnerKind::Ollama,
-                label: "Ollama Local Embeddings".into(),
-                project_id: None,
-                execution_id: None,
-                agent_id: None,
-                background: true,
-                active_processes: 1,
-                cpu_percent: 0.4,
-                working_set_bytes: mb(640),
-                private_bytes: mb(610),
-                processes: Vec::new(),
-            },
-            OwnerResourceUsage {
-                owner_id: "owner:mcp".into(),
-                kind: OwnerKind::McpBridge,
-                label: "ikore-mcp Bridge".into(),
-                project_id: None,
-                execution_id: None,
-                agent_id: None,
-                background: true,
-                active_processes: 1,
-                cpu_percent: 0.2,
-                working_set_bytes: mb(42),
-                private_bytes: mb(28),
-                processes: Vec::new(),
-            },
-        ],
     }
 }

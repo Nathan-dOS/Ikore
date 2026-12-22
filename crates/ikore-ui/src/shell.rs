@@ -279,7 +279,11 @@ impl AppModel {
             return true;
         }
         if self.pipelines_v4.staged_edit_approve.is_some() {
-            self.pipelines_v4.staged_edit_approve = None;
+            self.close_staged_edit_v4(cx);
+            return true;
+        }
+        if self.pipelines_v4.run_form.is_some() {
+            self.pipelines_v4.run_form = None;
             cx.notify();
             return true;
         }
@@ -301,8 +305,7 @@ impl AppModel {
                 crate::pipelines_v4::PipelinesZoom::Overview
             )
         {
-            let w = f32::from(window.viewport_size().width);
-            self.zoom_out_pipelines_v4(w, cx);
+            self.zoom_out_pipelines_v4(cx);
             return true;
         }
         // 3. Home reverse zoom (`N238`)
@@ -384,9 +387,9 @@ impl Render for AppModel {
         let right_panel_el = crate::context_rail::context_rail(self, window, cx);
         let right_panel_open = right_panel_el.is_some();
         let topline_height = if window.viewport_size().height < px(700.0) {
-            px(24.0)
+            px(36.0)
         } else {
-            px(28.0)
+            px(44.0)
         };
 
         let transition_opacity = match active_transition {
@@ -746,9 +749,12 @@ fn top_breadcrumb_line(
     let is_git_repo = model.sky.is_git_repo();
     let sub_item = active_sub_item_label(model, active, cx);
     let has_sub_item = sub_item.is_some();
-    let (_, forced_collapsed) = crate::context_rail::effective_collapsed(model, window, cx);
+    // Too narrow even with the projects closed.
+    let forced_collapsed =
+        window.viewport_size().width < crate::sizing::CONTEXT_RAIL_AUTO_COLLAPSE_BELOW;
     let reveal_opacity = panel_reveal_progress.unwrap_or(1.0);
 
+    let separator = || crate::widgets::icon(Icon::ChevronRight, px(11.0), theme::text_subtle());
     div()
         .id("shell-topline")
         .debug_selector(|| "shell-topline".into())
@@ -757,15 +763,16 @@ fn top_breadcrumb_line(
         .left_0()
         .right_0()
         .h(height)
-        .px_3()
+        .pl(px(14.0))
+        .pr(px(10.0))
         .border_b_1()
         .border_color(theme::border())
         .bg(theme::surface())
         .flex()
         .items_center()
         .justify_between()
-        .gap_2()
-        .text_xs()
+        .gap(px(10.0))
+        .text_size(px(13.0))
         .child(
             div()
                 .flex_1()
@@ -776,39 +783,40 @@ fn top_breadcrumb_line(
                 .when(
                     model.shell_motion.entered_from_home && active != AppView::Home,
                     |row| {
-                    row.child(
-                        div()
-                            .id("topline-back-home")
-                            .debug_selector(|| "topline-back-home".into())
-                            .flex_shrink_0()
-                            .px_2()
-                            .py(px(3.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme::border())
-                            .bg(theme::surface_raised())
-                            .text_color(theme::text_muted())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .on_click(cx.listener(|model, _, window, cx| {
-                                model.dispatch_ui_command(
-                                    UiCommand::BackToHome,
-                                    "topline",
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(crate::widgets::icon(
-                                Icon::ChevronLeft,
-                                px(12.0),
-                                theme::text_muted(),
-                            ))
-                            .child("Back to Home"),
-                    )
-                })
+                        row.child(
+                            div()
+                                .id("topline-back-home")
+                                .debug_selector(|| "topline-back-home".into())
+                                .flex_shrink_0()
+                                .px_2()
+                                .py(px(3.0))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme::border())
+                                .bg(theme::surface_raised())
+                                .text_color(theme::text_muted())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .on_click(cx.listener(|model, _, window, cx| {
+                                    model.dispatch_ui_command(
+                                        UiCommand::BackToHome,
+                                        "topline",
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(crate::widgets::icon(
+                                    Icon::ChevronLeft,
+                                    px(12.0),
+                                    theme::text_muted(),
+                                ))
+                                .child("Back to Home"),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .id("topline-project")
@@ -836,79 +844,76 @@ fn top_breadcrumb_line(
                     } else {
                         theme::text_muted()
                     };
-                    row.child(div().text_color(theme::text_subtle()).child("›"))
-                        .child(
-                            div()
-                                .id("topline-branch")
-                                .debug_selector(|| "topline-branch".into())
-                                .flex_shrink_0()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded_md()
-                                .when(readonly, |b| {
-                                    b.bg(theme::accent_soft())
-                                        .border_1()
-                                        .border_color(theme::border())
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::surface_hover()))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .tooltip(crate::widgets::text_tooltip(if readonly {
-                                    "Inspecting another branch read-only. Click to return to the active branch."
+                    row.child(separator()).child(
+                        div()
+                            .id("topline-branch")
+                            .debug_selector(|| "topline-branch".into())
+                            .flex_shrink_0()
+                            .py(px(2.0))
+                            .rounded_md()
+                            .when(readonly, |b| {
+                                b.px(px(6.0))
+                                    .bg(theme::accent_soft())
+                                    .border_1()
+                                    .border_color(theme::border())
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::surface_hover()))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(crate::widgets::text_tooltip(if readonly {
+                                "You are looking at another branch. Click to go back to yours."
+                            } else {
+                                "Current branch. Click to change it."
+                            }))
+                            .on_click(cx.listener(move |model, _, window, cx| {
+                                if readonly {
+                                    model.dispatch_ui_command(
+                                        UiCommand::InspectBranch(None),
+                                        "topline-branch",
+                                        window,
+                                        cx,
+                                    );
                                 } else {
-                                    "Active branch. Click to switch or inspect branches."
-                                }))
-                                .on_click(cx.listener(move |model, _, window, cx| {
-                                    if readonly {
-                                        model.dispatch_ui_command(
-                                            UiCommand::InspectBranch(None),
-                                            "topline-branch",
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        model.dispatch_ui_command(
-                                            UiCommand::ToggleBranchDropdown,
-                                            "topline-branch",
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }))
-                                .child(crate::animated_icon::AnimatedIcon::interactive(
-                                    "topline-branch-icon",
-                                    Icon::GitBranch,
-                                    px(12.0),
-                                    branch_ink,
-                                ))
-                                .child(
+                                    model.dispatch_ui_command(
+                                        UiCommand::ToggleBranchDropdown,
+                                        "topline-branch",
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(crate::animated_icon::AnimatedIcon::interactive(
+                                "topline-branch-icon",
+                                Icon::GitBranch,
+                                px(12.0),
+                                branch_ink,
+                            ))
+                            .child(
+                                div()
+                                    .when(is_git_repo, |el| {
+                                        el.debug_selector(|| "sky-branch-selector".into())
+                                    })
+                                    .text_color(branch_ink)
+                                    .max_w(px(160.0))
+                                    .truncate()
+                                    .child(branch_name),
+                            )
+                            .when(readonly, |b| {
+                                b.child(
                                     div()
-                                        .when(is_git_repo, |el| {
-                                            el.debug_selector(|| "sky-branch-selector".into())
-                                        })
-                                        .font_family(theme::FONT_MONO)
-                                        .text_color(branch_ink)
-                                        .max_w(px(140.0))
-                                        .truncate()
-                                        .child(branch_name),
+                                        .id("topline-branch-exit-ro")
+                                        .debug_selector(|| "topline-branch-exit-ro".into())
+                                        .flex_shrink_0()
+                                        .text_size(px(12.0))
+                                        .text_color(theme::accent())
+                                        .child("· read-only"),
                                 )
-                                .when(readonly, |b| {
-                                    b.child(
-                                        div()
-                                            .id("topline-branch-exit-ro")
-                                            .debug_selector(|| "topline-branch-exit-ro".into())
-                                            .px(px(4.0))
-                                            .rounded_sm()
-                                            .bg(theme::surface())
-                                            .text_color(theme::accent())
-                                            .child("read-only ×"),
-                                    )
-                                }),
-                        )
+                            }),
+                    )
                 })
-                .child(div().text_color(theme::text_subtle()).child("›"))
+                .child(separator())
                 .child(
                     div()
                         .id("topline-screen")
@@ -927,29 +932,27 @@ fn top_breadcrumb_line(
                         .when(has_sub_item && active == AppView::Agents, |el| {
                             el.cursor_pointer()
                                 .hover(|s| s.text_color(theme::text()))
-                                .on_click(cx.listener(|model, _, window, cx| {
-                                    let w = f32::from(window.viewport_size().width);
+                                .on_click(cx.listener(|model, _, _, cx| {
                                     model.select_pipelines_tab(
                                         crate::pipelines_v4::PipelinesTab::Canvas,
                                         cx,
                                     );
-                                    model.zoom_out_pipelines_v4(w, cx);
+                                    model.zoom_out_pipelines_v4(cx);
                                 }))
                         })
                         .child(active.short_label()),
                 )
                 .when_some(sub_item, |row, item| {
-                    row.child(div().text_color(theme::text_subtle()).child("›"))
-                        .child(
-                            div()
-                                .id("topline-sub-item")
-                                .debug_selector(|| "topline-sub-item".into())
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(item),
-                        )
+                    row.child(separator()).child(
+                        div()
+                            .id("topline-sub-item")
+                            .debug_selector(|| "topline-sub-item".into())
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(item),
+                    )
                 }),
         )
         .child(
@@ -958,39 +961,24 @@ fn top_breadcrumb_line(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .id("topline-search")
-                        .debug_selector(|| "topline-search".into())
-                        .px_2()
-                        .py(px(3.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme::border())
-                        .bg(theme::surface_raised())
-                        .text_color(theme::text_muted())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .tooltip(crate::widgets::text_tooltip("Search commands and screens"))
-                        .on_click(cx.listener(|model, _, window, cx| {
-                            model.dispatch_ui_command(
-                                UiCommand::OpenCommandPalette,
-                                "topline-search",
-                                window,
-                                cx,
-                            );
-                        }))
-                        .child(crate::animated_icon::AnimatedIcon::interactive(
-                            "topline-search-icon",
-                            Icon::Search,
-                            px(12.0),
-                            theme::text_subtle(),
-                        ))
-                        .child("Search"),
-                )
+                .when(active == AppView::Agents, |right| {
+                    right.child(crate::pipelines_v4::canvas_view::topline_tabs(model, cx))
+                })
+                .child(crate::widgets::small_icon_button(
+                    "topline-search",
+                    Icon::Search,
+                    "Search commands and screens",
+                    true,
+                    cx,
+                    |model, window, cx| {
+                        model.dispatch_ui_command(
+                            UiCommand::OpenCommandPalette,
+                            "topline-search",
+                            window,
+                            cx,
+                        );
+                    },
+                ))
                 // `N211`: "Show panel" lives on the top breadcrumb line ONLY while the right panel
                 // is hidden (and on views that host the work panel), keeping zero duplicate buttons.
                 .when(!right_panel_open && active != AppView::Home, |right| {
@@ -998,9 +986,10 @@ fn top_breadcrumb_line(
                         div()
                             .id("topline-show-panel")
                             .debug_selector(|| "topline-show-panel".into())
-                            .px_2()
-                            .py(px(3.0))
-                            .rounded_md()
+                            .h(px(26.0))
+                            .px(px(9.0))
+                            .rounded(px(theme::RADIUS_BTN))
+                            .text_size(px(12.5))
                             .border_1()
                             .border_color(theme::border())
                             .bg(theme::surface_raised())
@@ -1016,7 +1005,9 @@ fn top_breadcrumb_line(
                             })
                             .when(!forced_collapsed, |btn| {
                                 btn.cursor_pointer()
-                                    .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
+                                    .hover(|s| {
+                                        s.bg(theme::surface_hover()).text_color(theme::text())
+                                    })
                                     .on_click(cx.listener(|model, _, window, cx| {
                                         model.dispatch_ui_command(
                                             UiCommand::ToggleWorkPanel,
@@ -1160,9 +1151,8 @@ fn header(
                         ))
                         .child(
                             div()
-                                .font_family(theme::FONT_MONO)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::BOLD)
                                 .child("IKORE"),
                         ),
                 )
@@ -1172,7 +1162,7 @@ fn header(
                             .id("header-project")
                             .debug_selector(|| "header-project".into())
                             .min_w_0()
-                            .text_xs()
+                            .text_size(px(13.0))
                             .text_color(theme::text_muted())
                             .text_ellipsis()
                             .child(format!("· {name}")),
@@ -1202,23 +1192,24 @@ fn header(
                         div()
                             .id("header-needs-you")
                             .debug_selector(|| "header-needs-you".into())
+                            .tab_index(0)
                             .flex_shrink_0()
-                            .px_2()
-                            .py(px(4.0))
-                            .rounded_full()
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(theme::RADIUS_BTN))
                             .border_1()
-                            .border_color(theme::needs())
+                            .border_color(theme::mix(theme::needs(), theme::border(), 0.55))
                             .bg(theme::needs_soft())
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(13.0))
                             .text_color(theme::needs())
                             .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
+                            .hover(|s| s.border_color(theme::needs()))
+                            .focus_visible(|s| s.border_color(theme::accent()))
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(px(7.0))
                             .tooltip(crate::widgets::text_tooltip(
-                                "Jump to the next item waiting on you",
+                                "Go to the next one that waits for you",
                             ))
                             .on_click(cx.listener(|model, _, window, cx| {
                                 model.dispatch_ui_command(
@@ -1228,8 +1219,12 @@ fn header(
                                     cx,
                                 );
                             }))
-                            .child(crate::widgets::status_dot(theme::needs()))
-                            .child(format!("Needs you · {needs_you}")),
+                            .child(crate::widgets::state_mark(
+                                "header-needs-you-mark",
+                                crate::widgets::StateMark::NeedsYou,
+                                px(14.0),
+                            ))
+                            .child(needs_you_text(needs_you)),
                     )
                 })
                 .child(crate::widgets::icon_button(
@@ -1271,7 +1266,66 @@ fn header(
         )
 }
 
+/// `1 needs you`, `5 need you`: the same words in the header and in the status bar.
+fn needs_you_text(count: usize) -> String {
+    if count == 1 {
+        "1 needs you".into()
+    } else {
+        format!("{count} need you")
+    }
+}
+
+/// Who has the turn in the pipelines of the open project: `Lince + Vidro · Tests ·
+/// Implementation #43 · 18m`, and how many more run.
+fn running_pipeline(model: &AppModel, cx: &App) -> Option<crate::pipeline_status::NowRunning> {
+    use ikore_core::persistence_service::{SessionKind, SessionStatus};
+    let open = model.open_project_id(cx)?;
+    let mut running = model
+        .projects_sidebar
+        .projects
+        .iter()
+        .filter(|entry| entry.project.id == open)
+        .flat_map(|entry| &entry.sessions)
+        .filter(|session| {
+            matches!(session.kind, SessionKind::Pipeline | SessionKind::Pulsation)
+                && session.status == SessionStatus::Running
+        });
+    let session = running.next()?;
+    let run = session.run.as_ref()?;
+    let names: Vec<&str> = run
+        .agents
+        .iter()
+        .filter_map(|agent| agent.name.as_deref())
+        .collect();
+    let role = run
+        .agents
+        .first()
+        .map(|agent| crate::pipelines_v4::blocks::readable_id(&agent.id));
+    let mut parts = Vec::new();
+    if !names.is_empty() {
+        parts.push(names.join(" + "));
+    }
+    parts.extend(role);
+    parts.push(format!("{} #{}", session.title, run.number));
+    parts.extend(crate::time::elapsed_since(&run.started_at));
+    let more = running.count();
+    Some(crate::pipeline_status::NowRunning {
+        dot: theme::running(),
+        tone: crate::pipeline_status::StatusTone::Active,
+        text: parts.join(" · "),
+        busy: true,
+        also: (more > 0).then(|| format!("{more} more")),
+    })
+}
+
 fn header_context(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> AnyElement {
+    let running = model
+        .pulsations
+        .read(cx)
+        .active_jobs
+        .is_empty()
+        .then(|| running_pipeline(model, cx))
+        .flatten();
     let (now, flagged) = {
         let pulsations = model.pulsations.read(cx);
         let agents = model.agents.read(cx);
@@ -1281,11 +1335,13 @@ fn header_context(model: &AppModel, window: &Window, cx: &mut Context<AppModel>)
             .and_then(|layers| layers.worst_flagged())
             .map(|layer| (layer.state, layer.kind.title()));
         (
-            crate::pipeline_status::NowRunning::derive(
-                pulsations,
-                agents.snapshot.as_ref(),
-                chrono::Local::now(),
-            ),
+            running.unwrap_or_else(|| {
+                crate::pipeline_status::NowRunning::derive(
+                    pulsations,
+                    agents.snapshot.as_ref(),
+                    chrono::Local::now(),
+                )
+            }),
             flagged,
         )
     };
@@ -1304,21 +1360,13 @@ fn header_context(model: &AppModel, window: &Window, cx: &mut Context<AppModel>)
         .min_w_0()
         .flex()
         .items_center()
-        .gap_2()
-        .px_3()
-        .py_1()
+        .gap(px(8.0))
+        .h(px(28.0))
+        .px(px(14.0))
         .rounded_full()
         .border_1()
-        .border_color(if now.busy {
-            theme::running_soft()
-        } else {
-            theme::border()
-        })
-        .bg(if now.busy {
-            theme::running_soft()
-        } else {
-            theme::surface()
-        })
+        .border_color(theme::border_strong())
+        .bg(theme::surface())
         .tooltip(move |_, cx| {
             cx.new(|_| crate::widgets::Tooltip::new(tooltip.clone()))
                 .into()
@@ -1336,7 +1384,7 @@ fn header_context(model: &AppModel, window: &Window, cx: &mut Context<AppModel>)
         .child(
             div()
                 .min_w_0()
-                .text_xs()
+                .text_size(px(13.0))
                 .text_color(if now.busy {
                     theme::text()
                 } else {
@@ -1393,10 +1441,10 @@ fn header_health(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .map(|snapshot| snapshot.connections.len());
     let mut facts = vec![format!("v{}", env!("CARGO_PKG_VERSION"))];
     if let Some(count) = cli_ready {
-        facts.push(format!("{count} CLI backend(s) ready"));
+        facts.push(format!("CLIs ready: {count}"));
     }
     if let Some(count) = providers {
-        facts.push(format!("{count} provider(s)"));
+        facts.push(format!("providers: {count}"));
     }
     facts.push(if needs_resync {
         "Event stream out of sync".into()
@@ -1884,6 +1932,11 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
     let event_count = model.event_count();
     let needs_resync = model.needs_resync();
     let hitl_count = badges.engine_awaiting_hitl;
+    let needs_you = model.total_needs_you_count(cx);
+    let (cli_active, cli_cap) = (
+        model.pipelines_v4.cli_active_units,
+        model.pipelines_v4.cli_cap,
+    );
     let model_pull = match model.model_pull_status() {
         Some(ModelPullEvent::Started { .. }) => Some("Pulling embedding model".to_string()),
         Some(ModelPullEvent::Progress {
@@ -1947,12 +2000,12 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                 .flex()
                 .items_center()
                 .gap_3()
-                .when(hitl_count > 0, |seg| {
+                .when(needs_you > 0, |seg| {
                     seg.child(status_segment(
                         "status-hitl",
                         theme::needs(),
                         Some(Icon::TriangleAlert),
-                        format!("{hitl_count} pending review(s)"),
+                        needs_you_text(needs_you),
                         FlowTarget::View(AppView::Pulsations),
                         cx,
                     ))
@@ -1967,8 +2020,19 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                         cx,
                     ))
                 })
-                .when(hitl_count == 0, |seg| {
-                    seg.child(div().text_color(theme::text_subtle()).child("System ready"))
+                .when(cli_active > 0, |seg| {
+                    seg.child(status_readout(
+                        "status-clis",
+                        Some(Icon::Bot),
+                        format!("{cli_active} of {cli_cap} CLIs"),
+                    ))
+                })
+                .when(needs_you == 0 && cli_active == 0, |seg| {
+                    seg.child(
+                        div()
+                            .text_color(theme::text_subtle())
+                            .child("Nothing waits for you"),
+                    )
                 }),
         )
         .child(
@@ -1988,7 +2052,11 @@ fn status_bar(model: &AppModel, badges: TabBadges, cx: &mut Context<AppModel>) -
                     "status-events",
                     theme::text_muted(),
                     None,
-                    format!("{event_count} event(s)"),
+                    if event_count == 1 {
+                        "1 event".to_owned()
+                    } else {
+                        format!("{event_count} events")
+                    },
                     FlowTarget::View(AppView::Logs),
                     cx,
                 ))
