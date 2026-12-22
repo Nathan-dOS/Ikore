@@ -1136,3 +1136,6 @@ fn decisive_proof_interrupted_after_the_sample_and_between_layers_goes_on_withou
         .unwrap();
     assert!(review.proposals.is_empty());
 }
+
+#[path = "charge_proposal_limit_tests.rs"]
+mod proposal_limit_tests;
