@@ -52,6 +52,8 @@ pub(crate) struct CanvasUi {
     pub list_collapsed: bool,
     /// The Companion button rests on the right end of the bottom bar.
     pub corner_taken: bool,
+    /// The tabs over the drawing already name it and carry its actions.
+    pub actions_above: bool,
     pub split: Entity<SplitPaneState>,
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
     pub focus: FocusHandle,
@@ -101,6 +103,7 @@ impl CanvasUi {
             confirm_delete: false,
             list_collapsed: false,
             corner_taken: false,
+            actions_above: false,
             split: cx.new(|_| SplitPaneState::new(240., 180., 400., 300.)),
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),

@@ -384,7 +384,7 @@ pub(crate) fn dock(
         note_reading(model, false, cx);
         return None;
     }
-    let mode = model.agent_dock.effective_mode(body);
+    let mode = model.shown_dock_mode(body);
     let active_v4_pipeline = (model.active_view() == AppView::Agents
         && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas)
         .then(|| {
