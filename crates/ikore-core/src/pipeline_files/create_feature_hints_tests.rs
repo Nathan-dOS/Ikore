@@ -95,3 +95,22 @@ fn prumo_is_told_that_local_task_criteria_are_not_targets() {
         "{rules}"
     );
 }
+
+#[test]
+fn amber_is_shown_the_shape_and_limits_of_a_placement_option() {
+    let project = started();
+    let text = context(&project, &project.claim(AMBER));
+    let example = text
+        .lines()
+        .find(|line| line.starts_with("{\"label\""))
+        .unwrap_or_else(|| panic!("no example entry: {text}"));
+
+    let option: ikore_contracts::forge::PlacementOptionV1 =
+        serde_json::from_str(example).expect("the example follows the contract");
+
+    assert_eq!(option.touched_modules.len(), 1);
+    assert_eq!(option.new_dependencies.len(), 1);
+    for limit in ["At most 4 entries", "160 characters", "400 characters"] {
+        assert!(text.contains(limit), "`{limit}` missing: {text}");
+    }
+}
