@@ -936,6 +936,17 @@ fn project_row(
         .when(open_project, |row| {
             row.child(
                 button(
+                    format!("sidebar-start:{}", entry.project.id),
+                    Icon::Play,
+                    "Start an implementation",
+                )
+                .on_click(cx.listener(|model, _, _, cx| {
+                    cx.stop_propagation();
+                    model.forge_action(crate::forge::ForgeAction::OpenBacklog, cx);
+                })),
+            )
+            .child(
+                button(
                     format!("sidebar-new:{}", entry.project.id),
                     Icon::Plus,
                     "New work in this project",

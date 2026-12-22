@@ -173,6 +173,7 @@ fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppMod
             cx.on_next_frame(window, |model, _, cx| model.frame_opened_drawing(cx));
         }
         model.canvas.corner_taken = corner_taken;
+        model.canvas.actions_above = true;
         return drawing_editor(model, cx);
     }
 
@@ -770,6 +771,18 @@ fn tile_head(
                     .text_color(theme::text())
                     .child(tile.title.clone()),
             )
+            .when(width < COMPACT_HEAD && is_yours(tile), |head| {
+                // No room for the words: the colour of `yours` says it, as the legend does.
+                head.child(div().flex_1()).child(
+                    div()
+                        .id(SharedString::from(format!("tile-yours:{}", tile.id)))
+                        .flex_shrink_0()
+                        .size(px(7.0))
+                        .rounded(px(2.0))
+                        .bg(theme::purple())
+                        .tooltip(text_tooltip("Made by you")),
+                )
+            })
             .when(width >= COMPACT_HEAD, |head| {
                 head.child(kind_badge(tile))
                     .when(changed, |head| head.child(badge("changed", theme::needs())))
@@ -870,6 +883,10 @@ fn badge(text: &'static str, ink: gpui::Rgba) -> AnyElement {
         .text_color(ink)
         .child(text)
         .into_any_element()
+}
+
+fn is_yours(tile: &PipelineTileEntry) -> bool {
+    tile.is_default_copy || tile.kind == GridTileKind::UserPipeline
 }
 
 pub(crate) fn kind_badge(tile: &PipelineTileEntry) -> AnyElement {
@@ -1425,7 +1442,12 @@ fn drawing_editor(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .border_b_1()
                 .border_color(theme::border())
                 .flex()
-                .child(open_tabs(model, front.as_deref(), cx).shadow(Vec::new())),
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(open_tabs(model, front.as_deref(), cx).shadow(Vec::new()))
+                .child(div().flex_1())
+                .children(crate::canvas_view::drawing_actions(model, cx)),
         )
         .child(
             div()

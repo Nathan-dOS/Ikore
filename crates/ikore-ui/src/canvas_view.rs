@@ -257,6 +257,33 @@ fn master(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     column.into_any_element()
 }
 
+/// The way to the other drawings, when their list is closed, and what can be done with this one.
+pub(crate) fn drawing_actions(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
+    let ui = &model.canvas;
+    let enabled = ui.active.is_some() && !ui.busy && !model.canvas_project_switching;
+    let mut actions = Vec::new();
+    if ui.list_collapsed {
+        let list = Action::ToggleList;
+        actions.push(action(
+            "canvas-show-list",
+            "Drawings",
+            list,
+            true,
+            false,
+            cx,
+        ));
+    }
+    for (id, label, command) in [
+        ("canvas-rename", "Rename", Action::BeginRename),
+        ("canvas-duplicate", "Duplicate", Action::Duplicate),
+        ("canvas-export", "Export SVG/JSON", Action::RetryFiles),
+        ("canvas-delete", "Delete", Action::Delete),
+    ] {
+        actions.push(action(id, label, command, enabled, false, cx));
+    }
+    actions
+}
+
 fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let ui = &model.canvas;
     let enabled = ui.active.is_some() && !ui.busy && !model.canvas_project_switching;
@@ -269,50 +296,37 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex()
         .flex_col()
         .overflow_hidden();
-    let mut header = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(theme::border());
-    if ui.list_collapsed {
-        header = header.child(action(
-            "canvas-show-list",
-            "Drawings",
-            Action::ToggleList,
-            true,
-            false,
-            cx,
-        ));
+    if !ui.actions_above {
+        let title = ui
+            .active
+            .as_ref()
+            .map_or("Canvas", |drawing| drawing.title.as_str())
+            .to_owned();
+        let mut actions = drawing_actions(model, cx);
+        let list = ui.list_collapsed.then(|| actions.remove(0));
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(theme::border())
+                .children(list)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title),
+                )
+                .children(actions),
+        );
     }
-    header = header.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(
-                ui.active
-                    .as_ref()
-                    .map_or("Canvas", |d| d.title.as_str())
-                    .to_owned(),
-            ),
-    );
-    for (id, label, command) in [
-        ("canvas-rename", "Rename", Action::BeginRename),
-        ("canvas-duplicate", "Duplicate", Action::Duplicate),
-        ("canvas-export", "Export SVG/JSON", Action::RetryFiles),
-        ("canvas-delete", "Delete", Action::Delete),
-    ] {
-        header = header.child(action(id, label, command, enabled, false, cx));
-    }
-    panel = panel.child(header);
     if ui.renaming {
         panel = panel.child(
             div()
@@ -969,9 +983,9 @@ fn styles(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     row.child(action(
         "canvas-background",
         if ui.editor.scene.background_mode == CanvasBackgroundMode::Dark {
-            "Light background"
+            "Light paper"
         } else {
-            "Dark background"
+            "Dark paper"
         },
         Action::Background,
         enabled,

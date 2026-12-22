@@ -678,3 +678,42 @@ fn the_companion_button_never_covers_a_dialog(cx: &mut gpui::TestAppContext) {
         assert!(!gives_way_to_dialog(m, false));
     });
 }
+
+/// `Next step` offers the layout for following a run, and in a short window another branch takes
+/// the place of terminals that are not its own.
+#[gpui::test]
+fn the_terminal_grows_on_request_and_gives_way_to_a_branch(cx: &mut gpui::TestAppContext) {
+    use crate::agent_dock::{AgentDock, DockMode};
+
+    let (model, visual) = test_window(cx);
+    model.update(visual, |m, cx| {
+        m.seed_pipelines_demo(false, cx);
+        m.select_view(AppView::Agents, cx);
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        m.pipelines_v4.finish_flight();
+        m.set_agent_dock_mode(DockMode::Expanded, cx);
+    });
+    visual.run_until_parked();
+    let button = visual.debug_bounds("panel-large-terminal").unwrap();
+    visual.simulate_click(button.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let body = visual.update(|window, _| AppModel::shell_body_height(window));
+    model.read_with(visual, |m, _| {
+        assert_eq!(
+            m.agent_dock.expanded_height(body),
+            AgentDock::max_height(body)
+        );
+        assert_eq!(m.shown_dock_mode(body), DockMode::Expanded);
+    });
+
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    let body = visual.update(|window, _| AppModel::shell_body_height(window));
+    model.update(visual, |m, cx| {
+        assert_eq!(m.shown_dock_mode(body), DockMode::Expanded);
+        m.set_inspected_branch(Some("feat/canvas-zoom".into()), cx);
+        assert_eq!(m.shown_dock_mode(body), DockMode::Strip);
+        // What the developer chose comes back with their branch.
+        m.set_inspected_branch(None, cx);
+        assert_eq!(m.shown_dock_mode(body), DockMode::Expanded);
+    });
+}

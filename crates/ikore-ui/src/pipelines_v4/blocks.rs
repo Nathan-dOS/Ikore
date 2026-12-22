@@ -362,11 +362,29 @@ pub(crate) fn agent_block(
             let card = model
                 .upgrade()
                 .and_then(|model| {
-                    let tile = model.read(cx).pipelines_v4.tile(pipeline)?;
+                    let model = model.read(cx);
+                    let state = &model.pipelines_v4;
+                    let tile = state.tile(pipeline)?;
                     let file = tile.file.as_ref()?;
                     let agent = file.agents.iter().find(|agent| agent.id.as_str() == id)?;
-                    let run = tile.node_runtime.get(id);
-                    Some(BlockCard::new(file, agent, run, conflict.as_deref()))
+                    let shown = state.shown_execution(pipeline);
+                    let held = tile
+                        .executions
+                        .iter()
+                        .find(|run| Some(&run.execution_id) == shown.as_ref())
+                        .map_or(&[][..], |run| &run.files_held);
+                    let role = model.dock_agent_of(pipeline, id);
+                    let spent = crate::agent_dock_view::agent_runs(model, &role, cx)
+                        .first()
+                        .and_then(crate::agent_console::view::run_duration_ms)
+                        .map(|ms| ms / 60_000);
+                    let work = AgentWork {
+                        run: tile.node_runtime.get(id),
+                        conflict: conflict.as_deref(),
+                        spent_minutes: spent,
+                        held,
+                    };
+                    Some(BlockCard::new(file, agent, &work))
                 })
                 .unwrap_or_default();
             cx.new(|_| card).into()
@@ -715,6 +733,16 @@ pub(crate) fn action_block(
         .into_any_element()
 }
 
+/// What the run on screen says about one agent.
+struct AgentWork<'a> {
+    run: Option<&'a NodeRuntimeView>,
+    /// Another agent would write the same files.
+    conflict: Option<&'a str>,
+    spent_minutes: Option<u64>,
+    /// Files the run holds until it ends (`N35`).
+    held: &'a [String],
+}
+
 /// Level 2 of a block: what resting the pointer on it tells (`N161`).
 #[derive(Default)]
 pub(crate) struct BlockCard {
@@ -724,12 +752,8 @@ pub(crate) struct BlockCard {
 }
 
 impl BlockCard {
-    fn new(
-        file: &PipelineFileV1,
-        agent: &AgentBlockV1,
-        run: Option<&NodeRuntimeView>,
-        overlap: Option<&str>,
-    ) -> Self {
+    fn new(file: &PipelineFileV1, agent: &AgentBlockV1, work: &AgentWork<'_>) -> Self {
+        let run = work.run;
         let id = agent.id.as_str();
         let name_of = |id: &str| {
             file.agents
@@ -758,7 +782,7 @@ impl BlockCard {
         };
         let muted = theme::text_muted();
         let mut rows: Vec<(&'static str, SharedString, gpui::Rgba)> = Vec::new();
-        if let Some(reason) = overlap {
+        if let Some(reason) = work.conflict {
             rows.push(("Conflict", reason.to_owned().into(), theme::danger()));
         }
         let mut receives = handoffs(true);
@@ -805,7 +829,11 @@ impl BlockCard {
             agent
                 .limits
                 .max_duration_secs
-                .map(|seconds| format!("{} min", seconds.div_ceil(60))),
+                .map(|seconds| seconds.div_ceil(60))
+                .map(|limit| match work.spent_minutes {
+                    Some(spent) => format!("{spent} of {limit} min"),
+                    None => format!("{limit} min"),
+                }),
             agent.limits.max_turns.map(|turns| format!("{turns} turns")),
         ]
         .into_iter()
@@ -814,6 +842,23 @@ impl BlockCard {
         .join(" · ");
         if !limits.is_empty() {
             rows.push(("Limits", limits.into(), muted));
+        }
+        let holds: Vec<&str> = work
+            .held
+            .iter()
+            .map(String::as_str)
+            .filter(|path| {
+                folders
+                    .iter()
+                    .any(|folder| path.starts_with(folder.as_str()))
+            })
+            .collect();
+        if !holds.is_empty() {
+            let mut text = holds.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+            if holds.len() > 3 {
+                text.push_str(&format!(" and {} more", holds.len() - 3));
+            }
+            rows.push(("Holds", text.into(), muted));
         }
         if let Some(run) = run.filter(|run| !run.sky_searches.is_empty()) {
             let count = run.sky_searches.len();

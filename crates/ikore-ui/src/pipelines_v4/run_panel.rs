@@ -323,6 +323,7 @@ enum NextAction {
     Flow,
     EditCandidate,
     LookCloser,
+    LargeTerminal,
     Rerun,
 }
 
@@ -440,7 +441,11 @@ fn suggestion(model: &AppModel, shown: &ShownRun<'_>, cx: &App) -> Suggestion {
                     ),
                 },
                 action: Some(("panel-open-terminal", "Open terminal", NextAction::Terminal)),
-                secondary: look,
+                secondary: look.or(Some((
+                    "panel-large-terminal",
+                    "Larger terminal",
+                    NextAction::LargeTerminal,
+                ))),
             }
         }
         TileUrgency::Failed => Suggestion {
@@ -500,6 +505,11 @@ fn next_step(model: &AppModel, shown: &ShownRun<'_>, cx: &mut Context<AppModel>)
                 NextAction::LookCloser => {
                     model.select_view(AppView::Agents, cx);
                     model.open_pipeline_in_v4(tile.clone(), run.clone(), cx);
+                }
+                NextAction::LargeTerminal => {
+                    model.show_run_terminal(&tile, window, cx);
+                    let body = AppModel::shell_body_height(window);
+                    model.enlarge_agent_dock(body, cx);
                 }
                 NextAction::Rerun => {
                     if let Some(run) = &run {
