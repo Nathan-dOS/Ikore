@@ -383,6 +383,8 @@ pub(crate) struct NodeRuntimeView {
     pub(crate) branch_exclusive: bool,
     pub(crate) sky_searches: Vec<String>,
     pub(crate) active_handoff_to: Option<String>,
+    /// The tokens of the demonstration; a real run reads its own.
+    pub(crate) demo_tokens: Option<u64>,
 }
 
 /// One execution summary shown in the top execution tabs (`#43`, `#42`, `#41`, `R4`).

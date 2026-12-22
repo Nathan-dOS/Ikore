@@ -228,6 +228,8 @@ pub(crate) struct ProjectsSidebar {
     pub(crate) user_toggled: bool,
     /// Pending session click carried across an asynchronous project switch.
     pending_session: Option<(String, SessionKind, String)>,
+    /// The project whose implementation starts as soon as it is open.
+    pending_start: Option<String>,
     debounce_task: Option<Task<()>>,
     loading: bool,
     task: Option<Task<()>>,
@@ -842,6 +844,10 @@ fn project_row(
         SessionState::Running => StateMark::Running,
         _ => StateMark::Never,
     };
+    let (start_id, start_path) = (
+        entry.project.id.clone(),
+        entry.project.workspace_path.clone(),
+    );
     let button = |selector: String, glyph: Icon, tip: &'static str| {
         let debug = selector.clone();
         div()
@@ -933,19 +939,20 @@ fn project_row(
                 theme::text_subtle(),
             ))
         })
+        .child({
+            let (id, path) = (start_id, start_path);
+            button(
+                format!("sidebar-start:{id}"),
+                Icon::Play,
+                "Start an implementation",
+            )
+            .on_click(cx.listener(move |model, _, window, cx| {
+                cx.stop_propagation();
+                model.start_in_project(&id, path.clone(), window, cx);
+            }))
+        })
         .when(open_project, |row| {
             row.child(
-                button(
-                    format!("sidebar-start:{}", entry.project.id),
-                    Icon::Play,
-                    "Start an implementation",
-                )
-                .on_click(cx.listener(|model, _, _, cx| {
-                    cx.stop_propagation();
-                    model.forge_action(crate::forge::ForgeAction::OpenBacklog, cx);
-                })),
-            )
-            .child(
                 button(
                     format!("sidebar-new:{}", entry.project.id),
                     Icon::Plus,
@@ -1421,11 +1428,43 @@ impl AppModel {
         self.activate_sidebar_session(project_id, kind, id, window, cx);
     }
 
+    /// Goes to the tasks an implementation starts from, opening their project first.
+    pub(crate) fn start_in_project(
+        &mut self,
+        project_id: &str,
+        workspace_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_project_id(cx).as_deref() == Some(project_id) {
+            self.forge_action(crate::forge::ForgeAction::OpenBacklog, cx);
+            return;
+        }
+        self.projects_sidebar.pending_start = Some(project_id.to_owned());
+        self.dispatch_ui_command(
+            UiCommand::SelectProject {
+                project_id: project_id.to_owned(),
+                workspace_path,
+            },
+            "projects-sidebar-start",
+            window,
+            cx,
+        );
+    }
+
     pub(crate) fn apply_pending_sidebar_session(
         &mut self,
         project_id: &str,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .projects_sidebar
+            .pending_start
+            .take_if(|pending| pending == project_id)
+            .is_some()
+        {
+            self.forge_action(crate::forge::ForgeAction::OpenBacklog, cx);
+        }
         if let Some((pid, kind, id)) = self.projects_sidebar.pending_session.take() {
             if pid == project_id {
                 self.activate_sidebar_session(&pid, kind, id, None, cx);

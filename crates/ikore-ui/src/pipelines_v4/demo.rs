@@ -938,6 +938,7 @@ pub(crate) fn tiles() -> Vec<PipelineTileEntry> {
                 (
                     "specifier",
                     NodeRuntimeView {
+                        demo_tokens: Some(310_000),
                         sky_searches: vec!["projects_sidebar".into()],
                         ..done("Wrote plan.json with 4 tasks")
                     },
@@ -947,6 +948,7 @@ pub(crate) fn tiles() -> Vec<PipelineTileEntry> {
                     NodeRuntimeView {
                         loop_round: 2,
                         loop_max: 3,
+                        demo_tokens: Some(310_000),
                         sky_searches: vec!["sort_rows".into(), "theme::needs".into()],
                         ..done("Wrote projects_sidebar.rs and theme.rs; next: tests")
                     },

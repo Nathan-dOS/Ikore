@@ -374,14 +374,26 @@ pub(crate) fn agent_block(
                         .find(|run| Some(&run.execution_id) == shown.as_ref())
                         .map_or(&[][..], |run| &run.files_held);
                     let role = model.dock_agent_of(pipeline, id);
-                    let spent = crate::agent_dock_view::agent_runs(model, &role, cx)
-                        .first()
+                    let newest = crate::agent_dock_view::agent_runs(model, &role, cx)
+                        .into_iter()
+                        .next();
+                    let spent = newest
+                        .as_ref()
                         .and_then(crate::agent_console::view::run_duration_ms)
                         .map(|ms| ms / 60_000);
+                    let run = tile.node_runtime.get(id);
+                    // Read when the card shows, so it is never older than the pointer.
+                    let tokens = match (model.pipelines_core(), &newest) {
+                        (Some(core), Some(newest)) => {
+                            core.persistence().tokens_of_terminal_run(&newest.id)
+                        }
+                        _ => run.and_then(|run| run.demo_tokens),
+                    };
                     let work = AgentWork {
-                        run: tile.node_runtime.get(id),
+                        run,
                         conflict: conflict.as_deref(),
                         spent_minutes: spent,
+                        tokens,
                         held,
                     };
                     Some(BlockCard::new(file, agent, &work))
@@ -739,6 +751,7 @@ struct AgentWork<'a> {
     /// Another agent would write the same files.
     conflict: Option<&'a str>,
     spent_minutes: Option<u64>,
+    tokens: Option<u64>,
     /// Files the run holds until it ends (`N35`).
     held: &'a [String],
 }
@@ -825,23 +838,28 @@ impl BlockCard {
                 .join(", ");
             rows.push(("Commands", commands.into(), muted));
         }
+        let used = [
+            work.spent_minutes.map(|minutes| match minutes {
+                0 => "under a minute".to_owned(),
+                minutes => format!("{minutes} min"),
+            }),
+            work.tokens.map(|tokens| {
+                let count = crate::shell::compact_count(tokens).replace(".0", "");
+                format!("{count} tokens")
+            }),
+        ];
         let limits = [
             agent
                 .limits
                 .max_duration_secs
-                .map(|seconds| seconds.div_ceil(60))
-                .map(|limit| match work.spent_minutes {
-                    Some(spent) => format!("{spent} of {limit} min"),
-                    None => format!("{limit} min"),
-                }),
+                .map(|seconds| format!("{} min", seconds.div_ceil(60))),
             agent.limits.max_turns.map(|turns| format!("{turns} turns")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        if !limits.is_empty() {
-            rows.push(("Limits", limits.into(), muted));
+        ];
+        for (name, parts) in [("Used", used), ("Limits", limits)] {
+            let text = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            if !text.is_empty() {
+                rows.push((name, text.into(), muted));
+            }
         }
         let holds: Vec<&str> = work
             .held

@@ -173,7 +173,7 @@ fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppMod
             cx.on_next_frame(window, |model, _, cx| model.frame_opened_drawing(cx));
         }
         model.canvas.corner_taken = corner_taken;
-        model.canvas.actions_above = true;
+        model.canvas.floating_bars = true;
         return drawing_editor(model, cx);
     }
 
@@ -1113,7 +1113,7 @@ fn open_tabs(
     tabs
 }
 
-fn bar_group(id: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn bar_group(id: &'static str) -> gpui::Stateful<gpui::Div> {
     floating(id).p(px(3.0)).flex().items_center().gap(px(2.0))
 }
 
@@ -1421,11 +1421,18 @@ fn zoom_box(
 }
 
 /// The drawing itself, with the tools it always had, once the camera has landed on its tile.
-fn drawing_editor(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+/// The open pipelines and drawings, over a drawing.
+pub(crate) fn drawing_tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let front = match &model.pipelines_v4.zoom {
         PipelinesZoom::InsideDrawing { drawing_id } => Some(drawing_id.clone()),
         _ => None,
     };
+    open_tabs(model, front.as_deref(), cx).into_any_element()
+}
+
+fn drawing_editor(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    // Until the drawing is read there is nothing for its bars to float over.
+    let waiting = model.canvas.active.is_none();
     div()
         .id("pipelines-v4-drawing")
         .debug_selector(|| "pipelines-v4-drawing".into())
@@ -1434,21 +1441,9 @@ fn drawing_editor(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .min_h_0()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(12.0))
-                .py(px(8.0))
-                .border_b_1()
-                .border_color(theme::border())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .child(open_tabs(model, front.as_deref(), cx).shadow(Vec::new()))
-                .child(div().flex_1())
-                .children(crate::canvas_view::drawing_actions(model, cx)),
-        )
+        .when(waiting, |page| {
+            page.child(div().p(px(12.0)).flex().child(drawing_tabs(model, cx)))
+        })
         .child(
             div()
                 .flex_1()

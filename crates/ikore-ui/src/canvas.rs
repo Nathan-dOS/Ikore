@@ -52,8 +52,10 @@ pub(crate) struct CanvasUi {
     pub list_collapsed: bool,
     /// The Companion button rests on the right end of the bottom bar.
     pub corner_taken: bool,
-    /// The tabs over the drawing already name it and carry its actions.
-    pub actions_above: bool,
+    /// Inside the Pipelines screen the bars float over the drawing, as they do over a pipeline.
+    pub floating_bars: bool,
+    /// What the floating bars take from the top, measured while drawing them.
+    pub bars_height: std::rc::Rc<std::cell::Cell<Pixels>>,
     pub split: Entity<SplitPaneState>,
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
     pub focus: FocusHandle,
@@ -103,7 +105,8 @@ impl CanvasUi {
             confirm_delete: false,
             list_collapsed: false,
             corner_taken: false,
-            actions_above: false,
+            floating_bars: false,
+            bars_height: std::rc::Rc::default(),
             split: cx.new(|_| SplitPaneState::new(240., 180., 400., 300.)),
             bounds: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
@@ -1181,12 +1184,20 @@ impl AppModel {
         let panel = self.canvas.bounds.get();
         let w = f32::from(panel.size.width).max(200.);
         let h = f32::from(panel.size.height).max(200.);
+        // The drawing is framed in what the floating bars leave free.
+        let (top, bottom) = if self.canvas.floating_bars {
+            (f32::from(self.canvas.bars_height.get()) + 12., 52.)
+        } else {
+            (0., 0.)
+        };
+        let free = (h - top - bottom).max(120.);
         let zoom = ((w - 80.) / bounds.width.max(1.))
-            .min((h - 80.) / bounds.height.max(1.))
+            .min((free - 40.) / bounds.height.max(1.))
             .clamp(0.1, 4.);
         self.canvas.editor.viewport.zoom = zoom;
         self.canvas.editor.viewport.pan_x = w / 2. - (bounds.x + bounds.width / 2.) * zoom;
-        self.canvas.editor.viewport.pan_y = h / 2. - (bounds.y + bounds.height / 2.) * zoom;
+        self.canvas.editor.viewport.pan_y =
+            top + free / 2. - (bounds.y + bounds.height / 2.) * zoom;
         self.save_canvas_viewport(cx);
         cx.notify();
     }
