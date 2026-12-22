@@ -1678,6 +1678,9 @@ struct RuntimeControl {
     wakeup: tokio::sync::Notify,
     pending_user_cancels: Mutex<HashMap<String, usize>>,
     sky_pipeline_finalization: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    /// Tests make one execution panic, chosen by job kind or agent id.
+    #[cfg(test)]
+    injected_panic: Mutex<Option<String>>,
     #[cfg(test)]
     publication_gate: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     #[cfg(test)]
@@ -7100,6 +7103,29 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// The next execution of `label` panics, as a defect inside it would.
+    #[cfg(test)]
+    pub(crate) fn inject_panic(&self, label: &str) {
+        *self
+            .runtime_control
+            .injected_panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(label.to_owned());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_if_injected(&self, label: &str) {
+        let injected = self
+            .runtime_control
+            .injected_panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|expected| expected == label);
+        if let Some(label) = injected {
+            panic!("injected panic in {label}");
+        }
+    }
+
     async fn process_claimed_job(
         &self,
         job: &Job,
@@ -7107,6 +7133,8 @@ impl PersistenceService {
     ) -> Result<(), PersistenceServiceError> {
         let runtime_config = self.load_runtime_config()?;
         let agent_run_id = self.start_agent_run_for_job(job, &runtime_config)?;
+        #[cfg(test)]
+        self.panic_if_injected(&job.kind);
         match self.job_cancellation_requested(&job.id) {
             Ok(true) => cancellation.cancel(),
             Ok(false) => {}

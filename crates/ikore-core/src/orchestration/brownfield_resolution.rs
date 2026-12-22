@@ -1,5 +1,6 @@
 //! Deterministic project-local resolution for V17 Brownfield structural facts.
 
+use crate::orchestration::panic_guard::join_reason;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -768,12 +769,14 @@ impl PersistenceService {
         });
         tokio::pin!(task);
         let result = tokio::select! {
-            result = &mut task => result.map_err(|error| coordination::invalid(error.to_string()))?,
+            result = &mut task => result,
             _ = shutdown.cancelled() => {
                 cancellation.cancel();
-                task.await.map_err(|error| coordination::invalid(error.to_string()))?
+                task.await
             }
         };
+        // A panic fails the job below, like any other error.
+        let result = result.unwrap_or_else(|error| Err(coordination::invalid(join_reason(error))));
         self.unregister_job_cancellation(&claim.job.id);
         if let Err(error) = &result {
             let interrupted = shutdown.is_cancelled();

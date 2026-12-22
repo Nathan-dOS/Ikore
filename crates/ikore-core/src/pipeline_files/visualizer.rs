@@ -263,7 +263,13 @@ impl PersistenceService {
 
     /// Runs one Visualizer: a CLI call with no tools; nothing waits for it.
     pub(crate) async fn run_checkpoint_visualizer(&self, claim: VisualizerClaim) {
-        let answer = self.ask_visualizer(&claim).await;
+        let answer =
+            crate::orchestration::panic_guard::catching_panics(self.ask_visualizer(&claim))
+                .await
+                .unwrap_or_else(|reason| {
+                    eprintln!("checkpoint visualizer: {reason}");
+                    None
+                });
         let service = self.clone();
         let id = claim.checkpoint_id.clone();
         let _ = tokio::task::spawn_blocking(move || {

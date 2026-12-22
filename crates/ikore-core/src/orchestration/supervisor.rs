@@ -3,6 +3,11 @@ use super::{
     CancellationToken, Duration, PersistenceService, PersistenceServiceError, coordination, sleep,
 };
 use crate::orchestration::JobClass;
+use crate::orchestration::panic_guard::catching_panics;
+
+#[cfg(test)]
+#[path = "supervisor_panic_tests.rs"]
+mod panic_tests;
 
 impl PersistenceService {
     pub async fn run_job_worker_loop(&self) {
@@ -35,7 +40,11 @@ impl PersistenceService {
             if !self.host().can_claim() {
                 tokio::select! { _ = shutdown.cancelled()=>break, _=sleep(Duration::from_millis(250))=>continue }
             }
-            match self.process_knowledge_background(shutdown).await {
+            // This lane runs inline: an uncaught panic here would take every lane down.
+            match catching_panics(self.process_knowledge_background(shutdown))
+                .await
+                .unwrap_or_else(|reason| Err(coordination::invalid(reason)))
+            {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => eprintln!("supervisor {:?}: {error}", class),
@@ -177,7 +186,10 @@ impl PersistenceService {
                 eprintln!("Deferred temporary file cleanup: {error}");
             }
         }
-        let result = self.process_claimed_job(&job, &cancellation).await;
+        // A panic ends this job as a failure; the other jobs of the lane keep running.
+        let result = catching_panics(self.process_claimed_job(&job, &cancellation))
+            .await
+            .unwrap_or_else(|reason| Err(coordination::invalid(reason)));
         self.unregister_job_cancellation(&job.id);
         if let Err(error) = &result {
             self.close_abandoned_claim(&job, error)?;
