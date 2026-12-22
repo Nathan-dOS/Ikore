@@ -1708,7 +1708,15 @@ impl PersistenceService {
             ));
         }
         let mut failures = stories::brief_checks(&brief, creation.frozen.story_contract);
-        let placement = architecture::placement(self, tx, creation, &mut brief, &mut failures)?;
+        // Answered questions of this conversation pass, as the budget of `I63` counts them.
+        let asked:i64=tx.query_row("SELECT COALESCE(sum(max(1,coalesce(json_array_length(b.questions_json),1))),0)
+             FROM pipeline_checkpoints c LEFT JOIN pipeline_question_batches b ON b.checkpoint_id=c.id
+             JOIN pipeline_node_runs n ON n.id=c.node_run_id WHERE c.execution_id=?1 AND c.kind='question'
+             AND c.state='answered' AND c.agent_id=?2 AND n.run_index>(SELECT coalesce(max(run_index),0)
+             FROM pipeline_node_runs WHERE execution_id=?1 AND agent_id=?2 AND status IN ('completed','reused')
+             AND coalesce(error,'')<>'Asked the developer.')",params![creation.execution_id,AMBER],|r|r.get(0))?;
+        let placement =
+            architecture::placement(self, tx, creation, &mut brief, &mut failures, asked < 3)?;
         if json(&brief)?.len() > crate::feature_forge::service::MAX_BRIEF_BYTES {
             failures.push(check(
                 "briefSize",
@@ -1872,22 +1880,6 @@ impl PersistenceService {
             )));
         }
         if let Some(question) = placement {
-            let previous:i64=tx.query_row("SELECT COALESCE(sum(max(1,coalesce(json_array_length(b.questions_json),1))),0)
-                 FROM pipeline_checkpoints c LEFT JOIN pipeline_question_batches b ON b.checkpoint_id=c.id
-                 JOIN pipeline_node_runs n ON n.id=c.node_run_id WHERE c.execution_id=?1 AND c.kind='question'
-                 AND c.state='answered' AND c.agent_id=?2 AND n.run_index>(SELECT coalesce(max(run_index),0)
-                 FROM pipeline_node_runs WHERE execution_id=?1 AND agent_id=?2 AND status IN ('completed','reused')
-                 AND coalesce(error,'')<>'Asked the developer.')",params![creation.execution_id,AMBER],|r|r.get(0))?;
-            if previous >= 3 {
-                return Ok(SettleOutcome::Rejected(digest(
-                    LoopTrigger::HostCheckFailed,
-                    vec![check(
-                        "placementOptions",
-                        "The conversation question budget is exhausted.",
-                    )],
-                    None,
-                )));
-            }
             return Ok(SettleOutcome::Accepted(question));
         }
         // A suggestion is advisory: a slip is repaired or dropped with a notice (ADR-016).
