@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{AppContext as _, Context, Entity, Task};
+use ikore_contracts::identity::AgentId;
 use ikore_contracts::pipeline_file::{AgentBlockV1, LinkKind, PipelineFileV1, PipelineInputPort};
 use ikore_contracts::validation::{MAX_PIPELINE_FILE_BYTES, MAX_TEXT_BYTES};
 use ikore_core::companion_drawings::CanvasSceneV1;
@@ -1082,6 +1083,42 @@ pub(crate) struct StagedEditApproveState {
     pub(crate) selected_path: Option<String>,
     pub(crate) editor: Entity<NativeTextInput>,
     pub(crate) error: Option<String>,
+    /// The host has the edit and did not answer yet.
+    pub(crate) sending: bool,
+}
+
+/// A definition with changes that are not in its file, and the version of the file they start
+/// from.
+#[derive(Debug, Clone)]
+pub(crate) struct UnsavedFile {
+    pub(crate) file: PipelineFileV1,
+    pub(crate) base_sha256: String,
+}
+
+impl UnsavedFile {
+    /// Puts the new agents and their links on the version that is in the file now.
+    pub(crate) fn rebase(&mut self, current: &PipelineFileV1, sha256: &str) {
+        let known = |id: &AgentId| current.agents.iter().any(|agent| &agent.id == id);
+        let mut file = current.clone();
+        for agent in self.file.agents.iter().filter(|agent| !known(&agent.id)) {
+            file.agents.push(agent.clone());
+        }
+        let links: Vec<_> = self
+            .file
+            .links
+            .iter()
+            .filter(|link| !(known(&link.from) && known(&link.to)))
+            .filter(|link| {
+                [&link.from, &link.to]
+                    .iter()
+                    .all(|end| file.agents.iter().any(|agent| &agent.id == *end))
+            })
+            .cloned()
+            .collect();
+        file.links.extend(links);
+        self.file = file;
+        self.base_sha256 = sha256.to_owned();
+    }
 }
 
 /// One CLI terminal tile displayed in the simultaneous `Terminals` tab (`N164`).
@@ -1172,6 +1209,8 @@ pub(crate) struct ResourceActionConfirm {
 pub(crate) enum ResourceConfirmKind {
     CancelRun,
     RestartOwner,
+    /// Removes the project's copy of a default pipeline (`H5`).
+    RestoreDefault,
 }
 
 /// Everything the `Pipelines` screen remembers, attached to [`AppModel`].
@@ -1189,13 +1228,14 @@ pub(crate) struct PipelinesV4State {
     /// The run chosen in each pipeline; the others show their newest.
     pub(crate) shown_runs: HashMap<String, String>,
     /// Definitions with an agent added and not saved yet: a refresh keeps them.
-    pub(crate) unsaved_files: HashMap<String, PipelineFileV1>,
+    pub(crate) unsaved_files: HashMap<String, UnsavedFile>,
     /// The demonstration of the visual checks: nothing is read from or written to the core.
     pub(crate) demo: bool,
     pub(crate) demo_candidate: Vec<StagedCandidateFile>,
     /// The demonstration shows another branch, so leaving it brings its own tiles back.
     pub(crate) demo_on_branch: bool,
     pub(crate) load_task: Option<Task<()>>,
+    pub(crate) loaded_at: Option<Instant>,
     /// Something changed while a refresh was running.
     pub(crate) load_again: bool,
     /// A drawing was asked for and opens as soon as it exists.
@@ -1208,11 +1248,16 @@ pub(crate) struct PipelinesV4State {
     pub(crate) draft_instructions: HashMap<(String, String), String>,
     pub(crate) generic_agents: Vec<GenericAgentView>,
     pub(crate) generic_preview: Option<(String, Vec<GenericUse>)>,
-    pub(crate) yaml_problems: Vec<PipelineFileProblem>,
+    /// What the last refused save found, and in which pipeline.
+    pub(crate) yaml_problems: Option<(String, Vec<PipelineFileProblem>)>,
     pub(crate) would_reformat: Option<WouldReformatPrompt>,
     /// Paused stages of `Implementation` the developer may edit and approve (`F28-Q58`).
     pub(crate) editable_candidates: Vec<EditableCandidate>,
     pub(crate) staged_edit_approve: Option<StagedEditApproveState>,
+    /// Edits of paused stages the developer closed without sending, by checkpoint.
+    pub(crate) staged_drafts: HashMap<String, StagedEditApproveState>,
+    /// One more round was asked for and the core did not answer yet.
+    pub(crate) asking_round: bool,
     pub(crate) run_form: Option<run_form::RunForm>,
     /// `(backend, model)` pairs the project allows (`N38`).
     pub(crate) allowed_models: Vec<(String, String)>,
@@ -1257,6 +1302,7 @@ impl PipelinesV4State {
             demo_candidate: Vec::new(),
             demo_on_branch: false,
             load_task: None,
+            loaded_at: None,
             load_again: false,
             open_new_drawing: false,
             frame_drawing: false,
@@ -1265,10 +1311,12 @@ impl PipelinesV4State {
             draft_instructions: HashMap::new(),
             generic_agents: Vec::new(),
             generic_preview: None,
-            yaml_problems: Vec::new(),
+            yaml_problems: None,
             would_reformat: None,
             editable_candidates: Vec::new(),
             staged_edit_approve: None,
+            staged_drafts: HashMap::new(),
+            asking_round: false,
             run_form: None,
             allowed_models: Vec::new(),
             preflight_items: Vec::new(),

@@ -539,6 +539,13 @@ fn edit_and_approve_needs_a_change_and_the_scale_scenario_has_120_blocks(
         assert_ne!(editor.read(cx).value(), "my version\n");
         m.select_staged_file_v4(paths[0].clone(), cx);
         assert_eq!(editor.read(cx).value(), "my version\n");
+        // Leaving the editor keeps the text for the next time.
+        m.zoom_out_pipelines_v4(cx);
+        assert!(m.pipelines_v4.staged_edit_approve.is_none());
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        m.open_staged_edit_approve_v4(cx);
+        let staged = m.pipelines_v4.staged_edit_approve.as_ref().unwrap();
+        assert_eq!(staged.editor.read(cx).value(), "my version\n");
         assert!(m.submit_staged_edit_approve_v4(cx));
         assert!(m.pipelines_v4.staged_edit_approve.is_none());
         assert!(m.pipelines_v4.editable_candidates.is_empty());

@@ -790,10 +790,13 @@ impl PersistenceService {
                     .all(|path| staged.iter().any(|(file, _)| file.canonical_key() == *path))
             };
             if !kept {
-                let failure = developer_edit_failure(
-                    "The project changed after the edit, so the edited files no longer match what the stage would deliver."
-                        .into(),
-                );
+                let mut diagnostic = "The project changed after the edit, so the edited files no longer match what the stage would deliver.".to_owned();
+                if let Ok(folder) =
+                    self.keep_unused_edit(&execution.id, &preparation.developer_edits)
+                {
+                    diagnostic.push_str(&format!(" Your version is kept in {}.", folder.display()));
+                }
+                let failure = developer_edit_failure(diagnostic);
                 self.park_execution(job, parent_run_id, &execution, None, &failure)?;
                 return Ok(());
             }

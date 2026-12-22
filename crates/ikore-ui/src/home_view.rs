@@ -135,7 +135,11 @@ fn hero(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     .gap_2()
                     .text_sm()
                     .child(hero_dot(status.tone))
-                    .child(div().child(format!("{} · {}", status.agent_name, status.state))),
+                    .child(div().child(format!(
+                        "{} · {}",
+                        crate::pipeline_status::step_label(status.stage),
+                        status.state
+                    ))),
             )
             .children(crate::home_charts::active_timeline(model, cx))
             .into_any_element(),

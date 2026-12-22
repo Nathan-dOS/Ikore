@@ -383,8 +383,13 @@ fn suggestion(model: &AppModel, shown: &ShownRun<'_>, cx: &App) -> Suggestion {
             {
                 return Suggestion {
                     text: format!(
-                        "{} could not pass its checks. Edit the files yourself, or give it one more round.",
-                        super::blocks::readable_id(candidate.stage.as_db_value())
+                        "{} could not pass its checks. {}",
+                        super::blocks::readable_id(candidate.stage.as_db_value()),
+                        if candidate.allow_retry {
+                            "Edit the files yourself, or give it one more round."
+                        } else {
+                            "It has no rounds left: edit the files yourself."
+                        }
                     ),
                     action: Some((
                         "panel-edit-approve",
@@ -488,6 +493,7 @@ fn next_step(model: &AppModel, shown: &ShownRun<'_>, cx: &mut Context<AppModel>)
                     }
                 }
                 NextAction::EditCandidate => {
+                    model.select_view(AppView::Agents, cx);
                     model.open_pipeline_in_v4(tile.clone(), run.clone(), cx);
                     model.open_staged_edit_approve_v4(cx);
                 }

@@ -212,6 +212,8 @@ pub(crate) struct ProjectsSidebar {
     pub(crate) projects: Vec<ProjectSessions>,
     /// The branches of a project, the current one first. Only the open project reads its own.
     pub(crate) branches_by_project: HashMap<String, Vec<SidebarBranchEntry>>,
+    /// The branch names of the open project as Git last gave them.
+    branch_names: Option<BranchNames>,
     pub(crate) error: Option<SharedString>,
     /// Projects the developer folded or unfolded by hand. The open project and the ones where
     /// something runs or waits start unfolded.
@@ -231,6 +233,17 @@ pub(crate) struct ProjectsSidebar {
     task: Option<Task<()>>,
     focus: Option<SidebarFocus>,
 }
+
+/// Asking Git costs a few processes, so the names are read now and then, not on every poll.
+#[derive(Clone)]
+struct BranchNames {
+    project_id: String,
+    current: String,
+    local: Vec<String>,
+    read_at: std::time::Instant,
+}
+
+const BRANCHES_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where the focus of the sidebar lives, and where it goes when the sidebar loses it.
 struct SidebarFocus {
@@ -1261,6 +1274,16 @@ impl AppModel {
         };
         self.projects_sidebar.loading = true;
         let open_project = self.open_project_id(cx);
+        // A closed sidebar shows no branch: it only keeps the names it had.
+        let known = self
+            .projects_sidebar
+            .branch_names
+            .clone()
+            .filter(|names| Some(&names.project_id) == open_project.as_ref());
+        let fresh = known
+            .as_ref()
+            .is_some_and(|names| names.read_at.elapsed() < BRANCHES_FOR);
+        let ask_git = !fresh && (self.projects_sidebar.open || known.is_none());
         let runtime = core.runtime_handle().clone();
         self.projects_sidebar.task = Some(cx.spawn(async move |this, cx| {
             let read = runtime
@@ -1269,17 +1292,19 @@ impl AppModel {
                         .persistence()
                         .project_sessions(SESSIONS_PER_KIND)
                         .map_err(|error| error.to_string())?;
-                    let branches = open_project.and_then(|id| {
-                        let entry = projects.iter().find(|entry| entry.project.id == id)?;
+                    let names = open_project.and_then(|id| {
+                        if !ask_git {
+                            return known;
+                        }
                         let found = core.list_sky_branches(&id).ok()?;
-                        let branches = branch_entries(
-                            &found.current_branch,
-                            &found.local_branches,
-                            &entry.sessions,
-                        );
-                        Some((id, branches))
+                        Some(BranchNames {
+                            project_id: id,
+                            current: found.current_branch,
+                            local: found.local_branches,
+                            read_at: std::time::Instant::now(),
+                        })
                     });
-                    Ok::<_, String>((projects, branches))
+                    Ok::<_, String>((projects, names, core.persistence().cli_units()))
                 })
                 .await;
             let _ = this.update(cx, |model, cx| {
@@ -1292,13 +1317,30 @@ impl AppModel {
                 };
                 let mut changed = sidebar.error != error;
                 sidebar.error = error;
-                if let Some((projects, branches)) = projects {
-                    let branches: HashMap<_, _> = branches.into_iter().collect();
-                    changed |=
-                        projects != sidebar.projects || branches != sidebar.branches_by_project;
+                let mut runs_moved = false;
+                if let Some((projects, names, units)) = projects {
+                    let branches: HashMap<_, _> = names
+                        .iter()
+                        .filter_map(|names| {
+                            let entry = projects
+                                .iter()
+                                .find(|entry| entry.project.id == names.project_id)?;
+                            Some((
+                                names.project_id.clone(),
+                                branch_entries(&names.current, &names.local, &entry.sessions),
+                            ))
+                        })
+                        .collect();
+                    runs_moved = projects != sidebar.projects;
+                    changed |= runs_moved || branches != sidebar.branches_by_project;
                     sidebar.projects = projects;
                     sidebar.branches_by_project = branches;
+                    sidebar.branch_names = names;
+                    let state = &mut model.pipelines_v4;
+                    changed |= (state.cli_active_units, state.cli_cap) != units;
+                    (state.cli_active_units, state.cli_cap) = units;
                 }
+                model.follow_pipelines_v4(runs_moved, cx);
                 if changed {
                     cx.notify();
                 }

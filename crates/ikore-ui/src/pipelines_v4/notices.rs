@@ -91,12 +91,23 @@ pub(crate) fn notices(
         );
     }
 
+    let dialogs = dialogs(model, cx);
     let Some(tile) = inside.and_then(|id| state.tile(id)) else {
-        return stack.into_any_element();
+        return div()
+            .absolute()
+            .inset_0()
+            .child(stack)
+            .children(dialogs)
+            .into_any_element();
     };
 
+    let refused = state
+        .yaml_problems
+        .as_ref()
+        .filter(|(pipeline, _)| *pipeline == tile.id)
+        .map_or(&[][..], |(_, problems)| problems);
     let problems = if tile.problems.is_empty() {
-        &state.yaml_problems
+        refused
     } else {
         &tile.problems
     };
@@ -162,7 +173,7 @@ pub(crate) fn notices(
                         "pipelines-q58-round",
                         "One more round",
                         ButtonVariant::Secondary,
-                        true,
+                        !state.asking_round,
                         cx,
                         |model, _, cx| model.retry_editable_candidate(cx),
                     ))
@@ -178,7 +189,7 @@ pub(crate) fn notices(
         );
     }
 
-    if tile.is_default_copy {
+    if tile.is_default_copy && model.inspected_branch.is_none() {
         let id = tile.id.clone();
         stack = stack.child(
             card("pipelines-default-copy-banner", theme::border_strong())
@@ -191,7 +202,7 @@ pub(crate) fn notices(
                     ButtonVariant::Secondary,
                     true,
                     cx,
-                    move |model, _, cx| model.restore_default_pipeline_v4(&id, cx),
+                    move |model, _, cx| model.ask_to_restore_default(&id, cx),
                 )),
         );
     }
@@ -217,16 +228,27 @@ pub(crate) fn notices(
     if tile.is_editable() && model.inspected_branch.is_none() && !state.generic_agents.is_empty() {
         layers = layers.child(generic_palette(model, &tile.id, cx));
     }
+    layers.children(dialogs).into_any_element()
+}
+
+/// The dialogs of the canvas. A link made in the overview may ask before it writes a file, so
+/// they show there too.
+fn dialogs(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
+    let state = &model.pipelines_v4;
+    let mut dialogs = Vec::new();
     if let Some(prompt) = &state.would_reformat {
-        layers = layers.child(reformat_dialog(prompt, cx));
+        let name = state
+            .tile(&prompt.pipeline_id)
+            .map_or_else(|| prompt.pipeline_id.clone(), |tile| tile.title.clone());
+        dialogs.push(reformat_dialog(prompt, &name, cx));
     }
     if let Some(staged) = &state.staged_edit_approve {
-        layers = layers.child(staged_editor(staged, cx));
+        dialogs.push(staged_editor(staged, cx));
     }
     if let Some(form) = &state.run_form {
-        layers = layers.child(super::run_form::run_dialog(model, form, cx));
+        dialogs.push(super::run_form::run_dialog(model, form, cx));
     }
-    layers.into_any_element()
+    dialogs
 }
 
 /// The generic agents a pipeline of the developer can take (`N12`, `N32`, `N68`).
@@ -399,7 +421,11 @@ pub(crate) fn dialog_title(
         )
 }
 
-fn reformat_dialog(prompt: &WouldReformatPrompt, cx: &mut Context<AppModel>) -> AnyElement {
+fn reformat_dialog(
+    prompt: &WouldReformatPrompt,
+    name: &str,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
     let side = |id: &'static str, title: &'static str, text: &str| {
         div()
             .flex_1()
@@ -434,7 +460,7 @@ fn reformat_dialog(prompt: &WouldReformatPrompt, cx: &mut Context<AppModel>) -> 
     };
     dialog("pipelines-would-reformat-banner")
         .child(dialog_title(
-            "Save in the app's format?",
+            format!("Save {name} in the app's format?"),
             prompt.reason.clone(),
         ))
         .child(
@@ -629,20 +655,21 @@ fn staged_editor(staged: &StagedEditApproveState, cx: &mut Context<AppModel>) ->
             footer("The app runs its checks on your version and goes on if they pass. No model is called.")
                 .child(small_btn(
                     "pipelines-q58-cancel",
-                    "Cancel",
+                    "Close",
                     ButtonVariant::Secondary,
-                    true,
+                    !staged.sending,
                     cx,
-                    |model, _, cx| {
-                        model.pipelines_v4.staged_edit_approve = None;
-                        cx.notify();
-                    },
+                    |model, _, cx| model.close_staged_edit_v4(cx),
                 ))
                 .child(small_btn(
                     "pipelines-q58-submit",
-                    "Approve my version",
+                    if staged.sending {
+                        "Sending…"
+                    } else {
+                        "Approve my version"
+                    },
                     ButtonVariant::Primary,
-                    any_change,
+                    any_change && !staged.sending,
                     cx,
                     |model, _, cx| {
                         model.submit_staged_edit_approve_v4(cx);

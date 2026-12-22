@@ -3,6 +3,7 @@
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, FontWeight, div, prelude::*, px};
 use ikore_contracts::pipeline_file::PortTrigger;
+use ikore_core::AppCore;
 use ikore_core::host::policy::JobOrigin;
 use ikore_core::pipeline_files::access::AccessChange;
 use ikore_core::pipeline_files::execution::{
@@ -23,7 +24,21 @@ pub(crate) struct RunForm {
     pub(crate) input: Entity<NativeTextInput>,
     /// What the pipeline may do, while the developer has not allowed this version yet.
     pub(crate) ask_access: Option<Vec<AccessChange>>,
+    /// The version of the file that list belongs to: allowing it allows no other.
+    access_sha256: String,
+    /// The core has the request and did not answer yet.
+    pub(crate) starting: bool,
     pub(crate) error: Option<String>,
+}
+
+/// What came of asking for a run.
+enum Answer {
+    Started(String),
+    /// The developer has to allow this version first.
+    Ask(Vec<AccessChange>),
+    /// The file is not the one the developer was asked about.
+    Changed,
+    Refused(String),
 }
 
 /// Whether the developer starts it here. The app's own events start the other defaults.
@@ -108,13 +123,13 @@ pub(crate) fn run_dialog(
                 ))
                 .child(small_btn(
                     "pipelines-run-start",
-                    if form.ask_access.is_some() {
-                        "Allow and run"
-                    } else {
-                        "Run"
+                    match (form.starting, form.ask_access.is_some()) {
+                        (true, _) => "Starting…",
+                        (false, true) => "Allow and run",
+                        (false, false) => "Run",
                     },
                     ButtonVariant::Primary,
-                    !blocked,
+                    !blocked && !form.starting,
                     cx,
                     |model, _, cx| model.start_pipeline_from_form(cx),
                 )),
@@ -194,6 +209,31 @@ fn refusal(reason: &NotRunnable) -> String {
     }
 }
 
+/// Allows the version the developer was asked about, when there is one, and starts the run.
+fn start(core: &AppCore, request: StartPipelineRequest, allow: Option<String>) -> Answer {
+    let persistence = core.persistence();
+    if let Some(sha256) = allow {
+        match persistence.activate_pipeline(&request.project_id, &request.pipeline_id, &sha256) {
+            Ok(DefinitionChangeOutcome::Applied) => {}
+            Ok(DefinitionChangeOutcome::Conflict { .. }) => return Answer::Changed,
+            Ok(DefinitionChangeOutcome::Refused { reason }) => return Answer::Refused(reason),
+            Err(error) => return Answer::Refused(error.to_string()),
+        }
+    }
+    match persistence.start_pipeline_execution(request) {
+        Ok(
+            StartPipelineOutcome::Started { execution_id, .. }
+            | StartPipelineOutcome::Duplicate { execution_id },
+        ) => Answer::Started(execution_id),
+        Ok(StartPipelineOutcome::Refused { reason }) => match reason {
+            NotRunnable::NotActivated => Answer::Ask(Vec::new()),
+            NotRunnable::NeedsConfirmation { changes } => Answer::Ask(changes),
+            reason => Answer::Refused(refusal(&reason)),
+        },
+        Err(error) => Answer::Refused(error.to_string()),
+    }
+}
+
 impl AppModel {
     /// Asks what the run is about; nothing starts before the developer answers.
     pub(crate) fn open_run_form(&mut self, pipeline_id: &str, cx: &mut Context<Self>) {
@@ -209,80 +249,99 @@ impl AppModel {
             pipeline_id: pipeline_id.to_owned(),
             input,
             ask_access: None,
+            access_sha256: String::new(),
+            starting: false,
             error: None,
         });
         cx.notify();
     }
 
     pub(crate) fn start_pipeline_from_form(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.pipelines_v4.run_form.as_ref() else {
+        let (core, project_id) = (self.pipelines_core(), self.open_project_id(cx));
+        let Some(form) = self
+            .pipelines_v4
+            .run_form
+            .as_mut()
+            .filter(|form| !form.starting)
+        else {
             return;
         };
-        let pipeline_id = form.pipeline_id.clone();
-        let allowing = form.ask_access.is_some();
-        let text = form.input.read(cx).value().trim().to_owned();
-        let (Some(core), Some(project_id)) = (self.pipelines_core(), self.open_project_id(cx))
-        else {
+        let (Some(core), Some(project_id)) = (core, project_id) else {
             self.refuse_run("The demonstration does not start runs.".into(), cx);
             return;
         };
-        let persistence = core.persistence();
-        if allowing {
-            let sha256 = self
-                .pipelines_v4
-                .tile(&pipeline_id)
-                .map(|tile| tile.content_sha256.clone())
-                .unwrap_or_default();
-            match persistence.activate_pipeline(&project_id, &pipeline_id, &sha256) {
-                Ok(DefinitionChangeOutcome::Applied) => {}
-                Ok(DefinitionChangeOutcome::Conflict { .. }) => {
-                    self.refresh_pipelines_v4(cx);
-                    return self.refuse_run(
-                        "The file changed since you opened it. Look at the new version and run again."
-                            .into(),
-                        cx,
-                    );
-                }
-                Ok(DefinitionChangeOutcome::Refused { reason }) => {
-                    return self.refuse_run(reason, cx);
-                }
-                Err(error) => return self.refuse_run(error.to_string(), cx),
-            }
-        }
-        let started = persistence.start_pipeline_execution(StartPipelineRequest {
-            project_id,
+        form.starting = true;
+        form.error = None;
+        let pipeline_id = form.pipeline_id.clone();
+        let allow = form
+            .ask_access
+            .is_some()
+            .then(|| form.access_sha256.clone());
+        let text = form.input.read(cx).value().trim().to_owned();
+        let request = StartPipelineRequest {
+            project_id: project_id.clone(),
             pipeline_id: pipeline_id.clone(),
             branch: None,
             trigger: ExecutionTrigger::Manual,
             origin: JobOrigin::Developer,
             input: (!text.is_empty()).then_some(text),
-        });
-        match started {
-            Ok(
-                StartPipelineOutcome::Started { execution_id, .. }
-                | StartPipelineOutcome::Duplicate { execution_id },
-            ) => {
-                self.pipelines_v4.run_form = None;
-                self.refresh_projects_sidebar(cx);
-                self.show_pipeline_run_v4(&pipeline_id, &execution_id, cx);
-            }
-            Ok(StartPipelineOutcome::Refused { reason }) => {
-                let changes = match &reason {
-                    NotRunnable::NotActivated => Some(Vec::new()),
-                    NotRunnable::NeedsConfirmation { changes } => Some(changes.clone()),
-                    _ => None,
-                };
-                if let (Some(changes), Some(form)) = (changes, self.pipelines_v4.run_form.as_mut())
-                {
-                    form.ask_access = Some(changes);
-                    form.error = None;
-                    cx.notify();
-                } else {
-                    self.refuse_run(refusal(&reason), cx);
+        };
+        let runtime = core.runtime_handle().clone();
+        cx.spawn(async move |this, cx| {
+            let answer = runtime
+                .spawn_blocking(move || start(&core, request, allow))
+                .await
+                .unwrap_or_else(|error| Answer::Refused(error.to_string()));
+            this.update(cx, |model, cx| {
+                if model.open_project_id(cx).as_ref() == Some(&project_id) {
+                    model.finish_starting(&pipeline_id, answer, cx);
                 }
-            }
-            Err(error) => self.refuse_run(error.to_string(), cx),
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_starting(&mut self, pipeline_id: &str, answer: Answer, cx: &mut Context<Self>) {
+        let sha256 = self
+            .pipelines_v4
+            .tile(pipeline_id)
+            .map(|tile| tile.content_sha256.clone())
+            .unwrap_or_default();
+        let mut form = self
+            .pipelines_v4
+            .run_form
+            .as_mut()
+            .filter(|form| form.pipeline_id == pipeline_id);
+        if let Some(form) = form.as_deref_mut() {
+            form.starting = false;
         }
+        match (answer, form) {
+            (Answer::Started(execution_id), form) => {
+                if form.is_some() {
+                    self.pipelines_v4.run_form = None;
+                }
+                self.refresh_projects_sidebar(cx);
+                self.show_pipeline_run_v4(pipeline_id, &execution_id, cx);
+            }
+            (Answer::Ask(changes), Some(form)) => {
+                form.ask_access = Some(changes);
+                form.access_sha256 = sha256;
+            }
+            (Answer::Changed, Some(form)) => {
+                form.ask_access = None;
+                form.error = Some(
+                    "The file changed since you opened it. Look at the new version and run again."
+                        .into(),
+                );
+                self.refresh_pipelines_v4(cx);
+            }
+            (Answer::Refused(why), Some(form)) => form.error = Some(why),
+            // The developer closed the dialog before the answer.
+            (Answer::Ask(_) | Answer::Changed | Answer::Refused(_), None) => {}
+        }
+        cx.notify();
     }
 
     fn refuse_run(&mut self, why: String, cx: &mut Context<Self>) {

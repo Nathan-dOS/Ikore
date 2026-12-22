@@ -791,6 +791,11 @@ fn architecture() -> CanvasSceneV1 {
             arrow("calls", [290.0, 195.0], [440.0, 195.0], "typed calls"),
             arrow("save", [680.0, 195.0], [820.0, 195.0], "save"),
         ],
+        background_mode: if crate::theme::mode() == crate::theme::ThemeMode::Light {
+            ikore_core::companion_drawings::CanvasBackgroundMode::Light
+        } else {
+            ikore_core::companion_drawings::CanvasBackgroundMode::Dark
+        },
         ..CanvasSceneV1::default()
     }
 }

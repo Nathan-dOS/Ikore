@@ -499,6 +499,7 @@ fn detail(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .justify_between()
                 .gap_1()
                 .px_2()
+                .when(ui.corner_taken, |bar| bar.pr(px(140.0)))
                 .py_1()
                 .border_t_1()
                 .border_color(theme::border())

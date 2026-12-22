@@ -301,7 +301,8 @@ fn table_row(row: Row, last: bool, cx: &mut Context<AppModel>) -> AnyElement {
             "Stop…",
             true,
         ),
-        ResourceConfirmKind::RestartOwner => (
+        // No row of this table restores a pipeline.
+        ResourceConfirmKind::RestartOwner | ResourceConfirmKind::RestoreDefault => (
             format!("resource-restart:{}", confirm.owner_id),
             "Restart…",
             false,
@@ -419,21 +420,25 @@ pub(crate) fn confirm_dialog(
     confirm: &ResourceActionConfirm,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    let stop = confirm.action == ResourceConfirmKind::CancelRun;
-    let (title, detail, keep, go) = if stop {
-        (
+    let (title, detail, keep, go) = match confirm.action {
+        ResourceConfirmKind::CancelRun => (
             format!("Stop {}?", confirm.label),
             "It counts as a cancelled run. The files it already wrote stay as they are.",
             "Keep running",
             "Stop the run",
-        )
-    } else {
-        (
+        ),
+        ResourceConfirmKind::RestartOwner => (
             format!("Restart {}?", confirm.label),
             "Agents that use it wait a few seconds and go on.",
             "Leave it",
             "Restart",
-        )
+        ),
+        ResourceConfirmKind::RestoreDefault => (
+            format!("Go back to the default {}?", confirm.label),
+            "The file of your copy leaves the project. Commit it first if you may want it again.",
+            "Keep my copy",
+            "Remove my copy",
+        ),
     };
     gpui::deferred(
         div()
@@ -491,7 +496,7 @@ pub(crate) fn confirm_dialog(
                             .child(small_btn(
                                 "resources-confirm-go",
                                 go,
-                                if stop {
+                                if confirm.action != ResourceConfirmKind::RestartOwner {
                                     ButtonVariant::Danger
                                 } else {
                                     ButtonVariant::Secondary

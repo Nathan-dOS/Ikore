@@ -35,11 +35,14 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
         .child(
             div()
-                .w_full()
-                .max_w(px(560.0))
+                // Centred while there is room, and whole when there is not.
+                .my_auto()
+                .flex_shrink_0()
+                // A fixed width: the lines are measured as they will wrap.
+                .w(px(560.0))
+                .max_w_full()
                 .p_6()
                 .rounded_lg()
                 .border_1()
@@ -91,14 +94,14 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                                                 )
                                                 .child(info_tip(
                                                     "learning-anchor",
-                                                    "Learning is reserved for Feature 14 (Self-improvement). It will surface verified lessons from past pipeline runs, recurring failure signatures, and skill refinements without mixing in productivity or spending reports.",
+                                                    "Learning will show verified lessons from past runs, failures that repeat and better instructions for the agents. It does not mix in productivity or spending reports.",
                                                 )),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(theme::text_subtle())
-                                                .child("Planned for Feature 14 — Self-improvement"),
+                                                .child("Self-improvement of your pipelines"),
                                         ),
                                 ),
                         )
@@ -138,7 +141,7 @@ pub(crate) fn learning_panel(model: &AppModel, cx: &mut Context<AppModel>) -> An
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme::text_subtle())
-                                .child("WHAT WILL LIVE HERE"),
+                                .child("What will live here"),
                         )
                         .child(feature_bullet(
                             Icon::CheckCircle,

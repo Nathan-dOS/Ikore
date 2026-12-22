@@ -275,15 +275,24 @@ fn an_edit_whose_base_changed_in_the_workspace_pauses_without_calling_a_model() 
     fs::write(harness.workspace().join("src/auth.rs"), &changed).unwrap();
     submit(&harness, &candidate, "src/auth.rs", FIXED).unwrap();
     let pause = next_pause(&harness, &candidate);
-    let code: String = harness
+    let (code, why, execution): (String, String, String) = harness
         .db()
         .query_row(
-            "SELECT error_code FROM stage_failure_requests WHERE checkpoint_id=?1",
+            "SELECT error_code,diagnostic,stage_execution_id FROM stage_failure_requests
+              WHERE checkpoint_id=?1",
             [&pause],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
     assert_eq!(code, "developer_edit_stale");
+    // What the developer wrote is not lost: it stays as a file, and the pause says where.
+    let (_, folder) = why.split_once("Your version is kept in ").expect(&why);
+    let folder = std::path::Path::new(folder.trim_end_matches('.'));
+    assert!(folder.to_string_lossy().contains(&execution), "{why}");
+    assert_eq!(
+        fs::read_to_string(folder.join("src").join("auth.rs")).unwrap(),
+        FIXED
+    );
     assert_eq!(code_calls(&harness), 3, "no model runs for an edit");
     assert_eq!(live(&harness), changed);
 }

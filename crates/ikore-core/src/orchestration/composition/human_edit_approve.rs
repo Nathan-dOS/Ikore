@@ -254,6 +254,27 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// Keeps the text of an edit that cannot be used any more as plain files the developer can
+    /// open, and says where.
+    pub(super) fn keep_unused_edit(
+        &self,
+        execution_id: &str,
+        edits: &BTreeMap<String, String>,
+    ) -> Result<PathBuf, PersistenceServiceError> {
+        let folder = self
+            .stage_candidate_root(execution_id)?
+            .join("your-version");
+        for (path, content) in edits {
+            let path = RelPath::new(path.clone()).map_err(|e| composition_invalid(&e))?;
+            let target = folder.join(native(path.as_str()));
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&target, content)?;
+        }
+        Ok(folder)
+    }
+
     /// Approves the candidate of a paused stage with the developer's edits (`F28-Q58`). The
     /// stage goes back to the queue and the host checks decide: nothing is published here and no
     /// model is called.

@@ -154,6 +154,8 @@ pub(crate) fn pipelines_screen(
 }
 
 fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppModel>) -> AnyElement {
+    // Without the right panel the Companion's button takes the bottom right corner.
+    let corner_taken = crate::context_rail::effective_collapsed(model, window, cx).0;
     if model.pipelines_v4.open_new_drawing {
         model.follow_new_drawing(cx);
     }
@@ -170,15 +172,11 @@ fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppMod
         if model.pipelines_v4.frame_drawing {
             cx.on_next_frame(window, |model, _, cx| model.frame_opened_drawing(cx));
         }
+        model.canvas.corner_taken = corner_taken;
         return drawing_editor(model, cx);
     }
 
-    // Without the right panel the Companion's button takes this corner.
-    let zoom_right = if crate::context_rail::effective_collapsed(model, window, cx).0 {
-        144.0
-    } else {
-        12.0
-    };
+    let zoom_right = if corner_taken { 144.0 } else { 12.0 };
     let inside = model.pipelines_v4.selected_pipeline_id().map(str::to_owned);
     let placed = model.pipelines_v4.placed_tiles();
     let bounds = model.pipelines_v4.stage.bounds.clone();

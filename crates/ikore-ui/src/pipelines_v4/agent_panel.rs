@@ -763,7 +763,7 @@ fn instructions(
     if editor.skills_drawer_open {
         body = body.child(skills_drawer(model, editor, cx));
     }
-    if tile.id == IMPLEMENTATION && !model.pipelines_v4.editable_candidates.is_empty() {
+    if tile.id == IMPLEMENTATION && model.pipelines_v4.editable_candidate().is_some() {
         body = body.child(div().pt(px(4.0)).flex().child(small_btn(
             "work-agent-edit-approve",
             "Edit and approve its files",
@@ -773,7 +773,7 @@ fn instructions(
             |model, _, cx| model.open_staged_edit_approve_v4(cx),
         )));
     }
-    if tile.is_default_copy {
+    if tile.is_default_copy && model.inspected_branch.is_none() {
         let id = tile.id.clone();
         body = body.child(div().flex().child(small_btn(
             "work-agent-restore-default",
@@ -781,7 +781,7 @@ fn instructions(
             ButtonVariant::Ghost,
             true,
             cx,
-            move |model, _, cx| model.restore_default_pipeline_v4(&id, cx),
+            move |model, _, cx| model.ask_to_restore_default(&id, cx),
         )));
     }
     body.into_any_element()

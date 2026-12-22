@@ -24,6 +24,8 @@ use crate::shell_commands::UiCommand;
 
 /// Tabs of open pipelines the toolbar keeps.
 const OPEN_TABS: usize = 5;
+/// How old what the screen shows may get before it is read again: a file may change outside.
+const STALE_AFTER: Duration = Duration::from_secs(15);
 /// How often the `Resources` tab measures while it is open (`I39`).
 const RESOURCE_TICK: Duration = Duration::from_secs(2);
 
@@ -108,6 +110,7 @@ impl AppModel {
                 .await;
             this.update(cx, |model, cx| {
                 model.pipelines_v4.load_task = None;
+                model.pipelines_v4.loaded_at = Some(std::time::Instant::now());
                 if let Ok(loaded) = loaded
                     && model.open_project_id(cx).as_deref() == Some(&project_id)
                 {
@@ -121,12 +124,34 @@ impl AppModel {
         }));
     }
 
+    /// Reads the pipelines again when a run of the open project moved, or when what is on screen
+    /// got old. Called on every poll of the app.
+    pub(crate) fn follow_pipelines_v4(&mut self, runs_moved: bool, cx: &mut Context<Self>) {
+        let state = &self.pipelines_v4;
+        let on_screen = self.active_view() == AppView::Agents;
+        if state.demo || (!on_screen && state.tiles.is_empty()) {
+            return;
+        }
+        let old = state
+            .loaded_at
+            .is_none_or(|loaded| loaded.elapsed() >= STALE_AFTER);
+        // Nothing moves under the pointer.
+        if (runs_moved || (on_screen && old)) && state.stage.drag.is_none() {
+            self.refresh_pipelines_v4(cx);
+        }
+    }
+
     fn apply_pipelines_load(&mut self, loaded: load::PipelinesLoad, cx: &mut Context<Self>) {
         let state = &mut self.pipelines_v4;
         state.tiles = loaded.tiles;
         for tile in &mut state.tiles {
-            if let Some(file) = state.unsaved_files.get(&tile.id) {
-                tile.file = Some(file.clone());
+            if let Some(unsaved) = state.unsaved_files.get_mut(&tile.id) {
+                if let Some(current) = &tile.file
+                    && unsaved.base_sha256 != tile.content_sha256
+                {
+                    unsaved.rebase(current, &tile.content_sha256);
+                }
+                tile.file = Some(unsaved.file.clone());
             }
         }
         state.inter_arrows = loaded.arrows;
@@ -226,6 +251,9 @@ impl AppModel {
         run: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.pipelines_v4.selected_pipeline_id() != Some(pipeline_id.as_str()) {
+            self.close_pipeline_dialogs(cx);
+        }
         self.remember_open_tab(&pipeline_id);
         let changed =
             run.is_some() && self.pipelines_v4.shown_runs.get(&pipeline_id) != run.as_ref();
@@ -270,8 +298,8 @@ impl AppModel {
     /// Back to the overview without moving the camera: zooming out by hand already did it.
     pub(crate) fn leave_pipeline_in_v4(&mut self, cx: &mut Context<Self>) {
         self.cancel_active_live_node_edit();
+        self.close_pipeline_dialogs(cx);
         self.pipelines_v4.zoom = PipelinesZoom::Overview;
-        self.pipelines_v4.staged_edit_approve = None;
         self.sync_viewing_execution(cx);
     }
 
@@ -541,6 +569,13 @@ impl AppModel {
         );
     }
 
+    /// Closes what was asked about the pipeline on screen. Nothing the developer wrote is lost.
+    pub(crate) fn close_pipeline_dialogs(&mut self, cx: &mut Context<Self>) {
+        self.close_staged_edit_v4(cx);
+        self.pipelines_v4.run_form = None;
+        self.pipelines_v4.would_reformat = None;
+    }
+
     /// One more agent round for a stage that could not pass its checks (`N218`).
     pub(crate) fn retry_editable_candidate(&mut self, cx: &mut Context<Self>) {
         let Some(candidate) = self.pipelines_v4.editable_candidate().cloned() else {
@@ -551,19 +586,43 @@ impl AppModel {
             self.say("One more round: the agent works on it again.", false, cx);
             return;
         };
-        let asked = core
-            .persistence()
-            .resolve_stage_failure(ResolveStageFailureRequest {
-                checkpoint_id: candidate.checkpoint_id,
-                expected_state_version: candidate.expected_state_version,
-                decision: StageFailureDecision::RetryStage,
-                feedback: None,
-            });
-        match asked {
-            Ok(_) => self.say("One more round: the agent works on it again.", false, cx),
-            Err(error) => self.say(format!("Could not start the round: {error}"), true, cx),
+        if std::mem::replace(&mut self.pipelines_v4.asking_round, true) {
+            return;
         }
-        self.refresh_pipelines_v4(cx);
+        let project = self.open_project_id(cx);
+        let runtime = core.runtime_handle().clone();
+        cx.spawn(async move |this, cx| {
+            let asked = runtime
+                .spawn_blocking(move || {
+                    core.persistence()
+                        .resolve_stage_failure(ResolveStageFailureRequest {
+                            checkpoint_id: candidate.checkpoint_id,
+                            expected_state_version: candidate.expected_state_version,
+                            decision: StageFailureDecision::RetryStage,
+                            feedback: None,
+                        })
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            this.update(cx, |model, cx| {
+                if model.open_project_id(cx) != project {
+                    return;
+                }
+                model.pipelines_v4.asking_round = false;
+                match asked {
+                    Ok(()) => model.say("One more round: the agent works on it again.", false, cx),
+                    Err(error) => {
+                        model.say(format!("Could not start the round: {error}"), true, cx);
+                    }
+                }
+                model.refresh_pipelines_v4(cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     // -------------------------------------------------------------- links and drawings
@@ -801,14 +860,16 @@ impl AppModel {
 }
 
 impl super::PipelinesV4State {
-    /// The paused stage the developer may edit and approve: of the run on screen when it has
-    /// one, else the newest of the project.
+    /// The paused stage the developer may edit and approve in the run on screen. Another run that
+    /// waits is never offered in its place.
     pub(crate) fn editable_candidate(&self) -> Option<&EditableCandidate> {
-        let shown = self.shown_execution(IMPLEMENTATION);
-        self.editable_candidates
-            .iter()
-            .find(|candidate| Some(&candidate.pulsation_id) == shown.as_ref())
-            .or_else(|| self.editable_candidates.first())
+        match self.shown_execution(IMPLEMENTATION) {
+            Some(shown) => self
+                .editable_candidates
+                .iter()
+                .find(|candidate| candidate.pulsation_id == shown),
+            None => self.editable_candidates.first(),
+        }
     }
 
     /// The run a pipeline shows: the one chosen, else its newest.

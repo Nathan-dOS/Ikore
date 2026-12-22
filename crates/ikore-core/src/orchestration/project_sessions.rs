@@ -81,7 +81,7 @@ pub struct SessionAgent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRun {
-    /// The number the developer sees (`#43`). It grows with every run and is never reused.
+    /// The number the developer sees (`#43`). It grows with every run.
     pub number: u64,
     /// The pipeline of a [`SessionKind::Pipeline`].
     pub pipeline_id: Option<String>,

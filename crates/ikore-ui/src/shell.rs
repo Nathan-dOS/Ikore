@@ -279,7 +279,11 @@ impl AppModel {
             return true;
         }
         if self.pipelines_v4.staged_edit_approve.is_some() {
-            self.pipelines_v4.staged_edit_approve = None;
+            self.close_staged_edit_v4(cx);
+            return true;
+        }
+        if self.pipelines_v4.run_form.is_some() {
+            self.pipelines_v4.run_form = None;
             cx.notify();
             return true;
         }

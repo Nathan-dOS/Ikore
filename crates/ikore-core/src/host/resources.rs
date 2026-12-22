@@ -749,6 +749,15 @@ impl PersistenceService {
         jobs
     }
 
+    /// How many CLIs work now and how many may at once. Counting starts no measurement.
+    pub fn cli_units(&self) -> (u32, u32) {
+        let active = self.all_active_tracked_jobs().len();
+        (
+            u32::try_from(active).unwrap_or(u32::MAX),
+            self.host.limits().max_concurrent_clis,
+        )
+    }
+
     pub fn sample_resources_light(&self, active_cli_units: u32) -> LightResourceSnapshot {
         let now_ms = self.clock.now().timestamp_millis();
         let limits = self.host.limits();

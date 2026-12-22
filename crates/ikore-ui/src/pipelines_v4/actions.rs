@@ -14,10 +14,11 @@ use ikore_contracts::pipeline_file::{
 use ikore_core::host::resources::{SubsystemRestartOutcome, TerminationOutcome};
 use ikore_core::orchestration::catalog::STAGES;
 use ikore_core::persistence_service::{
-    CancelPulsationJobsRequest, EditAndApproveStagedCandidateRequest, StagedFileEdit,
+    CancelPulsationJobsRequest, EditAndApproveStagedCandidateRequest, StagedCandidateFile,
+    StagedFileEdit,
 };
 use ikore_core::pipeline_files::registry::{
-    DefinitionState, DefinitionStorage, SavePipelineDefinitionOutcome,
+    DefinitionChangeOutcome, DefinitionState, DefinitionStorage, SavePipelineDefinitionOutcome,
     SavePipelineDefinitionRequest, definition_relative_path,
 };
 use ikore_core::pipeline_files::{
@@ -28,10 +29,10 @@ use ikore_core::terminals::{TerminalEvent, TerminalRun, TerminalRunStatus};
 
 use super::{
     AgentInstructionsEditor, GridTileKind, IMPLEMENTATION, PendingReformat, PipelineTileEntry,
-    PipelinesLocalLayout, PipelinesTab, PipelinesZoom, ResourceConfirmKind, SkillsChestStore,
-    StagedEditApproveState, TerminalTileEntry, TileUrgency, WouldReformatPrompt,
-    build_simple_pipeline_file, check_instructions_utf8_limits, detect_write_scope_overlaps,
-    evaluate_preflight,
+    PipelinesLocalLayout, PipelinesTab, PipelinesZoom, ResourceActionConfirm, ResourceConfirmKind,
+    SkillsChestStore, StagedEditApproveState, TerminalTileEntry, TileUrgency, UnsavedFile,
+    WouldReformatPrompt, build_simple_pipeline_file, check_instructions_utf8_limits,
+    detect_write_scope_overlaps, evaluate_preflight,
 };
 use crate::agents::AgentIdentifier;
 use crate::app_model::AppModel;
@@ -197,6 +198,7 @@ impl AppModel {
     /// personal skills and the tab on screen stay.
     pub(crate) fn reset_pipelines_v4_for_project_switch(&mut self, cx: &mut Context<Self>) {
         self.cancel_active_live_node_edit();
+        self.close_staged_edit_v4(cx);
         self.drop_pipelines_resource_view();
         let old = std::mem::replace(&mut self.pipelines_v4, super::PipelinesV4State::new(cx));
         let state = &mut self.pipelines_v4;
@@ -204,6 +206,7 @@ impl AppModel {
         state.skills_chest = old.skills_chest;
         state.stage = old.stage;
         state.stage.reset();
+        state.staged_drafts = old.staged_drafts;
         self.hydrate_pipelines_v4_local_state(cx);
     }
 
@@ -626,11 +629,12 @@ impl AppModel {
             file.links
                 .push(mk_link(&previous, &id, LinkKind::Forward, None));
         }
-        self.pipelines_v4
-            .unsaved_files
-            .insert(pipeline_id.to_owned(), file.clone());
         if let Some(tile) = self.pipelines_v4.tile_mut(pipeline_id) {
-            tile.file = Some(file);
+            tile.file = Some(file.clone());
+            let base_sha256 = tile.content_sha256.clone();
+            self.pipelines_v4
+                .unsaved_files
+                .insert(pipeline_id.to_owned(), UnsavedFile { file, base_sha256 });
         }
         self.pipelines_v4
             .layout
@@ -768,6 +772,25 @@ impl AppModel {
         else {
             return false;
         };
+        // A refresh brought another text for this agent while the developer was writing.
+        let on_file = block.instructions.clone();
+        let moved = self
+            .pipelines_v4
+            .instructions_editor
+            .as_ref()
+            .is_some_and(|editor| {
+                !editor.original_text.is_empty() && editor.original_text != on_file
+            });
+        if moved && on_file != draft {
+            if let Some(editor) = self.pipelines_v4.instructions_editor.as_mut() {
+                editor.original_text = on_file;
+            }
+            return self.refuse_instructions(
+                "These instructions changed in the file while you were writing. Save again to put yours in their place."
+                    .into(),
+                cx,
+            );
+        }
         block.instructions = draft.clone();
         let block = block.clone();
         if let Some(overlap) = detect_write_scope_overlaps(&file).first() {
@@ -795,7 +818,7 @@ impl AppModel {
                         || "The run did not accept the change.".to_owned(),
                         |problem| problem.message.clone(),
                     );
-                    self.pipelines_v4.yaml_problems = problems;
+                    self.pipelines_v4.yaml_problems = Some((pipeline_id.clone(), problems));
                     return self.refuse_instructions(why, cx);
                 }
                 Ok(NodeEditSaved::ThisExecution { .. } | NodeEditSaved::OnlyOnRerun { .. }) => {
@@ -925,7 +948,7 @@ impl AppModel {
                         None => problem.message.clone(),
                     },
                 );
-                self.pipelines_v4.yaml_problems = problems;
+                self.pipelines_v4.yaml_problems = Some((pipeline_id.to_owned(), problems));
                 return Written::Refused(why);
             }
             Ok(SavePipelineDefinitionOutcome::Conflict { .. }) => {
@@ -943,7 +966,7 @@ impl AppModel {
             self.persist_pipelines_local_layout(cx);
         }
         self.pipelines_v4.unsaved_files.remove(pipeline_id);
-        self.pipelines_v4.yaml_problems.clear();
+        self.pipelines_v4.yaml_problems = None;
         if let Some(tile) = self.pipelines_v4.tile_mut(&target) {
             tile.storage = DefinitionStorage::Repository;
             tile.is_default_copy |= builtin;
@@ -990,6 +1013,20 @@ impl AppModel {
         {
             editor.pipeline_id = to.to_owned();
         }
+        if let Some(run) = state.shown_runs.remove(from) {
+            state.shown_runs.insert(to.to_owned(), run);
+        }
+        state.draft_instructions = std::mem::take(&mut state.draft_instructions)
+            .into_iter()
+            .map(|((pipeline, agent), text)| {
+                let pipeline = if pipeline == from {
+                    to.to_owned()
+                } else {
+                    pipeline
+                };
+                ((pipeline, agent), text)
+            })
+            .collect();
         if let Some(cell) = state.layout.tile_cells.remove(from) {
             state.layout.tile_cells.insert(to.to_owned(), cell);
         }
@@ -1056,6 +1093,32 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Restoring removes a file of the project, so it asks first (`UF7`).
+    pub(crate) fn ask_to_restore_default(&mut self, pipeline_id: &str, cx: &mut Context<Self>) {
+        if self.refuse_on_other_branch(cx) {
+            return;
+        }
+        let Some(title) = self
+            .pipelines_v4
+            .tile(pipeline_id)
+            .map(|tile| tile.title.clone())
+        else {
+            return;
+        };
+        self.pipelines_v4.resource_confirm = Some(ResourceActionConfirm {
+            owner_id: pipeline_id.to_owned(),
+            label: title,
+            execution_id: None,
+            process_identity: None,
+            subsystem: None,
+            action: ResourceConfirmKind::RestoreDefault,
+        });
+        if self.active_view() != crate::app_model::AppView::Agents {
+            self.select_view(crate::app_model::AppView::Agents, cx);
+        }
+        cx.notify();
+    }
+
     /// Goes back from the project's copy of a default to the default itself (`4B` §4.1, `H5`).
     pub(crate) fn restore_default_pipeline_v4(
         &mut self,
@@ -1071,12 +1134,22 @@ impl AppModel {
                 .tile(pipeline_id)
                 .map(|tile| tile.content_sha256.clone())
                 .unwrap_or_default();
-            if !sha256.is_empty()
-                && let Err(error) =
-                    persistence.remove_pipeline_definition(&project_id, pipeline_id, &sha256)
-            {
-                self.pipelines_v4.banner_notice =
-                    Some((format!("Could not remove your copy: {error}"), true));
+            let refused = if sha256.is_empty() {
+                None
+            } else {
+                match persistence.remove_pipeline_definition(&project_id, pipeline_id, &sha256) {
+                    Ok(DefinitionChangeOutcome::Applied) => None,
+                    Ok(DefinitionChangeOutcome::Conflict { .. }) => Some(
+                        "Your copy changed on disk and was read again. Look at it before you remove it."
+                            .to_owned(),
+                    ),
+                    Ok(DefinitionChangeOutcome::Refused { reason }) => Some(reason),
+                    Err(error) => Some(format!("Could not remove your copy: {error}")),
+                }
+            };
+            if let Some(why) = refused {
+                self.pipelines_v4.banner_notice = Some((why, true));
+                self.refresh_pipelines_v4(cx);
                 cx.notify();
                 return;
             }
@@ -1355,15 +1428,16 @@ impl AppModel {
                 true
             }
             Ok(AddGenericOutcome::Invalid { problems }) => {
-                self.pipelines_v4.yaml_problems = problems;
+                self.pipelines_v4.yaml_problems = Some((pipeline_id.to_owned(), problems));
                 cx.notify();
                 false
             }
             Ok(AddGenericOutcome::Conflict { .. }) => {
                 self.pipelines_v4.banner_notice = Some((
-                    "The file changed on disk. Refresh, then add the agent again.".into(),
+                    "The file changed on disk and was read again. Add the agent once more.".into(),
                     true,
                 ));
+                self.refresh_pipelines_v4(cx);
                 cx.notify();
                 false
             }
@@ -1400,6 +1474,18 @@ impl AppModel {
             cx.notify();
             return;
         };
+        if let Some(draft) = self
+            .pipelines_v4
+            .staged_drafts
+            .remove(&candidate.checkpoint_id)
+            .filter(|draft| {
+                draft.candidate.expected_state_version == candidate.expected_state_version
+            })
+        {
+            self.pipelines_v4.staged_edit_approve = Some(draft);
+            cx.notify();
+            return;
+        }
         let files = match self.pipelines_core() {
             Some(core) => core
                 .persistence()
@@ -1443,7 +1529,27 @@ impl AppModel {
             files,
             editor,
             error: None,
+            sending: false,
         });
+        cx.notify();
+    }
+
+    /// Closes the editor of a paused stage. What the developer changed waits for the next time.
+    pub(crate) fn close_staged_edit_v4(&mut self, cx: &mut Context<Self>) {
+        let Some(mut staged) = self.pipelines_v4.staged_edit_approve.take() else {
+            return;
+        };
+        staged.keep_text(cx);
+        staged.error = None;
+        if staged.edits().next().is_some() && !staged.sending {
+            self.pipelines_v4
+                .staged_drafts
+                .insert(staged.candidate.checkpoint_id.clone(), staged);
+            self.pipelines_v4.banner_notice = Some((
+                "Your edits are kept. Open Edit and approve to go on.".into(),
+                false,
+            ));
+        }
         cx.notify();
     }
 
@@ -1471,14 +1577,17 @@ impl AppModel {
     /// agent's (`H2.5`).
     pub(crate) fn submit_staged_edit_approve_v4(&mut self, cx: &mut Context<Self>) -> bool {
         let core = self.pipelines_core();
-        let Some(staged) = self.pipelines_v4.staged_edit_approve.as_mut() else {
+        let Some(staged) = self
+            .pipelines_v4
+            .staged_edit_approve
+            .as_mut()
+            .filter(|staged| !staged.sending)
+        else {
             return false;
         };
         staged.keep_text(cx);
         let edits: Vec<StagedFileEdit> = staged
-            .files
-            .iter()
-            .filter(|file| staged.original_contents.get(&file.relative_path) != Some(&file.content))
+            .edits()
             .map(|file| StagedFileEdit {
                 relative_path: file.relative_path.clone(),
                 content: file.content.clone(),
@@ -1489,31 +1598,63 @@ impl AppModel {
             cx.notify();
             return false;
         }
-        let sent = match core {
-            Some(core) => core
-                .persistence()
-                .edit_and_approve_staged_candidate(EditAndApproveStagedCandidateRequest {
-                    checkpoint_id: staged.candidate.checkpoint_id.clone(),
-                    expected_state_version: staged.candidate.expected_state_version,
-                    edits,
-                })
-                .map(|_| ()),
-            None => Ok(()),
+        let Some(core) = core else {
+            self.finish_staged_edit(Ok(()), cx);
+            return true;
         };
-        if let Err(error) = sent {
-            staged.error = Some(error.to_string());
-            cx.notify();
-            return false;
-        }
-        self.pipelines_v4.staged_edit_approve = None;
-        self.pipelines_v4.editable_candidates.clear();
-        self.pipelines_v4.banner_notice = Some((
-            "Your version is being checked. The pipeline goes on when it passes.".into(),
-            false,
-        ));
-        self.refresh_pipelines_v4(cx);
+        staged.sending = true;
+        staged.error = None;
+        let checkpoint_id = staged.candidate.checkpoint_id.clone();
+        let request = EditAndApproveStagedCandidateRequest {
+            checkpoint_id: checkpoint_id.clone(),
+            expected_state_version: staged.candidate.expected_state_version,
+            edits,
+        };
+        let runtime = core.runtime_handle().clone();
+        cx.spawn(async move |this, cx| {
+            let sent = runtime
+                .spawn_blocking(move || {
+                    core.persistence()
+                        .edit_and_approve_staged_candidate(request)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            this.update(cx, |model, cx| {
+                let open = model
+                    .pipelines_v4
+                    .staged_edit_approve
+                    .as_ref()
+                    .is_some_and(|staged| staged.candidate.checkpoint_id == checkpoint_id);
+                if open {
+                    model.finish_staged_edit(sent, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
         true
+    }
+
+    /// The answer of the host to an edit: the run goes on, or the editor says why not.
+    fn finish_staged_edit(&mut self, sent: Result<(), String>, cx: &mut Context<Self>) {
+        if let Err(why) = sent {
+            if let Some(staged) = self.pipelines_v4.staged_edit_approve.as_mut() {
+                staged.sending = false;
+                staged.error = Some(why);
+            }
+        } else {
+            self.pipelines_v4.staged_edit_approve = None;
+            self.pipelines_v4.editable_candidates.clear();
+            self.pipelines_v4.banner_notice = Some((
+                "Your version is being checked. The pipeline goes on when it passes.".into(),
+                false,
+            ));
+        }
+        self.refresh_pipelines_v4(cx);
+        cx.notify();
     }
 
     /// Stops the run or restarts the service the developer confirmed (`I40`, `M1`, `UF7`).
@@ -1521,8 +1662,12 @@ impl AppModel {
         let Some(confirm) = self.pipelines_v4.resource_confirm.take() else {
             return;
         };
+        if confirm.action == ResourceConfirmKind::RestoreDefault {
+            return self.restore_default_pipeline_v4(&confirm.owner_id, cx);
+        }
         let label = confirm.label.clone();
         let (text, failed) = match (self.pipelines_core(), confirm.action) {
+            (_, ResourceConfirmKind::RestoreDefault) => return,
             (None, ResourceConfirmKind::CancelRun) => (format!("{label} was stopped."), false),
             (None, ResourceConfirmKind::RestartOwner) => (format!("{label} restarted."), false),
             (Some(core), ResourceConfirmKind::RestartOwner) => {
@@ -1593,6 +1738,13 @@ impl AppModel {
 }
 
 impl StagedEditApproveState {
+    /// The files the developer changed.
+    pub(crate) fn edits(&self) -> impl Iterator<Item = &StagedCandidateFile> {
+        self.files
+            .iter()
+            .filter(|file| self.original_contents.get(&file.relative_path) != Some(&file.content))
+    }
+
     /// Moves what the editor has into the file it belongs to.
     fn keep_text(&mut self, cx: &gpui::App) {
         let text = self.editor.read(cx).value().to_string();

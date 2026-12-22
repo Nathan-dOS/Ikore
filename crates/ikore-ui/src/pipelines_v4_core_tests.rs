@@ -240,7 +240,7 @@ fn a_new_pipeline_and_a_new_agent_reach_the_file(cx: &mut TestAppContext) {
     let mut screen = Screen::open(cx, |_, _| {});
     screen.update(|m, cx| {
         m.create_new_v4_pipeline(cx);
-        assert_eq!(m.pipelines_v4.yaml_problems, []);
+        assert_eq!(m.pipelines_v4.yaml_problems, None);
         assert_eq!(
             m.pipelines_v4.selected_pipeline_id(),
             Some("custom-pipeline-1")
@@ -300,18 +300,16 @@ fn a_run_takes_the_case_the_developer_wrote_and_the_file_stays_the_same(cx: &mut
             let input = m.pipelines_v4.run_form.as_ref().unwrap().input.clone();
             input.update(cx, |input, cx| input.set_value(case, cx));
             m.start_pipeline_from_form(cx);
-            if asks {
+        });
+        if asks {
+            screen.wait("the app asks before the first run", answered);
+            screen.update(|m, cx| {
                 let form = m.pipelines_v4.run_form.as_ref().unwrap();
                 assert!(form.ask_access.is_some(), "{:?}", form.error);
                 m.start_pipeline_from_form(cx);
-            }
-            let error = m
-                .pipelines_v4
-                .run_form
-                .as_ref()
-                .map(|form| form.error.clone());
-            assert_eq!(error, None, "the run started");
-        });
+            });
+        }
+        screen.wait("the run starts", |m| m.pipelines_v4.run_form.is_none());
     };
     run(&mut screen, "The export is empty", true);
     run(&mut screen, "The menu does not close", false);
@@ -381,4 +379,190 @@ fn the_core_keeps_the_session_of_every_screen_and_every_panel_tab(cx: &mut TestA
             Some(tab)
         );
     }
+}
+
+fn answered(m: &AppModel) -> bool {
+    m.pipelines_v4
+        .run_form
+        .as_ref()
+        .is_none_or(|form| !form.starting)
+}
+
+/// Writes a definition the way a `git pull` or another editor would.
+fn write_outside(screen: &Screen<'_>, id: &str, file: &PipelineFileV1) {
+    let path = screen
+        .harness
+        .workspace_dir()
+        .join(definition_relative_path(id));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serialize_pipeline_yaml(file).unwrap()).unwrap();
+}
+
+/// An agent that is not saved yet goes on top of what changed in the file, never over it.
+#[gpui::test]
+fn a_change_from_outside_stays_when_a_new_agent_is_saved(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(cx, |core, project| {
+        save(core, project, "bugfix", &definition("Bug fix"));
+    });
+    screen.update(|m, cx| m.add_agent_to_v4_pipeline("bugfix", cx));
+    let mut outside = definition("Bug fix of the store");
+    outside.agents[1].instructions = "Changed by a teammate.".into();
+    write_outside(&screen, "bugfix", &outside);
+    // Without a refresh in between the file wins, and the app says so.
+    screen.update(|m, cx| {
+        assert!(!m.save_v4_agent_instructions(false, cx));
+        let editor = m.pipelines_v4.instructions_editor.as_ref().unwrap();
+        let (why, failed) = editor.feedback.clone().unwrap();
+        assert!(failed && why.contains("changed on disk"), "{why}");
+    });
+    screen.wait("the file is read again", |m| {
+        m.pipelines_v4.load_task.is_none()
+            && m.pipelines_v4.tile("bugfix").unwrap().title == "Bug fix of the store"
+    });
+    screen.update(|m, cx| {
+        let saved = m.save_v4_agent_instructions(false, cx);
+        let editor = m.pipelines_v4.instructions_editor.as_ref().unwrap();
+        assert!(saved, "{:?}", editor.feedback);
+    });
+    let path = screen
+        .harness
+        .workspace_dir()
+        .join(definition_relative_path("bugfix"));
+    let yaml = std::fs::read_to_string(path).unwrap();
+    for kept in ["Bug fix of the store", "Changed by a teammate.", "agent-3"] {
+        assert!(yaml.contains(kept), "{kept}: {yaml}");
+    }
+}
+
+/// Allowing a pipeline allows the version the developer was asked about, not a newer one.
+#[gpui::test]
+fn a_file_that_changes_under_the_question_is_asked_about_again(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(cx, |_, _| {});
+    write_outside(&screen, "bugfix", &definition("Bug fix"));
+    screen.update(|m, cx| m.refresh_pipelines_v4(cx));
+    screen.wait("the new file shows", |m| {
+        m.pipelines_v4.tile("bugfix").is_some()
+    });
+    screen.update(|m, cx| {
+        m.open_pipeline_in_v4("bugfix".into(), None, cx);
+        m.open_run_form("bugfix", cx);
+        m.start_pipeline_from_form(cx);
+    });
+    screen.wait("the app asks", answered);
+
+    let mut wider = definition("Bug fix");
+    wider.agents[0].permissions.internet = true;
+    write_outside(&screen, "bugfix", &wider);
+    // Even after the screen read the new file, the answer is about the old one.
+    screen.update(|m, cx| m.refresh_pipelines_v4(cx));
+    screen.wait("the refresh ends", |m| m.pipelines_v4.load_task.is_none());
+    screen.update(|m, cx| m.start_pipeline_from_form(cx));
+    screen.wait("the app answers", answered);
+    screen.update(|m, cx| {
+        let form = m.pipelines_v4.run_form.as_ref().expect("nothing started");
+        assert!(form.ask_access.is_none() && form.error.is_some());
+        m.start_pipeline_from_form(cx);
+    });
+    screen.wait("the app asks about the new version", answered);
+    screen.update(|m, _| {
+        let form = m.pipelines_v4.run_form.as_ref().unwrap();
+        assert!(form.ask_access.is_some(), "{:?}", form.error);
+        assert!(m.pipelines_v4.tile("bugfix").unwrap().executions.is_empty());
+    });
+    // Escape closes the question and stays inside the pipeline.
+    screen.model.update_in(screen.visual, |m, window, cx| {
+        assert!(m.handle_shell_escape(window, cx));
+        assert!(m.pipelines_v4.run_form.is_none());
+        assert_eq!(m.pipelines_v4.selected_pipeline_id(), Some("bugfix"));
+    });
+}
+
+/// Going back to a default removes a file of the project: it asks, and a copy that changed in the
+/// meantime stays.
+#[gpui::test]
+fn a_copy_of_a_default_leaves_only_when_the_developer_confirms(cx: &mut TestAppContext) {
+    let mut screen = Screen::open(cx, |_, _| {});
+    screen.update(|m, cx| {
+        m.change_agent_in_file("builtin:notes", "notes-scribe", cx, |agent| {
+            agent.display_name = Some("Scribe of the store".into());
+        });
+    });
+    screen.wait("the copy shows", |m| {
+        m.pipelines_v4.load_task.is_none() && m.pipelines_v4.tile("notes-copy").is_some()
+    });
+    let path = screen
+        .harness
+        .workspace_dir()
+        .join(definition_relative_path("notes-copy"));
+    assert!(path.exists());
+    screen.update(|m, cx| m.ask_to_restore_default("notes-copy", cx));
+    assert!(path.exists(), "asking removes nothing");
+
+    let changed = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("Scribe of the store", "Changed outside");
+    std::fs::write(&path, &changed).unwrap();
+    screen.update(|m, cx| m.confirm_resource_action(cx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+    screen.wait("the copy is read again", |m| {
+        m.pipelines_v4.load_task.is_none()
+    });
+
+    screen.update(|m, cx| {
+        m.ask_to_restore_default("notes-copy", cx);
+        m.confirm_resource_action(cx);
+    });
+    assert!(!path.exists());
+    screen.wait("the default is back", |m| {
+        m.pipelines_v4.load_task.is_none()
+            && m.pipelines_v4.tile("notes-copy").is_none()
+            && m.pipelines_v4.tile("builtin:notes").is_some()
+    });
+}
+
+/// The screen follows a run by itself: the poll of the sidebar is enough.
+#[gpui::test]
+fn the_canvas_follows_a_run_nobody_refreshed(cx: &mut TestAppContext) {
+    let mut project = String::new();
+    let mut screen = Screen::open(cx, |core, id| {
+        save(core, id, "bugfix", &definition("Bug fix"));
+        project = id.to_owned();
+    });
+    let core = screen.harness.core();
+    let sha256 = screen.model.read_with(screen.visual, |m, _| {
+        m.pipelines_v4
+            .tile("bugfix")
+            .unwrap()
+            .content_sha256
+            .clone()
+    });
+    core.persistence()
+        .activate_pipeline(&project, "bugfix", &sha256)
+        .unwrap();
+    let started = core
+        .persistence()
+        .start_pipeline_execution(
+            ikore_core::pipeline_files::execution::StartPipelineRequest {
+                project_id: project,
+                pipeline_id: "bugfix".into(),
+                branch: None,
+                trigger: ikore_core::pipeline_files::execution::ExecutionTrigger::Manual,
+                origin: ikore_core::host::policy::JobOrigin::Developer,
+                input: Some("The export is empty".into()),
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            started,
+            ikore_core::pipeline_files::execution::StartPipelineOutcome::Started { .. }
+        ),
+        "{started:?}"
+    );
+    screen.update(|m, cx| m.refresh_projects_sidebar(cx));
+    screen.wait("the run shows on its tile", |m| {
+        m.pipelines_v4
+            .tile("bugfix")
+            .is_some_and(|tile| tile.executions.len() == 1)
+    });
 }
