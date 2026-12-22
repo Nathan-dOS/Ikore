@@ -31,6 +31,9 @@ use crate::theme;
 /// Baked monochrome SVG keyframe sequences (`assets/icons/anim/<slug>/f00.svg`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AnimClip {
+    /// No screen shows it since the header stopped repeating the name in the window title. It
+    /// stays with the set `scripts/bake_lottie_icons.py` bakes.
+    #[cfg_attr(not(test), allow(dead_code))]
     IkoreBrand,
     StatusSaved,
     StatusLoading,
@@ -928,7 +931,6 @@ impl Element for AnimatedIcon {
 /// Semantic replacement for ordinary UI status dots (`widgets::status_dot`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatusGlyph {
-    Brand { busy: bool },
     Saved { key: u64 },
     Success,
     Loading,
@@ -944,10 +946,6 @@ pub(crate) fn status_glyph(
     color: gpui::Rgba,
 ) -> AnyElement {
     let (clip, mode, pad) = match kind {
-        StatusGlyph::Brand { busy: true } => (AnimClip::IkoreBrand, PlayMode::Loop, px(4.0)),
-        StatusGlyph::Brand { busy: false } => {
-            (AnimClip::IkoreBrand, PlayMode::HoverOneshot, px(6.0))
-        }
         StatusGlyph::Saved { key } => (
             AnimClip::StatusSaved,
             PlayMode::RevealOnKey { key: key | 1 },

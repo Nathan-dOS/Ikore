@@ -311,7 +311,7 @@ impl AppModel {
     }
 
     pub(crate) fn fit_pipelines_v4(&mut self, cx: &mut Context<Self>) {
-        self.pipelines_v4.stage.fly(CameraFlight::FIT);
+        self.pipelines_v4.fit();
         cx.notify();
     }
 

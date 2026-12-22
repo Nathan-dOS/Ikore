@@ -2032,23 +2032,23 @@ fn header_is_informational_and_fits_the_minimum_width(cx: &mut TestAppContext) {
             let header = visual.debug_bounds("header").unwrap();
             assert_eq!(header.top(), px(0.0));
             assert_eq!(header.size.height, crate::sizing::HEADER_HEIGHT);
-            let brand = visual.debug_bounds("header-brand").unwrap();
             let context = visual.debug_bounds("header-context").unwrap();
             let health = visual.debug_bounds("header-health").unwrap();
             let notifications = visual.debug_bounds("notifications").unwrap();
-            assert!(brand.left() < px(80.0));
             assert!(
                 context.left() < px(width / 2.0) && context.right() > px(width / 2.0),
                 "context readout off-centre in {view:?} at {width}: {context:?}"
             );
-            assert!(brand.right() <= context.left());
+            assert!(context.left() >= header.left());
             assert!(context.right() <= health.left());
             assert!(health.right() <= notifications.left());
             assert!(notifications.right() <= px(width));
-            for bounds in [brand, context, health, notifications] {
+            for bounds in [context, health, notifications] {
                 assert!(bounds.top() >= header.top() && bounds.bottom() <= header.bottom());
             }
         }
+        // The window title already says the name of the app; nothing here repeats it.
+        assert!(visual.debug_bounds("header-brand").is_none());
         // Old header controls must not linger under their previous ids.
         assert!(visual.debug_bounds("settings").is_none());
         assert!(visual.debug_bounds("pipeline-status").is_none());

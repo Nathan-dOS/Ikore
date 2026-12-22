@@ -1283,6 +1283,8 @@ impl AppModel {
         self.agents_backend = None;
         self.logs_backend = None;
         self.chat_backend = None;
+        self.sky.backend = None;
+        self.session_persistence = None;
         self.core.take()
     }
 

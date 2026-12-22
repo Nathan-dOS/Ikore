@@ -51,7 +51,7 @@ impl SelectMenu {
         cx: &mut Context<Self>,
     ) -> Self {
         let return_focus = window.focused(cx);
-        let search = cx.new(|cx| NativeTextInput::new("Search options", cx));
+        let search = cx.new(|cx| NativeTextInput::new("Search options", cx).bare());
         let subscription = cx.observe(&search, |m, _, cx| {
             m.cursor = 0;
             m.scroll.scroll_to_item(0);
@@ -117,6 +117,9 @@ impl SelectMenu {
     }
 }
 
+const SEARCH_HEIGHT: f32 = 42.0;
+const LIST_PADDING: f32 = 6.0;
+
 pub(crate) fn menu_bounds(
     anchor: Bounds<Pixels>,
     viewport: gpui::Size<Pixels>,
@@ -129,7 +132,10 @@ pub(crate) fn menu_bounds(
         .max(px(240.0))
         .min(px(360.0))
         .min(viewport.width - px(16.0));
-    let desired = px(count.min(8) as f32 * 46.0 + if search { 66.0 } else { 16.0 });
+    let desired = px(count.clamp(1, 9) as f32 * crate::sheet::ROW_HEIGHT
+        + LIST_PADDING * 2.0
+        + 2.0
+        + if search { SEARCH_HEIGHT } else { 0.0 });
     let below = viewport.height - anchor.bottom() - px(12.0);
     let above = anchor.top() - px(12.0);
     let upwards = below < desired && above > below;
@@ -156,6 +162,7 @@ pub(crate) fn menu_bounds(
 impl Render for SelectMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let choices = self.filtered(cx);
+        let last = choices.len().saturating_sub(1);
         self.cursor = self.cursor.min(choices.len().saturating_sub(1));
         let bounds = menu_bounds(
             self.anchor,
@@ -173,15 +180,10 @@ impl Render for SelectMenu {
             .h(bounds.size.height)
             .track_focus(&self.focus)
             .occlude()
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::border_strong())
-            .bg(theme::surface_raised())
-            .shadow_lg()
+            .overflow_hidden()
+            .map(crate::sheet::look)
             .flex()
             .flex_col()
-            .gap_1()
             .on_mouse_down_out(cx.listener(|m, _, window, cx| {
                 m.close(window, cx);
                 cx.stop_propagation();
@@ -209,46 +211,71 @@ impl Render for SelectMenu {
                 }
                 cx.stop_propagation();
             }))
-            .when(self.choices.len() > 8, |d| d.child(self.search.clone()))
+            .when(self.choices.len() > 8, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(SEARCH_HEIGHT))
+                        .px(px(5.0))
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .child(self.search.clone()),
+                )
+            })
             .child(
                 div()
                     .id("selection-options")
                     .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
+                    .py(px(LIST_PADDING))
                     .overflow_y_scroll()
                     .when(choices.is_empty(), |d| {
-                        d.child(div().p_2().child("No matching options"))
+                        d.child(
+                            div()
+                                .px(px(16.0))
+                                .py(px(8.0))
+                                .text_size(px(13.0))
+                                .text_color(theme::text_muted())
+                                .child("No matching options"),
+                        )
                     })
                     .children(choices.into_iter().enumerate().map(|(i, c)| {
-                        let selected = c.selected;
-                        div()
-                            .id(SharedString::from(format!("choice:{}", c.value)))
-                            .debug_selector({
-                                let value = c.value.clone();
-                                move || format!("choice:{value}")
-                            })
-                            .px_2()
-                            .py_2()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_sm()
-                            .bg(if self.cursor == i {
-                                theme::accent_soft()
-                            } else {
-                                theme::surface_raised()
-                            })
-                            .hover(|s| s.bg(theme::hover_bg()))
-                            .opacity(if c.reason.is_some() { 0.55 } else { 1.0 })
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .child(c.label.clone())
-                                    .child(if selected { "✓" } else { "" }),
-                            )
-                            .when_some(c.reason.clone(), |d, r| d.child(div().text_xs().child(r)))
-                            .on_click(cx.listener(move |m, _, window, cx| m.choose(&c, window, cx)))
+                        let node = if c.selected {
+                            crate::sheet::Node::Current
+                        } else {
+                            crate::sheet::Node::Choice
+                        };
+                        let ends = (i == 0, i == last);
+                        crate::sheet::row(
+                            format!("choice:{}", c.value),
+                            node,
+                            ends,
+                            self.cursor == i,
+                        )
+                        .when(c.reason.is_some(), |row| row.opacity(0.55))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(13.0))
+                                .truncate()
+                                .child(c.label.clone()),
+                        )
+                        .when_some(c.reason.clone(), |row, reason| {
+                            row.tooltip(crate::widgets::text_tooltip(reason.clone()))
+                                .child(
+                                    div()
+                                        .max_w(px(140.0))
+                                        .text_size(px(11.5))
+                                        .text_color(theme::text_subtle())
+                                        .truncate()
+                                        .child(reason),
+                                )
+                        })
+                        .on_click(cx.listener(move |m, _, window, cx| m.choose(&c, window, cx)))
                     })),
             )
     }

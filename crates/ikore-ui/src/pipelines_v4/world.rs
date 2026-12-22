@@ -190,7 +190,7 @@ impl InnerTransform {
         }
     }
 
-    fn point(self, content: Point2) -> Point2 {
+    pub(crate) fn point(self, content: Point2) -> Point2 {
         [content[0] * self.s + self.tx, content[1] * self.s + self.ty]
     }
 }
@@ -850,23 +850,79 @@ pub(crate) struct TileArrow {
     /// Index into the arrows it was built from.
     pub(crate) index: usize,
     pub(crate) curve: Curve,
-    /// Where its label sits.
-    pub(crate) label: Rect,
 }
 
-const ARROW_LABEL_HEIGHT: f32 = 20.0;
-pub(crate) const ARROW_LABEL_SIZE: f32 = 10.5;
+/// How close the pointer has to come to a line to be on it.
+const LINE_REACH: f32 = 9.0;
 
-/// Labels shrink a little with small tiles, and stay readable.
-pub(crate) fn arrow_label_scale(tile_width: f32) -> f32 {
-    (tile_width / TILE_WIDTH / 0.36).clamp(0.86, 1.0)
+/// The arrow under the pointer, the nearest when two are close.
+pub(crate) fn arrow_at(arrows: &[TileArrow], point: Point2) -> Option<usize> {
+    let distance = |curve: &Curve| {
+        const STEPS: usize = 24;
+        (0..STEPS)
+            .map(|step| {
+                let a = curve_point(curve, step as f32 / STEPS as f32);
+                let b = curve_point(curve, (step + 1) as f32 / STEPS as f32);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let length = (dx * dx + dy * dy).max(f32::EPSILON);
+                let along = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length;
+                let along = along.clamp(0.0, 1.0);
+                (a[0] + dx * along - point[0]).hypot(a[1] + dy * along - point[1])
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    arrows
+        .iter()
+        .map(|arrow| (arrow.index, distance(&arrow.curve)))
+        .filter(|(_, away)| *away <= LINE_REACH)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
 }
 
-fn arrow_label_size(label: &str, scale: f32) -> Point2 {
-    [
-        label.chars().count() as f32 * 6.3 * scale + 16.0 * scale * scale,
-        ARROW_LABEL_HEIGHT * scale * scale,
-    ]
+/// The camera that shows a whole pipeline, however small its blocks get.
+pub(crate) fn whole_camera(
+    tile: Rect,
+    content: Rect,
+    inner: InnerTransform,
+    viewport: Point2,
+) -> Camera {
+    let bottom = bottom_bars(viewport) + 12.0;
+    let width = (viewport[0] - 72.0).max(160.0);
+    let height = (viewport[1] - OVERVIEW_TOP - bottom).max(120.0);
+    let scale = (width / content.w)
+        .min(height / content.h)
+        .min(MAX_FOCUS_SCALE);
+    let [x, y] = inner.point(content.center());
+    Camera::centred_on(
+        [tile.x + x, tile.y + y],
+        scale / inner.s,
+        viewport,
+        OVERVIEW_TOP - bottom,
+    )
+}
+
+/// How far away a pipeline on its own may be seen: whole, with as much room again around it.
+/// `area` is its content in the world.
+pub(crate) fn farthest_zoom(area: Rect, viewport: Point2) -> f32 {
+    ((viewport[0] / area.w).min(viewport[1] / area.h) * 0.5).max(MIN_ZOOM)
+}
+
+/// Keeps what the camera looks at on the screen: the canvas goes on without end, and three
+/// quarters of what could be seen of `area`, each way, never leave it nor hide under the bars.
+pub(crate) fn keep_in_view(camera: Camera, area: Rect, viewport: Point2) -> Camera {
+    let on_screen = camera.rect(area);
+    let hold = |at: f32, length: f32, start: f32, room: f32| {
+        let reach = length.max(room) * 0.5 - length.min(room) * 0.25;
+        let middle = start + room * 0.5;
+        let centre = at + length * 0.5;
+        centre.clamp(middle - reach, middle + reach) - centre
+    };
+    let height = (viewport[1] - OVERVIEW_TOP - bottom_bars(viewport)).max(120.0);
+    Camera {
+        x: camera.x + hold(on_screen.x, on_screen.w, 0.0, viewport[0]),
+        y: camera.y + hold(on_screen.y, on_screen.h, OVERVIEW_TOP, height),
+        ..camera
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -903,20 +959,13 @@ impl Side {
         }
     }
 
-    /// Position `place` of `count` on this side. Arrows leave the sides low, under the
-    /// thumbnail, so neither the line nor its label covers an icon.
+    /// Position `place` of `count` on this side.
     fn anchor(self, tile: Rect, place: usize, count: usize) -> Point2 {
         let share = (place + 1) as f32 / (count + 1) as f32;
-        // Under the thumbnail, near the foot of the tile.
-        let low = if count == 1 {
-            let label = ARROW_LABEL_HEIGHT * arrow_label_scale(tile.w);
-            tile.bottom() - (tile.h * 0.13).max(label * 0.5 + 3.0)
-        } else {
-            tile.y + tile.h * (0.64 + 0.32 * share)
-        };
+        let level = tile.y + tile.h * share;
         match self {
-            Side::Left => [tile.x - 2.0, low],
-            Side::Right => [tile.right() + 2.0, low],
+            Side::Left => [tile.x - 2.0, level],
+            Side::Right => [tile.right() + 2.0, level],
             Side::Top => [tile.x + tile.w * share, tile.y - 2.0],
             Side::Bottom => [tile.x + tile.w * share, tile.bottom() + 2.0],
         }
@@ -924,7 +973,7 @@ impl Side {
 }
 
 /// Every arrow between visible tiles. Arrows that share a side spread along it in the order of
-/// the tiles they go to, and a label never sits on another.
+/// the tiles they go to.
 pub(crate) fn tile_arrows(
     arrows: &[InterPipelineArrow],
     tiles: &HashMap<String, Rect>,
@@ -986,9 +1035,8 @@ pub(crate) fn tile_arrows(
             ),
         );
     }
-    let mut labels: Vec<Rect> = Vec::new();
     let mut placed = Vec::new();
-    for (index, link) in arrows.iter().enumerate() {
+    for index in 0..arrows.len() {
         let (Some((p, from)), Some((q, to))) =
             (anchors.get(&(index, true)), anchors.get(&(index, false)))
         else {
@@ -1002,25 +1050,7 @@ pub(crate) fn tile_arrows(
             [q[0] + m[0] * bend, q[1] + m[1] * bend],
             *q,
         ];
-        let mut label_at = curve_point(&curve, 0.5);
-        let scale = arrow_label_scale(tiles[&link.from_pipeline_id].w);
-        let [width, height] = arrow_label_size(&link.label, scale);
-        let rect = |at: Point2| Rect::new(at[0] - width * 0.5, at[1] - height * 0.5, width, height);
-        for _ in 0..6 {
-            if !labels
-                .iter()
-                .any(|label| label.inflated(2.0).intersects(rect(label_at)))
-            {
-                break;
-            }
-            label_at[1] += height + 4.0;
-        }
-        labels.push(rect(label_at));
-        placed.push(TileArrow {
-            index,
-            curve,
-            label: rect(label_at),
-        });
+        placed.push(TileArrow { index, curve });
     }
     placed
 }
@@ -1190,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn arrows_that_share_a_side_spread_and_their_labels_do_not_stack() {
+    fn arrows_that_share_a_side_spread_and_the_pointer_finds_the_one_it_is_on() {
         let tiles: HashMap<String, Rect> = [("a", (0, 0)), ("b", (1, 0)), ("c", (1, 1))]
             .into_iter()
             .map(|(id, cell)| (id.to_owned(), tile_rect(cell, [0.0, 0.0])))
@@ -1205,10 +1235,36 @@ mod tests {
         let placed = tile_arrows(&arrows, &tiles);
         assert_eq!(placed.len(), 3);
         assert_ne!(placed[0].curve[0], placed[1].curve[3]);
-        for (i, a) in placed.iter().enumerate() {
-            for b in &placed[i + 1..] {
-                assert!(!a.label.intersects(b.label), "labels {i} stack");
-            }
+        for arrow in &placed {
+            let on_it = curve_point(&arrow.curve, 0.4);
+            assert_eq!(arrow_at(&placed, on_it), Some(arrow.index));
         }
+        assert_eq!(arrow_at(&placed, tiles["a"].center()), None);
+    }
+
+    #[test]
+    fn a_pipeline_on_its_own_never_leaves_the_screen() {
+        let area = Rect::new(400.0, 300.0, 320.0, 160.0);
+        for (k, travel) in [(0.4, 5_000.0), (1.0, -9_000.0), (4.0, 20_000.0)] {
+            let camera = Camera {
+                k,
+                x: travel,
+                y: -travel,
+            };
+            let kept = keep_in_view(camera, area, VIEWPORT);
+            assert_eq!(kept.k, k);
+            let seen = kept.rect(area);
+            let shown = |at: f32, length: f32, start: f32, room: f32| {
+                let seen = (at + length).min(start + room) - at.max(start);
+                assert!(seen >= length.min(room) * 0.75 - 0.1, "{seen} at {k}");
+            };
+            let height = VIEWPORT[1] - OVERVIEW_TOP - bottom_bars(VIEWPORT);
+            shown(seen.x, seen.w, 0.0, VIEWPORT[0]);
+            shown(seen.y, seen.h, OVERVIEW_TOP, height);
+        }
+        // From the farthest, the whole pipeline takes at most half of the screen.
+        let far = farthest_zoom(area, VIEWPORT);
+        assert!(area.w * far <= VIEWPORT[0] * 0.5 + 0.1);
+        assert!(area.h * far <= VIEWPORT[1] * 0.5 + 0.1);
     }
 }

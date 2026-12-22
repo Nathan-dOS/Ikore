@@ -27,8 +27,14 @@ pub(crate) enum VisualQaScenario {
     ShellPalette,
     ShellCollapsedPanel,
     ShellHome,
+    ShellBranches,
+    ShellBranchSwitch,
+    ShellUsage,
+    ShellNotices,
     PipelinesOverview,
     PipelinesInside,
+    /// The same pipeline from as far as it may be seen.
+    PipelinesFar,
     PipelinesAgentEditor,
     PipelinesTerminals,
     PipelinesResources,
@@ -49,8 +55,13 @@ impl VisualQaScenario {
             "4a-palette" | "4a-shell-palette" => Some(Self::ShellPalette),
             "4a-collapsed" | "4a-shell-collapsed" => Some(Self::ShellCollapsedPanel),
             "4a-home" | "4a-shell-home" => Some(Self::ShellHome),
+            "4a-branches" => Some(Self::ShellBranches),
+            "4a-branch-switch" => Some(Self::ShellBranchSwitch),
+            "4a-usage" => Some(Self::ShellUsage),
+            "4a-notices" => Some(Self::ShellNotices),
             "4b-overview" | "demo-4b" => Some(Self::PipelinesOverview),
             "4b-inside" => Some(Self::PipelinesInside),
+            "4b-far" => Some(Self::PipelinesFar),
             "4b-agent-editor" => Some(Self::PipelinesAgentEditor),
             "4b-terminals" => Some(Self::PipelinesTerminals),
             "4b-resources" => Some(Self::PipelinesResources),
@@ -71,8 +82,13 @@ impl VisualQaScenario {
             Self::ShellPalette => "4a-palette",
             Self::ShellCollapsedPanel => "4a-collapsed",
             Self::ShellHome => "4a-home",
+            Self::ShellBranches => "4a-branches",
+            Self::ShellBranchSwitch => "4a-branch-switch",
+            Self::ShellUsage => "4a-usage",
+            Self::ShellNotices => "4a-notices",
             Self::PipelinesOverview => "4b-overview",
             Self::PipelinesInside => "4b-inside",
+            Self::PipelinesFar => "4b-far",
             Self::PipelinesAgentEditor => "4b-agent-editor",
             Self::PipelinesTerminals => "4b-terminals",
             Self::PipelinesResources => "4b-resources",
@@ -188,6 +204,20 @@ pub(crate) fn seed_offline_shell_fixture(model: &mut AppModel, cx: &mut Context<
     });
     model.projects_sidebar.projects = projects;
     model.projects_sidebar.branches_by_project = branches.into_iter().collect();
+    if let Some(branches) = model
+        .projects_sidebar
+        .branches_by_project
+        .get(demo::PROJECT)
+    {
+        model.sky.reset_for_project(Some(demo::PROJECT.into()));
+        let names = branches.iter().map(|branch| branch.name.clone());
+        model.sky.branch_switcher.inventory = Some(ikore_core::sky_ui::SkyBranchInventoryView {
+            current_branch: "main".into(),
+            local_branches: names.collect(),
+            remote_branches: vec!["origin/main".into(), "origin/release-1.2".into()],
+            offers_new_branch: true,
+        });
+    }
     model.workspace.update(cx, |ws, _| {
         ws.project_id = Some(demo::PROJECT.into());
         ws.root_path = Some("C:/offline-fixture/ikore".into());
@@ -256,6 +286,17 @@ impl AppModel {
         let Some(scenario) = self.visual_qa.as_ref().map(|qa| qa.scenario) else {
             return;
         };
+        if scenario == VisualQaScenario::PipelinesFar
+            && self
+                .visual_qa
+                .as_ref()
+                .is_some_and(|qa| qa.settled_frames == 1)
+        {
+            // The camera is only on the pipeline after the first frame.
+            for _ in 0..40 {
+                self.zoom_pipelines_canvas(0.8, None, cx);
+            }
+        }
         if scenario == VisualQaScenario::PipelinesProject {
             let loading = self.pipelines_v4.tiles.is_empty()
                 || self.pipelines_v4.load_task.is_some()
@@ -340,9 +381,56 @@ impl AppModel {
                     input.set_value("pipe", cx);
                 });
             }
+            VisualQaScenario::ShellBranches => {
+                self.select_view(AppView::Agents, cx);
+                self.toggle_sky_branch_dropdown(cx);
+            }
+            VisualQaScenario::ShellBranchSwitch => {
+                self.select_view(AppView::Agents, cx);
+                self.sky.branch_switcher.preview =
+                    Some(ikore_core::sky_ui::SkyBranchSwitchPreviewView {
+                        source_branch: "main".into(),
+                        target_branch: "feat/canvas-zoom".into(),
+                        dirty_worktree: true,
+                        stash_allowed: true,
+                        summary_message: "2 files changed and not committed. Commit them, or keep \
+                                          them aside and take them back later."
+                            .into(),
+                        source_oid: String::new(),
+                        target_oid: String::new(),
+                        checkout_fingerprint: String::new(),
+                        distinct_changed_files: 2,
+                        distinct_affected_stars: 0,
+                    });
+            }
+            VisualQaScenario::ShellUsage => {
+                self.select_view(AppView::Agents, cx);
+                self.toggle_quota_popover(window, cx);
+            }
+            VisualQaScenario::ShellNotices => {
+                self.select_view(AppView::Agents, cx);
+                use crate::session::HeaderNoticeKind::{Error, Notice, Warning};
+                // The queue learns which project is open before it is told anything.
+                self.collect_notifications(cx);
+                for (kind, text) in [
+                    (Notice, "Commit #56 finished: 3 files on main."),
+                    (
+                        Warning,
+                        "Codex used 82% of its week. New runs wait when it ends.",
+                    ),
+                    (
+                        Error,
+                        "Self-improvement #3 stopped: its version still fails the check \
+                         sidebar_order.",
+                    ),
+                ] {
+                    self.notifications.queue.push_actionable(kind, text, None);
+                }
+                self.toggle_notification_history(window, cx);
+            }
             VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
             VisualQaScenario::PipelinesProject => {}
-            VisualQaScenario::PipelinesInside => {
+            VisualQaScenario::PipelinesInside | VisualQaScenario::PipelinesFar => {
                 self.select_view(AppView::Agents, cx);
                 implementation(self, cx);
             }

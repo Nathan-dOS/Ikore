@@ -443,11 +443,8 @@ impl AppModel {
             .debug_selector(|| "settings-modal".into())
             .w(panel_size.width)
             .h(panel_size.height)
-            .rounded_xl()
-            .border_1()
-            .border_color(theme::border_strong())
+            .map(crate::sheet::look)
             .bg(theme::surface())
-            .shadow_lg()
             .overflow_hidden()
             // Clicks inside the panel never reach the backdrop behind it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -3,19 +3,24 @@
 //! All user-facing copy is in plain English. Zero Sky business logic lives here: every action
 //! invokes methods on [`AppModel`] backed by [`crate::sky::SkyBackend`].
 
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Focusable, FontWeight, IntoElement, SharedString, div, prelude::*, px,
+};
 use ikore_core::sky_ui::{
     SKY_COMPANION_NO_STAR_MESSAGE, SKY_EXECUTION_HOLDS_FILES_MESSAGE, SKY_INITIAL_ENGLISH_NOTICE,
     SkyApplySymbolUpdateRequest, SkyApproveDuplicateStarIdRequest, SkyBlockedJournalView,
-    SkyConflictSide, SkyConstellationConflictView, SkyDirtyWorktreeAction, SkyDuplicateStarIdView,
-    SkyGitImportReportView, SkyHumanEditAction, SkyHumanEditNoticeView, SkyJournalAction,
-    SkyPublicationReceiptView, SkyResolveJournalRequest, SkyRevertHumanEditRequest,
-    SkyStarMetadataConflictView, SkyStarState, SkyStarView,
+    SkyBranchSwitchPreviewView, SkyConflictSide, SkyConstellationConflictView,
+    SkyDirtyWorktreeAction, SkyDuplicateStarIdView, SkyGitImportReportView, SkyHumanEditAction,
+    SkyHumanEditNoticeView, SkyJournalAction, SkyPublicationReceiptView, SkyResolveJournalRequest,
+    SkyRevertHumanEditRequest, SkyStarMetadataConflictView, SkyStarState, SkyStarView,
 };
 
 use crate::app_model::AppModel;
+use crate::icons::Icon;
+use crate::sheet::Node;
+use crate::sky::BranchChoice;
 use crate::theme;
-use crate::widgets::{ButtonVariant, btn};
+use crate::widgets::{ButtonVariant, btn, small_btn};
 
 fn star_state_color(state: SkyStarState) -> gpui::Rgba {
     match state {
@@ -1504,355 +1509,433 @@ pub(crate) fn branch_selector_pill(
     )
 }
 
-/// Overlay for the branch selector dropdown & branch switch preview dialog (`4-Q101`).
+/// The menu of branches and the preview that comes before a switch (`4-Q101`).
 pub(crate) fn branch_switcher_overlay(
-    model: &AppModel,
+    model: &mut AppModel,
+    window: &mut gpui::Window,
     cx: &mut Context<AppModel>,
 ) -> Option<AnyElement> {
-    let bs = &model.sky.branch_switcher;
-    if let Some(ref preview) = bs.preview {
-        let dirty = preview.dirty_worktree;
-        let stash_allowed = preview.stash_allowed;
-        let switching = bs.switching;
-        return Some(
-            gpui::deferred(
-                div()
-                    .id("sky-branch-preview-backdrop")
-                    .debug_selector(|| "sky-branch-preview-modal".into())
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui::rgba(0x0000_0066))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .occlude()
-                    .child(
-                        div()
-                            .w(px(460.0))
-                            .p_4()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(theme::border_strong())
-                            .bg(theme::surface_raised())
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("Switch to {}?", preview.target_branch)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::text_muted())
-                                    .child(format!("From {}", preview.source_branch)),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "sky-branch-preview-summary".into())
-                                    .text_sm()
-                                    .child(preview.summary_message.clone()),
-                            )
-                            .when_some(bs.preview_refusal.clone(), |d, refusal| {
-                                d.child(
-                                    div()
-                                        .debug_selector(|| "sky-branch-preview-refusal".into())
-                                        .p_2()
-                                        .rounded_sm()
-                                        .bg(theme::danger_soft())
-                                        .text_xs()
-                                        .text_color(theme::danger())
-                                        .child(refusal),
-                                )
-                            })
-                            .when(dirty && !stash_allowed, |d| {
-                                d.child(
-                                    div()
-                                        .debug_selector(|| "sky-branch-holds-files".into())
-                                        .p_2()
-                                        .rounded_sm()
-                                        .bg(theme::danger_soft())
-                                        .text_xs()
-                                        .text_color(theme::warning())
-                                        .child(SKY_EXECUTION_HOLDS_FILES_MESSAGE),
-                                )
-                            })
-                            .child(if dirty {
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        div().debug_selector(|| "sky-branch-cancel".into()).child(
-                                            btn(
-                                                "sky-branch-cancel",
-                                                "Cancel",
-                                                ButtonVariant::Ghost,
-                                                !switching,
-                                                cx,
-                                                |m, cx| m.cancel_sky_branch_switch(cx),
-                                            ),
-                                        ),
-                                    )
-                                    .child(
-                                        div().debug_selector(|| "sky-branch-commit".into()).child(
-                                            btn(
-                                                "sky-branch-commit",
-                                                "Commit",
-                                                ButtonVariant::Secondary,
-                                                !switching,
-                                                cx,
-                                                |m, cx| {
-                                                    m.confirm_sky_branch_switch(
-                                                        Some(SkyDirtyWorktreeAction::Commit),
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
-                                    )
-                                    .child(
-                                        div().debug_selector(|| "sky-branch-stash".into()).child(
-                                            btn(
-                                                "sky-branch-stash",
-                                                "Stash and switch",
-                                                ButtonVariant::Tinted,
-                                                !switching && stash_allowed,
-                                                cx,
-                                                |m, cx| {
-                                                    m.confirm_sky_branch_switch(
-                                                        Some(
-                                                            SkyDirtyWorktreeAction::StashAndSwitch,
-                                                        ),
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
-                                    )
-                            } else {
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(btn(
-                                        "sky-branch-cancel",
-                                        "Cancel",
-                                        ButtonVariant::Ghost,
-                                        !switching,
-                                        cx,
-                                        |m, cx| m.cancel_sky_branch_switch(cx),
-                                    ))
-                                    .child(btn(
-                                        "sky-branch-confirm",
-                                        if switching {
-                                            "Switching…"
-                                        } else {
-                                            "Switch branch"
-                                        },
-                                        ButtonVariant::Tinted,
-                                        !switching,
-                                        cx,
-                                        |m, cx| m.confirm_sky_branch_switch(None, cx),
-                                    ))
-                            }),
-                    ),
-            )
-            .with_priority(25)
-            .into_any_element(),
-        );
+    let switcher = &mut model.sky.branch_switcher;
+    let field = switcher.new_branch_input.clone();
+    if switcher.dropdown_open {
+        if std::mem::take(&mut switcher.takes_focus)
+            && let Some(field) = &field
+        {
+            switcher.return_focus = window.focused(cx);
+            field.read(cx).focus_handle(cx).focus(window);
+        }
+    } else if let Some(back) = switcher.return_focus.take()
+        && field.is_some_and(|field| field.read(cx).focus_handle(cx).is_focused(window))
+    {
+        back.focus(window);
     }
-
-    if let Some(ref refusal) = bs.preview_refusal {
-        return Some(
-            gpui::deferred(
-                div()
-                    .id("sky-branch-refusal-backdrop")
-                    .debug_selector(|| "sky-branch-refusal-modal".into())
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui::rgba(0x0000_0066))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .occlude()
-                    .child(
-                        div()
-                            .w(px(420.0))
-                            .p_4()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(theme::danger())
-                            .bg(theme::surface_raised())
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::danger())
-                                    .child("Branch switch blocked"),
-                            )
-                            .child(div().text_sm().child(refusal.clone()))
-                            .child(div().flex().justify_end().child(btn(
-                                "sky-branch-refusal-close",
-                                "Close",
-                                ButtonVariant::Secondary,
-                                true,
-                                cx,
-                                |m, cx| m.cancel_sky_branch_switch(cx),
-                            ))),
-                    ),
-            )
-            .with_priority(25)
-            .into_any_element(),
-        );
+    let model = &*model;
+    let switcher = &model.sky.branch_switcher;
+    if let Some(preview) = &switcher.preview {
+        return Some(branch_preview(model, preview, cx));
     }
-
-    if !bs.dropdown_open {
+    if let Some(refusal) = &switcher.preview_refusal {
+        return Some(branch_dialog(
+            "sky-branch-refusal-modal",
+            "This branch cannot open now",
+            vec![words(refusal.clone(), theme::text()).into_any_element()],
+            vec![small_btn(
+                "sky-branch-refusal-close",
+                "Close",
+                ButtonVariant::Secondary,
+                true,
+                cx,
+                |m, _, cx| m.cancel_sky_branch_switch(cx),
+            )],
+        ));
+    }
+    if !switcher.dropdown_open {
         return None;
     }
+    Some(branch_menu(model, cx))
+}
 
-    let mut menu = div()
-        .id("sky-branch-dropdown")
-        .debug_selector(|| "sky-branch-dropdown".into())
-        .w(px(300.0))
-        .max_h(px(420.0))
+/// The branches on their line: one field finds them, or names a new one.
+fn branch_menu(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let switcher = &model.sky.branch_switcher;
+    let current = switcher
+        .inventory
+        .as_ref()
+        .map(|inventory| inventory.current_branch.clone());
+    let choices = switcher.choices();
+    let mut list = div()
+        .id("sky-branch-list")
+        .min_h_0()
+        .max_h(px(340.0))
         .overflow_y_scroll()
-        .p_3()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::border_strong())
-        .bg(theme::surface_raised())
-        .shadow_lg()
-        .occlude()
-        .on_mouse_down_out(cx.listener(|m, _, _, cx| m.close_sky_branch_dropdown(cx)))
+        .pb(px(6.0))
         .flex()
-        .flex_col()
-        .gap_2();
-
-    if bs.loading {
-        menu = menu.child(
-            div()
-                .text_xs()
-                .text_color(theme::text_muted())
-                .child("Loading branches…"),
-        );
-    } else if let Some(ref inv) = bs.inventory {
-        menu = menu.child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text_muted())
-                .child("LOCAL BRANCHES"),
-        );
-        for branch in &inv.local_branches {
-            let b = branch.clone();
-            let active = branch == &inv.current_branch;
-            menu = menu.child(
-                div()
-                    .id(SharedString::from(format!("sky-branch-local:{branch}")))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .bg(if active {
-                        theme::accent_soft()
-                    } else {
-                        theme::surface()
-                    })
-                    .text_xs()
-                    .font_family(theme::FONT_MONO)
-                    .on_click(cx.listener(move |m, _, _, cx| {
-                        if !active {
-                            m.prepare_sky_branch_switch(b.clone(), cx);
-                        } else {
-                            m.close_sky_branch_dropdown(cx);
-                        }
-                    }))
-                    .child(if active {
-                        format!("✓ {branch}")
-                    } else {
-                        branch.clone()
-                    }),
-            );
+        .flex_col();
+    let kind = |choice: &BranchChoice| match choice {
+        BranchChoice::Local(_) => "Your branches",
+        BranchChoice::Remote(_) => "On the remote",
+        BranchChoice::Create(_) => "New branch",
+    };
+    for (index, choice) in choices.iter().enumerate() {
+        let group = kind(choice);
+        let first = index == 0 || kind(&choices[index - 1]) != group;
+        let last = choices
+            .get(index + 1)
+            .is_none_or(|next| kind(next) != group);
+        if first {
+            list = list.child(crate::sheet::group(group));
         }
-        if !inv.remote_branches.is_empty() {
-            menu = menu.child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_muted())
-                    .child("REMOTE BRANCHES"),
-            );
-            for branch in &inv.remote_branches {
-                let b = branch.clone();
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("sky-branch-remote:{branch}")))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::surface_hover()))
-                        .text_xs()
-                        .font_family(theme::FONT_MONO)
-                        .on_click(cx.listener(move |m, _, _, cx| {
-                            m.prepare_sky_branch_switch(b.clone(), cx);
-                        }))
-                        .child(branch.clone()),
-                );
-            }
-        }
+        let lit = index == switcher.cursor;
+        list = list.child(branch_row(
+            choice,
+            current.as_deref(),
+            (first, last),
+            lit,
+            cx,
+        ));
     }
-
-    if let Some(ref input) = bs.new_branch_input {
-        menu = menu
+    if choices.is_empty() {
+        let text = if switcher.loading {
+            "Reading the branches…"
+        } else {
+            "Type a name to create a branch."
+        };
+        list = list.child(
+            words(text, theme::text_muted())
+                .px(px(16.0))
+                .pt(px(12.0))
+                .pb(px(8.0)),
+        );
+    }
+    let anchor = switcher.anchor.get();
+    let measured = anchor.size.width > px(0.0);
+    let (left, top) = if measured {
+        (anchor.left() - px(14.0), anchor.bottom() + px(8.0))
+    } else {
+        (px(120.0), crate::sizing::HEADER_HEIGHT + px(4.0))
+    };
+    let sheet =
+        crate::sheet::look(div())
+            .debug_selector(|| "sky-branch-dropdown".into())
+            .w(px(340.0))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|m, _, _, cx| {
+                m.close_sky_branch_dropdown(cx);
+                cx.stop_propagation();
+            }))
+            .on_key_down(cx.listener(|m, event: &gpui::KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => m.close_sky_branch_dropdown(cx),
+                    "down" => m.step_sky_branch_cursor(1, cx),
+                    "up" => m.step_sky_branch_cursor(-1, cx),
+                    "enter" => m.take_sky_branch_at_cursor(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .child(
                 div()
-                    .pt_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text_muted())
-                    .child("NEW BRANCH"),
+                    .relative()
+                    .flex_shrink_0()
+                    .h(px(44.0))
+                    .pl(px(29.0))
+                    .pr(px(6.0))
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(div().absolute().left(px(14.0)).top(px(14.5)).child(
+                        crate::widgets::icon(Icon::Search, px(14.0), theme::text_subtle()),
+                    ))
+                    .children(switcher.new_branch_input.clone()),
             )
-            .child(input.clone())
-            .when_some(bs.new_branch_error.clone(), |d, err| {
-                d.child(
-                    div()
+            .when_some(switcher.new_branch_error.clone(), |sheet, error| {
+                sheet.child(
+                    words(error, theme::danger())
                         .debug_selector(|| "sky-new-branch-error".into())
-                        .text_xs()
-                        .text_color(theme::danger())
-                        .child(err),
+                        .px(px(16.0))
+                        .pt(px(10.0)),
                 )
             })
-            .child(btn(
-                "sky-branch-create",
-                "Create branch",
-                ButtonVariant::Secondary,
-                !bs.loading,
-                cx,
-                |m, cx| m.submit_sky_new_branch(cx),
-            ));
-    }
+            .child(list)
+            .child(crate::sheet::keys(&[
+                ("↑ ↓", "choose"),
+                ("Enter", "open"),
+                ("Esc", "close"),
+            ]));
+    gpui::deferred(
+        div()
+            .absolute()
+            .top(top)
+            .left(left)
+            .child(crate::sheet::arrive("sky-branch-arrives", sheet)),
+    )
+    .with_priority(22)
+    .into_any_element()
+}
 
-    Some(
-        gpui::deferred(
+fn branch_row(
+    choice: &BranchChoice,
+    current: Option<&str>,
+    ends: (bool, bool),
+    lit: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let (id, name, node) = match choice {
+        BranchChoice::Local(name) if current == Some(name.as_str()) => {
+            (format!("sky-branch-local:{name}"), name, Node::Current)
+        }
+        BranchChoice::Local(name) => (format!("sky-branch-local:{name}"), name, Node::Choice),
+        BranchChoice::Remote(name) => (format!("sky-branch-remote:{name}"), name, Node::Choice),
+        BranchChoice::Create(name) => ("sky-branch-create".to_owned(), name, Node::New),
+    };
+    let here = node == Node::Current;
+    let new = node == Node::New;
+    let look_at = (matches!(choice, BranchChoice::Local(_)) && !here).then(|| name.clone());
+    let taken = choice.clone();
+    let group = SharedString::from(id.clone());
+    crate::sheet::row(id, node, ends, lit)
+        .on_click(cx.listener(move |m, _, _, cx| m.take_sky_branch(taken.clone(), cx)))
+        .child(
             div()
-                .absolute()
-                .top(crate::sizing::HEADER_HEIGHT + px(4.0))
-                .left(px(120.0))
-                .child(menu),
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.0))
+                .when(here, |name| name.font_weight(FontWeight::MEDIUM))
+                .text_color(if here || new || lit {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .truncate()
+                .child(name.clone()),
         )
-        .with_priority(22)
-        .into_any_element(),
+        .when(here || new, |row| {
+            let what = match current {
+                _ if here => "current".to_owned(),
+                Some(current) => format!("from {current}"),
+                None => "create".to_owned(),
+            };
+            row.child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .max_w(px(130.0))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(theme::text_subtle())
+                    .child(what),
+            )
+        })
+        .when_some(look_at, |row, branch| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("sky-branch-look:{branch}")))
+                    .relative()
+                    .flex_shrink_0()
+                    .size(px(24.0))
+                    .rounded(px(7.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(if lit { 1.0 } else { 0.0 })
+                    .group_hover(group, |eye| eye.opacity(1.0))
+                    .hover(|eye| eye.bg(theme::border_strong()))
+                    .tooltip(crate::widgets::text_tooltip(
+                        "Look at its pipelines without leaving your branch",
+                    ))
+                    .on_click(cx.listener(move |m, _, window, cx| {
+                        cx.stop_propagation();
+                        m.close_sky_branch_dropdown(cx);
+                        m.dispatch_ui_command(
+                            crate::shell_commands::UiCommand::InspectBranch(Some(branch.clone())),
+                            "branch-menu",
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(crate::widgets::icon(
+                        Icon::Eye,
+                        px(14.0),
+                        theme::text_muted(),
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+fn words(text: impl Into<SharedString>, ink: gpui::Rgba) -> gpui::Div {
+    div().text_size(px(13.0)).text_color(ink).child(text.into())
+}
+
+/// A question about a branch, over everything else.
+fn branch_dialog(
+    selector: &'static str,
+    title: impl Into<SharedString>,
+    body: Vec<AnyElement>,
+    actions: Vec<gpui::Stateful<gpui::Div>>,
+) -> AnyElement {
+    gpui::deferred(
+        div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .absolute()
+            .inset_0()
+            .bg(theme::scrim())
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .child(
+                crate::sheet::look(div())
+                    .w(px(440.0))
+                    .p(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(title.into()),
+                    )
+                    .children(body)
+                    .child(
+                        div()
+                            .pt(px(2.0))
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .children(actions),
+                    ),
+            ),
+    )
+    .with_priority(25)
+    .into_any_element()
+}
+
+fn branch_preview(
+    model: &AppModel,
+    preview: &SkyBranchSwitchPreviewView,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let switcher = &model.sky.branch_switcher;
+    let (dirty, stash, idle) = (
+        preview.dirty_worktree,
+        preview.stash_allowed,
+        !switcher.switching,
+    );
+    // Where you are and where you go, on the line the menu draws.
+    let step =
+        |name: &str, node, ends| {
+            div()
+                .relative()
+                .h(px(crate::sheet::ROW_HEIGHT))
+                .pl(px(24.0))
+                .flex()
+                .items_center()
+                .child(div().absolute().top_0().bottom_0().left(px(-14.0)).child(
+                    crate::sheet::node(node, ends == (true, false), ends == (false, true)),
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(if node == Node::Current {
+                            theme::text()
+                        } else {
+                            theme::text_muted()
+                        })
+                        .child(name.to_owned()),
+                )
+        };
+    let mut body = vec![
+        div()
+            .flex()
+            .flex_col()
+            .child(step(&preview.source_branch, Node::Choice, (true, false)))
+            .child(step(&preview.target_branch, Node::Current, (false, true)))
+            .into_any_element(),
+        words(preview.summary_message.clone(), theme::text_muted())
+            .debug_selector(|| "sky-branch-preview-summary".into())
+            .into_any_element(),
+    ];
+    let warning = |selector: &'static str, text: SharedString, ink| {
+        words(text, ink)
+            .debug_selector(move || selector.into())
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(9.0))
+            .bg(theme::danger_soft())
+            .into_any_element()
+    };
+    if let Some(refusal) = &switcher.preview_refusal {
+        body.push(warning(
+            "sky-branch-preview-refusal",
+            refusal.clone().into(),
+            theme::danger(),
+        ));
+    }
+    if dirty && !stash {
+        body.push(warning(
+            "sky-branch-holds-files",
+            SKY_EXECUTION_HOLDS_FILES_MESSAGE.into(),
+            theme::warning(),
+        ));
+    }
+    let mut actions = vec![small_btn(
+        "sky-branch-cancel",
+        "Stay here",
+        ButtonVariant::Ghost,
+        idle,
+        cx,
+        |m, _, cx| m.cancel_sky_branch_switch(cx),
+    )];
+    if dirty {
+        actions.push(small_btn(
+            "sky-branch-commit",
+            "Commit",
+            ButtonVariant::Secondary,
+            idle,
+            cx,
+            |m, _, cx| m.confirm_sky_branch_switch(Some(SkyDirtyWorktreeAction::Commit), cx),
+        ));
+        actions.push(small_btn(
+            "sky-branch-stash",
+            "Stash and switch",
+            ButtonVariant::Primary,
+            idle && stash,
+            cx,
+            |m, _, cx| {
+                m.confirm_sky_branch_switch(Some(SkyDirtyWorktreeAction::StashAndSwitch), cx);
+            },
+        ));
+    } else {
+        actions.push(small_btn(
+            "sky-branch-confirm",
+            if idle {
+                "Switch branch"
+            } else {
+                "Switching…"
+            },
+            ButtonVariant::Primary,
+            idle,
+            cx,
+            |m, _, cx| m.confirm_sky_branch_switch(None, cx),
+        ));
+    }
+    branch_dialog(
+        "sky-branch-preview-modal",
+        format!("Switch to {}?", preview.target_branch),
+        body,
+        actions,
     )
 }
 

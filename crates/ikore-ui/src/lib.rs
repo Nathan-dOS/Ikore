@@ -69,6 +69,8 @@ mod pipelines_v4;
 #[cfg(test)]
 mod pipelines_v4_core_tests;
 #[cfg(test)]
+mod pipelines_v4_focus_tests;
+#[cfg(test)]
 mod pipelines_v4_tests;
 mod projects_sidebar;
 mod pulsations;
@@ -90,6 +92,7 @@ mod settings_pages;
 mod settings_search;
 mod settings_ui;
 mod settings_view;
+mod sheet;
 mod shell;
 mod shell_commands;
 #[cfg(test)]

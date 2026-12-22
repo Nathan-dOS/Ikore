@@ -217,6 +217,7 @@ impl CommandPaletteState {
                 "Jump to a screen, project, pipeline, execution, or command…",
                 cx,
             )
+            .bare()
         });
         Self {
             open: false,
@@ -563,20 +564,20 @@ impl AppModel {
                         .debug_selector(move || selector.to_string())
                         .px_2()
                         .py(px(7.0))
-                        .rounded_md()
+                        .rounded(px(9.0))
                         .flex()
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .when(is_selected, |row| {
-                            row.bg(theme::accent_soft())
-                                .border_1()
-                                .border_color(theme::border())
-                        })
+                        .when(is_selected, |row| row.bg(theme::surface_hover()))
                         .when(!is_selected, |row| {
-                            row.border_1()
-                                .border_color(gpui::transparent_black())
-                                .hover(|s| s.bg(theme::surface_hover()))
+                            row.hover(|s| {
+                                s.bg(theme::mix(
+                                    theme::surface_hover(),
+                                    theme::surface_raised(),
+                                    0.5,
+                                ))
+                            })
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -626,11 +627,7 @@ impl AppModel {
                             row.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(2.0))
-                                    .rounded_sm()
-                                    .bg(theme::surface())
-                                    .text_size(px(10.0))
+                                    .text_size(px(11.5))
                                     .text_color(theme::text_subtle())
                                     .child(group_badge),
                             )
@@ -684,11 +681,7 @@ impl AppModel {
                         .debug_selector(|| "command-palette".into())
                         .w_full()
                         .max_w(px(560.0))
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::surface_raised())
-                        .shadow(theme::floating_shadow())
+                        .map(crate::sheet::look)
                         .overflow_hidden()
                         .flex()
                         .flex_col()
@@ -697,14 +690,14 @@ impl AppModel {
                         })
                         .child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .h(px(46.0))
+                                .pl(px(16.0))
+                                .pr_3()
                                 .border_b_1()
                                 .border_color(theme::border())
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .child(icon(Icon::Search, px(16.0), theme::text_muted()))
+                                .child(icon(Icon::Search, px(15.0), theme::text_muted()))
                                 .child(
                                     div()
                                         .flex_1()

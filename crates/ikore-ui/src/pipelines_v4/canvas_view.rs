@@ -17,7 +17,6 @@ use super::stage::{CanvasDrag, PlacedTile};
 use super::thumb::{self, faded};
 use super::world::{
     self, EdgeKind, NodeShape, curve_direction, curve_point, edge_label_width, map_curve,
-    tile_arrows,
 };
 use super::{
     GridTileKind, LinkMode, PipelineTileEntry, PipelinesTab, PipelinesZoom, TileUrgency, notices,
@@ -204,6 +203,11 @@ fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppMod
                 model.begin_canvas_pan(event.position);
             }),
         )
+        .when(!dragging && inside.is_none(), |area| {
+            area.on_mouse_move(cx.listener(|model, event: &MouseMoveEvent, _, cx| {
+                model.point_at_link(event.position, cx);
+            }))
+        })
         .when(dragging, |area| {
             area.on_mouse_move(cx.listener(|model, event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
@@ -271,13 +275,14 @@ fn canvas_tab(model: &mut AppModel, window: &mut Window, cx: &mut Context<AppMod
                         .filter(|tile| tile.detail > 0.0)
                         .flat_map(|tile| tile_blocks(model, tile, now, cx)),
                 )
-                .children(arrows_layer(model, inside.as_deref(), now))
+                .children(arrows_layer(model))
                 .children(
                     placed
                         .iter()
                         .filter(|tile| inside.as_deref() != Some(tile.id.as_str()))
                         .filter_map(|tile| tile_head(model, tile, cx)),
-                ),
+                )
+                .children(link_name(model)),
         )
         .child(toolbar(model, inside.as_deref(), cx))
         .when(
@@ -335,6 +340,7 @@ fn tile_frame(
     let current = model.pipelines_v4.current_pipeline() == Some(tile.id.as_str());
     let read_only = model.inspected_branch.is_some();
     let detailed = placed.detail >= 1.0;
+    let ground = detailed || inside == Some(tile.id.as_str());
     let link = model.pipelines_v4.link_mode.as_ref();
     let link_source = matches!(link, Some(LinkMode::From(id)) if *id == tile.id);
     let dragging = matches!(
@@ -353,11 +359,10 @@ fn tile_frame(
         .w(px(rect.w))
         .h(px(rect.h))
         .rounded(px((16.0 * scale).clamp(7.0, 16.0)))
+        // Inside a pipeline the canvas is its ground: its frame goes away with its neighbours.
+        .opacity(model.pipelines_v4.stage.company())
         .border_1()
-        .border_color(if detailed && inside == Some(tile.id.as_str()) {
-            // Inside a pipeline the canvas is its ground: an edge of the frame would only cross it.
-            gpui::Rgba::default()
-        } else if link_source || dragging {
+        .border_color(if link_source || dragging {
             theme::accent()
         } else if current {
             theme::mix(theme::accent(), theme::border(), 0.75)
@@ -370,7 +375,7 @@ fn tile_frame(
         .bg(faded(theme::surface(), if detailed { 0.25 } else { 0.72 }))
         .when(dragging, |frame| frame.shadow(theme::card_shadow()))
         // Up close the frame is only the ground under the blocks: the canvas takes the press.
-        .when(!detailed, |frame| {
+        .when(!ground, |frame| {
             frame
                 .tab_index(0)
                 .cursor_pointer()
@@ -467,6 +472,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                     rect: tile.rect,
                     projection: tile.projection,
                     detail: tile.detail,
+                    presence: tile.presence,
                     view: tile.view.clone(),
                 },
             }
@@ -492,14 +498,14 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                     let [x, y] = tile.projection.point(point);
                     [origin[0] + x, origin[1] + y]
                 };
-                if let Some(scene) = drawing {
+                if let Some(scene) = drawing.as_ref().filter(|_| tile.presence > 0.5) {
                     thumb::drawing_lines(&mut links, origin, tile.projection, scene);
                     continue;
                 }
                 let graph = &tile.view.graph;
                 if tile.detail < 1.0 {
                     let (at, thumbnail) = (corner(tile), &tile.view.thumbnail);
-                    let alpha = 1.0 - tile.detail;
+                    let alpha = (1.0 - tile.detail) * tile.presence;
                     thumb::thumbnail_links(
                         &mut links,
                         at,
@@ -530,7 +536,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                             _ if edge.cross_project => theme::warning(),
                             _ => theme::edge(),
                         },
-                        tile.detail * if lit[index] { 1.0 } else { 0.55 },
+                        tile.detail * tile.presence * if lit[index] { 1.0 } else { 0.55 },
                     );
                     let dash = (edge.kind == EdgeKind::Consultation).then_some([5.0, 4.0]);
                     links.curve(&curve, width, color, dash);
@@ -550,7 +556,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
             links.paint(window);
             outlines.paint(window);
             for TileLines { tile, drawing, .. } in &lines {
-                if let Some(scene) = drawing {
+                if let Some(scene) = drawing.as_ref().filter(|_| tile.presence > 0.5) {
                     thumb::drawing_shapes(window, origin, tile.projection, scene);
                 } else if tile.detail < 1.0 {
                     thumb::thumbnail_icons(
@@ -559,7 +565,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                         camera_k,
                         &tile.view.thumbnail,
                         &tile.view.graph.nodes,
-                        1.0 - tile.detail,
+                        (1.0 - tile.detail) * tile.presence,
                     );
                 }
             }
@@ -628,7 +634,7 @@ fn tile_blocks(
                 .top(px(y - height * 0.5))
                 .w(px(width))
                 .h(px(height))
-                .opacity(placed.detail)
+                .opacity(placed.detail * placed.presence)
                 .rounded(px(5.0 * scale))
                 .border_1()
                 .border_color(theme::border())
@@ -655,7 +661,7 @@ fn tile_blocks(
         let frame = BlockFrame {
             rect,
             scale,
-            opacity: placed.detail,
+            opacity: placed.detail * placed.presence,
             pulse,
             selected: selected == Some(node.id.as_str()),
             dragging: matches!(
@@ -719,6 +725,7 @@ fn tile_head(
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
+            .opacity(model.pipelines_v4.stage.company())
             .group(group.clone())
             .absolute()
             .left(px((rect.x + 6.0).round()))
@@ -902,45 +909,39 @@ pub(crate) fn kind_badge(tile: &PipelineTileEntry) -> AnyElement {
 
 // ------------------------------------------------------------------ links between pipelines
 
-fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<AnyElement> {
-    let camera = model.pipelines_v4.stage.camera;
-    let tiles = model
-        .pipelines_v4
-        .tile_rects()
-        .into_iter()
-        .map(|(id, rect)| (id, camera.rect(rect)))
-        .collect();
-    let links = &model.pipelines_v4.inter_arrows;
-    let arrows = tile_arrows(links, &tiles);
-    if arrows.is_empty() {
-        return Vec::new();
+fn arrows_layer(model: &AppModel) -> Option<AnyElement> {
+    let company = model.pipelines_v4.stage.company();
+    if company <= 0.01 {
+        return None;
     }
-    let ink = |index: usize| {
-        let link = &links[index];
-        let related =
-            inside.is_none_or(|id| link.from_pipeline_id == id || link.to_pipeline_id == id);
-        faded(theme::accent(), if related { 1.0 } else { 0.3 })
-    };
-    let lines: Vec<(world::Curve, bool, gpui::Rgba)> = arrows
+    let links = &model.pipelines_v4.inter_arrows;
+    let arrows = model.pipelines_v4.arrows_on_screen();
+    if arrows.is_empty() {
+        return None;
+    }
+    let hovered = model.pipelines_v4.stage.hovered_link;
+    // Quiet lines: the one under the pointer comes forward and says its name.
+    let lines: Vec<(world::Curve, bool, f32, gpui::Rgba)> = arrows
         .iter()
         .map(|arrow| {
-            (
-                arrow.curve,
-                links[arrow.index].bidirectional,
-                ink(arrow.index),
-            )
+            let (width, strength) = match hovered {
+                Some(index) if index == arrow.index => (2.6, 1.0),
+                Some(_) => (1.7, 0.4),
+                None => (1.7, 0.8),
+            };
+            let ink = faded(theme::accent(), strength * company);
+            (arrow.curve, links[arrow.index].bidirectional, width, ink)
         })
         .collect();
-    let handoff = model.pipelines_v4.handoff_progress(now);
-    let mut layer = vec![
+    Some(
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
                 let origin = [f32::from(area.origin.x), f32::from(area.origin.y)];
                 let mut arrows = thumb::Lines::default();
-                for (curve, both, color) in &lines {
+                for (curve, both, width, color) in &lines {
                     let curve = map_curve(*curve, |[x, y]| [origin[0] + x, origin[1] + y]);
-                    arrows.curve(&curve, 1.7, *color, None);
+                    arrows.curve(&curve, *width, *color, None);
                     arrows.arrow_head(curve[3], curve_direction(&curve, 1.0), 8.0, *color);
                     if *both {
                         let [dx, dy] = curve_direction(&curve, 0.0);
@@ -948,59 +949,63 @@ fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<Any
                     }
                 }
                 arrows.paint(window);
-                let _ = handoff;
             },
         )
         .absolute()
         .inset_0()
         .into_any_element(),
-    ];
-    layer.extend(arrows.iter().map(|arrow| {
-        let link = &links[arrow.index];
-        let label = arrow.label;
-        let scale = tiles
-            .get(&link.from_pipeline_id)
-            .map_or(1.0, |tile| world::arrow_label_scale(tile.w));
-        let selector = format!("inter-arrow-pill:{}", arrow.index);
-        let name = |id: &str| {
-            model
-                .pipelines_v4
-                .tile(id)
-                .map_or_else(|| id.to_owned(), |tile| tile.title.clone())
-        };
-        let color = ink(arrow.index);
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
-            .absolute()
-            .left(px(label.x.round()))
-            .top(px(label.y.round()))
-            .w(px(label.w))
-            .h(px(label.h))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(faded(
-                theme::mix(theme::accent(), theme::border(), 0.6),
-                color.a,
-            ))
-            .bg(theme::surface())
-            .flex()
-            .items_center()
+    )
+}
+
+/// What goes through the link under the pointer, beside its line and over everything else.
+fn link_name(model: &AppModel) -> Option<AnyElement> {
+    let stage = &model.pipelines_v4.stage;
+    let hovered = stage.hovered_link?;
+    let link = model.pipelines_v4.inter_arrows.get(hovered)?;
+    if stage.company() < 1.0 || stage.flying() {
+        return None;
+    }
+    let curve = model
+        .pipelines_v4
+        .arrows_on_screen()
+        .into_iter()
+        .find(|arrow| arrow.index == hovered)?
+        .curve;
+    let [x, y] = world::curve_point(&curve, 0.5);
+    let [dx, dy] = curve_direction(&curve, 0.5);
+    // Under a line that runs across, beside one that goes down: a box of no size at that point,
+    // that its content overflows whatever it says.
+    let point = div().absolute().size(px(0.0)).flex();
+    let point = if dx.abs() >= dy.abs() {
+        point
+            .left(px(x))
+            .top(px(y + 10.0))
             .justify_center()
-            .font_family(theme::FONT_MONO)
-            .text_size(px(world::ARROW_LABEL_SIZE * scale))
-            .text_color(color)
-            .tooltip(text_tooltip(format!(
-                "{} {} {} · {}",
-                name(&link.from_pipeline_id),
-                if link.bidirectional { "⇄" } else { "→" },
-                name(&link.to_pipeline_id),
-                link.label
-            )))
-            .child(link.label.clone())
-            .into_any_element()
-    }));
-    layer
+            .items_start()
+    } else {
+        point.left(px(x + 12.0)).top(px(y)).items_center()
+    };
+    Some(
+        point
+            .child(
+                div()
+                    .debug_selector(|| "pipelines-link-name".into())
+                    .flex_shrink_0()
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded(px(8.0))
+                    .bg(theme::surface_raised())
+                    .border_1()
+                    .border_color(theme::mix(theme::accent(), theme::surface_raised(), 0.5))
+                    .shadow(theme::card_shadow())
+                    .whitespace_nowrap()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .child(link.label.clone()),
+            )
+            .into_any_element(),
+    )
 }
 
 // ------------------------------------------------------------------ floating bars
@@ -1415,12 +1420,15 @@ fn zoom_box(
         )
         .child(info_tip(
             "pipelines-canvas-help",
-            "Drag the background or scroll to move; hold Ctrl and scroll to zoom. Click a pipeline to enter it and drag a tile or a block to arrange it. The arrangement is yours: it stays on this computer.",
+            if inside.is_some() {
+                "Drag the background or scroll to move; hold Ctrl and scroll to zoom. The pipeline has the canvas to itself: Esc brings the others back. Drag a block to arrange it; the arrangement stays on this computer."
+            } else {
+                "Drag the background or scroll to move; hold Ctrl and scroll to zoom. Point at a line to read what goes through it. Click a pipeline to enter it, or drag it to arrange them; the arrangement stays on this computer."
+            },
         ))
         .into_any_element()
 }
 
-/// The drawing itself, with the tools it always had, once the camera has landed on its tile.
 /// The open pipelines and drawings, over a drawing.
 pub(crate) fn drawing_tabs(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let front = match &model.pipelines_v4.zoom {
