@@ -717,3 +717,38 @@ fn the_terminal_grows_on_request_and_gives_way_to_a_branch(cx: &mut gpui::TestAp
         assert_eq!(m.shown_dock_mode(body), DockMode::Expanded);
     });
 }
+
+/// Starting work in another project opens it first and then lands on its tasks.
+#[gpui::test]
+fn an_implementation_starts_in_the_project_of_its_button(cx: &mut gpui::TestAppContext) {
+    let (model, visual) = test_window(cx);
+    model.update(visual, |m, cx| {
+        crate::visual_qa::seed_offline_shell_fixture(m, cx);
+        m.select_view(AppView::Agents, cx);
+    });
+    visual.run_until_parked();
+    let open = model
+        .read_with(visual, |m, cx| m.open_project_id(cx))
+        .unwrap();
+    let start = |visual: &mut VisualTestContext, project: &str| {
+        let (id, path) = (project.to_owned(), format!("C:/{project}"));
+        model.update_in(visual, |m, window, cx| {
+            m.start_in_project(&id, path, window, cx)
+        });
+    };
+    start(visual, &open);
+    assert_eq!(
+        model.read_with(visual, |m, _| m.active_view()),
+        AppView::Forge
+    );
+    model.update(visual, |m, cx| m.select_view(AppView::Agents, cx));
+    start(visual, "another-project");
+    // Nothing starts in the wrong project while the other one is not open yet.
+    model.update(visual, |m, cx| {
+        assert_eq!(m.active_view(), AppView::Agents);
+        m.apply_pending_sidebar_session(&open, cx);
+        assert_eq!(m.active_view(), AppView::Agents);
+        m.apply_pending_sidebar_session("another-project", cx);
+        assert_eq!(m.active_view(), AppView::Forge);
+    });
+}

@@ -607,6 +607,21 @@ impl PersistenceService {
             .collect::<Result<_, _>>()?)
     }
 
+    /// The tokens one CLI run used, when its CLI reported them.
+    pub fn tokens_of_terminal_run(&self, run_id: &str) -> Option<u64> {
+        let total: Option<i64> = self
+            .connection()
+            .ok()?
+            .query_row(
+                "SELECT SUM(total_tokens) FROM token_usage_records
+                  WHERE source_kind='terminal_run' AND source_id=?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        total.and_then(|tokens| u64::try_from(tokens).ok())
+    }
+
     /// The files a run holds while it goes on (`N35`); none when they cannot be read.
     pub fn files_held_by(&self, project_id: &str, run_id: &str) -> Vec<String> {
         let read = || -> Result<Vec<String>, PersistenceServiceError> {
@@ -945,5 +960,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             [kept.as_str()]
         );
+    }
+
+    #[test]
+    fn the_tokens_of_a_cli_run_are_its_own_and_unknown_stays_unknown() {
+        let fixture = Fixture::new();
+        let db = fixture.service.connection().unwrap();
+        let add = |run: &str, unit: &str, tokens: Option<i64>| {
+            db.execute(
+                "INSERT INTO token_usage_records(source_kind,source_id,unit_key,transport,provider_id,
+                     total_tokens,quality,started_at,updated_at)
+                 VALUES('terminal_run',?1,?2,'cli','claude',?3,'complete',
+                     '2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')",
+                params![run, unit, tokens],
+            )
+            .unwrap();
+        };
+        add("run-1", "turn-1", Some(1_200));
+        add("run-1", "turn-2", Some(300));
+        add("run-2", "turn-1", Some(9_000));
+        add("run-3", "unavailable", None);
+        assert_eq!(fixture.service.tokens_of_terminal_run("run-1"), Some(1_500));
+        assert_eq!(fixture.service.tokens_of_terminal_run("run-3"), None);
+        assert_eq!(fixture.service.tokens_of_terminal_run("missing"), None);
     }
 }
