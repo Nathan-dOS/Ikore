@@ -201,6 +201,119 @@ pub fn plan(s: &Settings) -> Result<Vec<Trial>, String> {
     Ok(trials)
 }
 
+/// The 51 Forge, BB2 and BB3 cells of the one-profile series (`F28-Q117`), in the order
+/// they run: the gate (one candidate repetition of each seed), three BB2 blocks, BB3, the
+/// I0 control, the other repetitions alternating I0 and candidate, and the other BB2
+/// blocks. BB1 has its own diary. `s.strong` is the only profile.
+pub fn medium_plan(s: &Settings) -> Result<Vec<Trial>, String> {
+    let m: Manifest = serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;
+    if s.candidate.len() != 40
+        || !s.candidate.bytes().all(|b| b.is_ascii_hexdigit())
+        || s.strong != s.light
+        || s.per_attempt == 0
+        || groups().any(|g| !s.budget.per_group_tokens.contains_key(g))
+    {
+        return Err("Pin the candidate, the single profile and the ceilings.".into());
+    }
+    let forge = |cut: &str, seed: &Seed, rep: u32| {
+        let green = seed.id == "F03-greenfield";
+        Trial {
+            id: format!("medium-forge/{cut}/{}/rep{rep}", seed.id),
+            group: "forge".into(),
+            repo: if green {
+                "greenfield".into()
+            } else {
+                m.projects[0].repo.clone()
+            },
+            revision: if green {
+                "v1".into()
+            } else {
+                m.projects[0].rev.clone()
+            },
+            engine: s.candidate.clone(),
+            model: s.strong.clone(),
+            request: seed.request.clone(),
+            answer: seed.answer.clone(),
+            case: None,
+            base: None,
+            route: None,
+            from: None,
+            to: None,
+            path: String::new(),
+            rule: None,
+        }
+    };
+    let scenario_trial = |group: &str, repo: &Project, scenario: &Scenario, base, route| {
+        let suffix = match route {
+            Some(route) => format!("{route:?}"),
+            None => format!("{:?}/{base:?}", scenario.case),
+        };
+        Trial {
+            id: format!("medium-{group}/{}/{suffix}", repo.repo),
+            group: group.into(),
+            repo: repo.repo.clone(),
+            revision: repo.rev.clone(),
+            engine: s.candidate.clone(),
+            model: s.strong.clone(),
+            request: scenario.request.clone(),
+            answer: "Preserve the public behavior outside the stated request.".into(),
+            case: Some(scenario.case),
+            base: Some(base),
+            route,
+            from: Some(scenario.from.clone()),
+            to: scenario.to.clone(),
+            path: scenario.path.clone(),
+            rule: scenario.rule.clone(),
+        }
+    };
+    let first_blocks = [
+        ("Nathan-dOS/Ikore", Case::Breaks),
+        ("sindresorhus/ky", Case::Extends),
+        ("pallets/click", Case::Fits),
+    ];
+    let block = |repo: &Project, scenario: &Scenario| {
+        [Base::A, Base::B, Base::C].map(|base| scenario_trial("bb2", repo, scenario, base, None))
+    };
+
+    let mut trials = Vec::new();
+    trials.extend(m.forge.iter().map(|seed| forge("R4", seed, 1)));
+    for (name, case) in first_blocks {
+        let repo = m.projects.iter().find(|p| p.repo == name);
+        let scenario = repo.and_then(|r| r.seeds.iter().find(|x| x.case == case));
+        let (Some(repo), Some(scenario)) = (repo, scenario) else {
+            return Err(format!("The corpus lacks {name} {case:?}."));
+        };
+        trials.extend(block(repo, scenario));
+    }
+    for repo in &m.projects {
+        for scenario in repo.seeds.iter().filter(|x| x.case == Case::Breaks) {
+            for route in [Route::Fast, Route::Full] {
+                trials.push(scenario_trial("bb3", repo, scenario, Base::A, Some(route)));
+            }
+        }
+    }
+    trials.extend(m.forge.iter().map(|seed| forge("I0", seed, 1)));
+    for rep in 2..=3 {
+        for seed in &m.forge {
+            trials.push(forge("I0", seed, rep));
+            trials.push(forge("R4", seed, rep));
+        }
+    }
+    for repo in &m.projects {
+        for scenario in &repo.seeds {
+            if !first_blocks.contains(&(repo.repo.as_str(), scenario.case)) {
+                trials.extend(block(repo, scenario));
+            }
+        }
+    }
+    if trials.len() != 51
+        || trials.iter().map(|t| &t.id).collect::<BTreeSet<_>>().len() != trials.len()
+    {
+        return Err("Incomplete or duplicate series.".into());
+    }
+    Ok(trials)
+}
+
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Reach {
     pub files: BTreeSet<String>,
@@ -413,9 +526,21 @@ pub fn execute_bounded_filtered(
     s: &Settings,
     max_cells: Option<usize>,
     allow: impl Fn(&Trial) -> bool,
+    driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
+) -> Result<Ledger, String> {
+    execute_plan(path, s, plan(s)?, max_cells, allow, driver)
+}
+
+/// The same executor over an explicit plan, for a series whose matrix is not the frozen
+/// 111-cell one (`medium_plan`). The diary is bound to the plan and settings.
+pub fn execute_plan(
+    path: &Path,
+    s: &Settings,
+    trials: Vec<Trial>,
+    max_cells: Option<usize>,
+    allow: impl Fn(&Trial) -> bool,
     mut driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
 ) -> Result<Ledger, String> {
-    let trials = plan(s)?;
     // A stable, OS-owned lock covers every rename, driver call and receipt.
     // A process exit releases it, so only an abandoned Running cell is replayed.
     let mut lock_path = path.as_os_str().to_owned();

@@ -27,6 +27,7 @@ if ($Partition -and $Tier -ne 'full') {
 }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $utf8 = [Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'test-temp.ps1')
 
 # Files outside crates/ that can change the build or test behaviour of every crate.
 $globalTriggers = @(
@@ -169,6 +170,8 @@ try {
     $steps = New-Object System.Collections.Generic.List[object]
     $allOk = $true
 
+    $testTemp = Start-IkoreTestTemp
+    try {
     foreach ($step in $plan) {
         Write-Output "`n=== $($step.label) ==="
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -183,6 +186,10 @@ try {
         $steps.Add([pscustomobject]@{ label = $step.label; exitCode = $code; seconds = [math]::Round($timer.Elapsed.TotalSeconds, 3) })
         Write-Output ("=== {0}: exit {1} in {2:N1} s ===" -f $step.label, $code, $timer.Elapsed.TotalSeconds)
         if ($code -ne 0) { $allOk = $false; break }
+    }
+    }
+    finally {
+        Stop-IkoreTestTemp $testTemp
     }
 
     $report = [pscustomobject]@{

@@ -1,5 +1,6 @@
 //! Persistent BF2 structural cache and low-priority maintenance job.
 
+use crate::orchestration::panic_guard::join_reason;
 use std::path::Path;
 use std::time::Instant;
 
@@ -29,6 +30,12 @@ pub struct BrownfieldMappingMetrics {
     pub diagnostics: Vec<String>,
     pub elapsed_us: u64,
 }
+
+/// What the first pass may spend listing and reading the sources. It holds no database
+/// lock, and a source past these limits is never queued, so they are wider than those of
+/// a processing batch. The file count limit is the same.
+const BROWNFIELD_DISCOVERY_MS: u64 = 60_000;
+const BROWNFIELD_DISCOVERY_BYTES: u64 = 128 * 1024 * 1024;
 
 impl PersistenceService {
     pub fn enqueue_brownfield_mapping(
@@ -122,12 +129,14 @@ impl PersistenceService {
         });
         tokio::pin!(task);
         let result = tokio::select! {
-            result = &mut task => result.map_err(|error| coordination::invalid(error.to_string()))?,
+            result = &mut task => result,
             _ = shutdown.cancelled() => {
                 cancellation.cancel();
-                task.await.map_err(|error| coordination::invalid(error.to_string()))?
+                task.await
             }
         };
+        // A panic fails the job below, like any other error.
+        let result = result.unwrap_or_else(|error| Err(coordination::invalid(join_reason(error))));
         self.unregister_job_cancellation(&claim.job.id);
         if let Err(error) = &result {
             let shutdown_interruption = shutdown.is_cancelled();
@@ -152,6 +161,8 @@ impl PersistenceService {
         generation: u64,
         cancellation: &CancellationToken,
     ) -> Result<BrownfieldMappingMetrics, PersistenceServiceError> {
+        #[cfg(test)]
+        self.panic_if_injected("brownfield_map");
         let db = self.connection()?;
         let (project_id, root): (String, String) = db.query_row(
             "SELECT j.project_id,p.workspace_path FROM jobs j JOIN projects p ON p.id=j.project_id JOIN runtime_settings s ON s.key='brownfield.onboarding_consent.'||j.project_id AND s.value='true' WHERE j.id=?1 AND j.kind='brownfield_map' AND j.status='running' AND j.generation=?2 AND j.cancellation_reason IS NULL AND p.is_archived=0",
@@ -159,7 +170,7 @@ impl PersistenceService {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let budget = CollectionBudget::default();
-        let started = Instant::now();
+        let mut started = Instant::now();
         let extractor = TreeSitterExtractor;
         let mut metrics = BrownfieldMappingMetrics::default();
         let frontier_initialized: bool = db.query_row(
@@ -171,12 +182,20 @@ impl PersistenceService {
         if !frontier_initialized {
             let repository = RepositoryContext::new(Path::new(&root))
                 .map_err(|error| coordination::invalid(error.to_string()))?;
+            // Only this first pass discovers the repository.
+            let discovery = CollectionBudget {
+                max_duration_ms: BROWNFIELD_DISCOVERY_MS,
+                max_read_bytes: BROWNFIELD_DISCOVERY_BYTES,
+                ..budget
+            };
             let (sources, coverage) = repository
-                .capture_code_sources(&project_id, budget, cancellation)
+                .capture_code_sources(&project_id, discovery, cancellation)
                 .map_err(|error| coordination::invalid(error.to_string()))?;
             metrics.coverage_partial =
                 coverage.state != crate::orchestration::CoverageState::Complete;
             metrics.diagnostics.extend(coverage.diagnostics);
+            // The batch budget starts once the sources are known.
+            started = Instant::now();
             for (index, source) in sources.iter().enumerate() {
                 if cancellation.is_cancelled() {
                     return Err(PersistenceServiceError::Cancelled(
@@ -284,6 +303,15 @@ impl PersistenceService {
         budget: CollectionBudget,
         metrics: &mut BrownfieldMappingMetrics,
     ) -> Result<(), PersistenceServiceError> {
+        // Priorities are recalculated once per batch, not once per file: the query covers
+        // the whole project. The job recalculates again when the batch ends.
+        {
+            let mut db = self.connection()?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            Self::validate_mapping_fence(&tx, &job.id, generation, project_id)?;
+            Self::recalculate_brownfield_frontier_tx(&tx, project_id)?;
+            tx.commit()?;
+        }
         let mut attempted = false;
         loop {
             if cancellation.is_cancelled() {
@@ -304,7 +332,6 @@ impl PersistenceService {
             let mut db = self.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             Self::validate_mapping_fence(&tx, &job.id, generation, project_id)?;
-            Self::recalculate_brownfield_frontier_tx(&tx, project_id)?;
             let next = Self::next_brownfield_refresh(&tx, project_id)?;
             let Some((path, key, expected_hash)) = next else {
                 tx.commit()?;
@@ -364,7 +391,6 @@ impl PersistenceService {
                     "UPDATE brownfield_refresh_queue SET state='done',diagnostic=NULL,updated_at=?4 WHERE project_id=?1 AND relative_path=?2 AND content_revision_key=?3",
                     params![project_id, path, key, Self::now_iso()],
                 )?;
-                Self::recalculate_brownfield_frontier_tx(&tx, project_id)?;
                 tx.commit()?;
                 continue;
             }
@@ -673,7 +699,6 @@ impl PersistenceService {
                 ],
             )?;
         }
-        Self::recalculate_brownfield_frontier_tx(&tx, &facts.source.project_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -697,6 +722,14 @@ impl PersistenceService {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "brownfield_mapping_panic_tests.rs"]
+mod panic_tests;
+
+#[cfg(test)]
+#[path = "brownfield_mapping_bench_tests.rs"]
+mod bench_tests;
 
 #[cfg(test)]
 mod tests {

@@ -822,7 +822,9 @@ impl PersistenceService {
             token.cancel();
         }
         let result = {
-            let work = self.execute_claimed_step(&claim, &token);
+            let work = crate::orchestration::panic_guard::catching_panics(
+                self.execute_claimed_step(&claim, &token),
+            );
             tokio::pin!(work);
             tokio::select! {
                 result = &mut work => result,
@@ -831,6 +833,7 @@ impl PersistenceService {
                     work.await
                 }
             }
+            .unwrap_or_else(StepResult::failed)
         };
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();

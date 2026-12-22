@@ -660,7 +660,9 @@ impl PersistenceService {
             token.cancel();
         }
         let result = {
-            let work = self.execute_claimed_verifier(&claim, &token);
+            let work = crate::orchestration::panic_guard::catching_panics(
+                self.execute_claimed_verifier(&claim, &token),
+            );
             tokio::pin!(work);
             tokio::select! {
                 result = &mut work => result,
@@ -669,6 +671,7 @@ impl PersistenceService {
                     work.await
                 }
             }
+            .unwrap_or_else(VerifierRunResult::technical_error)
         };
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();

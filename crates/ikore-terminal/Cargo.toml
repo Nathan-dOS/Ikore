@@ -11,6 +11,9 @@ description = "CLI agent execution, durable terminal sessions and subscription q
 # ADR-028 G10: off by default since 2026-11-10; see the ikore-core manifest.
 default = []
 quota-credential-collectors = ["dep:zeroize"]
+# Benchmarks only: lets the measurement runner fix one Claude effort for every
+# role. Nothing changes until it calls the setter; the application never does.
+bench-overrides = []
 
 [dependencies]
 ikore-contracts.workspace = true

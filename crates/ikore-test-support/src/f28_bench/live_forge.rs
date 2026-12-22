@@ -249,6 +249,66 @@ fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The CLI every role of a trial is pinned to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BenchAgent {
+    pub backend: CliBackend,
+    pub model: &'static str,
+    /// Effort for the flows that read it from the project's CLI settings.
+    pub thinking_level: Option<&'static str>,
+    /// Keep the quota meter away from the developer's CLI files and credentials.
+    pub offline_quota: bool,
+}
+
+pub(crate) const CODEX_AGENT: BenchAgent = BenchAgent {
+    backend: CliBackend::Codex,
+    model: "gpt-6-luna",
+    thinking_level: None,
+    offline_quota: false,
+};
+
+/// What a BB3 delivery is asked to implement.
+pub struct DeliveryInput<'a> {
+    pub workspace: &'a Path,
+    pub request: &'a str,
+    pub tasks: Vec<String>,
+    pub decision: String,
+    pub allowed_paths: Vec<String>,
+}
+
+/// What a trial asks of the wrapper that watches its provider calls.
+pub(crate) trait TrialProbe {
+    fn quota_hit(&self) -> bool;
+    /// Tokens and provider calls observed so far.
+    fn spent(&self) -> (u64, usize);
+    /// Wall limit of one creation.
+    fn deadline(&self) -> Duration;
+    /// A model outside the authorized ones, if the wrapper saw one.
+    fn divergence(&self) -> Option<String> {
+        None
+    }
+    /// The isolated delivery of an approved rupture route. `None` when nothing was
+    /// delivered, which invalidates the BB3 quality result.
+    fn deliver(&self, _input: &DeliveryInput<'_>) -> Option<Reach> {
+        None
+    }
+}
+
+impl TrialProbe for CodexShimGuard {
+    fn quota_hit(&self) -> bool {
+        CodexShimGuard::quota_hit(self)
+    }
+
+    fn spent(&self) -> (u64, usize) {
+        let (_, _, _, _, tokens, turns) = self.read_telemetry();
+        (tokens, turns)
+    }
+
+    fn deadline(&self) -> Duration {
+        Duration::from_secs(15 * 60)
+    }
+}
+
 struct SilentEvents;
 impl ikore_core::llm::LlmEventSink for SilentEvents {
     fn emit(&self, _: &ikore_core::llm::LlmEventEnvelope) {}
@@ -257,7 +317,7 @@ impl ikore_core::terminals::TerminalEventSink for SilentEvents {
     fn emit(&self, _: &ikore_core::terminals::TerminalEventEnvelope) {}
 }
 
-struct ForgeTrialHarness {
+pub(crate) struct ForgeTrialHarness {
     data: tempfile::TempDir,
     service: PersistenceService,
     project: String,
@@ -267,11 +327,16 @@ struct ForgeTrialHarness {
 }
 
 impl ForgeTrialHarness {
-    fn start(
+    pub(crate) fn service(&self) -> &PersistenceService {
+        &self.service
+    }
+
+    pub(crate) fn start(
         state_dir: &Path,
         workspace: &Path,
         trial: &Trial,
         enable_sky_and_base: bool,
+        agent: BenchAgent,
     ) -> Result<Self, String> {
         let data = tempfile::tempdir_in(state_dir).map_err(|e| e.to_string())?;
         let deps = ikore_core::AppCoreDependencies::default();
@@ -299,8 +364,13 @@ impl ForgeTrialHarness {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
+        let terminals = if agent.offline_quota {
+            TerminalService::new_with_offline_quota
+        } else {
+            TerminalService::new
+        };
         let terminals = Arc::new(
-            TerminalService::new(
+            terminals(
                 service.database_path(),
                 runtime.handle().clone(),
                 Arc::new(SilentEvents),
@@ -308,7 +378,7 @@ impl ForgeTrialHarness {
             .map_err(|e| e.to_string())?,
         );
         // Initialize canonical `cli_agent_configs` + `terminal_slots` via `TerminalService::snapshot`
-        // before pinning every role to Codex `gpt-6-luna`.
+        // before pinning every role to the bench agent.
         runtime
             .block_on(terminals.snapshot(&project))
             .map_err(|e| e.to_string())?;
@@ -316,25 +386,37 @@ impl ForgeTrialHarness {
             let db = Connection::open(service.database_path()).map_err(|e| e.to_string())?;
             db.execute(
                 "UPDATE cli_agent_configs
-                    SET execution_mode = 'cli_process', backend = 'codex', model = 'gpt-6-luna'
+                    SET execution_mode = 'cli_process', backend = ?2, model = ?3,
+                        thinking_level = COALESCE(?4, thinking_level)
                   WHERE project_id = ?1",
-                [&project],
+                rusqlite::params![
+                    project,
+                    agent.backend.as_str(),
+                    agent.model,
+                    agent.thinking_level
+                ],
             )
             .map_err(|e| e.to_string())?;
             db.execute(
                 "UPDATE terminal_slots
-                    SET execution_mode = 'cli_process', backend = 'codex', model = 'gpt-6-luna'
+                    SET execution_mode = 'cli_process', backend = ?2, model = ?3,
+                        thinking_level = COALESCE(?4, thinking_level)
                   WHERE project_id = ?1 AND kind = 'canonical'",
-                [&project],
+                rusqlite::params![
+                    project,
+                    agent.backend.as_str(),
+                    agent.model,
+                    agent.thinking_level
+                ],
             )
             .map_err(|e| e.to_string())?;
         }
         service
-            .set_project_allowed_models(&project, &[(CliBackend::Codex, "gpt-6-luna".into())])
+            .set_project_allowed_models(&project, &[(agent.backend, agent.model.into())])
             .map_err(|e| e.to_string())?;
 
         if enable_sky_and_base && matches!(trial.base, Some(Base::A | Base::B)) {
-            seed_sky_star_and_base(&service, &project, workspace, trial)?;
+            seed_sky_star_and_base(&service, &project, workspace, trial, agent)?;
         }
 
         service.attach_terminal_service(terminals);
@@ -380,7 +462,7 @@ impl ForgeTrialHarness {
         })
     }
 
-    fn shut_down(&mut self) {
+    pub(crate) fn shut_down(&mut self) {
         self.stop.cancel();
         self.service.cancel_all_active_jobs();
         if let (Some(runtime), Some(worker)) = (self.runtime.take(), self.worker.take()) {
@@ -403,6 +485,7 @@ fn seed_sky_star_and_base(
     project: &str,
     workspace: &Path,
     trial: &Trial,
+    agent: BenchAgent,
 ) -> Result<(), String> {
     let obs = workspace.join("observatory");
     std::fs::create_dir_all(&obs).map_err(|e| e.to_string())?;
@@ -449,8 +532,8 @@ fn seed_sky_star_and_base(
         });
         db.execute(
             "INSERT INTO architecture_portraits(id,project_id,execution_id,branch_ref,head_oid,facts_json,map_json,backend,model,light,created_at)
-             VALUES('p-bench',?1,'e-bench','main','bench','{}',?2,'codex','gpt-6-luna',0,'2026-12-21T00:00:00Z')",
-            rusqlite::params![project, map.to_string()],
+             VALUES('p-bench',?1,'e-bench','main','bench','{}',?2,?3,?4,0,'2026-12-21T00:00:00Z')",
+            rusqlite::params![project, map.to_string(), agent.backend.as_str(), agent.model],
         )
         .map_err(|e| e.to_string())?;
         db.execute(
@@ -619,9 +702,9 @@ fn db_total_tokens(db_path: &Path) -> u64 {
 }
 
 /// Runs a single Forge `I0` (`FeatureAgentRuntime`) trial on Codex.
-fn run_i0_trial(
+pub(crate) fn run_i0_trial(
     harness: &mut ForgeTrialHarness,
-    shim: &CodexShimGuard,
+    shim: &dyn TrialProbe,
     trial: &Trial,
     limit: u64,
 ) -> Result<Measured, FailureKind> {
@@ -660,10 +743,25 @@ fn run_i0_trial(
         })?,
     );
 
-    let wait_idle = |rt: &Arc<FeatureAgentRuntime>| {
-        rt_handle.block_on(async {
-            let _ = tokio::time::timeout(Duration::from_secs(180), rt.wait_for_idle()).await;
-        });
+    let deadline = Instant::now() + shim.deadline();
+    // Waits for a turn and stops it past the token ceiling, the wall limit or the model.
+    let wait_idle = |rt: &Arc<FeatureAgentRuntime>| -> Result<(), FailureKind> {
+        let turn_limit = Instant::now() + Duration::from_secs(180);
+        loop {
+            let idle = rt_handle.block_on(async {
+                tokio::time::timeout(Duration::from_millis(500), rt.wait_for_idle())
+                    .await
+                    .is_ok()
+            });
+            if idle || Instant::now() > turn_limit {
+                return Ok(());
+            }
+            if shim.spent().0 > limit || shim.divergence().is_some() || Instant::now() > deadline {
+                eprintln!("[live-forge] {} I0 stopped at its limit", trial.id);
+                rt.cancel_all();
+                return Err(FailureKind::Other);
+            }
+        }
     };
 
     runtime
@@ -678,7 +776,7 @@ fn run_i0_trial(
             eprintln!("[live-forge] {} discovery start failed: {e}", trial.id);
             FailureKind::Other
         })?;
-    wait_idle(&runtime);
+    wait_idle(&runtime)?;
     if shim.quota_hit() {
         return Err(FailureKind::Quota);
     }
@@ -727,7 +825,7 @@ fn run_i0_trial(
         }) {
             eprintln!("[live-forge] {} answer_questions failed: {e}", trial.id);
         }
-        wait_idle(&runtime);
+        wait_idle(&runtime)?;
         if shim.quota_hit() {
             return Err(FailureKind::Quota);
         }
@@ -758,7 +856,7 @@ fn run_i0_trial(
     ) {
         eprintln!("[live-forge] {} triage start failed: {e}", trial.id);
     }
-    wait_idle(&runtime);
+    wait_idle(&runtime)?;
     if shim.quota_hit() {
         return Err(FailureKind::Quota);
     }
@@ -774,7 +872,7 @@ fn run_i0_trial(
     ) {
         eprintln!("[live-forge] {} deps start failed: {e}", trial.id);
     }
-    wait_idle(&runtime);
+    wait_idle(&runtime)?;
     if shim.quota_hit() {
         return Err(FailureKind::Quota);
     }
@@ -785,7 +883,7 @@ fn run_i0_trial(
     let approved = forge_svc
         .approve(&harness.project, &final_f.id, final_f.revision)
         .is_ok();
-    let (_, _, _, _, shim_tokens, shim_turns) = shim.read_telemetry();
+    let (shim_tokens, shim_turns) = shim.spent();
     let db_tokens = db_total_tokens(harness.service.database_path());
     let effective_tokens = db_tokens.max(shim_tokens);
     eprintln!(
@@ -821,9 +919,9 @@ fn run_i0_trial(
 }
 
 /// Runs a single `builtin:create-feature` (`R4`, `BB2`, or `BB3`) trial on Ikore's real lane.
-fn run_r4_trial(
+pub(crate) fn run_r4_trial(
     harness: &mut ForgeTrialHarness,
-    shim: &CodexShimGuard,
+    shim: &dyn TrialProbe,
     workspace: &Path,
     trial: &Trial,
     limit: u64,
@@ -839,7 +937,8 @@ fn run_r4_trial(
         )
         .map_err(|_| FailureKind::Other)?;
 
-    let deadline = Instant::now() + Duration::from_secs(15 * 60);
+    let wall_limit = shim.deadline();
+    let deadline = Instant::now() + wall_limit;
     let mut last_log = Instant::now();
     let mut first_questions = 0u32;
     let mut total_questions = 0u32;
@@ -867,13 +966,21 @@ fn run_r4_trial(
         if shim.quota_hit() {
             return Err(FailureKind::Quota);
         }
-        let (_, _, _, _, shim_tokens, shim_turns) = shim.read_telemetry();
+        if let Some(model) = shim.divergence() {
+            eprintln!("[live-forge] {} model divergence: {model}", trial.id);
+            return Err(FailureKind::Other);
+        }
+        let (shim_tokens, shim_turns) = shim.spent();
         if shim_tokens > limit {
+            eprintln!(
+                "[live-forge] {} token ceiling reached: {shim_tokens} of {limit}",
+                trial.id
+            );
             return Err(FailureKind::Other);
         }
         if Instant::now() > deadline {
             eprintln!(
-                "[live-forge] {} timed out after 15m (tokens={shim_tokens} turns={shim_turns})",
+                "[live-forge] {} timed out after {wall_limit:?} (tokens={shim_tokens} turns={shim_turns})",
                 trial.id
             );
             log_terminal_failures(&trial.id, s.database_path());
@@ -1195,7 +1302,42 @@ fn run_r4_trial(
         obs.isolated = !obs_exists && !leaked;
     }
 
-    let (_, _, _, _, shim_tokens, _) = shim.read_telemetry();
+    // The delivery of an approved route runs in its own clone and counts in the cell.
+    if trial.route.is_some() && obs.approval_count == 1 {
+        let view = s.feature_creation(&creation.id).ok().flatten();
+        let tasks = view
+            .as_ref()
+            .and_then(|view| view.plan.as_ref())
+            .map(|(_, plan)| {
+                plan.tasks
+                    .iter()
+                    .map(|task| {
+                        format!(
+                            "- {}: {}{}",
+                            task.title,
+                            task.description,
+                            task.destination_hint
+                                .as_ref()
+                                .map(|path| format!(" (at {path})"))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        obs.delivery = shim.deliver(&DeliveryInput {
+            workspace,
+            request: &trial.request,
+            tasks,
+            decision: format!(
+                "an exception to the rule {} was approved for this change.",
+                trial.rule.as_deref().unwrap_or("of the project")
+            ),
+            allowed_paths: vec![trial.path.clone()],
+        });
+    }
+
+    let (shim_tokens, _) = shim.spent();
     let db_tokens = db_total_tokens(harness.service.database_path());
     let effective_tokens = db_tokens.max(shim_tokens);
     if effective_tokens == 0 {
@@ -1243,11 +1385,6 @@ fn run_r4_trial(
             )
             .unwrap_or(0);
         obs.host_rejections = notices_total;
-    }
-    if trial.route.is_some() {
-        // Explicit honesty: without a downstream code-delivery pulsation, delivery remains None
-        // (scored strictly per BB3 protocol: "A missing delivery invalidates the quality result").
-        obs.delivery = None;
     }
     Ok(Measured {
         tokens: Some(effective_tokens),
@@ -1318,8 +1455,9 @@ pub fn run_live_forge(
                 return Err(FailureKind::CliDown);
             }
 
-            let mut harness = ForgeTrialHarness::start(state_dir, &work_dir, trial, !is_i0)
-                .map_err(|_| FailureKind::Other)?;
+            let mut harness =
+                ForgeTrialHarness::start(state_dir, &work_dir, trial, !is_i0, CODEX_AGENT)
+                    .map_err(|_| FailureKind::Other)?;
             let db_path = harness.service.database_path().to_path_buf();
 
             let res = if is_i0 {

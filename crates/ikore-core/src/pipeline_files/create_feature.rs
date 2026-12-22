@@ -1810,10 +1810,15 @@ impl PersistenceService {
             |row| row.get(0),
         )?;
         let root = Path::new(&root_str);
+        // The refusal goes back to the agent, so it names the forms that pass.
+        const ACCEPTED: &str = "Use the relative path of an existing workspace file, an id starting `star_`, `con_` or `seed:`, or an empty list.";
         for source in &brief.sources {
             let trimmed = source.trim();
             if trimmed.is_empty() {
-                failures.push(check("sources", "An entry in `sources` is empty."));
+                failures.push(check(
+                    "sources",
+                    format!("An entry in `sources` is empty. {ACCEPTED}"),
+                ));
                 continue;
             }
             if trimmed.starts_with("star_")
@@ -1825,7 +1830,7 @@ impl PersistenceService {
             match crate::orchestration::RelativeSourcePath::new(trimmed) {
                 Err(_) => failures.push(check(
                     "sources",
-                    format!("Source `{trimmed}` is not a safe workspace-relative path."),
+                    format!("Source `{trimmed}` is not a safe workspace-relative path. {ACCEPTED}"),
                 )),
                 Ok(rel) => {
                     if crate::feature_forge::validate_destination_path(root, rel.as_str()).is_err()
@@ -1836,7 +1841,7 @@ impl PersistenceService {
                     {
                         failures.push(check(
                             "sources",
-                            format!("Source `{trimmed}` does not exist in the workspace or is not readable."),
+                            format!("Source `{trimmed}` does not exist in the workspace or is not readable. {ACCEPTED}"),
                         ));
                     }
                 }

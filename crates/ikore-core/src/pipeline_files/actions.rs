@@ -374,14 +374,19 @@ impl PersistenceService {
 
     /// Runs one claimed action node and records how it ended.
     pub(crate) async fn run_action_node(&self, claim: ActionClaim) {
-        let outcome = match self.project_workspace_root(&claim.project_id) {
-            None => ActionOutcome::Failed("The project's folder is not available.".into()),
-            Some(root) => match claim.action.action {
-                ActionNodeKind::Commit => self.run_commit_node(&claim, &root).await,
-                ActionNodeKind::PullRequest => self.run_pull_request_node(&claim, &root).await,
-                ActionNodeKind::WaitChecks => self.run_wait_checks_node(&claim, &root).await,
-            },
+        let work = async {
+            match self.project_workspace_root(&claim.project_id) {
+                None => ActionOutcome::Failed("The project's folder is not available.".into()),
+                Some(root) => match claim.action.action {
+                    ActionNodeKind::Commit => self.run_commit_node(&claim, &root).await,
+                    ActionNodeKind::PullRequest => self.run_pull_request_node(&claim, &root).await,
+                    ActionNodeKind::WaitChecks => self.run_wait_checks_node(&claim, &root).await,
+                },
+            }
         };
+        let outcome = crate::orchestration::panic_guard::catching_panics(work)
+            .await
+            .unwrap_or_else(ActionOutcome::Failed);
         let service = self.clone();
         let stopped = tokio::task::spawn_blocking(move || {
             service

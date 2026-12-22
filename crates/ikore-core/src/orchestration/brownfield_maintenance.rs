@@ -371,8 +371,43 @@ impl PersistenceService {
             "INSERT OR IGNORE INTO brownfield_frontier(project_id,relative_path,status,content_sha256,priority_reason,priority_since,created_at,updated_at) SELECT project_id,relative_path,CASE WHEN status='mapped' THEN 'mapped' ELSE 'partial' END,content_sha256,'derived_from_cache',?2,?2,?2 FROM brownfield_source_cache WHERE project_id=?1",
             params![project_id, now],
         )?;
+        // One grouped count instead of three correlated ones per row, writing only the
+        // rows whose priority changed.
         db.execute(
-            "UPDATE brownfield_frontier AS frontier SET in_degree=(SELECT COUNT(DISTINCT edge.source_path) FROM brownfield_edges edge LEFT JOIN brownfield_frontier source ON source.project_id=edge.project_id AND source.relative_path=edge.source_path WHERE edge.project_id=frontier.project_id AND edge.resolution='resolved' AND edge.destination_path=frontier.relative_path AND edge.source_path<>edge.destination_path AND COALESCE(source.status,'mapped')<>'ignored'),age_factor=MAX(0,CAST(julianday(?2)-julianday(frontier.priority_since) AS INTEGER)),priority_reason=CASE WHEN frontier.status='ignored' THEN 'ignored_by_user' WHEN frontier.recent_use_count>0 THEN 'recent_use='||frontier.recent_use_count||';in_degree='||(SELECT COUNT(DISTINCT edge.source_path) FROM brownfield_edges edge LEFT JOIN brownfield_frontier source ON source.project_id=edge.project_id AND source.relative_path=edge.source_path WHERE edge.project_id=frontier.project_id AND edge.resolution='resolved' AND edge.destination_path=frontier.relative_path AND edge.source_path<>edge.destination_path AND COALESCE(source.status,'mapped')<>'ignored')||';aging' ELSE 'in_degree='||(SELECT COUNT(DISTINCT edge.source_path) FROM brownfield_edges edge LEFT JOIN brownfield_frontier source ON source.project_id=edge.project_id AND source.relative_path=edge.source_path WHERE edge.project_id=frontier.project_id AND edge.resolution='resolved' AND edge.destination_path=frontier.relative_path AND edge.source_path<>edge.destination_path AND COALESCE(source.status,'mapped')<>'ignored')||';aging' END,updated_at=?2 WHERE frontier.project_id=?1",
+            "WITH degree AS (
+                 SELECT edge.destination_path AS path, COUNT(DISTINCT edge.source_path) AS n
+                 FROM brownfield_edges edge
+                 LEFT JOIN brownfield_frontier source
+                   ON source.project_id=edge.project_id AND source.relative_path=edge.source_path
+                 WHERE edge.project_id=?1 AND edge.resolution='resolved'
+                   AND edge.destination_path IS NOT NULL
+                   AND edge.source_path<>edge.destination_path
+                   AND COALESCE(source.status,'mapped')<>'ignored'
+                 GROUP BY edge.destination_path
+             ),
+             computed AS (
+                 SELECT f.relative_path,
+                        COALESCE(d.n,0) AS in_degree,
+                        MAX(0,CAST(julianday(?2)-julianday(f.priority_since) AS INTEGER)) AS age_factor,
+                        CASE
+                            WHEN f.status='ignored' THEN 'ignored_by_user'
+                            WHEN f.recent_use_count>0
+                                THEN 'recent_use='||f.recent_use_count||';in_degree='||COALESCE(d.n,0)||';aging'
+                            ELSE 'in_degree='||COALESCE(d.n,0)||';aging'
+                        END AS priority_reason
+                 FROM brownfield_frontier f
+                 LEFT JOIN degree d ON d.path=f.relative_path
+                 WHERE f.project_id=?1
+             )
+             UPDATE brownfield_frontier
+             SET in_degree=computed.in_degree, age_factor=computed.age_factor,
+                 priority_reason=computed.priority_reason, updated_at=?2
+             FROM computed
+             WHERE brownfield_frontier.project_id=?1
+               AND brownfield_frontier.relative_path=computed.relative_path
+               AND (brownfield_frontier.in_degree IS NOT computed.in_degree
+                    OR brownfield_frontier.age_factor IS NOT computed.age_factor
+                    OR brownfield_frontier.priority_reason IS NOT computed.priority_reason)",
             params![project_id, now],
         )?;
         Ok(())
