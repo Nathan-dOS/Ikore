@@ -230,6 +230,18 @@ fn quiet_state(has_run: bool, read_only: bool) -> &'static str {
     }
 }
 
+/// The size of the text of a block, in half pixels. While the camera flies, a size of its own for
+/// every frame would have every letter drawn again: it takes one size per pixel, from the half
+/// pixels most blocks rest at, so landing draws no new letters.
+pub(crate) fn type_size(size: f32, flying: bool) -> gpui::Pixels {
+    let size = size.max(1.0);
+    px(if flying {
+        size.floor() + 0.5
+    } else {
+        (size * 2.0).round() * 0.5
+    })
+}
+
 /// Everything about where and how a block is drawn this frame.
 pub(crate) struct BlockFrame {
     pub(crate) rect: Rect,
@@ -240,12 +252,13 @@ pub(crate) struct BlockFrame {
     pub(crate) selected: bool,
     pub(crate) dragging: bool,
     pub(crate) read_only: bool,
+    /// The camera is on its way.
+    pub(crate) flying: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn agent_block(
     tile: &PipelineTileEntry,
-    file: &PipelineFileV1,
     agent: &AgentBlockV1,
     node: &GraphNode,
     parallel: ParallelKind,
@@ -254,6 +267,7 @@ pub(crate) fn agent_block(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let s = |value: f32| px(value * frame.scale);
+    let t = |value: f32| type_size(value * frame.scale, frame.flying);
     let run = tile.node_runtime.get(&node.id);
     let has_run = tile.has_run();
     let urgency = run.and_then(|run| run.urgency).unwrap_or(TileUrgency::Idle);
@@ -287,7 +301,9 @@ pub(crate) fn agent_block(
     let pipeline = tile.id.clone();
     let selector = format!("pipeline-node:{pipeline}:{id}");
     let group = SharedString::from(selector.clone());
-    let card = BlockCard::new(file, agent, run, overlap);
+    // The card is written when the pointer rests on the block, not on every frame.
+    let card = (cx.weak_entity(), pipeline.clone(), id.clone());
+    let conflict = overlap.map(str::to_owned);
 
     let press = (pipeline.clone(), id.clone(), [node.rect.x, node.rect.y]);
     let open = (pipeline.clone(), id.clone());
@@ -341,7 +357,20 @@ pub(crate) fn agent_block(
             let (pipeline, id) = open.clone();
             model.open_v4_agent_inspector(pipeline, id, Some(window), cx);
         }))
-        .tooltip(move |_, cx| cx.new(|_| card.clone()).into())
+        .tooltip(move |_, cx| {
+            let (model, pipeline, id) = &card;
+            let card = model
+                .upgrade()
+                .and_then(|model| {
+                    let tile = model.read(cx).pipelines_v4.tile(pipeline)?;
+                    let file = tile.file.as_ref()?;
+                    let agent = file.agents.iter().find(|agent| agent.id.as_str() == id)?;
+                    let run = tile.node_runtime.get(id);
+                    Some(BlockCard::new(file, agent, run, conflict.as_deref()))
+                })
+                .unwrap_or_default();
+            cx.new(|_| card).into()
+        })
         .child(
             div()
                 .flex()
@@ -359,7 +388,7 @@ pub(crate) fn agent_block(
                         .flex_shrink()
                         .min_w_0()
                         .truncate()
-                        .text_size(s(13.5))
+                        .text_size(t(13.5))
                         .line_height(s(18.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
@@ -371,7 +400,7 @@ pub(crate) fn agent_block(
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(s(12.0))
+                            .text_size(t(12.0))
                             .line_height(s(18.0))
                             .text_color(theme::text_muted())
                             .child(role),
@@ -387,7 +416,7 @@ pub(crate) fn agent_block(
                         .children(
                             marks(agent, run, node, parallel)
                                 .into_iter()
-                                .map(|mark| mark_chip(&tile.id, &node.id, mark, frame.scale)),
+                                .map(|mark| mark_chip(&tile.id, &node.id, mark, frame)),
                         ),
                 ),
         )
@@ -397,7 +426,7 @@ pub(crate) fn agent_block(
                 .h(s(32.0))
                 .overflow_hidden()
                 .line_clamp(2)
-                .text_size(s(12.0))
+                .text_size(t(12.0))
                 .line_height(s(16.0))
                 .text_color(theme::text_muted())
                 .child(summary),
@@ -418,7 +447,7 @@ pub(crate) fn agent_block(
                         .flex()
                         .items_center()
                         .gap(s(5.0))
-                        .text_size(s(11.5))
+                        .text_size(t(11.5))
                         .text_color(ink)
                         .child(div().size(s(6.0)).rounded_full().bg(ink))
                         .child(state),
@@ -435,7 +464,7 @@ pub(crate) fn agent_block(
                             .flex()
                             .items_center()
                             .font_family(theme::FONT_MONO)
-                            .text_size(s(10.5))
+                            .text_size(t(10.5))
                             .text_color(theme::running())
                             .child(round),
                     )
@@ -452,7 +481,7 @@ pub(crate) fn agent_block(
                             .border_color(theme::border())
                             .truncate()
                             .font_family(theme::FONT_MONO)
-                            .text_size(s(10.5))
+                            .text_size(t(10.5))
                             .line_height(s(16.0))
                             .text_color(theme::text_subtle())
                             .child(model_label(agent)),
@@ -475,8 +504,10 @@ fn first_sentence(text: &str) -> String {
     }
 }
 
-fn mark_chip(tile: &str, block: &str, mark: Mark, scale: f32) -> AnyElement {
+fn mark_chip(tile: &str, block: &str, mark: Mark, frame: &BlockFrame) -> AnyElement {
+    let scale = frame.scale;
     let s = |value: f32| px(value * scale);
+    let t = |value: f32| type_size(value * scale, frame.flying);
     div()
         .id(SharedString::from(format!(
             "block-mark:{tile}:{block}:{}",
@@ -496,7 +527,7 @@ fn mark_chip(tile: &str, block: &str, mark: Mark, scale: f32) -> AnyElement {
         } else {
             theme::FONT_UI
         })
-        .text_size(s(10.0))
+        .text_size(t(10.0))
         .text_color(mark.ink)
         .tooltip(text_tooltip(mark.tip))
         .map(|chip| {
@@ -589,6 +620,7 @@ pub(crate) fn action_block(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let s = |value: f32| px(value * frame.scale);
+    let t = |value: f32| type_size(value * frame.scale, frame.flying);
     let (name, summary) = action_title(kind);
     let run = tile.node_runtime.get(&node.id);
     let urgency = run.and_then(|run| run.urgency).unwrap_or(TileUrgency::Idle);
@@ -649,7 +681,7 @@ pub(crate) fn action_block(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(s(13.5))
+                        .text_size(t(13.5))
                         .line_height(s(18.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme::text())
@@ -660,7 +692,7 @@ pub(crate) fn action_block(
             div()
                 .mt(s(5.0))
                 .truncate()
-                .text_size(s(12.0))
+                .text_size(t(12.0))
                 .line_height(s(16.0))
                 .text_color(theme::text_muted())
                 .child(summary),
@@ -668,7 +700,7 @@ pub(crate) fn action_block(
         .child(
             div()
                 .mt_auto()
-                .text_size(s(11.0))
+                .text_size(t(11.0))
                 .line_height(s(14.0))
                 .text_color(if state.is_some() {
                     ink
@@ -684,7 +716,7 @@ pub(crate) fn action_block(
 }
 
 /// Level 2 of a block: what resting the pointer on it tells (`N161`).
-#[derive(Clone)]
+#[derive(Default)]
 pub(crate) struct BlockCard {
     title: SharedString,
     subtitle: SharedString,

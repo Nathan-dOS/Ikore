@@ -415,7 +415,7 @@ fn tile_frame(
 
 /// Every line under the blocks: thumbnails far away, links up close, drawings at any distance.
 fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElement {
-    struct Lines {
+    struct TileLines {
         tile: PlacedTile,
         drawing: Option<std::sync::Arc<ikore_core::companion_drawings::CanvasSceneV1>>,
         lit: Vec<bool>,
@@ -423,7 +423,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
     }
     let handoff = model.pipelines_v4.handoff_progress(now);
     let camera_k = model.pipelines_v4.stage.camera.k;
-    let lines: Vec<Lines> = placed
+    let lines: Vec<TileLines> = placed
         .iter()
         .map(|tile| {
             let entry = &model.pipelines_v4.tiles[tile.index];
@@ -437,7 +437,7 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
             };
             let has_run = entry.has_run();
             let index_of = |id: &str| tile.view.graph.nodes.iter().position(|n| n.id == id);
-            Lines {
+            TileLines {
                 drawing: entry.drawing.clone(),
                 lit: tile
                     .view
@@ -475,7 +475,12 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
         |_, _, _| (),
         move |area, _, window, _| {
             let origin = [f32::from(area.origin.x), f32::from(area.origin.y)];
-            for Lines {
+            let corner = |tile: &PlacedTile| [origin[0] + tile.rect.x, origin[1] + tile.rect.y];
+            // Every link of every tile, then the outlines, then the shapes: three passes instead
+            // of three for each icon.
+            let (mut links, mut outlines) = (thumb::Lines::default(), thumb::Lines::default());
+            let mut dots = Vec::new();
+            for TileLines {
                 tile,
                 drawing,
                 lit,
@@ -487,18 +492,28 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                     [origin[0] + x, origin[1] + y]
                 };
                 if let Some(scene) = drawing {
-                    thumb::paint_drawing(window, origin, tile.projection, scene);
+                    thumb::drawing_lines(&mut links, origin, tile.projection, scene);
                     continue;
                 }
                 let graph = &tile.view.graph;
                 if tile.detail < 1.0 {
-                    thumb::paint_thumbnail(
-                        window,
-                        [origin[0] + tile.rect.x, origin[1] + tile.rect.y],
+                    let (at, thumbnail) = (corner(tile), &tile.view.thumbnail);
+                    let alpha = 1.0 - tile.detail;
+                    thumb::thumbnail_links(
+                        &mut links,
+                        at,
                         camera_k,
-                        &tile.view.thumbnail,
+                        thumbnail,
                         &graph.nodes,
-                        1.0 - tile.detail,
+                        alpha,
+                    );
+                    thumb::thumbnail_outlines(
+                        &mut outlines,
+                        at,
+                        camera_k,
+                        thumbnail,
+                        &graph.nodes,
+                        alpha,
                     );
                 }
                 if tile.detail <= 0.0 {
@@ -517,29 +532,47 @@ fn lines_layer(model: &AppModel, placed: &[PlacedTile], now: Instant) -> AnyElem
                         tile.detail * if lit[index] { 1.0 } else { 0.55 },
                     );
                     let dash = (edge.kind == EdgeKind::Consultation).then_some([5.0, 4.0]);
-                    thumb::stroke_curve(window, &curve, width, color, dash);
-                    thumb::arrow_head(window, curve[3], curve_direction(&curve, 1.0), head, color);
+                    links.curve(&curve, width, color, dash);
+                    links.arrow_head(curve[3], curve_direction(&curve, 1.0), head, color);
                     if edge.kind == EdgeKind::Consultation {
                         let [dx, dy] = curve_direction(&curve, 0.0);
-                        thumb::arrow_head(window, curve[0], [-dx, -dy], head, color);
+                        links.arrow_head(curve[0], [-dx, -dy], head, color);
                     }
                     if let Some(progress) = handoff
                         && handoffs.contains(&(edge.from, edge.to))
                     {
-                        let dot = curve_point(&curve, progress);
                         let radius = (4.5 * tile.projection.scale).max(3.0);
-                        window.paint_quad(
-                            gpui::fill(
-                                gpui::Bounds::new(
-                                    gpui::point(px(dot[0] - radius), px(dot[1] - radius)),
-                                    gpui::size(px(radius * 2.0), px(radius * 2.0)),
-                                ),
-                                theme::running(),
-                            )
-                            .corner_radii(px(radius)),
-                        );
+                        dots.push((curve_point(&curve, progress), radius));
                     }
                 }
+            }
+            links.paint(window);
+            outlines.paint(window);
+            for TileLines { tile, drawing, .. } in &lines {
+                if let Some(scene) = drawing {
+                    thumb::drawing_shapes(window, origin, tile.projection, scene);
+                } else if tile.detail < 1.0 {
+                    thumb::thumbnail_icons(
+                        window,
+                        corner(tile),
+                        camera_k,
+                        &tile.view.thumbnail,
+                        &tile.view.graph.nodes,
+                        1.0 - tile.detail,
+                    );
+                }
+            }
+            for (dot, radius) in dots {
+                window.paint_quad(
+                    gpui::fill(
+                        gpui::Bounds::new(
+                            gpui::point(px(dot[0] - radius), px(dot[1] - radius)),
+                            gpui::size(px(radius * 2.0), px(radius * 2.0)),
+                        ),
+                        theme::running(),
+                    )
+                    .corner_radii(px(radius)),
+                );
             }
         },
     )
@@ -559,6 +592,7 @@ fn tile_blocks(
         return Vec::new();
     };
     let scale = placed.projection.scale;
+    let flying = model.pipelines_v4.stage.flying();
     let [width, height] = model.pipelines_v4.stage.size();
     let screen = world::Rect::new(0.0, 0.0, width, height).inflated(40.0);
     let pulse = if motion::reduced_motion() {
@@ -583,6 +617,9 @@ fn tile_blocks(
         let [x, y] = placed.projection.point(edge.label_at);
         let width = edge_label_width(label) * scale;
         let height = world::EDGE_LABEL_HEIGHT * scale;
+        if !world::Rect::new(x - width * 0.5, y - height * 0.5, width, height).intersects(screen) {
+            continue;
+        }
         elements.push(
             div()
                 .absolute()
@@ -599,7 +636,7 @@ fn tile_blocks(
                 .items_center()
                 .justify_center()
                 .font_family(theme::FONT_MONO)
-                .text_size(px(10.5 * scale))
+                .text_size(blocks::type_size(10.5 * scale, flying))
                 .text_color(match edge.kind {
                     EdgeKind::Consultation => theme::purple(),
                     _ if edge.cross_project => theme::warning(),
@@ -626,6 +663,7 @@ fn tile_blocks(
                     if *pipeline_id == tile.id && *block_id == node.id
             ),
             read_only: model.inspected_branch.is_some(),
+            flying,
         };
         let element = if node.shape == NodeShape::Action {
             file.actions
@@ -639,7 +677,6 @@ fn tile_blocks(
                 .map(|agent| {
                     blocks::agent_block(
                         tile,
-                        file,
                         agent,
                         node,
                         placed
@@ -883,15 +920,17 @@ fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<Any
             |_, _, _| (),
             move |area, _, window, _| {
                 let origin = [f32::from(area.origin.x), f32::from(area.origin.y)];
+                let mut arrows = thumb::Lines::default();
                 for (curve, both, color) in &lines {
                     let curve = map_curve(*curve, |[x, y]| [origin[0] + x, origin[1] + y]);
-                    thumb::stroke_curve(window, &curve, 1.7, *color, None);
-                    thumb::arrow_head(window, curve[3], curve_direction(&curve, 1.0), 8.0, *color);
+                    arrows.curve(&curve, 1.7, *color, None);
+                    arrows.arrow_head(curve[3], curve_direction(&curve, 1.0), 8.0, *color);
                     if *both {
                         let [dx, dy] = curve_direction(&curve, 0.0);
-                        thumb::arrow_head(window, curve[0], [-dx, -dy], 8.0, *color);
+                        arrows.arrow_head(curve[0], [-dx, -dy], 8.0, *color);
                     }
                 }
+                arrows.paint(window);
                 let _ = handoff;
             },
         )
@@ -1248,13 +1287,15 @@ fn legend(inside: bool) -> AnyElement {
                     f32::from(area.origin.x + area.size.width),
                 );
                 let curve = [[left, y], [left + 8.0, y], [right - 8.0, y], [right, y]];
-                thumb::stroke_curve(window, &curve, 1.8, color, dash.then_some([5.0, 4.0]));
+                let mut sample = thumb::Lines::default();
+                sample.curve(&curve, 1.8, color, dash.then_some([5.0, 4.0]));
                 if heads.0 {
-                    thumb::arrow_head(window, [left, y], [-1.0, 0.0], 7.0, color);
+                    sample.arrow_head([left, y], [-1.0, 0.0], 7.0, color);
                 }
                 if heads.1 {
-                    thumb::arrow_head(window, [right, y], [1.0, 0.0], 7.0, color);
+                    sample.arrow_head([right, y], [1.0, 0.0], 7.0, color);
                 }
+                sample.paint(window);
             },
         )
         .w(px(28.0))

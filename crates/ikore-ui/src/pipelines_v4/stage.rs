@@ -98,6 +98,8 @@ pub(crate) struct CanvasStage {
     pub(crate) drag: Option<CanvasDrag>,
     pub(crate) clock: Instant,
     pulse_scheduled: bool,
+    /// The tile a flight goes to or comes from. The others keep their thumbnail in the air.
+    subject: Option<String>,
     views: RefCell<HashMap<String, (TileKey, Rc<TileView>)>>,
 }
 
@@ -114,6 +116,7 @@ impl Default for CanvasStage {
             drag: None,
             clock: Instant::now(),
             pulse_scheduled: false,
+            subject: None,
             views: RefCell::default(),
         }
     }
@@ -154,25 +157,31 @@ impl CanvasStage {
     }
 
     fn view(&self, tile: &PipelineTileEntry, layout: &PipelinesLocalLayout) -> Rc<TileView> {
-        let key = TileKey {
-            file: tile.file.clone(),
-            positions: layout.node_positions.get(&tile.id).cloned(),
-            marks: tile
-                .node_runtime
-                .iter()
-                .map(|(id, run)| {
-                    let marks = (run.branch_exclusive, run.cross_project_source.is_some());
-                    (id.clone(), marks)
-                })
-                .filter(|(_, marks)| *marks != (false, false))
-                .collect(),
-            drawing: tile.drawing.clone(),
-        };
+        let marks: BTreeMap<String, (bool, bool)> = tile
+            .node_runtime
+            .iter()
+            .map(|(id, run)| {
+                let marks = (run.branch_exclusive, run.cross_project_source.is_some());
+                (id, marks)
+            })
+            .filter(|(_, marks)| *marks != (false, false))
+            .map(|(id, marks)| (id.clone(), marks))
+            .collect();
+        // Compared in place: this runs for every tile on every frame.
         if let Some((known, view)) = self.views.borrow().get(&tile.id)
-            && *known == key
+            && known.file == tile.file
+            && known.positions.as_ref() == layout.node_positions.get(&tile.id)
+            && known.marks == marks
+            && known.drawing == tile.drawing
         {
             return view.clone();
         }
+        let key = TileKey {
+            file: tile.file.clone(),
+            positions: layout.node_positions.get(&tile.id).cloned(),
+            marks,
+            drawing: tile.drawing.clone(),
+        };
         let view = Rc::new(TileView::new(tile, layout));
         self.views
             .borrow_mut()
@@ -182,7 +191,7 @@ impl CanvasStage {
 }
 
 impl TileView {
-    fn new(tile: &PipelineTileEntry, layout: &PipelinesLocalLayout) -> Self {
+    pub(super) fn new(tile: &PipelineTileEntry, layout: &PipelinesLocalLayout) -> Self {
         let graph = tile
             .file
             .as_ref()
@@ -278,12 +287,22 @@ impl PipelinesV4State {
                 rect.intersects(screen).then(|| {
                     let view = self.tile_view(tile);
                     let projection = Projection::new(self.stage.camera, world, view.inner);
+                    let passing = self.stage.flying()
+                        && self
+                            .stage
+                            .subject
+                            .as_ref()
+                            .is_some_and(|subject| *subject != tile.id);
                     PlacedTile {
                         index,
                         id: tile.id.clone(),
                         rect,
                         projection,
-                        detail: detail_opacity(projection.scale),
+                        detail: if passing {
+                            0.0
+                        } else {
+                            detail_opacity(projection.scale)
+                        },
                         view,
                     }
                 })
@@ -351,6 +370,9 @@ impl PipelinesV4State {
         }
         if let Some(duration) = self.stage.next_flight.take() {
             let target = self.focused_camera();
+            if let PipelinesZoom::InsidePipeline { pipeline_id, .. } = &self.zoom {
+                self.stage.subject = Some(pipeline_id.clone());
+            }
             if self.stage.placed_for.is_some() {
                 self.stage.flight = Some(CameraFlight::new(
                     self.stage.camera,

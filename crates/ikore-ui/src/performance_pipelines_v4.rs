@@ -16,7 +16,7 @@ use crate::pipelines_v4::{
     PipelinesTab, TileUrgency, build_simple_pipeline_file,
 };
 
-fn build_scale_tiles() -> (
+pub(crate) fn build_scale_tiles() -> (
     Vec<PipelineTileEntry>,
     Vec<InterPipelineArrow>,
     PipelinesLocalLayout,
