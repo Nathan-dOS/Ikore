@@ -317,6 +317,26 @@ impl ProjectGraph {
         units
     }
 
+    /// Units made only of files that no package of the repository holds: its README, scripts and
+    /// tooling. Nothing can declare a dependency on them. In a repository without packages every
+    /// file is like that, so none is set apart.
+    fn units_outside_packages(&self, scope: GraphScope) -> BTreeSet<&str> {
+        if !self.parts.iter().any(|part| part.manifest.is_some()) {
+            return BTreeSet::new();
+        }
+        let mut outside = BTreeSet::new();
+        let mut packaged = BTreeSet::new();
+        for file in self.files.values() {
+            if file.part == ROOT_PART {
+                outside.insert(self.unit(file, scope));
+            } else {
+                packaged.insert(self.unit(file, scope));
+            }
+        }
+        outside.retain(|unit| !packaged.contains(unit));
+        outside
+    }
+
     /// The units each measured file imports, other than its own.
     fn imports(&self, scope: GraphScope) -> BTreeMap<&str, BTreeSet<&str>> {
         let mut imports: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -559,8 +579,13 @@ impl ProjectGraph {
                     self.require(*scope, unit)?;
                 }
                 // Every other unit must have a graph, or an import into it would go unseen.
+                let outside = self.units_outside_packages(*scope);
                 for (unit, (_, measured)) in self.units(*scope) {
-                    if measured == 0 && unit != *from && !allowed.contains(&unit) {
+                    if measured == 0
+                        && unit != *from
+                        && !allowed.contains(&unit)
+                        && !outside.contains(unit.as_str())
+                    {
                         return Err(format!(
                             "`{unit}`: {NOT_MEASURED} An import into it could not be seen."
                         ));

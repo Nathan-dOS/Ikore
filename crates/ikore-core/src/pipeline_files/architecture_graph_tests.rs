@@ -253,3 +253,6 @@ fn include_touched_root_file_does_not_poison_allowed_dependencies() {
         .unwrap();
     assert_eq!(loc.exceptions, BTreeSet::from(["root_auth.txt".to_owned()]));
 }
+
+#[path = "architecture_graph_root_tests.rs"]
+mod root_tests;
