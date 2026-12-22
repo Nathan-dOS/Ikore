@@ -659,3 +659,22 @@ fn adversarial_remediation_draft_preservation_visibility_and_new_pipeline(
         });
     });
 }
+
+#[gpui::test]
+fn the_companion_button_never_covers_a_dialog(cx: &mut gpui::TestAppContext) {
+    use crate::companion_dock_view::gives_way_to_dialog;
+
+    let (model, visual) = test_window(cx);
+    model.update(visual, |m, cx| {
+        m.seed_pipelines_demo(true, cx);
+        m.select_view(AppView::Agents, cx);
+        m.open_pipeline_in_v4("implementation".into(), Some("exec-43".into()), cx);
+        assert!(!gives_way_to_dialog(m, false));
+        m.open_staged_edit_approve_v4(cx);
+        assert!(gives_way_to_dialog(m, false));
+        // Beside the canvas, on the foot of the panel, it covers nothing.
+        assert!(!gives_way_to_dialog(m, true));
+        m.close_staged_edit_v4(cx);
+        assert!(!gives_way_to_dialog(m, false));
+    });
+}

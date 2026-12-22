@@ -174,6 +174,9 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
         (Some(persistence), None) => Some(persistence.clone()),
         (None, other) => other.clone(),
     };
+    if gives_way_to_dialog(model, panel_open) {
+        return div().into_any_element();
+    }
     let mut stack = div()
         .id("companion-dock")
         .debug_selector(|| "companion-dock".into())
@@ -344,14 +347,20 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
             .child(launcher(dock.pending.len(), cx)),
     );
     // A dialog covers the Companion too, and keeps its own buttons in reach.
-    if model.command_palette.open
-        || model.settings_modal.open
-        || (model.active_view() == crate::app_model::AppView::Agents
-            && model.pipelines_v4.has_dialog())
-    {
+    if model.command_palette.open || model.settings_modal.open || canvas_dialog(model) {
         return stack.into_any_element();
     }
     deferred(stack).with_priority(12).into_any_element()
+}
+
+fn canvas_dialog(model: &AppModel) -> bool {
+    model.active_view() == crate::app_model::AppView::Agents && model.pipelines_v4.has_dialog()
+}
+
+/// Without the right panel the button rests on the canvas, where the dialogs have their own
+/// buttons: it leaves until the dialog closes.
+pub(crate) fn gives_way_to_dialog(model: &AppModel, panel_open: bool) -> bool {
+    canvas_dialog(model) && !panel_open && !model.companion_dock.open
 }
 
 const LAUNCHER_HEIGHT: f32 = 30.0;
