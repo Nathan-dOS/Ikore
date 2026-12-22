@@ -879,7 +879,6 @@ fn top_breadcrumb_line(
                                         cx,
                                     );
                                 } else {
-                                    model.sky.branch_switcher.return_focus = window.focused(cx);
                                     model.dispatch_ui_command(
                                         UiCommand::ToggleBranchDropdown,
                                         "topline-branch",

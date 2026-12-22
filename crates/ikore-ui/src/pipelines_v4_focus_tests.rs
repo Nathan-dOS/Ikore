@@ -1,7 +1,7 @@
 //! What Nathan asked for after opening the demonstration of 4A and 4B (2026-12-22): the names of
 //! the links only under the pointer, a pipeline alone on its canvas, and the menu of branches.
 
-use gpui::{Modifiers, VisualTestContext, point, px, size};
+use gpui::{Focusable, Modifiers, VisualTestContext, point, px, size};
 
 use crate::app_model::{AppModel, AppView};
 use crate::pipelines_v4::PipelinesZoom;
@@ -126,7 +126,12 @@ fn the_branch_menu_finds_a_branch_or_names_a_new_one(cx: &mut gpui::TestAppConte
         assert!(!choices(m).iter().any(new));
     });
 
-    // The field has the keyboard as soon as the menu opens.
+    // The field has the keyboard as soon as the menu opens, and gives it back when it closes.
+    let field = model.read_with(visual, |m, cx| {
+        let input = m.sky.branch_switcher.new_branch_input.as_ref().unwrap();
+        input.read(cx).focus_handle(cx)
+    });
+    assert!(visual.update(|window, _| field.is_focused(window)));
     visual.simulate_input("canvas");
     visual.run_until_parked();
     model.read_with(visual, |m, _| {
@@ -149,6 +154,13 @@ fn the_branch_menu_finds_a_branch_or_names_a_new_one(cx: &mut gpui::TestAppConte
         assert!(!m.sky.branch_switcher.dropdown_open);
         // Esc closed the menu and nothing behind it.
         assert_eq!(m.active_view(), AppView::Agents);
+    });
+    visual.update(|window, cx| {
+        assert!(!field.is_focused(window));
+        assert!(
+            window.focused(cx).is_some(),
+            "the shortcuts went with the menu"
+        );
     });
 
     // The branch in the line opens and closes the menu.

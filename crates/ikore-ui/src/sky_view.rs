@@ -1521,6 +1521,7 @@ pub(crate) fn branch_switcher_overlay(
         if std::mem::take(&mut switcher.takes_focus)
             && let Some(field) = &field
         {
+            switcher.return_focus = window.focused(cx);
             field.read(cx).focus_handle(cx).focus(window);
         }
     } else if let Some(back) = switcher.return_focus.take()
