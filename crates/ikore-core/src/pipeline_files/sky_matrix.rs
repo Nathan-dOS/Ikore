@@ -190,6 +190,10 @@ pub fn initial_sky_access(role: DefaultAgentRole) -> InitialSkyAccess {
             ));
             chart.structure_types = AgentSkyStructureType::ALL.to_vec();
             chart.structure_ops = vec![AgentSkyStructureOp::Ensure];
+            // A batch is up to K Stars, each of which may need its own Constellation.
+            chart.proposal_limit = Some(i64::from(
+                2 * crate::persistence_service::sky_chart::DEFAULT_MAX_SYMBOLS,
+            ));
             chart
         }
         Role::NotesScribe | Role::Visualizer => return InitialSkyAccess::None,

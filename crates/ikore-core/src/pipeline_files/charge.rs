@@ -1521,11 +1521,14 @@ impl PersistenceService {
         let key = ikore_sky::tools::ExecutionId(format!("charge-skeleton:{}", charge.id));
         let app = crate::sky_host::app::sky_app(self.database_path());
         app.attach_persistence(self.clone());
-        let step = match app.prepare_pipeline_context(&charge.project_id, root, &key, &grant, None)
-        {
-            Ok(step) => step,
-            Err(error) => return Ok(vec![error.error.message]),
-        };
+        let mut step =
+            match app.prepare_pipeline_context(&charge.project_id, root, &key, &grant, None) {
+                Ok(step) => step,
+                Err(error) => return Ok(vec![error.error.message]),
+            };
+        // The app writes this layer itself, one Constellation per Region: the limit that
+        // bounds what an agent proposes in one step does not apply to it.
+        step.transport.policy.proposal_limit = u32::try_from(regions.len()).unwrap_or(u32::MAX);
         if let Err(error) = app.open_pipeline_step(&step, None) {
             return Ok(vec![error.error.message]);
         }
