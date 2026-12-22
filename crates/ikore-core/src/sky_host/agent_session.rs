@@ -861,13 +861,19 @@ impl AgentSkySession {
                 return Ok(None);
             };
             let key = format!("{call_prefix}:{round}");
-            let Some(reply) = ikore_sky::tools::loops::path_c_reply(
-                self.app.transport().tools(),
-                context,
-                policy,
-                completion.output(),
-                &key,
-            ) else {
+            // A search embeds with the synchronous provider, which must not run on
+            // the async thread (`ollama.rs`).
+            let reply = {
+                let tools = Arc::clone(self.app.transport().tools());
+                let (context, policy) = (context.clone(), policy.clone());
+                let output = completion.output().to_owned();
+                tokio::task::spawn_blocking(move || {
+                    ikore_sky::tools::loops::path_c_reply(&tools, &context, &policy, &output, &key)
+                })
+                .await
+                .map_err(|error| TerminalError::Process(error.to_string()))?
+            };
+            let Some(reply) = reply else {
                 return Ok(Some(completion));
             };
             let session = completion.session_id().ok_or_else(|| {
@@ -887,6 +893,10 @@ impl AgentSkySession {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "agent_session_path_c_tests.rs"]
+mod path_c_tests;
 
 #[cfg(test)]
 mod tests {

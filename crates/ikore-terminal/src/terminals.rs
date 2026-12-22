@@ -4785,6 +4785,28 @@ pub struct CliProcessSpec {
     pub resume_session_id: Option<String>,
 }
 
+#[cfg(feature = "bench-overrides")]
+static BENCH_CLAUDE_EFFORT: std::sync::OnceLock<ThinkingLevel> = std::sync::OnceLock::new();
+
+/// Fixes the effort of every later Claude run in this process, whatever the role or
+/// catalog profile asks for. For a one-profile measurement (`F28-Q117`): the default
+/// pipelines fix their effort and offer no setting.
+#[cfg(feature = "bench-overrides")]
+pub fn set_bench_claude_effort(level: ThinkingLevel) {
+    let _ = BENCH_CLAUDE_EFFORT.set(level);
+}
+
+#[cfg(feature = "bench-overrides")]
+fn bench_effort(mut request: CliInvocationRequest) -> CliInvocationRequest {
+    if request.backend == CliBackend::Claude
+        && let Some(level) = BENCH_CLAUDE_EFFORT.get()
+    {
+        request.thinking_level = *level;
+        request.model_profile = None;
+    }
+    request
+}
+
 pub fn build_process_spec(
     host: &dyn TerminalHost,
     request: CliInvocationRequest,
@@ -7039,6 +7061,7 @@ impl TerminalService {
                 Some(cli_output_ceiling(AUTOMATION_OUTPUT_TOKENS)),
                 Some(request.background),
                 transient,
+                hardening_guard.is_extra_account(),
             )
             .await;
         cancellation_bridge.abort();
@@ -7658,6 +7681,7 @@ impl TerminalService {
                     .then(|| cli_output_ceiling(request.max_output_tokens)),
                 None,
                 false,
+                hardening_guard.is_extra_account(),
             )
             .await;
         cancellation_bridge.abort();
@@ -7804,7 +7828,7 @@ impl TerminalService {
                 }
                 Ok(guard)
             }) {
-            Ok(_guard) => {
+            Ok(guard) => {
                 self.run_process_inner(
                     &run,
                     spec,
@@ -7815,6 +7839,7 @@ impl TerminalService {
                     None,
                     Some(false),
                     false,
+                    guard.is_extra_account(),
                 )
                 .await
             }
@@ -7864,6 +7889,7 @@ impl TerminalService {
         output_ceiling: Option<u64>,
         background_override: Option<bool>,
         transient: bool,
+        extra_account: bool,
     ) -> Result<CliProcessOutcome, TerminalError> {
         if cancellation.is_cancelled() {
             return Err(TerminalError::Cancelled);
@@ -8181,10 +8207,7 @@ impl TerminalService {
             output_ceiling,
             Some(Arc::clone(&output_completion)),
             vec![safe_workspace.path().to_path_buf(), original_workspace],
-            spec.environment
-                .iter()
-                .find(|(k, _)| k == "CODEX_HOME")
-                .map(|(_, v)| PathBuf::from(v).join("sessions")),
+            resolve_codex_sessions_root(&spec, extra_account),
             recording_session,
         ));
         let stdout_task = tokio::spawn(read_process_stream(
@@ -9213,9 +9236,11 @@ fn coordinate_tracked(
         if let Some(reason) = finish_reason {
             summary.finish_reason = Some(reason);
         }
-        if let Some(session_id) = native_session_id.filter(|_| !transient) {
-            // Claude repeats its session id on every frame; one write is enough.
-            if persisted_session_id.as_deref() != Some(session_id.as_str()) {
+        if let Some(session_id) = native_session_id {
+            // Transient zero-retention runs skip persisting `native_session_id` to SQLite,
+            // while still retaining the session ID in memory so Codex rollout model provenance
+            // (`codex_turn_context`) can verify the generation identity without weakening checks.
+            if !transient && persisted_session_id.as_deref() != Some(session_id.as_str()) {
                 if let Err(error) = repository.set_native_session_id(&run.id, &session_id) {
                     signal_process_abort(
                         &abort_token,
@@ -10540,6 +10565,43 @@ pub fn background_control_for_run(
     }
     Ok(Some(control))
 }
+fn resolve_codex_sessions_root(spec: &CliProcessSpec, extra_account: bool) -> Option<PathBuf> {
+    resolve_codex_sessions_root_with_env(spec, extra_account, &|name| env::var_os(name))
+}
+
+fn resolve_codex_sessions_root_with_env(
+    spec: &CliProcessSpec,
+    extra_account: bool,
+    env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    // An explicit `CODEX_HOME` in `spec.environment` (set by `isolation::RunDirectory::configure`
+    // for extra accounts and custom backends) always takes precedence and is exclusive.
+    if let Some((_, dir)) = spec
+        .environment
+        .iter()
+        .rfind(|(k, _)| k.eq_ignore_ascii_case("CODEX_HOME"))
+    {
+        let trimmed = dir.trim();
+        return (!trimmed.is_empty()).then(|| PathBuf::from(trimmed).join("sessions"));
+    }
+    // An extra account missing its isolated `CODEX_HOME` must never fall back to primary home.
+    if extra_account {
+        return None;
+    }
+    // Primary account launches inherit `CODEX_HOME`, `USERPROFILE`, and `HOME` via
+    // `copy_safe_environment`, matching `codex-cli` and `quota::sources::codex_sessions_root`.
+    let home = env_lookup("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env_lookup("USERPROFILE")
+                .filter(|value| !value.is_empty())
+                .or_else(|| env_lookup("HOME").filter(|value| !value.is_empty()))
+                .map(|home| PathBuf::from(home).join(".codex"))
+        })?;
+    Some(home.join("sessions"))
+}
+
 fn copy_safe_environment(command: &mut Command) {
     let go = command
         .as_std()

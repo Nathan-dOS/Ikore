@@ -47,15 +47,23 @@ pub(crate) fn assess_batch_context(
     context_chars_limit: usize,
 ) -> Result<BatchContextBudget, serde_json::Error> {
     let projection = serde_json::to_string(&batch_prompt_projection(manifest)?)?;
+    Ok(BatchContextBudget {
+        required_chars: projection.chars().count(),
+        limit_chars: batch_char_limit(pipeline_version, context_chars_limit),
+    })
+}
+
+/// The characters one batch may take: half of the applicable prompt capacity.
+pub(crate) fn batch_char_limit(
+    pipeline_version: PipelineVersion,
+    context_chars_limit: usize,
+) -> usize {
     let capacity = if pipeline_version.supports_composition() {
         prompt_character_limit(context_chars_limit) as usize
     } else {
         context_chars_limit
     };
-    Ok(BatchContextBudget {
-        required_chars: projection.chars().count(),
-        limit_chars: capacity / 2,
-    })
+    capacity / 2
 }
 
 #[cfg(test)]

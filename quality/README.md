@@ -16,11 +16,12 @@ historical check applies to the source and environment identified in that report
 | Feature 28 Sublayer 3G, cut 1 | [The charge of the whole project, layers 1 and 2](f28-3g-r1-project-charge-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 2 | [Module summaries, the architecture portrait and its proposals](f28-3g-r2-architecture-portrait-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 3 | [The architecture rule engine and the decisive proof of 3G](f28-3g-r3-rule-engine-2026-12-18.md) |
-| Feature 28 Sublayer 3G, BB1 | [The BB1 protocol, reference and offline rehearsal, before any model call](f28-3g-bb1-protocol-2026-12-18.md) |
 | Feature 28 Sublayer 3F, cut 1 | ["Create feature" as one pipeline execution, host verdicts, recovery, and measurement protocol](f28-3f-create-feature-r1-2026-12-19.md) |
 | Feature 28 Sublayer 3F, cut 3 | [Stories, approved direction, corrective revisions and story batches](f28-3f-create-feature-r3-2026-12-19.md) |
 | Feature 28 sublayers 3A–3E | [Sessions, external tools, handoffs and schedule recovery](f28-3a-3e-runtime-2026-12-20.md) |
-| Feature 28 Q49 | [Offline limits and model-dependent calibration protocol](f28-3a-3e-limits-2026-12-20.md) |
+| Feature 28 Q49 | [Offline limits and model-dependent calibration protocol](f28-3a-3e-limits-2026-12-20.md), [2026-12-21 live measured Q49 report (`codex-cli 0.179.0`, 24/24)](f28-3a-3e-limits-2026-12-21.md) |
+| Feature 28 Sublayer 3G, BB1 | [Offline protocol and rehearsal](f28-3g-bb1-protocol-2026-12-18.md), [2026-12-21 live partial BB1, Codex provenance verification & forensics](f28-3g-bb1-2026-12-21.md) |
+| Feature 28 Sublayer 3F, Forge / BB2 / BB3 | [2026-12-21 live partial Forge I0/R4, BB2/BB3, passive context telemetry & redundancy opportunities](f28-3f-forge-bb2-bb3-2026-12-21.md) |
 | Feature 28 Sublayer 3F, cut 4 | [Architecture in Forge, deliberate breaks and delivery checks](f28-3f-create-feature-r4-2026-12-19.md) |
 | Feature 28 offline protocols | [Forge and BB2](f28-3f-bb2-protocol-2026-12-19.md), [BB3](f28-3f-bb3-protocol-2026-12-19.md) and [pinned input manifest](f28-3f-forge-corpus-v1.json) |
 | Feature 28 Sublayer 3F, cut 2 | [Prumo independent plan reviewer, `I9` + `N309` checklist, return loop, and `"Ask for another plan"`](f28-3f-create-feature-r2-2026-12-19.md) |

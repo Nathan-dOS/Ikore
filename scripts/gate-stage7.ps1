@@ -47,8 +47,11 @@ function Invoke-GateStep([string]$Name, [scriptblock]$Action) {
     }
 }
 
+. (Join-Path $PSScriptRoot 'test-temp.ps1')
 Push-Location $repositoryRoot
+$testTemp = $null
 try {
+    $testTemp = Start-IkoreTestTemp
     Invoke-GateStep 'estrutura exclusivamente GPUI/Rust' { & (Join-Path $PSScriptRoot 'check-gpui-structure.ps1') }
     Invoke-GateStep 'crate dependency boundaries' { & (Join-Path $PSScriptRoot 'check-crate-boundaries.ps1') }
     Invoke-GateStep 'cargo fmt' { cargo fmt --all -- --check }
@@ -75,6 +78,7 @@ try {
     Write-Host "`nGate técnico da Etapa 7 aprovado: aplicação exclusivamente GPUI/Rust."
 }
 finally {
+    Stop-IkoreTestTemp $testTemp
     $gateTimer.Stop()
     $timingReport = [ordered]@{
         schemaVersion = 1

@@ -16,6 +16,7 @@ pub mod failure;
 pub mod layers;
 pub mod learning_report;
 pub mod mandate;
+pub(crate) mod panic_guard;
 mod pipeline_version;
 mod policy;
 mod prompt_context;

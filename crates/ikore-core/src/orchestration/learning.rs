@@ -6,6 +6,7 @@ use super::{
 use crate::llm::{
     AgentExecutionTarget, AgentRole, LlmError, LlmErrorKind, LlmGateway, LlmRequest, ResponseFormat,
 };
+use crate::orchestration::panic_guard::catching_panics;
 use crate::orchestration::{
     ContentSha256, LearningState,
     learning_report::{
@@ -450,7 +451,10 @@ impl PersistenceService {
             return Ok(false);
         };
         let _slot = self.slot_guard(Self::job_slot_token(&claim.job));
-        let result = self.execute_learning(&claim, &config, shutdown).await;
+        // A panic fails the job below, like any other error.
+        let result = catching_panics(self.execute_learning(&claim, &config, shutdown))
+            .await
+            .unwrap_or_else(|reason| Err(invalid(reason)));
         self.unregister_job_cancellation(&claim.job.id);
         if let Some(base_changed_message) = self.take_base_changed_job(&claim.job.id)
             && result.is_err()
