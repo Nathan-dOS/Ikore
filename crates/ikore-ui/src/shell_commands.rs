@@ -41,6 +41,7 @@ pub(crate) enum UiCommand {
     CloseAgentInspectorTab(String),
     ToggleAgentDock,
     NextNeedsYou,
+    ToggleNeedsYou,
     OpenSettings(Option<SettingsPage>),
     ToggleSettings,
     ToggleBranchDropdown,
@@ -78,6 +79,7 @@ impl UiCommand {
             Self::CloseAgentInspectorTab(_) => "shell.work_panel.close_agent",
             Self::ToggleAgentDock => "shell.agent_dock.toggle",
             Self::NextNeedsYou => "shell.next_needs_you",
+            Self::ToggleNeedsYou => "shell.needs_you.toggle",
             Self::OpenSettings(_) => "shell.settings.open",
             Self::ToggleSettings => "shell.settings.toggle",
             Self::ToggleBranchDropdown => "shell.branch.toggle_dropdown",
@@ -345,6 +347,18 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> UiCommandReceipt {
         let command_name = command.name();
+        if source != "projects-sidebar-session" {
+            match &command {
+                UiCommand::Navigate(_)
+                | UiCommand::NavigateFromHome(_)
+                | UiCommand::BackToHome
+                | UiCommand::SelectProject { .. } => {
+                    self.forget_visit();
+                    self.leave_checkpoint_review(cx);
+                }
+                _ => {}
+            }
+        }
         let (ok, summary) = match command {
             UiCommand::Navigate(view) => {
                 self.navigate_with_transition(view, false, cx);
@@ -425,6 +439,15 @@ impl AppModel {
                         "Nothing currently needs your attention".into()
                     },
                 )
+            }
+            UiCommand::ToggleNeedsYou => {
+                // Before the first reading of the core, the counter goes to what it counted.
+                if self.needs_you.loaded || self.needs_you.open {
+                    self.toggle_needs_you(cx);
+                } else {
+                    self.jump_to_next_needs_you(window, cx);
+                }
+                (true, "Toggled what needs you".into())
             }
             UiCommand::OpenSettings(page) => {
                 self.open_settings(page, cx);
@@ -908,6 +931,11 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The card answers it over the screen, from any project (`N163`).
+        if self.needs_you.open || self.needs_you.count() > 0 {
+            self.open_needs_you(None, cx);
+            return true;
+        }
         let (hitl_id, failure_id) = {
             let pulsations = self.pulsations.read(cx);
             let hitl = pulsations
@@ -968,6 +996,9 @@ impl AppModel {
     /// of every project.
     pub(crate) fn total_needs_you_count(&self, cx: &gpui::App) -> usize {
         let badges = self.sidebar_badges(cx);
+        if self.needs_you.loaded {
+            return self.needs_you.count() + badges.clarifications;
+        }
         badges.engine_pending_decisions
             + badges.agent_fallbacks
             + badges.clarifications

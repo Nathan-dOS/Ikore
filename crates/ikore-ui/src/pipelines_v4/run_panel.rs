@@ -430,12 +430,12 @@ fn suggestion(model: &AppModel, shown: &ShownRun<'_>, cx: &App) -> Suggestion {
             let working: Vec<String> = working.iter().map(|id| name(id)).collect();
             Suggestion {
                 text: match (working.is_empty(), next.is_empty()) {
-                    (true, _) => "Nothing needs you right now.".into(),
+                    (true, _) => "This run needs nothing from you now.".into(),
                     (false, true) => {
-                        format!("Nothing needs you. {} is the last step.", list(&working))
+                        format!("This run needs nothing from you. {} is the last step.", list(&working))
                     }
                     (false, false) => format!(
-                        "Nothing needs you. After {}, it is {}'s turn.",
+                        "This run needs nothing from you. After {}, it is {}'s turn.",
                         list(&working),
                         list(&next)
                     ),

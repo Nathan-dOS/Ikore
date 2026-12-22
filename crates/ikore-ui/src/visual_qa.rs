@@ -43,6 +43,21 @@ pub(crate) enum VisualQaScenario {
     PipelinesDrawing,
     PipelinesEmpty,
     PipelinesRunForm,
+    // 4C: the quick card, the review of a checkpoint, the eight components and the sounds.
+    NeedsReview,
+    NeedsQuestion,
+    NeedsLoop,
+    NeedsConfirm,
+    NeedsWrite,
+    NeedsArchitecture,
+    NeedsEmpty,
+    Review,
+    ReviewNote,
+    ReviewLarge,
+    ReviewText,
+    ReviewClosed,
+    Components,
+    Sounds,
     /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core: no demonstration.
     PipelinesProject,
 }
@@ -71,6 +86,21 @@ impl VisualQaScenario {
             "4b-empty" => Some(Self::PipelinesEmpty),
             "4b-run-form" => Some(Self::PipelinesRunForm),
             "4b-project" => Some(Self::PipelinesProject),
+            "4c-needs" => Some(Self::NeedsReview),
+            "4c-needs-question" => Some(Self::NeedsQuestion),
+            "4c-needs-loop" => Some(Self::NeedsLoop),
+            "4c-needs-confirm" => Some(Self::NeedsConfirm),
+            "4c-needs-write" => Some(Self::NeedsWrite),
+            "4c-needs-architecture" => Some(Self::NeedsArchitecture),
+            "4c-needs-empty" => Some(Self::NeedsEmpty),
+            "4c-review" => Some(Self::Review),
+            "4c-review-note" => Some(Self::ReviewNote),
+            "4c-review-large" => Some(Self::ReviewLarge),
+            "4c-review-text" => Some(Self::ReviewText),
+            "4c-review-closed" => Some(Self::ReviewClosed),
+            "4c-components" => Some(Self::Components),
+            "4c-sounds" => Some(Self::Sounds),
+            "demo-4c" => Some(Self::PipelinesInside),
             _ => None,
         }
     }
@@ -98,6 +128,20 @@ impl VisualQaScenario {
             Self::PipelinesEmpty => "4b-empty",
             Self::PipelinesRunForm => "4b-run-form",
             Self::PipelinesProject => "4b-project",
+            Self::NeedsReview => "4c-needs",
+            Self::NeedsQuestion => "4c-needs-question",
+            Self::NeedsLoop => "4c-needs-loop",
+            Self::NeedsConfirm => "4c-needs-confirm",
+            Self::NeedsWrite => "4c-needs-write",
+            Self::NeedsArchitecture => "4c-needs-architecture",
+            Self::NeedsEmpty => "4c-needs-empty",
+            Self::Review => "4c-review",
+            Self::ReviewNote => "4c-review-note",
+            Self::ReviewLarge => "4c-review-large",
+            Self::ReviewText => "4c-review-text",
+            Self::ReviewClosed => "4c-review-closed",
+            Self::Components => "4c-components",
+            Self::Sounds => "4c-sounds",
         }
     }
 }
@@ -230,6 +274,17 @@ pub(crate) fn seed_offline_shell_fixture(model: &mut AppModel, cx: &mut Context<
     });
     model.work_panel.tab = crate::work_panel::WorkPanelTab::Execution;
     model.seed_pipelines_demo(false, cx);
+    // The run whose rounds are over waits in the sidebar too.
+    for entry in &mut model.projects_sidebar.projects {
+        for session in &mut entry.sessions {
+            if session.id == "exec-docs-9" {
+                session.status = ikore_core::persistence_service::SessionStatus::NeedsYou;
+                session.state = session.status.state();
+                entry.state = session.state;
+            }
+        }
+    }
+    model.needs_you.seed(crate::needs_you::demo::items());
     model.set_status_message("Session saved");
 }
 
@@ -483,6 +538,87 @@ impl AppModel {
                 self.open_pipeline_in_v4("security-review".into(), None, cx);
                 self.open_run_form("security-review", cx);
             }
+            VisualQaScenario::NeedsReview
+            | VisualQaScenario::NeedsQuestion
+            | VisualQaScenario::NeedsLoop
+            | VisualQaScenario::NeedsConfirm
+            | VisualQaScenario::NeedsWrite
+            | VisualQaScenario::NeedsArchitecture
+            | VisualQaScenario::NeedsEmpty => {
+                use crate::needs_you::demo::{BIG, LOOP, QUESTION, SMALL, architecture_items};
+                self.select_view(AppView::Agents, cx);
+                implementation(self, cx);
+                match scenario {
+                    VisualQaScenario::NeedsArchitecture => {
+                        self.needs_you.seed(architecture_items());
+                    }
+                    VisualQaScenario::NeedsEmpty => self.needs_you.seed(Vec::new()),
+                    _ => {}
+                }
+                let lit = match scenario {
+                    VisualQaScenario::NeedsReview => Some(BIG),
+                    VisualQaScenario::NeedsQuestion => Some(QUESTION),
+                    VisualQaScenario::NeedsLoop | VisualQaScenario::NeedsConfirm => Some(LOOP),
+                    VisualQaScenario::NeedsWrite => Some(SMALL),
+                    _ => None,
+                };
+                self.open_needs_you(lit.map(str::to_owned), cx);
+                let slug = match scenario {
+                    VisualQaScenario::NeedsConfirm => "stop",
+                    VisualQaScenario::NeedsWrite => "adjust",
+                    _ => "",
+                };
+                let choice = self.needs_you.lit_item().and_then(|item| {
+                    crate::needs_you::words::choices(item)
+                        .into_iter()
+                        .find(|choice| choice.slug == slug)
+                });
+                if let (Some(id), Some(choice)) = (lit, choice) {
+                    self.choose_need(id, choice, window, cx);
+                }
+            }
+            VisualQaScenario::Review
+            | VisualQaScenario::ReviewNote
+            | VisualQaScenario::ReviewLarge
+            | VisualQaScenario::ReviewText
+            | VisualQaScenario::ReviewClosed => {
+                self.select_view(AppView::Agents, cx);
+                implementation(self, cx);
+                self.open_need_review(crate::needs_you::demo::BIG, cx);
+                match scenario {
+                    VisualQaScenario::ReviewNote => {
+                        if let Some(at) = self.checkpoint_review.as_ref().and_then(|review| {
+                            review.rows.iter().rposition(|row| {
+                                matches!(row, crate::checkpoint_review::lines::Row::Line(_))
+                            })
+                        }) {
+                            self.note_on_row(at - 1, false, cx);
+                        }
+                    }
+                    VisualQaScenario::ReviewLarge => {
+                        if let Some(review) = self.checkpoint_review.as_mut() {
+                            review.files[0].body =
+                                crate::checkpoint_review::lines::Body::Guarded(Some(4_812));
+                        }
+                    }
+                    VisualQaScenario::ReviewText => {
+                        if let Some(review) = self.checkpoint_review.as_mut() {
+                            review.files.clear();
+                        }
+                    }
+                    VisualQaScenario::ReviewClosed => {
+                        self.needs_you.seed(Vec::new());
+                        self.review_follows_the_list(cx);
+                    }
+                    _ => {}
+                }
+            }
+            VisualQaScenario::Components => self.select_view(AppView::Learning, cx),
+            VisualQaScenario::Sounds => {
+                self.select_view(AppView::Agents, cx);
+                self.open_settings(Some(crate::settings::SettingsPage::General), cx);
+                self.open_settings_entry(crate::settings_search::entry_by_id("sounds"), cx);
+            }
             VisualQaScenario::PipelinesEmpty => {
                 self.select_view(AppView::Agents, cx);
                 self.pipelines_v4.tiles.clear();
@@ -492,4 +628,43 @@ impl AppModel {
         // A capture shows the screen at rest, not halfway through a flight.
         self.pipelines_v4.finish_flight();
     }
+}
+
+/// The eight components at 400 px and on a wide page, for the captures only.
+pub(crate) fn component_gallery(
+    model: &AppModel,
+    cx: &mut Context<AppModel>,
+) -> Option<gpui::AnyElement> {
+    use gpui::{div, prelude::*, px};
+    if model.visual_qa.as_ref()?.scenario != VisualQaScenario::Components {
+        return None;
+    }
+    let tree = crate::needs_you::demo::every_component();
+    let mut column = |id: &'static str, width: f32| {
+        let style = crate::component_tree::TreeStyle {
+            id,
+            width,
+            open: &model.needs_you.unfolded,
+            skip_title: false,
+            act: std::sync::Arc::new(|_, _, _, _| {}),
+        };
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .child(crate::component_tree::render_tree(&tree, &style, cx))
+    };
+    let (narrow, wide) = (column("gallery-400", 400.0), column("gallery-wide", 760.0));
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::surface())
+            .p(px(28.0))
+            .flex()
+            .gap(px(48.0))
+            .child(narrow)
+            .child(wide)
+            .into_any_element(),
+    )
 }

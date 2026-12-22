@@ -24,6 +24,8 @@ enum BenchmarkScenario {
     /// Feature 28 Sublayer 4B (`ADR-039`): unified Pipelines screen at scale
     /// (15 pipelines / ~120 blocks, thumbnails, overlay arrows, zoom flights).
     PipelinesV4Scale,
+    /// A large review and the quick card, over the `Pipelines` screen (`4C`, `OV11`).
+    ReviewLargeDiff,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -35,6 +37,7 @@ impl BenchmarkScenario {
             "agents-canvas-physics" => Some(Self::AgentsCanvas),
             "shell-single-page" => Some(Self::ShellSinglePage),
             "pipelines-v4-scale" => Some(Self::PipelinesV4Scale),
+            "review-large-diff" => Some(Self::ReviewLargeDiff),
             _ => None,
         }
     }
@@ -47,6 +50,7 @@ impl BenchmarkScenario {
             Self::AgentsCanvas => "agents-canvas-physics",
             Self::ShellSinglePage => "shell-single-page",
             Self::PipelinesV4Scale => "pipelines-v4-scale",
+            Self::ReviewLargeDiff => "review-large-diff",
         }
     }
 
@@ -59,6 +63,7 @@ impl BenchmarkScenario {
                 | Self::AgentsCanvas
                 | Self::ShellSinglePage
                 | Self::PipelinesV4Scale
+                | Self::ReviewLargeDiff
         )
     }
 }
@@ -182,6 +187,10 @@ impl FrameLatencyProbe {
     }
 
     /// The workload drives the v4 Pipelines screen at 15 pipelines / 120 blocks (`4B`).
+    pub(crate) fn drives_review(&self) -> bool {
+        self.scenario == BenchmarkScenario::ReviewLargeDiff
+    }
+
     pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {
         self.scenario == BenchmarkScenario::PipelinesV4Scale
     }

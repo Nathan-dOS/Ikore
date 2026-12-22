@@ -207,6 +207,15 @@ impl CanvasStage {
         self.drag = None;
     }
 
+    /// Puts the camera back where a visit left it (`N163`), as if it was moved there by hand.
+    pub(crate) fn put_back(&mut self, camera: Camera) {
+        self.flight = None;
+        self.next_flight = None;
+        self.camera = camera;
+        self.moved_by_hand = true;
+        self.placed_for = Some(self.size());
+    }
+
     /// Forgets the camera, so the next frame places it instead of flying (a project switch).
     pub(crate) fn reset(&mut self) {
         *self = Self {

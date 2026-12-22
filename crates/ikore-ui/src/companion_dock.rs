@@ -64,7 +64,6 @@ pub(crate) struct CompanionDockUi {
     pub windows: Vec<DockWindow>,
     pub pending: Vec<PendingDecision>,
     pub decisions_initialized: bool,
-    seen: HashSet<String>,
     pub error: Option<String>,
     pub persistence_error: Option<String>,
     pub layout_revision: u64,
@@ -83,6 +82,8 @@ pub(crate) struct CompanionDockUi {
     focus_subscription: Option<gpui::Subscription>,
     pub subscriptions: Vec<gpui::Subscription>,
     pub new_chat_pending: bool,
+    /// What the next new conversation starts written with (`N134`). It is not sent.
+    pub(crate) pending_text: Option<String>,
     pub(crate) shutting_down: bool,
     loaded: bool,
     in_flight: bool,
@@ -105,7 +106,6 @@ impl Default for CompanionDockUi {
             windows: Vec::new(),
             pending: Vec::new(),
             decisions_initialized: false,
-            seen: HashSet::new(),
             error: None,
             persistence_error: None,
             layout_revision: 0,
@@ -124,6 +124,7 @@ impl Default for CompanionDockUi {
             focus_subscription: None,
             subscriptions: Vec::new(),
             new_chat_pending: false,
+            pending_text: None,
             shutting_down: false,
             loaded: false,
             in_flight: false,
@@ -317,8 +318,9 @@ impl CompanionDockUi {
             .cloned()
             .collect()
     }
-    fn should_auto_open(&mut self, identity: &str) -> bool {
-        self.seen.insert(identity.to_owned()) && self.decisions_initialized
+    fn take_pending(&mut self, pending: Vec<PendingDecision>) {
+        self.decisions_initialized = true;
+        self.pending = pending;
     }
     fn layout(&self) -> CompanionDockLayout {
         CompanionDockLayout {
@@ -594,17 +596,9 @@ impl AppModel {
                                 model.persist_companion_layout(cx);
                             }
                         }
-                        for decision in &pending {
-                            if model.companion_dock.should_auto_open(&decision.id) {
-                                model.companion_dock.open_topic(
-                                    format!("decision:{}", decision.id),
-                                    None,
-                                    Some(decision.id.clone()),
-                                );
-                            }
-                        }
-                        model.companion_dock.decisions_initialized = true;
-                        model.companion_dock.pending = pending;
+                        // A new decision never opens the Companion: the app says it on the
+                        // counter, and the quick card answers it (ADR-039, `N242`).
+                        model.companion_dock.take_pending(pending);
                         model.companion_dock.loaded = true;
                         model.companion_dock.error = None;
                     }
@@ -1105,7 +1099,14 @@ impl AppModel {
         conversation: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let created = conversation.clone();
         if self.companion_dock.accept_created_chat(conversation) {
+            if let (Some(id), Some(text)) = (created, self.companion_dock.pending_text.take()) {
+                self.ensure_chat_composer(&id, cx);
+                if let Some(input) = self.chat_composer_inputs.get(&id).cloned() {
+                    input.update(cx, |input, cx| input.set_value(text, cx));
+                }
+            }
             self.persist_companion_layout(cx);
         }
     }
@@ -1890,7 +1891,6 @@ mod tests {
                 "Ctrl+Enter must not execute the primary flow behind the dock"
             );
             let decision = decision_fixture();
-            assert!(model.companion_dock.should_auto_open(&decision.id));
             model.companion_dock.open_topic(
                 format!("decision:{}", decision.id),
                 None,
@@ -2614,13 +2614,21 @@ mod tests {
         );
     }
 
+    /// The floating Companion never opens by itself (`N242`, ADR-039): the counter of the header
+    /// says what waits, and the quick card answers it.
     #[test]
-    fn pending_decisions_are_badges_on_restore_and_autoopen_only_once_later() {
+    fn a_new_decision_is_a_badge_and_never_opens_the_companion() {
         let mut dock = CompanionDockUi::default();
-        assert!(!dock.should_auto_open("first"));
-        dock.decisions_initialized = true;
-        assert!(dock.should_auto_open("second"));
-        dock.close("decision:second");
-        assert!(!dock.should_auto_open("second"));
+        dock.take_pending(vec![decision_fixture()]);
+        dock.take_pending(vec![
+            decision_fixture(),
+            PendingDecision {
+                id: "a-later-one".into(),
+                ..decision_fixture()
+            },
+        ]);
+        assert_eq!(dock.pending.len(), 2);
+        assert!(!dock.open);
+        assert!(dock.windows.is_empty());
     }
 }

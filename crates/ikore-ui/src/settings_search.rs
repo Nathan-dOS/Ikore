@@ -78,6 +78,14 @@ pub(crate) static ENTRIES: &[SettingsEntry] = &[
         "checkpoint hitl review auto open",
     ),
     entry(
+        "sounds",
+        P::General,
+        "Sounds",
+        "Sounds of the app",
+        "A short sound when something waits for you, when a run finishes and when a pipeline passes something to another. Nothing plays while you dictate a note.",
+        "sound volume mute silence audio notification checkpoint finished handoff",
+    ),
+    entry(
         "context-rail",
         P::General,
         "Layout",

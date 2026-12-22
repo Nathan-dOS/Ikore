@@ -8,6 +8,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, uniform_list,
 };
+use ikore_core::mediated_writes::Author;
 use ikore_core::persistence_service::{PublishedBefore, PublishedChange};
 use ikore_core::terminals::TerminalRun;
 use ikore_editor::{DiffMark, DiffRow, build_diff_rows, diff_stats};
@@ -63,6 +64,8 @@ pub(crate) enum DiffLine {
 pub(crate) struct FileChangeDiff {
     pub(crate) relative_path: String,
     pub(crate) lines: Vec<DiffLine>,
+    /// Who wrote each of `lines` last; `None` for what was there before (`N122`).
+    pub(crate) authors: Vec<Option<Author>>,
     pub(crate) added: usize,
     pub(crate) removed: usize,
     /// Why there is nothing to compare, when there is not.
@@ -85,7 +88,7 @@ pub(crate) enum DiffView {
 }
 
 /// The text a change replaced, or why it cannot be compared.
-fn replaced(change: &PublishedChange) -> Result<&str, &'static str> {
+pub(crate) fn replaced(change: &PublishedChange) -> Result<&str, &'static str> {
     match &change.before {
         PublishedBefore::Absent => Ok(""),
         PublishedBefore::Text(text) => Ok(text),
@@ -126,13 +129,29 @@ pub(crate) fn run_file_change(change: &PublishedChange) -> RunFileChange {
 }
 
 /// One published file as the Diff tab shows it.
-pub(crate) fn file_change_diff(change: &PublishedChange) -> FileChangeDiff {
+/// `authors` has one entry for each line of the published text.
+pub(crate) fn file_change_diff(
+    change: &PublishedChange,
+    authors: Option<&[Author]>,
+) -> FileChangeDiff {
     match replaced(change) {
         Ok(before) => {
             let stats = diff_stats(before, &change.after);
+            let numbered = unified(&build_diff_rows(before, &change.after), CONTEXT_LINES);
+            let written = numbered
+                .iter()
+                .map(|(line, number)| {
+                    let number = number.filter(|_| matches!(line, DiffLine::Added(_)))?;
+                    authors?
+                        .get(number.checked_sub(1)?)
+                        .filter(|author| **author != Author::Before)
+                        .cloned()
+                })
+                .collect();
             FileChangeDiff {
                 relative_path: change.relative_path.clone(),
-                lines: unified(&build_diff_rows(before, &change.after), CONTEXT_LINES),
+                authors: written,
+                lines: numbered.into_iter().map(|(line, _)| line).collect(),
                 added: stats.added,
                 removed: stats.removed,
                 note: None,
@@ -141,6 +160,7 @@ pub(crate) fn file_change_diff(change: &PublishedChange) -> FileChangeDiff {
         Err(note) => FileChangeDiff {
             relative_path: change.relative_path.clone(),
             lines: Vec::new(),
+            authors: Vec::new(),
             added: 0,
             removed: 0,
             note: Some(note),
@@ -149,8 +169,9 @@ pub(crate) fn file_change_diff(change: &PublishedChange) -> FileChangeDiff {
 }
 
 /// Side-by-side rows as unified lines: in each changed run, the removed lines
-/// then the added ones; unchanged lines only within `context` of a change.
-pub(crate) fn unified(rows: &[DiffRow], context: usize) -> Vec<DiffLine> {
+/// then the added ones; unchanged lines only within `context` of a change. Each comes with its
+/// number in the new text, when it is there.
+pub(crate) fn unified(rows: &[DiffRow], context: usize) -> Vec<(DiffLine, Option<usize>)> {
     let mut flat = Vec::with_capacity(rows.len());
     let mut removed = Vec::new();
     let mut added = Vec::new();
@@ -158,20 +179,20 @@ pub(crate) fn unified(rows: &[DiffRow], context: usize) -> Vec<DiffLine> {
         if row.left.mark == DiffMark::Neutral {
             flat.append(&mut removed);
             flat.append(&mut added);
-            flat.push(DiffLine::Context(row.right.text.clone()));
+            flat.push((DiffLine::Context(row.right.text.clone()), row.right.line));
             continue;
         }
         if row.left.line.is_some() {
-            removed.push(DiffLine::Removed(row.left.text.clone()));
+            removed.push((DiffLine::Removed(row.left.text.clone()), None));
         }
         if row.right.line.is_some() {
-            added.push(DiffLine::Added(row.right.text.clone()));
+            added.push((DiffLine::Added(row.right.text.clone()), row.right.line));
         }
     }
     flat.append(&mut removed);
     flat.append(&mut added);
     let mut shown = vec![false; flat.len()];
-    for (index, line) in flat.iter().enumerate() {
+    for (index, (line, _)) in flat.iter().enumerate() {
         if !matches!(line, DiffLine::Context(_)) {
             let end = (index + context).min(flat.len() - 1);
             shown[index.saturating_sub(context)..=end].fill(true);
@@ -182,7 +203,7 @@ pub(crate) fn unified(rows: &[DiffRow], context: usize) -> Vec<DiffLine> {
     for (line, shown) in flat.into_iter().zip(shown) {
         if shown {
             if skipped > 0 {
-                lines.push(DiffLine::Skipped(skipped));
+                lines.push((DiffLine::Skipped(skipped), None));
                 skipped = 0;
             }
             lines.push(line);
@@ -191,7 +212,7 @@ pub(crate) fn unified(rows: &[DiffRow], context: usize) -> Vec<DiffLine> {
         }
     }
     if skipped > 0 {
-        lines.push(DiffLine::Skipped(skipped));
+        lines.push((DiffLine::Skipped(skipped), None));
     }
     lines
 }
@@ -570,7 +591,10 @@ pub(crate) fn diff_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEleme
                     file.lines.len(),
                     cx.processor(move |_, range: std::ops::Range<usize>, _, _| {
                         range
-                            .filter_map(|index| file.lines.get(index).map(diff_line))
+                            .filter_map(|index| {
+                                let author = file.authors.get(index).and_then(Option::as_ref);
+                                Some(diff_line(index, file.lines.get(index)?, author))
+                            })
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -606,7 +630,7 @@ pub(crate) fn diff_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEleme
         .into_any_element()
 }
 
-fn diff_line(line: &DiffLine) -> AnyElement {
+fn diff_line(index: usize, line: &DiffLine, author: Option<&Author>) -> AnyElement {
     let (marker, text, color, background) = match line {
         DiffLine::Context(text) => (" ", text.clone(), theme::text_muted(), None),
         DiffLine::Removed(text) => ("-", text.clone(), theme::text(), Some(theme::danger_soft())),
@@ -636,6 +660,21 @@ fn diff_line(line: &DiffLine) -> AnyElement {
         .text_xs()
         .text_color(color)
         .when_some(background, |line, background| line.bg(background))
+        // The same strip as in the review of a checkpoint.
+        .child(
+            div()
+                .id(("work-diff-author", index))
+                .flex_shrink_0()
+                .w(px(3.0))
+                .h_full()
+                .when_some(author, |strip, author| {
+                    strip
+                        .bg(crate::checkpoint_review::page::author_color(author))
+                        .tooltip(crate::widgets::text_tooltip(
+                            crate::checkpoint_review::lines::author_detail(author),
+                        ))
+                }),
+        )
         .child(div().flex_shrink_0().w(px(10.0)).child(marker))
         .child(div().flex_1().min_w_0().truncate().child(text))
         .into_any_element()
@@ -690,7 +729,10 @@ mod tests {
     fn unified_lines_keep_context_and_fold_the_rest() {
         let before: String = (1..=20).map(|index| format!("line {index}\n")).collect();
         let after = before.replace("line 10\n", "line ten\n");
-        let diff = file_change_diff(&change(PublishedBefore::Text(before), &after, "applied"));
+        let diff = file_change_diff(
+            &change(PublishedBefore::Text(before), &after, "applied"),
+            None,
+        );
         assert_eq!((diff.added, diff.removed), (1, 1));
         let expected = [
             DiffLine::Skipped(6),
@@ -705,12 +747,45 @@ mod tests {
             DiffLine::Skipped(7),
         ];
         assert_eq!(diff.lines, expected);
-        let missing = file_change_diff(&change(
-            PublishedBefore::Unavailable("too_large".into()),
-            "x",
-            "applied",
-        ));
+        let missing = file_change_diff(
+            &change(
+                PublishedBefore::Unavailable("too_large".into()),
+                "x",
+                "applied",
+            ),
+            None,
+        );
         assert!(missing.lines.is_empty());
         assert_eq!(missing.note, Some("The replaced text was over 1 MiB"));
+    }
+
+    /// The lines the developer changed in "Edit and approve" are theirs, the rest of the change
+    /// is the agent's, and what was there before is nobody's (`N122`, `I42`).
+    #[test]
+    fn a_published_change_says_who_wrote_each_line() {
+        let agent = Author::Agent {
+            id: "code".into(),
+            name: "Code".into(),
+            version: String::new(),
+        };
+        let authors = [Author::Before, agent.clone(), Author::Developer];
+        let diff = file_change_diff(
+            &change(
+                PublishedBefore::Text("a\nb\n".into()),
+                "a\nB\nmine\n",
+                "applied",
+            ),
+            Some(&authors),
+        );
+        let written: Vec<_> = diff.lines.iter().zip(&diff.authors).collect();
+        assert_eq!(
+            written,
+            [
+                (&DiffLine::Context("a".into()), &None),
+                (&DiffLine::Removed("b".into()), &None),
+                (&DiffLine::Added("B".into()), &Some(agent)),
+                (&DiffLine::Added("mine".into()), &Some(Author::Developer)),
+            ]
+        );
     }
 }

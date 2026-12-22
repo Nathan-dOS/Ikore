@@ -5042,6 +5042,7 @@ fn a_stage_run_lists_its_changes_and_opens_them_in_the_diff_tab(cx: &mut TestApp
     model.update(visual, |m, cx| {
         m.work_panel.diff.as_mut().unwrap().view = DiffView::Loaded(Arc::new(FileChangeDiff {
             relative_path: "src/file_1.rs".into(),
+            authors: Vec::new(),
             lines: vec![
                 DiffLine::Skipped(4),
                 DiffLine::Context("fn kept() {}".into()),
