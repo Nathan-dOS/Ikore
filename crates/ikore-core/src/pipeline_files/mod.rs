@@ -171,6 +171,11 @@ fn sentence(message: &str) -> String {
     }
 }
 
+/// Canonical YAML serialization of a [`PipelineFileV1`] for UI size validation and saves (`4B`).
+pub fn serialize_pipeline_yaml(file: &PipelineFileV1) -> Result<String, String> {
+    serde_yaml::to_string(file).map_err(|e| format!("Failed to serialize pipeline YAML: {e}"))
+}
+
 /// Reads one pipeline file strictly. Any problem refuses the whole file and lists every
 /// semantic and graph violation, each with its line (`N98`, `I20`, `N51` rule 1).
 pub fn parse_pipeline_file(bytes: &[u8]) -> Result<ParsedPipelineFile, Vec<PipelineFileProblem>> {

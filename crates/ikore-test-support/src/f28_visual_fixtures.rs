@@ -142,6 +142,26 @@ pub fn seed_ui_preferences(
         .map_err(|e| e.to_string())
 }
 
+/// Persists local-only 4B grid/canvas layout (`N182`) and personal Skills Chest (`4B` §4.1)
+/// into an isolated `PersistenceService` without writing anything into repository YAML.
+pub fn seed_pipelines_4b_local_preferences(
+    persistence: &PersistenceService,
+    project_id: &str,
+) -> Result<(), String> {
+    persistence
+        .set_ui_preference(
+            &format!("ui.pipelines_layout.{project_id}"),
+            r#"{"tileCells":{"create-feature":[0,0],"implementation":[1,0],"release-audit":[2,0],"bugfix":[0,1],"docs-sync":[1,1],"drawing:architecture":[2,1]},"nodePositions":{}}"#,
+        )
+        .map_err(|e| e.to_string())?;
+    persistence
+        .set_ui_preference(
+            "ui.skills_chest.v1",
+            r#"{"skills":[{"id":"fixture-skill-1","name":"Strict diff checklist","body":"Inspect modified contracts and verify zero unrelated file edits.","updatedAt":"2026-12-21T00:00:00Z"}]}"#,
+        )
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

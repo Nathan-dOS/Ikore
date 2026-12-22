@@ -274,9 +274,35 @@ impl AppModel {
             cx.notify();
             return true;
         }
+        if self.pipelines_v4.would_reformat.is_some() {
+            self.cancel_would_reformat_v4(cx);
+            return true;
+        }
+        if self.pipelines_v4.staged_edit_approve.is_some() {
+            self.pipelines_v4.staged_edit_approve = None;
+            cx.notify();
+            return true;
+        }
+        if self.pipelines_v4.resource_confirm.is_some() {
+            self.pipelines_v4.resource_confirm = None;
+            cx.notify();
+            return true;
+        }
         if self.resolution.read(cx).expanded.is_some() {
             self.resolution.update(cx, |r, _| r.expanded = None);
             cx.notify();
+            return true;
+        }
+        // 2b. Zoom out of zoomed-in pipeline/drawing back to Pipelines overview (`N175`)
+        if self.active_view() == AppView::Agents
+            && self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas
+            && !matches!(
+                self.pipelines_v4.zoom,
+                crate::pipelines_v4::PipelinesZoom::Overview
+            )
+        {
+            let w = f32::from(window.viewport_size().width);
+            self.zoom_out_pipelines_v4(w, cx);
             return true;
         }
         // 3. Home reverse zoom (`N238`)
@@ -898,6 +924,18 @@ fn top_breadcrumb_line(
                         } else {
                             theme::text()
                         })
+                        .when(has_sub_item && active == AppView::Agents, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(|model, _, window, cx| {
+                                    let w = f32::from(window.viewport_size().width);
+                                    model.select_pipelines_tab(
+                                        crate::pipelines_v4::PipelinesTab::Canvas,
+                                        cx,
+                                    );
+                                    model.zoom_out_pipelines_v4(w, cx);
+                                }))
+                        })
                         .child(active.short_label()),
                 )
                 .when_some(sub_item, |row, item| {
@@ -1027,15 +1065,37 @@ fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App) -> Option<
             }
         }),
         AppView::Agents => {
-            let agents = model.agents.read(cx);
-            agents.selected_pipeline.as_ref().and_then(|id| {
-                agents
-                    .pipelines
-                    .pipelines
-                    .iter()
-                    .find(|p| &p.id == id)
-                    .map(|p| p.name.clone())
-            })
+            if model.pipelines_v4.has_v4_workspace() {
+                match model.pipelines_v4.active_tab {
+                    crate::pipelines_v4::PipelinesTab::Terminals => Some("Terminals".into()),
+                    crate::pipelines_v4::PipelinesTab::Resources => Some("Resources".into()),
+                    crate::pipelines_v4::PipelinesTab::Canvas => match &model.pipelines_v4.zoom {
+                        crate::pipelines_v4::PipelinesZoom::Overview => None,
+                        crate::pipelines_v4::PipelinesZoom::InsidePipeline {
+                            pipeline_id, ..
+                        } => model
+                            .pipelines_v4
+                            .tile(pipeline_id)
+                            .map(|t| t.title.clone())
+                            .or_else(|| Some(pipeline_id.clone())),
+                        crate::pipelines_v4::PipelinesZoom::InsideDrawing { drawing_id } => model
+                            .pipelines_v4
+                            .tile(drawing_id)
+                            .map(|t| t.title.clone())
+                            .or_else(|| Some("Architecture".into())),
+                    },
+                }
+            } else {
+                let agents = model.agents.read(cx);
+                agents.selected_pipeline.as_ref().and_then(|id| {
+                    agents
+                        .pipelines
+                        .pipelines
+                        .iter()
+                        .find(|p| &p.id == id)
+                        .map(|p| p.name.clone())
+                })
+            }
         }
         AppView::Workspace => model
             .workspace
@@ -1739,9 +1799,9 @@ fn rail_action_button(
 }
 
 fn content_panel(
-    model: &AppModel,
+    model: &mut AppModel,
     active: AppView,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     match active {
@@ -1753,7 +1813,7 @@ fn content_panel(
         AppView::Chat => chat_panel(model, cx),
         AppView::Notes => crate::notes_view::notes_panel(model, cx),
         AppView::Canvas => crate::canvas_view::canvas_panel(model, cx),
-        AppView::Agents => agents_panel(model, cx),
+        AppView::Agents => agents_panel(model, window, cx),
         AppView::Learning => crate::learning_view::learning_panel(model, cx),
         AppView::Logs => logs_panel(model, cx),
     }

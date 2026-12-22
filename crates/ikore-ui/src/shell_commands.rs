@@ -825,6 +825,11 @@ impl AppModel {
         let active = self.active_branch_name(cx);
         self.inspected_branch = branch.filter(|b| active.as_deref() != Some(b.as_str()));
         self.capture_current_project_place(cx);
+        if self.core.is_some() {
+            self.refresh_pipelines_v4(cx);
+        } else {
+            self.recompute_v4_preflight(cx);
+        }
         cx.notify();
     }
 

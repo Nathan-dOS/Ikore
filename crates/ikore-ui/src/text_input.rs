@@ -47,8 +47,12 @@ pub(crate) fn register_text_input_keybindings(cx: &mut App) {
         KeyBinding::new("end", MoveToEnd, Some("NativeTextInput")),
         KeyBinding::new("enter", Submit, Some("ChatComposer")),
         KeyBinding::new("shift-enter", InsertNewline, Some("ChatComposer")),
+        KeyBinding::new("enter", InsertNewline, Some("MultilineEditor")),
+        KeyBinding::new("shift-enter", InsertNewline, Some("MultilineEditor")),
         KeyBinding::new("up", MoveUp, Some("ChatComposer")),
         KeyBinding::new("down", MoveDown, Some("ChatComposer")),
+        KeyBinding::new("up", MoveUp, Some("MultilineEditor")),
+        KeyBinding::new("down", MoveDown, Some("MultilineEditor")),
     ]);
 }
 
@@ -63,6 +67,9 @@ pub(crate) struct NativeTextInput {
     last_line: Option<ShapedLine>,
     scroll_x: Pixels,
     multiline: bool,
+    /// When true, plain `Enter` inserts a newline instead of emitting `Submit` (used by
+    /// multiline prompt/instructions editors rather than chat composers).
+    enter_inserts_newline: bool,
     /// Rows a multiline input grows to before it scrolls internally. Six suits
     /// a chat composer; a field holding a written answer needs more.
     max_rows: usize,
@@ -91,6 +98,7 @@ impl NativeTextInput {
             last_line: None,
             scroll_x: px(0.0),
             multiline: false,
+            enter_inserts_newline: false,
             max_rows: 6,
             rows: Vec::new(),
             scroll_y: px(0.0),
@@ -115,6 +123,13 @@ impl NativeTextInput {
 
     pub(crate) fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    /// Configures a multiline field so plain `Enter` inserts a newline instead of submitting.
+    pub(crate) fn enter_inserts_newline(mut self) -> Self {
+        self.multiline = true;
+        self.enter_inserts_newline = true;
         self
     }
 
@@ -208,6 +223,44 @@ impl NativeTextInput {
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_value(String::new(), cx);
+    }
+
+    /// Returns the currently selected text snippet (empty if the caret has no range).
+    pub(crate) fn selected_snippet(&self) -> String {
+        self.selected_text()
+    }
+
+    /// Returns true when a non-empty text range is currently selected.
+    pub(crate) fn has_selection(&self) -> bool {
+        let range = self.bounded_range(self.selection.clone());
+        range.start != range.end
+    }
+
+    /// Inserts `text` at the caret or replaces the active selection, normalizing line breaks.
+    pub(crate) fn insert_or_replace_at_selection(&mut self, text: &str, cx: &mut Context<Self>) {
+        let normalized = self.normalize(text);
+        self.replace_range(self.selection.clone(), &normalized);
+        self.follow_caret = true;
+        cx.notify();
+    }
+
+    /// Sets the active selection using UTF-8 byte indices (clamped to char boundaries).
+    #[allow(dead_code)]
+    pub(crate) fn set_selection_utf8(&mut self, byte_range: Range<usize>, cx: &mut Context<Self>) {
+        let clamp_boundary = |idx: usize| -> usize {
+            let mut b = idx.min(self.value.len());
+            while b > 0 && !self.value.is_char_boundary(b) {
+                b -= 1;
+            }
+            b
+        };
+        let s = clamp_boundary(byte_range.start);
+        let e = clamp_boundary(byte_range.end.max(s));
+        let start_u16 = self.value[..s].encode_utf16().count();
+        let end_u16 = self.value[..e].encode_utf16().count();
+        self.selection = start_u16..end_u16;
+        self.reset_caret_affinity();
+        cx.notify();
     }
 
     fn utf16_len(&self) -> usize {
@@ -498,8 +551,11 @@ impl Render for NativeTextInput {
             .key_context("NativeTextInput")
             .track_focus(&self.focus_handle(cx))
             .when(!self.multiline, |d| d.h(px(40.0)))
-            .when(self.multiline, |d| {
+            .when(self.multiline && !self.enter_inserts_newline, |d| {
                 d.key_context("NativeTextInput ChatComposer").py(px(8.0))
+            })
+            .when(self.multiline && self.enter_inserts_newline, |d| {
+                d.key_context("NativeTextInput MultilineEditor").py(px(8.0))
             })
             .flex_shrink_0()
             .w_full()
