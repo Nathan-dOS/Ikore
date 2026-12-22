@@ -485,7 +485,7 @@ pub(super) fn role_context(
         result.push_str("Every task declares touchedModules (objects with scope parts or regions and name) and newDependencies (scope, from, to). Each dependency starts in a declared module. Use [] when no new dependencies are needed.\n");
     }
     if role == AMBER {
-        result.push_str("For architectural placement include placementOptions (label, consequence, recommended, touchedModules, newDependencies). For a developer-requested rule break, include requestedBreaks (ruleId, developerInput quoted verbatim).\n");
+        result.push_str("For architectural placement include placementOptions (label, consequence, recommended, touchedModules, newDependencies). For a developer-requested rule break, include requestedBreaks (ruleId, developerInput quoted verbatim). Both are top-level fields of the Brief, beside technicalDirection and never inside it.\n");
     }
     if role == SEXTANT {
         if ctx.base != Base::A {
