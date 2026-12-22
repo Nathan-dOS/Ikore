@@ -255,7 +255,6 @@ impl AppModel {
             let real = scenario == VisualQaScenario::PipelinesProject;
             if !real {
                 let core = self.detach_core();
-                self.sky.backend = None;
                 if let Some(qa) = self.visual_qa.as_mut() {
                     qa.core = core;
                 }

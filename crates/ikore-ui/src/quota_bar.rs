@@ -790,7 +790,9 @@ pub(crate) fn header_pill(model: &AppModel, cx: &mut Context<AppModel>) -> Optio
             })
             .cursor_pointer()
             .hover(|style| style.bg(theme::surface_hover()))
-            .tooltip(crate::widgets::text_tooltip(tooltip))
+            .when(!open, |pill| {
+                pill.tooltip(crate::widgets::text_tooltip(tooltip))
+            })
             .on_click(cx.listener(|model, _: &gpui::ClickEvent, window, cx| {
                 model.toggle_quota_popover(window, cx);
             }))
