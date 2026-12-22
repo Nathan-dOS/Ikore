@@ -470,6 +470,73 @@ pub(crate) struct BranchSwitcherState {
     pub(crate) preview: Option<SkyBranchSwitchPreviewView>,
     pub(crate) preview_refusal: Option<String>,
     pub(crate) switching: bool,
+    /// The choice the keyboard is on, among those the text leaves.
+    pub(crate) cursor: usize,
+    query: String,
+    /// Where the branch is written in the line at the top: the menu opens under it.
+    pub(crate) anchor: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// The field takes the keyboard when the menu opens, and gives it back when it closes.
+    pub(crate) takes_focus: bool,
+    pub(crate) return_focus: Option<gpui::FocusHandle>,
+}
+
+const NO_REPOSITORY: &str = "There is no Git repository behind this project.";
+
+/// What the branch menu offers for the text in its field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BranchChoice {
+    Local(String),
+    Remote(String),
+    Create(String),
+}
+
+impl BranchSwitcherState {
+    /// The branches that have the text in their names, the current one first, then the new
+    /// branch the text would name.
+    pub(crate) fn choices(&self) -> Vec<BranchChoice> {
+        let Some(inventory) = &self.inventory else {
+            return self
+                .new_name()
+                .map(BranchChoice::Create)
+                .into_iter()
+                .collect();
+        };
+        let query = self.query.trim().to_lowercase();
+        let matches = |name: &&String| name.to_lowercase().contains(&query);
+        let current = &inventory.current_branch;
+        let mut choices: Vec<BranchChoice> = std::iter::once(current)
+            .filter(|name| inventory.local_branches.contains(*name))
+            .chain(
+                inventory
+                    .local_branches
+                    .iter()
+                    .filter(|name| *name != current),
+            )
+            .filter(matches)
+            .cloned()
+            .map(BranchChoice::Local)
+            .collect();
+        choices.extend(
+            inventory
+                .remote_branches
+                .iter()
+                .filter(matches)
+                .cloned()
+                .map(BranchChoice::Remote),
+        );
+        choices.extend(
+            self.new_name()
+                .filter(|name| !inventory.local_branches.contains(name))
+                .map(BranchChoice::Create),
+        );
+        choices
+    }
+
+    /// The text as the name of a branch: Git takes no spaces.
+    fn new_name(&self) -> Option<String> {
+        let name = self.query.split_whitespace().collect::<Vec<_>>().join("-");
+        (!name.is_empty()).then_some(name)
+    }
 }
 
 /// UI state for Sky surfaces inside `AppModel`.
@@ -1768,12 +1835,22 @@ impl AppModel {
             cx.notify();
             return;
         }
+        self.close_dropdown(cx);
         self.sky.branch_switcher.dropdown_open = true;
+        self.sky.branch_switcher.takes_focus = true;
+        self.sky.branch_switcher.cursor = 0;
         self.sky.branch_switcher.new_branch_error = None;
         if self.sky.branch_switcher.new_branch_input.is_none() {
-            let input = cx.new(|cx| NativeTextInput::new("New branch name", cx));
-            cx.observe(&input, |model, _, cx| {
-                model.sky.branch_switcher.new_branch_error = None;
+            let input =
+                cx.new(|cx| NativeTextInput::new("Find a branch or name a new one", cx).bare());
+            cx.observe(&input, |model, input, cx| {
+                let query = input.read(cx).value().to_owned();
+                let switcher = &mut model.sky.branch_switcher;
+                if switcher.query != query {
+                    switcher.query = query;
+                    switcher.cursor = 0;
+                    switcher.new_branch_error = None;
+                }
                 cx.notify();
             })
             .detach();
@@ -1813,15 +1890,41 @@ impl AppModel {
         cx.notify();
     }
 
-    pub(crate) fn submit_sky_new_branch(&mut self, cx: &mut Context<Self>) {
-        let name = self
-            .sky
-            .branch_switcher
-            .new_branch_input
+    /// Moves the keyboard along the choices of the branch menu.
+    pub(crate) fn step_sky_branch_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
+        let last = self.sky.branch_switcher.choices().len().saturating_sub(1);
+        let cursor = &mut self.sky.branch_switcher.cursor;
+        *cursor = cursor.saturating_add_signed(step).min(last);
+        cx.notify();
+    }
+
+    /// Goes to a branch, or creates it: either way a preview comes before anything changes.
+    pub(crate) fn take_sky_branch(&mut self, choice: BranchChoice, cx: &mut Context<Self>) {
+        let switcher = &self.sky.branch_switcher;
+        if switcher.loading {
+            return;
+        }
+        let current = switcher
+            .inventory
             .as_ref()
-            .map(|input| input.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        self.create_and_preview_sky_branch(name, cx);
+            .map(|inventory| inventory.current_branch.clone());
+        match choice {
+            BranchChoice::Local(name) if Some(&name) == current.as_ref() => {
+                self.close_sky_branch_dropdown(cx);
+            }
+            BranchChoice::Local(name) | BranchChoice::Remote(name) => {
+                self.prepare_sky_branch_switch(name, cx);
+            }
+            BranchChoice::Create(name) => self.create_and_preview_sky_branch(name, cx),
+        }
+    }
+
+    /// Takes the choice the keyboard is on.
+    pub(crate) fn take_sky_branch_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let switcher = &self.sky.branch_switcher;
+        if let Some(choice) = switcher.choices().get(switcher.cursor).cloned() {
+            self.take_sky_branch(choice, cx);
+        }
     }
 
     pub(crate) fn create_and_preview_sky_branch(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1835,6 +1938,8 @@ impl AppModel {
             return;
         };
         let Some(backend) = self.sky.backend.clone() else {
+            self.sky.branch_switcher.new_branch_error = Some(NO_REPOSITORY.into());
+            cx.notify();
             return;
         };
         self.sky.branch_switcher.new_branch_error = None;
@@ -1893,6 +1998,8 @@ impl AppModel {
             return;
         };
         let Some(backend) = self.sky.backend.clone() else {
+            self.sky.branch_switcher.new_branch_error = Some(NO_REPOSITORY.into());
+            cx.notify();
             return;
         };
         self.sky.branch_switcher.dropdown_open = false;

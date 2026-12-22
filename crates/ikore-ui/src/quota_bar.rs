@@ -836,22 +836,77 @@ pub(crate) fn popover(
         .clone();
     let now = Utc::now();
     let loading = model.quota.loading;
+    let actions = [
+        crate::widgets::icon_button(
+            "quota-refresh",
+            Icon::RotateCw,
+            if loading { "Checking…" } else { "Refresh" },
+            false,
+            None,
+            !loading,
+            cx,
+            |model, _, cx| model.refresh_quota(true, cx),
+        ),
+        crate::widgets::icon_button(
+            "quota-close",
+            Icon::X,
+            crate::widgets::Tooltip::new("Close"),
+            false,
+            None,
+            true,
+            cx,
+            |model, window, cx| model.toggle_quota_popover(window, cx),
+        ),
+    ];
     let mut panel = div()
-        .id("quota-popover")
+        .id("quota-list")
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(16.0))
+        .pb(px(14.0))
+        .flex()
+        .flex_col();
+    let part = |first: bool| {
+        div().flex_shrink_0().py(px(12.0)).when(!first, |part| {
+            part.border_t_1().border_color(theme::border())
+        })
+    };
+    match model.quota.overview.clone() {
+        Some(overview) => {
+            for quota in &overview.backends {
+                if let Some(disclosure) = &quota.disclosure {
+                    panel =
+                        panel.child(div().pt(px(12.0)).child(disclosure_banner(disclosure, cx)));
+                }
+            }
+            for (index, quota) in overview.backends.iter().enumerate() {
+                panel = panel.child(part(index == 0).child(backend_section(quota, "popover", now)));
+            }
+            panel = panel.child(
+                part(false)
+                    .text_xs()
+                    .text_color(theme::text_subtle())
+                    .child("Figures come from each CLI or its provider; the marker on a bar is how much of the window has passed. Settings › Connections lists the sources."),
+            );
+        }
+        None => {
+            panel = panel.child(part(true).text_xs().text_color(theme::text_muted()).child(
+                if loading {
+                    "Checking plan usage…"
+                } else {
+                    "No plan usage checked yet."
+                },
+            ));
+        }
+    }
+    let sheet = crate::sheet::look(div())
         .debug_selector(|| "quota-popover".into())
         .track_focus(&focus)
         .w(width)
         .max_h((viewport.height - top - px(40.0)).max(px(120.0)))
-        .overflow_y_scroll()
-        .p_3()
+        .overflow_hidden()
         .flex()
         .flex_col()
-        .gap_3()
-        .rounded_lg()
-        .shadow_lg()
-        .bg(theme::surface_raised())
-        .border_1()
-        .border_color(theme::border())
         .occlude()
         .on_mouse_down_out(cx.listener(|model, _, window, cx| {
             model.toggle_quota_popover(window, cx);
@@ -865,73 +920,11 @@ pub(crate) fn popover(
                 }
             }),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Plan usage"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(crate::widgets::icon_button(
-                            "quota-refresh",
-                            Icon::RotateCw,
-                            if loading { "Checking…" } else { "Refresh" },
-                            false,
-                            None,
-                            !loading,
-                            cx,
-                            |model, _, cx| model.refresh_quota(true, cx),
-                        ))
-                        .child(crate::widgets::icon_button(
-                            "quota-close",
-                            Icon::X,
-                            crate::widgets::Tooltip::new("Close"),
-                            false,
-                            None,
-                            true,
-                            cx,
-                            |model, window, cx| model.toggle_quota_popover(window, cx),
-                        )),
-                ),
-        );
-    match model.quota.overview.clone() {
-        Some(overview) => {
-            for quota in &overview.backends {
-                if let Some(disclosure) = &quota.disclosure {
-                    panel = panel.child(disclosure_banner(disclosure, cx));
-                }
-            }
-            for quota in &overview.backends {
-                panel = panel.child(backend_section(quota, "popover", now));
-            }
-            panel = panel.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_subtle())
-                    .child("Figures come from each CLI or its provider; the marker on a bar is how much of the window has passed. Settings › Connections lists the sources."),
-            );
-        }
-        None => {
-            panel = panel.child(div().text_xs().text_color(theme::text_muted()).child(
-                if loading {
-                    "Checking plan usage…"
-                } else {
-                    "No plan usage checked yet."
-                },
-            ));
-        }
-    }
+        .child(crate::sheet::head("Plan usage").children(actions))
+        .child(panel);
+    let sheet = crate::sheet::arrive("quota-popover-arrives", sheet);
     Some(
-        deferred(div().absolute().top(top).right(right).child(panel))
+        deferred(div().absolute().top(top).right(right).child(sheet))
             .with_priority(15)
             .into_any_element(),
     )

@@ -719,7 +719,7 @@ impl Render for AppModel {
             })
             .children(self.command_palette_overlay(window, cx))
             .children(self.settings_modal_overlay(window, cx))
-            .children(crate::sky_view::branch_switcher_overlay(self, cx))
+            .children(crate::sky_view::branch_switcher_overlay(self, window, cx))
             .children(self.safety_surface(cx))
     }
 }
@@ -862,11 +862,14 @@ fn top_breadcrumb_line(
                             .flex()
                             .items_center()
                             .gap_1()
-                            .tooltip(crate::widgets::text_tooltip(if readonly {
-                                "You are looking at another branch. Click to go back to yours."
-                            } else {
-                                "Current branch. Click to change it."
-                            }))
+                            // An open menu speaks for itself.
+                            .when(!model.sky.branch_switcher.dropdown_open, |b| {
+                                b.tooltip(crate::widgets::text_tooltip(if readonly {
+                                    "You are looking at another branch. Click to go back to yours."
+                                } else {
+                                    "Current branch. Click to change it."
+                                }))
+                            })
                             .on_click(cx.listener(move |model, _, window, cx| {
                                 if readonly {
                                     model.dispatch_ui_command(
@@ -876,6 +879,7 @@ fn top_breadcrumb_line(
                                         cx,
                                     );
                                 } else {
+                                    model.sky.branch_switcher.return_focus = window.focused(cx);
                                     model.dispatch_ui_command(
                                         UiCommand::ToggleBranchDropdown,
                                         "topline-branch",
@@ -884,6 +888,19 @@ fn top_breadcrumb_line(
                                     );
                                 }
                             }))
+                            .relative()
+                            .child({
+                                let anchor = model.sky.branch_switcher.anchor.clone();
+                                gpui::canvas(
+                                    move |bounds, _, _| anchor.set(bounds),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0()
+                            })
+                            .when(model.sky.branch_switcher.dropdown_open, |b| {
+                                b.bg(theme::surface_hover())
+                            })
                             .child(crate::animated_icon::AnimatedIcon::interactive(
                                 "topline-branch-icon",
                                 Icon::GitBranch,
@@ -1098,7 +1115,7 @@ fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App) -> Option<
     }
 }
 
-/// The informational header: brand and project on the left, live execution readout in the centre,
+/// The informational header: live execution readout in the centre,
 /// and Needs-you + Command palette + quota + health + notifications on the right.
 fn header(
     model: &AppModel,
@@ -1106,18 +1123,7 @@ fn header(
     window: &Window,
     cx: &mut Context<AppModel>,
 ) -> impl IntoElement {
-    let now_busy = !model.pulsations.read(cx).active_jobs.is_empty();
     let needs_you = model.total_needs_you_count(cx);
-    let project = model
-        .workspace
-        .read(cx)
-        .root_path
-        .as_ref()
-        .and_then(|root| {
-            std::path::Path::new(root.as_ref())
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        });
     div()
         .id("header")
         .debug_selector(|| "header".into())
@@ -1128,47 +1134,7 @@ fn header(
         .gap_3()
         .px_3()
         .bg(theme::canvas())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .id("header-brand")
-                        .debug_selector(|| "header-brand".into())
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(crate::animated_icon::status_glyph(
-                            "brand-sphere",
-                            crate::animated_icon::StatusGlyph::Brand { busy: now_busy },
-                            px(14.0),
-                            theme::accent(),
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::BOLD)
-                                .child("IKORE"),
-                        ),
-                )
-                .when_some(project, |left, name| {
-                    left.child(
-                        div()
-                            .id("header-project")
-                            .debug_selector(|| "header-project".into())
-                            .min_w_0()
-                            .text_size(px(13.0))
-                            .text_color(theme::text_muted())
-                            .text_ellipsis()
-                            .child(format!("· {name}")),
-                    )
-                }),
-        )
+        .child(div().flex_1().min_w_0())
         .child(
             div()
                 .flex_initial()

@@ -85,6 +85,7 @@ pub(crate) struct NativeTextInput {
     leading_inset: Pixels,
     /// The size of a panel: smaller text and lines than a form.
     compact: bool,
+    bare: bool,
 }
 
 impl gpui::EventEmitter<Submit> for NativeTextInput {}
@@ -113,7 +114,15 @@ impl NativeTextInput {
             preferred_column: None,
             leading_inset: px(0.0),
             compact: false,
+            bare: false,
         }
+    }
+
+    /// No box of its own: the field is a line of the sheet it is in.
+    pub(crate) fn bare(mut self) -> Self {
+        self.compact = true;
+        self.bare = true;
+        self
     }
 
     /// Text of 13 px in lines of 19: the density of the side panels.
@@ -609,14 +618,16 @@ impl Render for NativeTextInput {
             .overflow_hidden()
             .pl(if self.compact { px(9.0) } else { px(12.0) } + self.leading_inset)
             .pr(if self.compact { px(9.0) } else { px(12.0) })
-            .rounded_md()
-            .border_1()
-            .border_color(if self.focus_handle.is_focused(window) {
-                theme::accent()
-            } else {
-                theme::border_strong()
+            .when(!self.bare, |d| {
+                d.rounded_md()
+                    .border_1()
+                    .border_color(if self.focus_handle.is_focused(window) {
+                        theme::accent()
+                    } else {
+                        theme::border_strong()
+                    })
+                    .bg(theme::surface())
             })
-            .bg(theme::surface())
             .text_color(theme::text())
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))

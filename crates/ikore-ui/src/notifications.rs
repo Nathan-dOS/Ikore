@@ -309,19 +309,59 @@ impl AppModel {
             let history = self.notifications.queue.history();
             let sky_cards = crate::sky_view::actionable_notice_cards(self, "bell", cx);
             let empty = history.is_empty() && sky_cards.is_empty();
-            let panel = div()
-                .id("notification-history")
+            let close = crate::widgets::icon_button(
+                "notifications-close",
+                crate::icons::Icon::X,
+                crate::widgets::Tooltip::new("Close"),
+                false,
+                None,
+                true,
+                cx,
+                |m, window, cx| m.toggle_notification_history(window, cx),
+            );
+            let last = history.len().saturating_sub(1);
+            let list = div()
+                .id("notification-list")
+                .min_h_0()
+                .overflow_y_scroll()
+                .py(px(8.0))
+                .flex()
+                .flex_col()
+                .when(empty, |d| {
+                    d.child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(14.0))
+                            .text_size(px(13.0))
+                            .text_color(theme::text_muted())
+                            .child("No notifications in this project"),
+                    )
+                })
+                .when(!sky_cards.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(12.0))
+                            .pb(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(sky_cards),
+                    )
+                })
+                .children(
+                    history
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| notification_line(n, i == 0, i == last, cx)),
+                );
+            let sheet = crate::sheet::look(div())
                 .debug_selector(|| "notification-history".into())
                 .track_focus(&focus)
                 .w(width)
                 .max_h((viewport.height - top - px(40.0)).max(px(100.0)))
-                .overflow_y_scroll()
-                .p_3()
-                .rounded_lg()
-                .shadow_lg()
-                .bg(theme::surface_raised())
-                .border_1()
-                .border_color(theme::border())
+                .overflow_hidden()
+                .flex()
+                .flex_col()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|m, _, window, cx| {
                     m.toggle_notification_history(window, cx);
@@ -333,36 +373,10 @@ impl AppModel {
                         cx.stop_propagation();
                     }
                 }))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .child("Notifications")
-                        .child(crate::widgets::icon_button(
-                            "notifications-close",
-                            crate::icons::Icon::X,
-                            crate::widgets::Tooltip::new("Close"),
-                            false,
-                            None,
-                            true,
-                            cx,
-                            |m, window, cx| m.toggle_notification_history(window, cx),
-                        )),
-                )
-                .when(empty, |d| {
-                    d.child(
-                        div()
-                            .py_3()
-                            .text_color(theme::text_muted())
-                            .child("No notifications in this project"),
-                    )
-                })
-                .when(!sky_cards.is_empty(), |d| {
-                    d.child(div().mt_2().flex().flex_col().gap_1p5().children(sky_cards))
-                })
-                .children(history.iter().map(|n| notification_card(n, true, cx)));
-            return deferred(div().absolute().top(top).right(right_inset).child(panel))
+                .child(crate::sheet::head("Notifications").child(close))
+                .child(list);
+            let sheet = crate::sheet::arrive("notification-history-arrives", sheet);
+            return deferred(div().absolute().top(top).right(right_inset).child(sheet))
                 .with_priority(15)
                 .into_any_element();
         }
@@ -430,92 +444,133 @@ impl AppModel {
                 .top(top - px(if reduced { 0.0 } else { 8.0 * (1.0 - opacity) }))
                 .w(width)
                 .opacity(opacity)
-                .shadow_lg()
                 .occlude()
-                .child(notification_card(&notice, false, cx)),
+                .child(notification_toast(&notice, cx)),
         )
         .with_priority(5)
         .into_any_element()
     }
 }
 
-fn notification_card(
-    notice: &HeaderNotice,
-    history: bool,
-    cx: &mut Context<AppModel>,
-) -> AnyElement {
-    let color = match notice.kind {
-        HeaderNoticeKind::Notice => theme::accent(),
-        HeaderNoticeKind::Warning => theme::warning(),
-        HeaderNoticeKind::Error => theme::danger(),
-    };
+const fn notice_color(kind: HeaderNoticeKind) -> fn() -> gpui::Rgba {
+    match kind {
+        HeaderNoticeKind::Notice => theme::accent,
+        HeaderNoticeKind::Warning => theme::warning,
+        HeaderNoticeKind::Error => theme::danger,
+    }
+}
+
+/// What happened, what it says and what can be done about it.
+fn notice_words(notice: &HeaderNotice, history: bool, cx: &mut Context<AppModel>) -> gpui::Div {
     let id = notice.id;
     let action_notice = notice.clone();
+    let kind = if notice.repeats > 1 {
+        format!("{} ×{}", notice.kind.label(), notice.repeats)
+    } else {
+        notice.kind.label().to_owned()
+    };
     div()
-        .id(gpui::SharedString::from(format!("notification-{id}")))
-        .p_3()
-        .rounded_lg()
-        .bg(theme::surface_raised())
-        .border_1()
-        .border_color(theme::border())
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(px(4.0))
         .child(
             div()
+                .h(px(crate::sheet::ROW_HEIGHT - 12.0))
                 .flex()
-                .justify_between()
-                .child(div().text_sm().text_color(color).child(format!(
-                    "{}{}",
-                    notice.kind.label(),
-                    if notice.repeats > 1 {
-                        format!(" ×{}", notice.repeats)
-                    } else {
-                        String::new()
-                    }
-                )))
-                .when(!history, |d| {
-                    d.child(crate::widgets::icon_button(
-                        format!("notice-close-{id}"),
-                        crate::icons::Icon::X,
-                        "Dismiss",
-                        false,
-                        None,
-                        true,
-                        cx,
-                        |m, _, cx| {
-                            m.notifications.clock.dismiss();
-                            cx.notify();
-                        },
-                    ))
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.5))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(notice_color(notice.kind)())
+                        .child(kind),
+                )
+                .when(history, |line| {
+                    line.child(
+                        div()
+                            .text_color(theme::text_subtle())
+                            .child(crate::time::format_system_time(notice.created)),
+                    )
                 }),
         )
         .child(
             div()
                 .id(gpui::SharedString::from(format!("notice-message-{id}")))
-                .text_sm()
+                .text_size(px(13.0))
+                .text_color(theme::text())
                 .max_h(if history { px(10000.0) } else { px(80.0) })
                 .overflow_y_scroll()
                 .child(notice.message.clone()),
         )
-        .when(history, |d| {
-            d.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child(crate::time::format_system_time(notice.created)),
-            )
-        })
         .when_some(notice.action.clone(), |d, a| {
-            d.child(crate::widgets::btn(
+            d.child(div().pt(px(4.0)).flex().child(crate::widgets::small_btn(
                 format!("notice-action-{id}"),
                 a.label,
                 crate::widgets::ButtonVariant::Secondary,
                 true,
                 cx,
-                move |m, cx| m.activate_notification(&action_notice, cx),
-            ))
+                move |m, _, cx| m.activate_notification(&action_notice, cx),
+            )))
         })
+}
+
+/// A notice in the history: they hang from one line, the newest at the top.
+fn notification_line(
+    notice: &HeaderNotice,
+    first: bool,
+    last: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let node = crate::sheet::Node::Event(notice_color(notice.kind)());
+    div()
+        .id(gpui::SharedString::from(format!(
+            "notification-{}",
+            notice.id
+        )))
+        .relative()
+        .flex_shrink_0()
+        .pl(px(crate::sheet::TEXT_X))
+        .pr(px(16.0))
+        .pt(px(6.0))
+        .pb(px(12.0))
+        .flex()
+        .child(crate::sheet::node(node, first, last))
+        .child(notice_words(notice, true, cx))
+        .into_any_element()
+}
+
+/// A notice as it arrives, under the bell.
+fn notification_toast(notice: &HeaderNotice, cx: &mut Context<AppModel>) -> AnyElement {
+    let id = notice.id;
+    let node = crate::sheet::Node::Event(notice_color(notice.kind)());
+    let close = crate::widgets::icon_button(
+        format!("notice-close-{id}"),
+        crate::icons::Icon::X,
+        "Dismiss",
+        false,
+        None,
+        true,
+        cx,
+        |m, _, cx| {
+            m.notifications.clock.dismiss();
+            cx.notify();
+        },
+    );
+    crate::sheet::look(div())
+        .id(gpui::SharedString::from(format!("notification-{id}")))
+        .relative()
+        .pl(px(crate::sheet::TEXT_X))
+        .pr(px(8.0))
+        .pt(px(6.0))
+        .pb(px(12.0))
+        .flex()
+        .gap(px(6.0))
+        .child(crate::sheet::node(node, true, true))
+        .child(notice_words(notice, false, cx))
+        .child(close)
         .into_any_element()
 }
 

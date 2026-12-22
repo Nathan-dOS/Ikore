@@ -13,7 +13,8 @@ use ikore_core::companion_drawings::{CanvasSceneV1, geometry::scene_bounds};
 
 use super::world::{
     Camera, CameraFlight, InnerTransform, PipelineGraph, Point2, Projection, Rect, Thumbnail,
-    detail_opacity, focus_camera, nearest_cell, overview_camera, tile_rect,
+    TileArrow, arrow_at, detail_opacity, farthest_zoom, focus_camera, keep_in_view, nearest_cell,
+    overview_camera, tile_arrows, tile_rect, whole_camera,
 };
 use super::{
     GridTileKind, ParallelKind, PipelineTileEntry, PipelinesLocalLayout, PipelinesV4State,
@@ -26,6 +27,13 @@ use crate::motion;
 const DRAG_THRESHOLD: f32 = 4.0;
 /// A soft pulse needs no more than this; the display rate stays for flights and drags.
 const PULSE_TICK: Duration = Duration::from_millis(40);
+/// The other pipelines leave and come back while the camera flies.
+const COMPANY_FADE: Duration = Duration::from_millis(260);
+/// The scales at which the blocks give way to the thumbnail and come back, apart enough for a
+/// hand that rests between them.
+const BLOCKS_LEAVE: f32 = 0.25;
+const BLOCKS_RETURN: f32 = 0.28;
+const BLOCKS_FADE: Duration = Duration::from_millis(140);
 
 /// What the pointer is moving.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +90,40 @@ struct TileKey {
     drawing: Option<Arc<CanvasSceneV1>>,
 }
 
+/// A value that goes to another one in a moment.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    value: f32,
+    run: Option<(f32, f32, Instant)>,
+}
+
+impl Fade {
+    const fn at(value: f32) -> Self {
+        Self { value, run: None }
+    }
+
+    fn goal(&self) -> f32 {
+        self.run.map_or(self.value, |(_, to, _)| to)
+    }
+
+    /// True while there is more to go.
+    fn toward(&mut self, goal: f32, length: Duration, now: Instant) -> bool {
+        if self.goal() != goal {
+            self.run = Some((self.value, goal, now));
+        }
+        let Some((from, to, since)) = self.run else {
+            return false;
+        };
+        let part = now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32();
+        if part >= 1.0 || motion::reduced_motion() {
+            *self = Self::at(to);
+            return false;
+        }
+        self.value = from + (to - from) * part;
+        true
+    }
+}
+
 /// The camera and pointer state of the canvas.
 pub(crate) struct CanvasStage {
     pub(crate) camera: Camera,
@@ -100,6 +142,14 @@ pub(crate) struct CanvasStage {
     pulse_scheduled: bool,
     /// The tile a flight goes to or comes from. The others keep their thumbnail in the air.
     subject: Option<String>,
+    /// The link between pipelines the pointer is on: only then its name shows.
+    pub(crate) hovered_link: Option<usize>,
+    /// How much of the other pipelines shows. A pipeline in focus is alone on the canvas.
+    company: Fade,
+    /// How much of the blocks of the pipeline in focus shows; its thumbnail has the rest.
+    blocks: Fade,
+    /// The camera was asked for the whole pipeline, not for the blocks that work.
+    whole: bool,
     views: RefCell<HashMap<String, (TileKey, Rc<TileView>)>>,
 }
 
@@ -117,6 +167,10 @@ impl Default for CanvasStage {
             clock: Instant::now(),
             pulse_scheduled: false,
             subject: None,
+            hovered_link: None,
+            company: Fade::at(1.0),
+            blocks: Fade::at(0.0),
+            whole: false,
             views: RefCell::default(),
         }
     }
@@ -136,6 +190,10 @@ impl CanvasStage {
         ]
     }
 
+    pub(crate) fn company(&self) -> f32 {
+        self.company.value
+    }
+
     pub(crate) fn flying(&self) -> bool {
         self.flight.is_some() || self.next_flight.is_some()
     }
@@ -145,6 +203,7 @@ impl CanvasStage {
     pub(crate) fn fly(&mut self, duration: Duration) {
         self.next_flight = Some(duration);
         self.moved_by_hand = false;
+        self.whole = false;
         self.drag = None;
     }
 
@@ -243,6 +302,8 @@ pub(crate) struct PlacedTile {
     pub(crate) projection: Projection,
     /// How much of the blocks shows; the thumbnail has the rest.
     pub(crate) detail: f32,
+    /// How much of the tile shows at all.
+    pub(crate) presence: f32,
     pub(crate) view: Rc<TileView>,
 }
 
@@ -278,36 +339,63 @@ impl PipelinesV4State {
     pub(crate) fn placed_tiles(&self) -> Vec<PlacedTile> {
         let [width, height] = self.stage.size();
         let screen = Rect::new(0.0, 0.0, width, height);
+        let own = self.selected_pipeline_id().or_else(|| {
+            let returning = self.zoom == PipelinesZoom::Overview;
+            self.stage.subject.as_deref().filter(|_| returning)
+        });
         self.tiles
             .iter()
             .enumerate()
             .filter_map(|(index, tile)| {
+                let presence = if own == Some(tile.id.as_str()) {
+                    1.0
+                } else {
+                    self.stage.company.value
+                };
+                if presence <= 0.01 {
+                    return None;
+                }
                 let world = self.tile_rect(index, &tile.id);
                 let rect = self.stage.camera.rect(world);
                 rect.intersects(screen).then(|| {
                     let view = self.tile_view(tile);
                     let projection = Projection::new(self.stage.camera, world, view.inner);
-                    let passing = self.stage.flying()
-                        && self
-                            .stage
-                            .subject
-                            .as_ref()
-                            .is_some_and(|subject| *subject != tile.id);
+                    let subject = self.stage.subject.as_ref() == Some(&tile.id);
+                    let detail = match &self.zoom {
+                        _ if self.stage.flying() && subject => detail_opacity(projection.scale),
+                        PipelinesZoom::InsidePipeline { pipeline_id, .. }
+                            if *pipeline_id == tile.id =>
+                        {
+                            self.stage.blocks.value
+                        }
+                        PipelinesZoom::InsideDrawing { drawing_id } if *drawing_id == tile.id => {
+                            1.0
+                        }
+                        _ => 0.0,
+                    };
                     PlacedTile {
                         index,
                         id: tile.id.clone(),
                         rect,
                         projection,
-                        detail: if passing {
-                            0.0
-                        } else {
-                            detail_opacity(projection.scale)
-                        },
+                        detail,
+                        presence,
                         view,
                     }
                 })
             })
             .collect()
+    }
+
+    /// The links between the pipelines, where the camera puts them.
+    pub(crate) fn arrows_on_screen(&self) -> Vec<TileArrow> {
+        let camera = self.stage.camera;
+        let tiles: HashMap<String, Rect> = self
+            .tile_rects()
+            .into_iter()
+            .map(|(id, rect)| (id, camera.rect(rect)))
+            .collect();
+        tile_arrows(&self.inter_arrows, &tiles)
     }
 
     /// The camera of what the screen focuses: the overview or one tile.
@@ -333,6 +421,14 @@ impl PipelinesV4State {
             return overview_camera(&rects, size);
         };
         let view = self.tile_view(tile);
+        if self.stage.whole {
+            return whole_camera(
+                self.tile_rect(index, &tile.id),
+                view.content,
+                view.inner,
+                size,
+            );
+        }
         let active: Vec<Rect> = view
             .graph
             .nodes
@@ -362,8 +458,78 @@ impl PipelinesV4State {
         )
     }
 
-    /// Moves the camera to where it belongs at `now`. True while a flight is in the air.
+    /// What the camera may not lose, in the world: the pipeline in focus, or all of them.
+    fn focused_area(&self) -> Option<Rect> {
+        let id = match &self.zoom {
+            PipelinesZoom::InsidePipeline { pipeline_id, .. } => pipeline_id,
+            PipelinesZoom::Overview => return Rect::bounding(self.tile_rects().into_values()),
+            PipelinesZoom::InsideDrawing { .. } => return None,
+        };
+        let index = self.tiles.iter().position(|tile| tile.id == *id)?;
+        let view = self.tile_view(&self.tiles[index]);
+        let tile = self.tile_rect(index, id);
+        let [x, y] = view.inner.point([view.content.x, view.content.y]);
+        let s = view.inner.s;
+        Some(Rect::new(
+            tile.x + x,
+            tile.y + y,
+            (view.content.w * s).max(1.0),
+            (view.content.h * s).max(1.0),
+        ))
+    }
+
+    /// Holds what the camera looks at on the screen after it moved by hand.
+    fn hold_focus(&mut self) {
+        if let Some(area) = self.focused_area() {
+            self.stage.camera = keep_in_view(self.stage.camera, area, self.stage.size());
+        }
+    }
+
+    /// Shows the whole pipeline in focus, or every pipeline.
+    pub(crate) fn fit(&mut self) {
+        self.stage.fly(CameraFlight::FIT);
+        self.stage.whole = true;
+    }
+
+    /// Moves the camera to where it belongs at `now`. True while something of it moves.
     pub(crate) fn advance_camera(&mut self, now: Instant) -> bool {
+        let alone = matches!(self.zoom, PipelinesZoom::InsidePipeline { .. });
+        let company = if alone { 0.0 } else { 1.0 };
+        let fading = self.stage.company.toward(company, COMPANY_FADE, now);
+        let flying = self.move_camera(now);
+        let turning = self.turn_blocks(now);
+        flying || fading || turning
+    }
+
+    /// From far away the blocks are too small to read: the thumbnail takes their place, all of
+    /// it at once, so the two are never seen one over the other for long.
+    fn turn_blocks(&mut self, now: Instant) -> bool {
+        let Some(scale) = self.focused_scale() else {
+            self.stage.blocks = Fade::at(0.0);
+            return false;
+        };
+        if self.stage.flying() {
+            self.stage.blocks = Fade::at(detail_opacity(scale));
+            return false;
+        }
+        let near = if self.stage.blocks.goal() > 0.5 {
+            scale >= BLOCKS_LEAVE
+        } else {
+            scale >= BLOCKS_RETURN
+        };
+        let goal = if near { 1.0 } else { 0.0 };
+        self.stage.blocks.toward(goal, BLOCKS_FADE, now)
+    }
+
+    /// The size of the blocks of the pipeline in focus on the screen.
+    fn focused_scale(&self) -> Option<f32> {
+        let id = self.selected_pipeline_id()?;
+        let index = self.tiles.iter().position(|tile| tile.id == id)?;
+        let view = self.tile_view(&self.tiles[index]);
+        Some(Projection::new(self.stage.camera, self.tile_rect(index, id), view.inner).scale)
+    }
+
+    fn move_camera(&mut self, now: Instant) -> bool {
         let size = self.stage.size();
         if size[0] < 1.0 || size[1] < 1.0 {
             return false;
@@ -411,6 +577,9 @@ impl PipelinesV4State {
         self.stage.placed_for = None;
         self.stage.moved_by_hand = false;
         self.stage.opacity = 1.0;
+        let alone = matches!(self.zoom, PipelinesZoom::InsidePipeline { .. });
+        self.stage.company = Fade::at(if alone { 0.0 } else { 1.0 });
+        self.stage.blocks = Fade::at(if alone { 1.0 } else { 0.0 });
     }
 
     /// Whether a drawing is still being flown into: the editor opens once the camera lands.
@@ -522,6 +691,7 @@ impl AppModel {
                     k: from.k,
                 };
                 state.stage.moved_by_hand = true;
+                state.hold_focus();
             }
             CanvasDrag::Tile { offset, moved, .. } => {
                 *moved = true;
@@ -614,6 +784,7 @@ impl AppModel {
         stage.camera.x += dx;
         stage.camera.y += dy;
         stage.moved_by_hand = true;
+        self.pipelines_v4.hold_focus();
         self.follow_camera_focus(cx);
         cx.notify();
     }
@@ -625,50 +796,63 @@ impl AppModel {
         anchor: Option<Point2>,
         cx: &mut Context<Self>,
     ) {
-        let stage = &mut self.pipelines_v4.stage;
-        if stage.flying() {
+        if self.pipelines_v4.stage.flying() {
             return;
         }
-        let [width, height] = stage.size();
+        let area = self.pipelines_v4.focused_area();
+        let stage = &mut self.pipelines_v4.stage;
+        let size = stage.size();
+        // Zooming out stops at a good look from far: from inside, `Esc` goes back to them all.
+        let factor = area.map_or(factor, |area| {
+            let least = farthest_zoom(area, size).min(stage.camera.k) / stage.camera.k;
+            factor.max(least)
+        });
         stage.camera = stage
             .camera
-            .zoomed_at(factor, anchor.unwrap_or([width * 0.5, height * 0.5]));
+            .zoomed_at(factor, anchor.unwrap_or([size[0] * 0.5, size[1] * 0.5]));
         stage.moved_by_hand = true;
+        self.pipelines_v4.hold_focus();
         self.follow_camera_focus(cx);
         cx.notify();
     }
 
-    /// Zooming by hand enters and leaves pipelines too: the breadcrumb, the tabs and the panel
-    /// follow what the camera is looking at (`N175`).
+    /// Zooming in by hand enters a pipeline too: the breadcrumb, the tabs and the panel follow
+    /// what the camera is looking at (`N175`). Nothing done by hand leaves one: a pipeline in
+    /// focus is alone on its canvas.
     fn follow_camera_focus(&mut self, cx: &mut Context<Self>) {
+        if self.pipelines_v4.zoom != PipelinesZoom::Overview {
+            return;
+        }
         let [width, height] = self.pipelines_v4.stage.size();
         let middle = [width * 0.5, height * 0.5];
         let near = self
             .pipelines_v4
             .placed_tiles()
             .into_iter()
-            .find(|tile| tile.rect.contains(middle))
-            .map(|tile| (tile.index, tile.detail));
-        let inside = match &self.pipelines_v4.zoom {
-            PipelinesZoom::InsidePipeline { pipeline_id, .. } => Some(pipeline_id.clone()),
-            _ => None,
-        };
-        match near {
-            Some((index, detail)) if detail >= 1.0 => {
-                let tile = &self.pipelines_v4.tiles[index];
-                if tile.kind != GridTileKind::ArchitectureDrawing
-                    && inside.as_deref() != Some(tile.id.as_str())
-                {
-                    let id = tile.id.clone();
-                    self.focus_pipeline_in_v4(id, None, cx);
-                }
-            }
-            Some((_, detail)) if detail > 0.0 => {}
-            _ => {
-                if inside.is_some() {
-                    self.leave_pipeline_in_v4(cx);
-                }
-            }
+            .find(|tile| tile.projection.scale >= BLOCKS_RETURN && tile.rect.contains(middle))
+            .map(|tile| tile.id)
+            .filter(|id| {
+                self.pipelines_v4
+                    .tile(id)
+                    .is_some_and(|tile| tile.kind != GridTileKind::ArchitectureDrawing)
+            });
+        if let Some(id) = near {
+            self.focus_pipeline_in_v4(id, None, cx);
+        }
+    }
+
+    /// The pointer moved over the overview: the link it is on says its name.
+    pub(crate) fn point_at_link(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let state = &self.pipelines_v4;
+        let still = state.zoom == PipelinesZoom::Overview
+            && !state.stage.flying()
+            && state.stage.drag.is_none();
+        let link = still
+            .then(|| arrow_at(&state.arrows_on_screen(), state.stage.local(position)))
+            .flatten();
+        if self.pipelines_v4.stage.hovered_link != link {
+            self.pipelines_v4.stage.hovered_link = link;
+            cx.notify();
         }
     }
 }
