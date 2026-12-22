@@ -156,6 +156,69 @@ mod custom_pipeline_tests;
 mod custom_pipeline_trigger_tests;
 #[path = "custom_pipelines/triggers.rs"]
 mod custom_pipeline_triggers;
+#[path = "pipeline_files/actions.rs"]
+pub(crate) mod pipeline_actions;
+#[path = "pipeline_files/calls.rs"]
+pub(crate) mod pipeline_calls;
+pub use pipeline_calls::{CallDecision, JoinDecision, PipelineCallView};
+#[path = "pipeline_files/architecture_graph.rs"]
+pub(crate) mod architecture_graph;
+#[path = "pipeline_files/rules.rs"]
+pub(crate) mod architecture_rules;
+#[path = "pipeline_files/create_feature.rs"]
+pub(crate) mod forge_creation;
+pub use forge_creation::{
+    ArchitectureOffer, CardDecision, CreationSeed, CreationStep, CreationView, FrozenContext,
+    KnownTask, MigrationSuggestion, PrinciplesFile, ReadyAction, StoryBatchSuggestion,
+};
+#[path = "pipeline_files/checkpoints.rs"]
+pub(crate) mod pipeline_checkpoints;
+#[path = "pipeline_files/defaults.rs"]
+pub(crate) mod pipeline_defaults;
+#[path = "pipeline_files/edits.rs"]
+mod pipeline_edits;
+#[path = "pipeline_files/engine.rs"]
+mod pipeline_engine;
+#[path = "pipeline_files/generics.rs"]
+mod pipeline_generics;
+#[path = "pipeline_files/legacy.rs"]
+mod pipeline_legacy;
+#[path = "pipeline_files/loops.rs"]
+pub(crate) mod pipeline_loops;
+#[path = "pipeline_files/schedules.rs"]
+pub(crate) mod pipeline_schedules;
+#[path = "pipeline_files/visualizer.rs"]
+pub(crate) mod pipeline_visualizer;
+#[path = "pipeline_files/charge.rs"]
+pub(crate) mod project_charge;
+#[path = "pipeline_files/portrait.rs"]
+pub(crate) mod project_portrait;
+#[path = "pipeline_files/sky_chart.rs"]
+pub(crate) mod sky_chart;
+#[path = "pipeline_files/star_repair.rs"]
+pub(crate) mod star_repair;
+pub use pipeline_checkpoints::{
+    CheckpointDecision, CheckpointKind, CheckpointNoteView, CheckpointOutcome, CheckpointQuestion,
+    PipelineCheckpointView, PipelineNotification, QuestionChoice,
+};
+pub use pipeline_defaults::{DefaultEventOutcome, DefaultPipelineEvent, DefaultPipelineView};
+pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
+pub use pipeline_generics::{
+    AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,
+    ModelGate,
+};
+pub use pipeline_legacy::{LegacyExportOutcome, LegacyExportPreview};
+pub use pipeline_loops::{LoopActionOutcome, LoopStateView};
+pub use pipeline_schedules::ScheduleEvent;
+pub use project_charge::{
+    ChargeBatchView, ChargeCommitView, ChargeStartOutcome, ChargeState, OnboardingChoice,
+    ProjectChargeView,
+};
+pub use project_portrait::{ArchitectureReviewView, ProposalAnswer, ProposalView};
+pub use sky_chart::{ChartOrigin, ChartSelectionView, ChartStart, ChartSymbol};
+pub use star_repair::{
+    ApprovalOutcome, ApprovalReason, StarRepairApprovalView, StarRepairItemView,
+};
 // Feature 25 (M4): stage verifiers behind project Labs.
 #[path = "stage_verifiers/engine.rs"]
 mod stage_verifier_engine;
@@ -1615,6 +1678,9 @@ struct RuntimeControl {
     wakeup: tokio::sync::Notify,
     pending_user_cancels: Mutex<HashMap<String, usize>>,
     sky_pipeline_finalization: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    /// Tests make one execution panic, chosen by job kind or agent id.
+    #[cfg(test)]
+    injected_panic: Mutex<Option<String>>,
     #[cfg(test)]
     publication_gate: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     #[cfg(test)]
@@ -7037,6 +7103,29 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// The next execution of `label` panics, as a defect inside it would.
+    #[cfg(test)]
+    pub(crate) fn inject_panic(&self, label: &str) {
+        *self
+            .runtime_control
+            .injected_panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(label.to_owned());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_if_injected(&self, label: &str) {
+        let injected = self
+            .runtime_control
+            .injected_panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|expected| expected == label);
+        if let Some(label) = injected {
+            panic!("injected panic in {label}");
+        }
+    }
+
     async fn process_claimed_job(
         &self,
         job: &Job,
@@ -7044,6 +7133,8 @@ impl PersistenceService {
     ) -> Result<(), PersistenceServiceError> {
         let runtime_config = self.load_runtime_config()?;
         let agent_run_id = self.start_agent_run_for_job(job, &runtime_config)?;
+        #[cfg(test)]
+        self.panic_if_injected(&job.kind);
         match self.job_cancellation_requested(&job.id) {
             Ok(true) => cancellation.cancel(),
             Ok(false) => {}

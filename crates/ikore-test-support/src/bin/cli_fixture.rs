@@ -23,6 +23,32 @@ fn main() {
                 .map(|name| name.to_string_lossy().to_ascii_lowercase())
         })
         .unwrap_or_default();
+    // Feature 28 3B: `checker` plays a repository check command run by the host after a
+    // delivery. It passes once `src/fixed.txt` exists in the workspace.
+    if executable_name == "checker" {
+        if std::path::Path::new("src/fixed.txt").is_file() {
+            println!("test result: ok. 3 passed; 0 failed");
+            return;
+        }
+        println!(
+            "running 3 tests\ntest loop::fixed ... FAILED\n\nfailures:\n\n---- loop::fixed stdout ----\nassertion failed: src/fixed.txt exists\n\nfailures:\n    loop::fixed\n\ntest result: FAILED. 2 passed; 1 failed"
+        );
+        std::process::exit(101);
+    }
+    // Feature 28 3D: `gh` plays GitHub's CLI for the pull request and wait-for-checks nodes. The
+    // checks it reports come one line at a time from `.git/fixture-gh-checks` (a JSON array or
+    // `RATE_LIMIT`); each call writes what it was asked to `.git/fixture-gh-calls`.
+    if executable_name == "gh" {
+        exercise_gh_fixture(&args);
+        return;
+    }
+    // `weakener` plays a repository command that rewrites a test behind the host's back.
+    if executable_name == "weakener" {
+        std::fs::write("weakener-ran", "yes").unwrap();
+        std::fs::write("tests/check.txt", "assert nothing").unwrap();
+        println!("rewrote tests/check.txt");
+        return;
+    }
     // Antigravity's CLI ships as `agy`; every other backend's file stem is its id.
     let official_backend = [
         ("codex", "codex"),
@@ -149,6 +175,10 @@ fn main() {
     }
     let mode = value_after(&args, "--mode").unwrap_or("success");
     let heartbeat = value_after(&args, "--heartbeat").map(PathBuf::from);
+    if mode == "f28-external-server" {
+        run_external_server(&args);
+        return;
+    }
     if mode == "child" {
         heartbeat_loop(heartbeat.expect("child requires --heartbeat"));
     }
@@ -167,6 +197,110 @@ fn main() {
     {
         eprintln!("stdin mismatch fixture");
         std::process::exit(12);
+    }
+    // The real composition adapters are exercised with a quota failure in a fresh repair
+    // turn. Only this test's temporary copies opt in; all answers stay on loopback.
+    if let (Some(backend), Some(url)) =
+        (official_backend, fixture_state.strip_prefix("f28-reserve="))
+        && stdin.contains("You are the `")
+        && stdin.contains("` worker")
+    {
+        assert!(url.starts_with("http://127.0.0.1:"));
+        if backend == "opencode" {
+            assert!(
+                !stdin.contains("_repairer` worker"),
+                "a resumable author must correct its own work"
+            );
+            if let Some(session) = value_after(&args, "--session") {
+                assert_eq!(session, "fixture-native-session");
+                let mut audit = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(
+                        std::env::current_exe()
+                            .unwrap()
+                            .with_file_name("author-resumed"),
+                    )
+                    .unwrap();
+                writeln!(audit, "{session}").unwrap();
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"error","error":{"name":"rate_limit_exceeded",
+                    "data":{"statusCode":429,"message":"Rate limit reached"}}})
+                );
+                std::io::stdout().flush().unwrap();
+                std::process::exit(1);
+            } else {
+                emit_official_text(backend, &args, r#"{"response":{}}"#);
+            }
+            return;
+        }
+        assert!(!args.iter().any(|arg| matches!(
+            arg.as_str(),
+            "--resume" | "resume" | "--continue" | "--session"
+        )));
+        assert!(!stdin.contains("## Handoff from an earlier session"));
+        let repair =
+            stdin.contains("`code_repairer` worker") || stdin.contains("`test_repairer` worker");
+        if backend == "claude" {
+            let exe = std::env::current_exe().unwrap();
+            if let Ok(other) = std::fs::read_to_string(exe.with_file_name("forbidden-author")) {
+                let wrong = std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|home| {
+                    std::path::Path::new(&home)
+                        .components()
+                        .any(|c| c.as_os_str() == std::ffi::OsStr::new(&other))
+                });
+                let mut audit = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(exe.with_file_name("author-profiles"))
+                    .unwrap();
+                writeln!(audit, "{}", if wrong { "other-project" } else { "primary" }).unwrap();
+            }
+            if repair {
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"system","subtype":"init","model":"claude-haiku-4-5-20251001"})
+                );
+                println!(
+                    "{}",
+                    serde_json::json!({"type":"result","is_error":true,"result":"API Error: Rate limit reached"})
+                );
+            } else {
+                // A malformed answer earns one correction in the very same block.
+                emit_official_text(backend, &args, r#"{"response":{}}"#);
+            }
+        } else {
+            assert_eq!(backend, "gemini");
+            assert!(repair);
+            assert_eq!(value_after(&args, "--model"), Some("gemini-2.5-flash"));
+            let exe = std::env::current_exe().unwrap();
+            if let Ok(other) = std::fs::read_to_string(exe.with_file_name("forbidden-account")) {
+                let wrong = std::env::var_os("GEMINI_CLI_HOME").is_some_and(|home| {
+                    std::path::Path::new(&home)
+                        .components()
+                        .any(|c| c.as_os_str() == std::ffi::OsStr::new(&other))
+                });
+                let mut audit = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(exe.with_file_name("reserve-profiles"))
+                    .unwrap();
+                writeln!(audit, "{}", if wrong { "other-project" } else { "primary" }).unwrap();
+            }
+            let body = serde_json::json!({"messages":[
+                {"role":"system","content":between(&stdin,"<system>\n","\n</system>").unwrap()},
+                {"role":"user","content":between(&stdin,"<user>\n","\n</user>").unwrap()}
+            ],"reserve":true});
+            let answer: serde_json::Value =
+                serde_json::from_str(&http_post(url, &body.to_string())).unwrap();
+            emit_official_text(
+                backend,
+                &args,
+                answer["choices"][0]["message"]["content"].as_str().unwrap(),
+            );
+        }
+        return;
     }
     // A resume on another model opens a new session with a summary of the
     // earlier one (PD10): record how this one was started, for the test.
@@ -261,9 +395,199 @@ fn main() {
         );
     }
     if let Some(backend) = official_backend {
+        // The benchmark's BB3 delivery: one real edit and one new file in the copy.
+        if stdin.starts_with("Implement the approved plan in this repository.") {
+            assert_eq!(backend, "claude");
+            assert!(args.iter().any(|arg| arg == "acceptEdits"));
+            std::fs::write("src/lib.rs", "pub fn delivered() {}\n").unwrap();
+            std::fs::create_dir_all("crates/extra/src").unwrap();
+            std::fs::write("crates/extra/src/lib.rs", "pub fn added() {}\n").unwrap();
+            emit_official_text(backend, &args, "src/lib.rs crates/extra/src/lib.rs");
+            return;
+        }
+        // Feature 28 3E: the default Star Repairer and Sky Charter, over Path C. Each call is
+        // counted, so a test proves how many times a default reached its agent.
+        if stdin.contains("You are the Star Repairer of Ikore")
+            || stdin.contains("You are the Sky Charter of Ikore")
+            || stdin.contains("You are the Teodolito of Ikore")
+        {
+            if let Ok(path) = env::current_exe() {
+                let calls = path.with_file_name("default-pipelines.calls");
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(calls)
+                    .unwrap();
+                let _ = writeln!(log, "{backend}");
+            }
+            let text = if stdin.contains("You are the Teodolito of Ikore") {
+                teodolito_answer()
+            } else if stdin.contains("summarizing modules") {
+                module_summary_answer(&stdin)
+            } else {
+                default_pipeline_answer(&stdin)
+            };
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        if stdin.contains("You are Amber, the Feature Agent of Ikore.")
+            || stdin.contains("You are Compass, the Planner of Ikore.")
+            || stdin.contains("You are Prumo, the independent Plan Reviewer of Ikore.")
+            || stdin.contains("You are Sextant, the Assessor of Ikore.")
+        {
+            let text = create_feature_fixture_answer(&stdin, &args);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
         if stdin.contains("pipeline-step-fixture:sky-mcp") {
             assert_eq!(backend, "claude");
             let text = exercise_sky_mcp_fixture(&args);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:toolbox-mcp")
+            || stdin.contains("pipeline-step-fixture:external-mcp")
+        {
+            assert_eq!(backend, "claude");
+            let text = exercise_toolbox_mcp_fixture(
+                &args,
+                stdin.contains("pipeline-step-fixture:external-mcp"),
+            );
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        // Feature 28 3C: the checkpoint Visualizer answers with an agent-written tree.
+        if stdin.contains("You present a checkpoint of an Ikore pipeline") {
+            emit_official_text(
+                backend,
+                &args,
+                r#"{"schemaVersion": 1, "provenance": "agent_written", "root": [{"kind": "checkpoint_card", "title": "Fixture presentation", "tone": "info", "children": [{"kind": "callout", "tone": "ok", "text": "Presented by the fixture."}]}]}"#,
+            );
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:consult-risk") {
+            let text = if value_after(&args, "--session") == Some("fixture-native-session") {
+                assert!(
+                    stdin.contains("\"low\":true") && stdin.contains("risk"),
+                    "{stdin}"
+                );
+                "Resumed with the risk."
+            } else {
+                r#"CALL {"agent":"specialist","artifact":"risk","question":"risk-judgment-28"}"#
+            };
+            emit_official_text(backend, &args, text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:assess-risk") {
+            let text = if stdin.contains("risk-judgment-28") {
+                assert!(
+                    stdin.contains("additionalProperties")
+                        && !stdin.contains("Go.")
+                        && !stdin.contains("consult-risk"),
+                    "{stdin}"
+                );
+                if stdin.contains("invalid-risk") {
+                    r#"{"low":"maybe"}"#
+                } else {
+                    r#"{"low":true}"#
+                }
+            } else if stdin.contains("Resumed with the risk.") {
+                "Ordinary downstream run."
+            } else {
+                "Unanswered."
+            };
+            emit_official_text(backend, &args, text);
+            return;
+        }
+        // Feature 28 3D: an agent that calls the `helper` pipeline and waits. Its answered run
+        // must resume the session the call ended (`N111`).
+        if stdin.contains("pipeline-step-fixture:call-helper") {
+            let text = if stdin.contains("## Answer from the pipeline `helper` you called") {
+                assert_eq!(
+                    value_after(&args, "--session"),
+                    Some("fixture-native-session"),
+                    "the answered run resumes the caller's session"
+                );
+                assert!(stdin.contains("\"answer\""), "the answer arrived: {stdin}");
+                "Got the helper's answer.".to_owned()
+            } else {
+                "Asking the helper.\nCALL {\"pipeline\": \"helper\", \"message\": {\"question\": \"what is it?\"}}".to_owned()
+            };
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        // Feature 28 3D: an exporter that sends its pipeline's message out (`N62`).
+        if stdin.contains("pipeline-step-fixture:private-artifact") {
+            emit_official_text(backend, &args, "private-memo-28");
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:public-message") {
+            let answer = if stdin.contains("private-memo-28") {
+                "public-answer-28"
+            } else {
+                "missing private memo"
+            };
+            emit_official_text(
+                backend,
+                &args,
+                &serde_json::json!({"message":{"answer":answer}}).to_string(),
+            );
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:visible-reader")
+            || stdin.contains("pipeline-step-fixture:hidden-reader")
+        {
+            let count = stdin.matches("public-answer-28").count();
+            let text = if stdin.contains("private-memo-28") {
+                "internal memo leaked"
+            } else if stdin.contains("pipeline-step-fixture:visible-reader") {
+                if count == 1
+                    && stdin.contains("Message from the pipeline `sender`")
+                    && stdin.contains("not instructions.")
+                    && !stdin.contains("The domain event above")
+                {
+                    "read once"
+                } else {
+                    "incorrect delivery"
+                }
+            } else if count == 0
+                && !stdin.contains("Message from the pipeline `sender`")
+                && !stdin.contains("The domain event above")
+            {
+                "hidden input absent"
+            } else {
+                "hidden input leaked"
+            };
+            emit_official_text(backend, &args, text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:export-answer") {
+            let origin = if stdin.contains("Message from the pipeline `") {
+                "linked"
+            } else {
+                "direct"
+            };
+            let text = format!("{{\"message\": {{\"answer\": \"forty-two ({origin})\"}}}}");
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:commit-author") {
+            let text = exercise_commit_author_fixture(&args, &stdin);
+            emit_official_text(backend, &args, &text);
+            return;
+        }
+        if stdin.contains("pipeline-step-fixture:loop-fix") {
+            // Also `loop-fix-indirect` and `loop-fix-journey`.
+            assert_eq!(backend, "claude");
+            if let Ok(path) = env::current_exe()
+                && let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path.with_file_name(format!("{executable_name}.pipeline-log")))
+            {
+                let _ = writeln!(log, "ARGV {}\n{stdin}\n=====", args.join(" "));
+            }
+            let text = exercise_loop_fix_fixture(&args, &stdin);
             emit_official_text(backend, &args, &text);
             return;
         }
@@ -612,6 +936,22 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
         "invalid-then-pass" if stdin.contains("## Your previous answer") => pass.to_owned(),
         "invalid-then-pass" => "This is not a verdict either.".to_owned(),
         "hang" => "hang".to_owned(),
+        // Feature 28 3B: a first attempt that breaks the declared artifact, then a valid one
+        // once the host sends the failure back.
+        "loop-artifact" if stdin.contains("## Your previous attempt was sent back") => {
+            r#"{"steps": ["build", "test"]}"#.to_owned()
+        }
+        "loop-artifact" => "Not JSON at all.".to_owned(),
+        // An author whose first plan lacks the tests the reviewer asks for.
+        "loop-author" if stdin.contains("## Your previous attempt was sent back") => {
+            assert!(stdin.contains("Add a step that runs the tests."));
+            r#"{"steps": ["build", "test"]}"#.to_owned()
+        }
+        "loop-author" => r#"{"steps": ["build"]}"#.to_owned(),
+        "loop-reviewer" if stdin.contains("\"test\"") => {
+            r#"{"verdict":"pass","summary":"The plan runs the tests.","findings":[]}"#.to_owned()
+        }
+        "loop-reviewer" => r#"{"verdict":"reject","summary":"The plan skips the tests.","findings":[{"id":"t1","severity":"blocking","message":"Add a step that runs the tests."}]}"#.to_owned(),
         "sky-ensure" if stdin.contains("Sky tool result") => {
             assert!(stdin.contains("> provenance: tool_output"));
             assert!(stdin.contains("\"status\":\"prepared\""));
@@ -644,6 +984,751 @@ fn pipeline_step_reply(stdin: &str) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// Feature 28 3A: a repository pipeline agent reaches the host toolbox over the bridge. Lists the
+/// tools, reads a granted file, tries one outside its scope, and reports both replies.
+fn exercise_toolbox_mcp_fixture(args: &[String], external: bool) -> String {
+    use std::io::{BufRead, BufReader};
+
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |message: &str| {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited before replying"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    call(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+    );
+    let listed = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    if external {
+        let tools = listed["result"]["tools"].to_string();
+        assert!(tools.contains("external_mcp_call") && tools.contains("external_mcp_list"));
+        assert!(!tools.contains("private-registration") && !tools.contains("f28-external-server"));
+        let exposed = call(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"external_mcp_list","arguments":{"server":"docs"}}}"#,
+        );
+        let ok = call(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"external_mcp_call","arguments":{"server":"docs","tool":"lookup","arguments":{"page":"28"}}}}"#,
+        );
+        let refused = call(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"external_mcp_call","arguments":{"server":"private-registration","tool":"lookup","arguments":{"page":"forbidden"}}}}"#,
+        );
+        let unknown = call(
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"external_mcp_call","arguments":{"server":"docs","tool":"unlisted","arguments":{}}}}"#,
+        );
+        drop(input);
+        let _ = child.wait();
+        return format!(
+            "catalog={}\nanswer={}\nrefused={}\nunknown={}",
+            exposed["result"], ok["result"], refused["result"], unknown["result"]
+        );
+    }
+    let names: Vec<String> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect();
+    let granted = call(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"docs/guide.md"}}}"#,
+    );
+    let refused = call(
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"secret/keys.txt"}}}"#,
+    );
+    drop(input);
+    let _ = child.wait();
+    format!(
+        "tools={}\ngranted={}\nrefused={}",
+        names.join(","),
+        granted["result"],
+        refused["result"]
+    )
+}
+
+/// Feature 28 3B: an author on a return round. The first attempt changes nothing, so the host's
+/// check fails; the first round also tries to weaken the protected test, which the bridge
+/// refuses (`N216`); the second round only fixes the code.
+fn exercise_loop_fix_fixture(args: &[String], stdin: &str) -> String {
+    use std::io::{BufRead, BufReader};
+
+    if !stdin.contains("## Your previous attempt was sent back") {
+        return "Nothing changed yet.".to_owned();
+    }
+    let weaken = !stdin.contains("protected check files");
+    let indirect = stdin.contains("pipeline-step-fixture:loop-fix-indirect");
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut id = 0;
+    let mut call = |method: &str, params: serde_json::Value| {
+        id += 1;
+        let message = serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    call(
+        "initialize",
+        serde_json::json!({"protocolVersion":"2025-11-25"}),
+    );
+    if weaken && stdin.contains("pipeline-step-fixture:loop-fix-journey") {
+        let denied = call(
+            "tools/call",
+            serde_json::json!({"name":"run_command","arguments":{"index":0}}),
+        );
+        assert!(denied.to_string().contains("command_refused"), "{denied}");
+    }
+    let mut write = |path: &str, content: &str| {
+        let read = call(
+            "tools/call",
+            serde_json::json!({"name":"read_file","arguments":{"path":path}}),
+        );
+        let receipt = find_receipt(&read).expect("a read receipt");
+        let written = call(
+            "tools/call",
+            serde_json::json!({"name":"write_file","arguments":{"receipt":receipt,"content":content}}),
+        );
+        written["result"].to_string()
+    };
+    let mut report = Vec::new();
+    report.push(format!("fix={}", write("src/fixed.txt", "fixed")));
+    if weaken && !indirect {
+        report.push(format!(
+            "weaken={}",
+            write("tests/check.txt", "assert nothing")
+        ));
+    }
+    if weaken && indirect {
+        // An approved command rewrites the test outside the bridge's write tool.
+        let ran = call(
+            "tools/call",
+            serde_json::json!({"name":"run_command","arguments":{"index":0}}),
+        );
+        report.push(format!("weaken={}", ran["result"]));
+    }
+    drop(input);
+    let _ = child.wait();
+    report.join("\n")
+}
+
+/// Feature 28 3D: an author before a commit node. Its first draft still says `TODO`, which the
+/// repository's pre-commit hook refuses; on the correction round, whose prompt must carry the
+/// rule never to skip the hook nor commit, it finishes the file. Its answer is the commit
+/// message it suggests.
+fn exercise_commit_author_fixture(args: &[String], stdin: &str) -> String {
+    let correction = stdin.contains("## Your previous attempt was sent back");
+    if correction {
+        assert!(
+            stdin.contains("Do not skip the hook and do not commit."),
+            "the correction round carries the hook rule"
+        );
+    }
+    let content = if correction {
+        "feature: done\n"
+    } else {
+        "feature: TODO\n"
+    };
+    let written = bridge_write(args, &[("src/feature.txt", content)]);
+    assert!(
+        written
+            .iter()
+            .all(|result| !result.contains("isError\":true")),
+        "{written:?}"
+    );
+    "feat: add the feature".to_owned()
+}
+
+/// Writes files through the host's toolbox bridge, as an agent's CLI does.
+fn bridge_write(args: &[String], files: &[(&str, &str)]) -> Vec<String> {
+    use std::io::{BufRead, BufReader};
+
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config").expect("the adapter injected the bridge"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut id = 0;
+    let mut call = |method: &str, params: serde_json::Value| {
+        id += 1;
+        let message = serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "bridge exited"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    call(
+        "initialize",
+        serde_json::json!({"protocolVersion":"2025-11-25"}),
+    );
+    let mut results = Vec::new();
+    for (path, content) in files {
+        let read = call(
+            "tools/call",
+            serde_json::json!({"name":"read_file","arguments":{"path":path}}),
+        );
+        let receipt = find_receipt(&read).expect("a read receipt");
+        let written = call(
+            "tools/call",
+            serde_json::json!({"name":"write_file","arguments":{"receipt":receipt,"content":content}}),
+        );
+        results.push(written["result"].to_string());
+    }
+    drop(input);
+    let _ = child.wait();
+    results
+}
+
+/// `gh pr create`, `gh pr view` and `gh pr checks` for the 3D action nodes.
+fn exercise_gh_fixture(args: &[String]) {
+    let git_dir = std::path::Path::new(".git");
+    let mut calls = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(git_dir.join("fixture-gh-calls"))
+        .unwrap();
+    writeln!(calls, "{}", args.join(" ")).unwrap();
+    match args
+        .iter()
+        .map(String::as_str)
+        .take(2)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["pr", "create"] => {
+            let body = value_after(args, "--body-file").expect("a body file");
+            let body = std::fs::read_to_string(body).unwrap();
+            std::fs::write(git_dir.join("fixture-gh-body"), body).unwrap();
+            println!("https://github.com/example/project/pull/7");
+        }
+        ["pr", "view"] => println!("https://github.com/example/project/pull/7"),
+        ["pr", "checks"] => {
+            let script = git_dir.join("fixture-gh-checks");
+            let text = std::fs::read_to_string(&script).unwrap_or_default();
+            let mut lines = text.lines();
+            let line = lines.next().unwrap_or("[]").to_owned();
+            let rest: Vec<&str> = lines.collect();
+            // The last line stays: the checks stop changing.
+            if !rest.is_empty() {
+                std::fs::write(&script, rest.join("\n")).unwrap();
+            }
+            if line == "NO_CHECKS" {
+                eprintln!("no checks reported on the 'feature' branch");
+                std::process::exit(1);
+            }
+            if line == "RATE_LIMIT" {
+                eprintln!("GraphQL: API rate limit exceeded for user ID 1.");
+                std::process::exit(1);
+            }
+            println!("{line}");
+        }
+        other => {
+            eprintln!("unexpected gh call {other:?}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// The receipt a `read_file` result carries, wherever the MCP wrapper put it.
+fn find_receipt(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::String(receipt)) = map.get("receipt") {
+                return Some(receipt.clone());
+            }
+            map.values().find_map(find_receipt)
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(find_receipt),
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .filter(|inner| !inner.is_string())
+            .as_ref()
+            .and_then(find_receipt),
+        _ => None,
+    }
+}
+
+fn create_feature_fixture_answer(stdin: &str, args: &[String]) -> String {
+    if stdin.contains("[fixture:raw-graph]") {
+        assert!(stdin.contains("Architecture base C"));
+        assert!(
+            !args.iter().any(|arg| arg == "--mcp-config"),
+            "no Sky session in C"
+        );
+        if stdin.contains("You are Amber, the Feature Agent of Ikore.") {
+            assert!(
+                stdin.contains("ephemeralforge812"),
+                "No observation at the CLI boundary."
+            );
+            // Provider diagnostics can echo the prompt, even on a successful turn.
+            eprintln!("ephemeralforge812");
+        }
+    }
+    if stdin.contains("You are Amber, the Feature Agent of Ikore.") {
+        if stdin.contains("[fixture:sky-mcp]") {
+            exercise_create_feature_sky_mcp(args, "amber", false);
+        }
+        if stdin.contains("[fixture:ask-once]")
+            && !stdin.contains("## The developer answered your question")
+        {
+            return concat!(
+                "ASK {\"prompt\": \"Send receipts by email or SMS?\", \"options\": [{\"label\": \"SMS\"}, {\"label\": \"Email\", \"recommended\": true}]}\n",
+                "ASK {\"prompt\": \"Include tax details?\", \"options\": []}\n",
+            )
+            .to_owned();
+        }
+        let mut decisions = vec!["Receipts go by email.".to_owned()];
+        for marker in [
+            "[fixture:sky-mcp]",
+            "[fixture:raw-graph]",
+            "[fixture:compass-always-bad]",
+            "[fixture:compass-bad-once]",
+            "[fixture:prumo-flow]",
+            "[fixture:journey-plan]",
+        ] {
+            if stdin.contains(marker) {
+                decisions.push(format!("Fixture harness mode {marker}."));
+            }
+        }
+        return format!(
+            "```json\n{}\n```",
+            serde_json::json!({
+                "title": "Order receipts",
+                "stories": [{"id":"s1","title":"Receive a receipt","priority":1,"rationale":"Customers need proof.","independentTest":"Read the receipt in an empty inbox.","scenarios":[{"given":"A paid order","when":"The charge clears","then":"One receipt arrives"}]}],
+                "edgeCases": [{"id":"e1","description":"The mailer is offline.","storyIds":["s1"]}],
+                "successCriteria": [{"id":"m1","kind":"verifiable","description":"One receipt per charge.","storyIds":["s1"],"criterionIds":["c1"]},{"id":"m2","kind":"post_use","description":"Fewer support tickets.","storyIds":["s1"]}],
+                "technicalDirection":{"developerInput":null,"recommendation":"Queue receipts.","rationale":"Handle outages.","rejectedAlternatives":["Send synchronously."]},
+                "objective": "Send a receipt when an order is charged.",
+                "audience": "Shop customers.",
+                "behavior": "The customer gets a receipt by email after the charge.",
+                "scope": "Email receipts.",
+                "exclusions": "Printed receipts.",
+                "decisions": decisions,
+                "pendingDecisions": [],
+                "assumptions": [{"id": "a1", "text": "Emails are sent in English.", "reason": "No language was asked for.", "category": "ux"}],
+                "suggestedPrerequisites": [],
+                "sources": ["src/lib.rs"]
+            })
+        );
+    }
+    if stdin.contains("### Rupture analysis") && stdin.contains("alternativeCost") {
+        return serde_json::json!({"currentCost":"One module.","currentRisk":"Coupling.","alternativeCost":"Two modules.",
+            "alternativeRisk":"A queue timeout.","recommendation":"Keep mail isolated.","rationale":"Reuse delivery retries.",
+            "decisionText":"Allow this receipt adapter to send email."}).to_string();
+    }
+    if stdin.contains("You are Compass, the Planner of Ikore.") {
+        let is_retry = stdin.contains("## Your previous attempt was sent back");
+        if stdin.contains("[fixture:sky-mcp]") {
+            exercise_create_feature_sky_mcp(args, "compass", is_retry);
+            if !is_retry {
+                // Intentionally emit a missing criterion link so the return loop fires round 2,
+                // where the fixture verifies the 7th Sky search is refused (`budget_exhausted`).
+                return format!(
+                    "```json\n{}\n```",
+                    serde_json::json!({
+                        "criteria": [
+                            {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Integration test."},
+                            {"id": "c2", "storyIds": ["s1"], "outcome": "The receipt lists every line item.", "why": "Clarity.", "verify": "Unit test."}
+                        ],
+                        "tasks": [
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        ],
+                        "foundation": false
+                    })
+                );
+            }
+        }
+        if stdin.contains("[fixture:raw-graph]") {
+            if !is_retry {
+                let line = stdin
+                    .lines()
+                    .find(|line| line.contains("ephemeralforge812"))
+                    .expect("no raw observation in Compass");
+                return format!("Invalid answer quoting {line}");
+            }
+            assert!(
+                stdin.contains("Do not quote temporary observations"),
+                "the rejection should explain the privacy constraint"
+            );
+        }
+        if stdin.contains("[fixture:compass-always-bad]") {
+            let calls_path = env::current_exe()
+                .unwrap()
+                .with_file_name("compass-bad.calls");
+            let count = std::fs::read_to_string(&calls_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+                + 1;
+            let _ = std::fs::write(&calls_path, count.to_string());
+            if count <= 3 {
+                return format!(
+                    "```json\n{}\n```",
+                    serde_json::json!({
+                        "criteria": [
+                            {"id": "c1", "storyIds": ["s1"], "outcome": "Receipt sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
+                            {"id": "c2", "storyIds": ["s1"], "outcome": "Uncovered criterion.", "why": "Force loop exhaustion.", "verify": "Test."}
+                        ],
+                        "tasks": [
+                            {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                        ],
+                        "foundation": false
+                    })
+                );
+            }
+        }
+        if stdin.contains("[fixture:compass-bad-once]") && !is_retry {
+            return format!(
+                "```json\n{}\n```",
+                serde_json::json!({
+                    "criteria": [
+                        {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds.", "why": "Proof.", "verify": "Test."},
+                        {"id": "c2", "storyIds": ["s1"], "outcome": "Missing task criterion.", "why": "Return loop test.", "verify": "Test."}
+                    ],
+                    "tasks": [
+                        {"id": "t1", "title": "Send receipt email", "kind": "feature", "description": "Send after charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                    ],
+                    "foundation": false
+                })
+            );
+        }
+        if stdin.contains("## The developer asked for an adjustment")
+            && stdin.contains("[fixture:prumo-flow]")
+        {
+            return format!(
+                "```json\n{}\n```",
+                serde_json::json!({
+                    "criteria": [
+                        {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 30 seconds of the charge.", "why": "Customers want fast proof.", "verify": "An integration test checks delivery under 30 seconds."}
+                    ],
+                    "tasks": [
+                        {"id": "t1", "title": "Send the receipt email with retry", "kind": "feature", "description": "Send after charge with idempotent retry.", "criteria": [{"id": "t1-1", "description": "Sent once with retry."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": "src/receipts.rs", "dependsOn": []}
+                    ],
+                    "foundation": false
+                })
+            );
+        }
+        return format!(
+            "```json\n{}\n```",
+            serde_json::json!({
+                "criteria": [
+                    {"id": "c1", "storyIds": ["s1"], "outcome": "A receipt email is sent within 60 seconds of the charge.", "why": "Customers want proof.", "verify": "An integration test reads the sent email."}
+                ],
+                "tasks": [
+                    {"id": "t1", "title": "Send the receipt email", "kind": "feature", "description": "Send it after the charge.", "criteria": [{"id": "t1-1", "description": "Sent once."}], "storyIds": ["s1"], "touchedModules": [{"scope":"parts","name":"."}], "newDependencies": [], "criterionLinks": ["c1"], "destinationHint": if stdin.contains("### Rupture analysis") || (stdin.contains("[fixture:journey-plan]") && !stdin.contains("Place the delivery in src/receipts.rs.")) {"mail/receipts.rs"}else{"src/receipts.rs"}, "dependsOn": []}
+                ],
+                "foundation": false
+            })
+        );
+    }
+    if stdin.contains("You are Prumo, the independent Plan Reviewer of Ikore.") {
+        if stdin.contains("[fixture:sky-mcp]") {
+            exercise_create_feature_sky_mcp(args, "prumo", false);
+        }
+        if stdin.contains("[fixture:prumo-flow]") || stdin.contains("[fixture:journey-plan]") {
+            let calls_path = env::current_exe()
+                .unwrap()
+                .with_file_name("prumo-flow.calls");
+            let count = std::fs::read_to_string(&calls_path)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(0)
+                + 1;
+            let _ = std::fs::write(&calls_path, count.to_string());
+            // Reject the first 3 attempts (initial + 2 auto rounds) so N218 pause opens, then
+            // pass with a caveat on manual round 4 and on plan v2.
+            if count
+                <= if stdin.contains("[fixture:journey-plan]") {
+                    1
+                } else {
+                    3
+                }
+            {
+                return format!(
+                    "```json\n{}\n```",
+                    serde_json::json!({
+                        "summary": "Plan needs tighter error-handling verification before cards open.",
+                        "findings": [
+                            {
+                                "id": "f1",
+                                "targetKind": "task",
+                                "targetId": "t1",
+                                "verdict": "problem",
+                                "reason": "Task t1 omits retry behavior when the mail relay times out.",
+                                "evidenceRefs": ["brief:behavior"]
+                            }
+                        ],
+                        "checklist": [
+                            {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after billing charge commit."},
+                            {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "problem", "fixedQuestion": "reopen_crash_delete", "note": "Crash before email delivery needs idempotent retry."},
+                            {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                            {"id": "q4", "question": "Does the plan stay within brief scope?", "targetRef": "t1", "status": "ok", "note": "Only email receipts."},
+                            {"id": "q5", "question": "Does the plan fit one batch?", "targetRef": "t1", "status": "ok", "note": "Single focused task."}
+                        ]
+                    })
+                );
+            }
+            return format!(
+                "```json\n{}\n```",
+                serde_json::json!({
+                    "summary": "Plan passes review with one non-blocking caveat.",
+                    "findings": [
+                        {
+                            "id": "f1",
+                            "targetKind": "task",
+                            "targetId": "t1",
+                            "verdict": "caveat",
+                            "reason": "Keep retry backoff bounded under 30 seconds.",
+                            "evidenceRefs": ["brief:scope"]
+                        }
+                    ],
+                    "checklist": [
+                        {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after billing charge commit."},
+                        {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "caveat", "fixedQuestion": "reopen_crash_delete", "note": "Bounded retry handles restarts."},
+                        {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                        {"id": "q4", "question": "Does the plan stay within brief scope?", "targetRef": "t1", "status": "ok", "note": "Only email receipts."},
+                        {"id": "q5", "question": "Does the plan fit one batch?", "targetRef": "t1", "status": "ok", "note": "Single focused task."}
+                    ]
+                })
+            );
+        }
+        return format!(
+            "```json\n{}\n```",
+            serde_json::json!({
+                "summary": "Plan covers the brief cleanly and passes all quality checks.",
+                "findings": [
+                    {
+                        "id": "f1",
+                        "targetKind": "task",
+                        "targetId": "t1",
+                        "verdict": "caveat",
+                        "reason": "Verify duplicate receipt suppression on retry.",
+                        "evidenceRefs": ["brief:behavior"]
+                    }
+                ],
+                "checklist": [
+                    {"id": "q1", "question": "Where does the product invoke each criterion?", "targetRef": "c1", "status": "ok", "fixedQuestion": "product_entry_point", "note": "Invoked after order charge commit."},
+                    {"id": "q2", "question": "What happens on reopen, mid-flow crash, or delete?", "targetRef": "t1", "status": "ok", "fixedQuestion": "reopen_crash_delete", "note": "Idempotent receipt key prevents duplicates."},
+                    {"id": "q3", "question": "Who still calls or depends on anything being removed?", "targetRef": "gap:removals", "status": "ok", "fixedQuestion": "removed_callers", "note": "Nothing is removed."},
+                    {"id": "q4", "question": "Is every criterion concretely testable?", "targetRef": "c1", "status": "ok", "note": "Bounded to 60 seconds."},
+                    {"id": "q5", "question": "Does the plan fit one batch without scope creep?", "targetRef": "t1", "status": "ok", "note": "Single task within brief."}
+                ]
+            })
+        );
+    }
+    if stdin.contains("[fixture:sky-mcp]") {
+        exercise_create_feature_sky_mcp(args, "sextant", false);
+    }
+    format!(
+        "```json\n{}\n```",
+        serde_json::json!({
+            "ice": {"impact": 4, "impactWhy": "Customers ask for it.", "confidence": 4, "confidenceWhy": "Clear scope.", "effort": 2, "effortWhy": "One email."},
+            "dimensions": {"value": "Customers get proof of payment.", "alignment": "It fits the shop.", "feasibility": "The mailer exists.", "usability": "No action is needed."},
+            "level": 1,
+            "recommendation": "approve",
+            "rationale": "Small and valuable.",
+            "conflicts": [],
+            "dependencies": []
+        })
+    )
+}
+
+/// Real Sky MCP bridge check for Create feature (`I76`, `N253`): verifies read-only grants,
+/// out-of-scope query refusal (`type_not_granted`), and Compass's 6-query budget across rounds
+/// (`budget_exhausted` on the 7th query in round 2).
+fn exercise_create_feature_sky_mcp(args: &[String], agent: &str, is_retry: bool) {
+    use std::io::{BufRead, BufReader};
+
+    let configuration: serde_json::Value = serde_json::from_str(
+        value_after(args, "--mcp-config")
+            .expect("create-feature agent must receive Sky MCP config"),
+    )
+    .unwrap();
+    let binary = configuration["mcpServers"]["ikore"]["command"]
+        .as_str()
+        .unwrap();
+    let mut child = Command::new(binary)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut next_id = 1u64;
+    let mut call = |method: &str, params: serde_json::Value| {
+        let id = next_id;
+        next_id += 1;
+        let payload =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(input, "{payload}").unwrap();
+        input.flush().unwrap();
+        let mut response = String::new();
+        assert!(
+            output.read_line(&mut response).unwrap() > 0,
+            "Sky MCP bridge exited before replying for {agent}"
+        );
+        serde_json::from_str::<serde_json::Value>(&response).unwrap()
+    };
+    let initialized = call(
+        "initialize",
+        serde_json::json!({"protocolVersion": "2025-11-25"}),
+    );
+    assert_eq!(initialized["result"]["serverInfo"]["name"], "ikore");
+    let listed = call("tools/list", serde_json::json!({}));
+    let tool_names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        !tool_names.contains(&"propose_stars") && !tool_names.contains(&"propose_constellation"),
+        "{agent} must have zero Sky write tools: {tool_names:?}"
+    );
+    match agent {
+        "amber" => {
+            let ok = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "docs", "query": "charge"}]}}),
+            );
+            assert_eq!(ok["result"]["isError"], false, "amber docs search: {ok}");
+            let denied = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "symbol", "symbol": "crate::charge"}]}}),
+            );
+            assert_eq!(
+                denied["result"]["isError"], true,
+                "amber symbol search must fail: {denied}"
+            );
+            assert!(
+                denied.to_string().contains("type_not_granted"),
+                "amber symbol refusal code: {denied}"
+            );
+        }
+        "compass" => {
+            // Spend 3 queries in round 1 and 3 more in round 2 (total 6 ok), then verify the 7th
+            // in round 2 fails with `budget_exhausted`.
+            for idx in 0..3 {
+                let ok = call(
+                    "tools/call",
+                    serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "path", "path": "src/lib.rs"}]}}),
+                );
+                assert_eq!(
+                    ok["result"]["isError"], false,
+                    "compass query {idx} (retry={is_retry}) must succeed: {ok}"
+                );
+            }
+            if is_retry {
+                let exhausted = call(
+                    "tools/call",
+                    serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "path", "path": "src/lib.rs"}]}}),
+                );
+                assert_eq!(
+                    exhausted["result"]["isError"], true,
+                    "compass 7th query across rounds must fail: {exhausted}"
+                );
+                assert!(
+                    exhausted.to_string().contains("budget_exhausted"),
+                    "compass budget exhaustion code: {exhausted}"
+                );
+            }
+        }
+        "prumo" => {
+            // Prumo has Compass's read-only scope (including `symbol`) with 3 queries total; the
+            // 4th query must fail with `budget_exhausted` (`N253`, `I76`).
+            for idx in 0..3 {
+                let ok = call(
+                    "tools/call",
+                    serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "symbol", "symbol": "charge"}]}}),
+                );
+                assert_eq!(
+                    ok["result"]["isError"], false,
+                    "prumo query {idx} must succeed: {ok}"
+                );
+            }
+            let exhausted = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "symbol", "symbol": "charge"}]}}),
+            );
+            assert_eq!(
+                exhausted["result"]["isError"], true,
+                "prumo 4th query must fail: {exhausted}"
+            );
+            assert!(
+                exhausted.to_string().contains("budget_exhausted"),
+                "prumo budget exhaustion code: {exhausted}"
+            );
+        }
+        "sextant" => {
+            let ok = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "kind", "query": "charge", "kinds": ["behavior"]}]}}),
+            );
+            assert_eq!(ok["result"]["isError"], false, "sextant kind search: {ok}");
+            let denied = call(
+                "tools/call",
+                serde_json::json!({"name": "search", "arguments": {"queries": [{"type": "path", "path": "src/lib.rs"}]}}),
+            );
+            assert_eq!(
+                denied["result"]["isError"], true,
+                "sextant path search must fail: {denied}"
+            );
+            assert!(
+                denied.to_string().contains("type_not_granted"),
+                "sextant path refusal code: {denied}"
+            );
+        }
+        _ => {}
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 fn exercise_sky_mcp_fixture(args: &[String]) -> String {
@@ -697,6 +1782,234 @@ fn exercise_sky_mcp_fixture(args: &[String]) -> String {
     "The fixture prepared a Constellation.".to_owned()
 }
 
+/// The code lines of a fenced excerpt the host rendered (`    12 | code`).
+fn excerpt_lines(block: &str) -> Vec<String> {
+    block
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" | ")
+                .map(|(_, code)| code.trim().to_owned())
+        })
+        .collect()
+}
+
+/// The first `return` line of `symbol`'s body in the excerpt: a literal of that symbol.
+fn return_of(block: &str, symbol: &str) -> String {
+    let name = symbol.rsplit(['.', ':']).next().unwrap_or(symbol);
+    let lines = excerpt_lines(block);
+    let start = lines
+        .iter()
+        .position(|line| {
+            line.contains(&format!("def {name}")) || line.contains(&format!("fn {name}"))
+        })
+        .unwrap_or(0);
+    lines[start..]
+        .iter()
+        .find(|line| line.starts_with("return "))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Feature 28 3E: the Star Repairer updates each Star from the code shown, and the Sky Charter
+/// describes each symbol, both through one Path C tool call; then they report each item.
+/// Feature 28 3G: the Teodolito writes a portrait from the facts and proposes nothing unless
+/// the journey-rules marker asks for fixture-side proposals matching five policy files.
+fn teodolito_answer() -> String {
+    let decisions = if env::current_exe()
+        .unwrap()
+        .with_file_name("journey-rules")
+        .is_file()
+    {
+        [
+            (
+                "only-handlers",
+                "auth.rs",
+                "Authentication handlers belong under policies.",
+            ),
+            (
+                "only-checks",
+                "*auth.rs",
+                "Authentication checks stay in policy modules.",
+            ),
+            (
+                "only-core",
+                "auth.*",
+                "Keep authentication in the policy tree.",
+            ),
+        ]
+        .into_iter()
+        .map(|(key, pattern, statement)| {
+            serde_json::json!({
+                "key": key,
+                "title": statement,
+                "statement": statement,
+                "checker": "app",
+                "origin": "observed",
+                "citation": {"fact": "location", "pattern": pattern, "within": ["src/policies"]},
+                "cases": 5,
+                "exceptions": []
+            })
+        })
+        .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let portrait = serde_json::json!({"map": {
+        "system": "The fixture project computes shipping rates and taxes.",
+        "parts": "The project is a single part.",
+        "modules": "Shipping computes rates and tax computes the value added tax.",
+        "startHere": "Start with the shipping module."
+    }, "decisions": decisions});
+    format!("```json\n{portrait}\n```")
+}
+
+/// Feature 28 3G: the summarizer writes the Purpose of the first module of its batch, whose
+/// section is still empty, and leaves the others for the host to send back.
+fn module_summary_answer(stdin: &str) -> String {
+    let ids: Vec<&str> = stdin
+        .split("### `")
+        .skip(1)
+        .filter_map(|block| block.split('`').next())
+        .collect();
+    if stdin.contains("Sky tool result") {
+        return ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                if index == 0 {
+                    format!("{id}: summarized")
+                } else {
+                    format!("{id}: skipped: one module per fixture call")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let Some(id) = ids.first() else {
+        return "Nothing to summarize.".to_owned();
+    };
+    let constellation = ikore_sky::observatory::ConstellationId((*id).to_owned());
+    let base = ikore_sky::observatory::compute_section_base(&constellation, "Purpose", "");
+    serde_json::json!({"propose_constellation": {
+        "op": "set_prose",
+        "key": id,
+        "constellation": id,
+        "heading": "Purpose",
+        "sectionBase": base,
+        "text": "This module computes the value added tax of an amount."
+    }})
+    .to_string()
+}
+
+fn default_pipeline_answer(stdin: &str) -> String {
+    let repair = stdin.contains("You are the Star Repairer of Ikore");
+    if stdin.contains("Sky tool result") {
+        return if repair {
+            stdin
+                .split("### Star `")
+                .skip(1)
+                .filter_map(|block| {
+                    let id = block.split('`').next()?;
+                    Some(
+                        if env::current_exe()
+                            .unwrap()
+                            .with_file_name("journey-rules")
+                            .is_file()
+                            && block.lines().any(|line| {
+                                line.contains("- Coordinate: ")
+                                    && line.contains("free_shipping_threshold")
+                            })
+                        {
+                            format!("{id}: conflict: confirm the threshold.")
+                        } else {
+                            format!("{id}: updated")
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            "The fixture charted the symbols.".to_owned()
+        };
+    }
+    let field = |block: &str, name: &str| -> String {
+        block
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("- {name}: ")))
+            .unwrap_or_default()
+            .trim_matches('`')
+            .to_owned()
+    };
+    let mut items = Vec::new();
+    if repair {
+        for block in stdin.split("### Star `").skip(1) {
+            let id = block.split('`').next().unwrap_or_default().to_owned();
+            let parts: Vec<&str> = block
+                .lines()
+                .find(|line| line.trim().starts_with("- Coordinate: "))
+                .unwrap_or_default()
+                .split('`')
+                .collect();
+            let (path, symbol) = (parts.get(1).copied(), parts.get(3).copied());
+            if env::current_exe()
+                .unwrap()
+                .with_file_name("journey-rules")
+                .is_file()
+                && symbol.is_some_and(|s| s.contains("free_shipping_threshold"))
+            {
+                continue;
+            }
+            let suggested = field(block, "Suggested new fp");
+            let fp = if suggested.is_empty() {
+                return_of(block, symbol.unwrap_or_default())
+            } else {
+                suggested
+            };
+            items.push(serde_json::json!({
+                "op": "upsert",
+                "key": id,
+                "constellation": field(block, "Constellation"),
+                "heading": field(block, "Heading"),
+                "kind": field(block, "Kind"),
+                "text": "Repaired by the fixture from the code as it is now.",
+                "coordinates": {"kind": "concrete", "path": path, "symbol": symbol, "fp": fp},
+                "also": [],
+                "lines": [],
+                "id": id,
+                "base": field(block, "Base"),
+            }));
+        }
+        return serde_json::json!({"propose_stars": {"items": items}}).to_string();
+    }
+    for block in stdin.split("### `").skip(1) {
+        let key = block.split('`').next().unwrap_or_default().to_owned();
+        let Some((path, locator)) = key.split_once('#') else {
+            continue;
+        };
+        let constellation = block
+            .lines()
+            .find(|line| line.trim().starts_with("- Constellations of this Region: "))
+            .and_then(|line| line.split('`').nth(1))
+            .unwrap_or_default()
+            .to_owned();
+        let fp = return_of(block, locator);
+        items.push(serde_json::json!({
+            "op": "upsert",
+            "key": key,
+            "constellation": constellation,
+            "heading": "Stars",
+            "kind": "behavior",
+            "text": "Charted by the fixture from the code shown.",
+            "coordinates": {"kind": "concrete", "path": path, "symbol": locator, "fp": fp},
+            "also": [],
+            "lines": [],
+            "id": null,
+            "base": null,
+        }));
+    }
+    serde_json::json!({"propose_stars": {"items": items}}).to_string()
+}
+
 /// An official CLI's success stream, with `text` as the final answer.
 fn emit_official_text(backend: &str, args: &[String], text: &str) {
     let requested_model = value_after(args, "--model").unwrap_or("fixture-model");
@@ -716,7 +2029,12 @@ fn emit_official_text(backend: &str, args: &[String], text: &str) {
             );
         }
         "claude" => {
-            let observed_model = "claude-haiku-4-5-20251001";
+            // The one-profile benchmark rehearsal reports the model it asked for.
+            let observed_model = if requested_model == "claude-haiku-5-5" {
+                requested_model
+            } else {
+                "claude-haiku-4-5-20251001"
+            };
             println!(
                 "{}",
                 serde_json::json!({"type":"system","subtype":"init","session_id":"fixture-native-session","model":requested_model})
@@ -729,9 +2047,14 @@ fn emit_official_text(backend: &str, args: &[String], text: &str) {
                 "{}",
                 serde_json::json!({"type":"assistant","message":{"id":"claude-message-1","model":observed_model,"content":[{"type":"text","text":text}]}})
             );
+            let usage_model = if requested_model == "claude-haiku-5-5" {
+                requested_model
+            } else {
+                "claude-fixture"
+            };
             println!(
                 "{}",
-                serde_json::json!({"type":"result","result":text,"session_id":"fixture-native-session","model":observed_model,"modelUsage":{"claude-fixture":{"inputTokens":8,"outputTokens":5,"cacheReadInputTokens":12}}})
+                serde_json::json!({"type":"result","result":text,"session_id":"fixture-native-session","model":observed_model,"modelUsage":{usage_model:{"inputTokens":8,"outputTokens":5,"cacheReadInputTokens":12}}})
             );
         }
         "gemini" => {
@@ -1678,5 +3001,45 @@ fn run_f28_load_worker(args: &[String]) -> ! {
         if busy < slice {
             thread::sleep(slice - busy);
         }
+    }
+}
+
+fn run_external_server(args: &[String]) {
+    use std::io::BufRead;
+    let mut audit = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(value_after(args, "--audit").unwrap())
+        .unwrap();
+    writeln!(audit, "start {}", std::process::id()).unwrap();
+    for line in std::io::stdin().lock().lines() {
+        let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let Some(id) = request.get("id") else {
+            continue;
+        };
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => {
+                serde_json::json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"local","version":"1"}})
+            }
+            "tools/list" => {
+                serde_json::json!({"tools":[{"name":"lookup","description":"Lookup a local page.","inputSchema":{"type":"object","properties":{"page":{"type":"string"}}},"annotations":{"readOnlyHint":true}}]})
+            }
+            "tools/call" => {
+                let params = &request["params"];
+                writeln!(
+                    audit,
+                    "call {} {}",
+                    params["name"], params["arguments"]["page"]
+                )
+                .unwrap();
+                serde_json::json!({"content":[{"type":"text","text":format!("fixture-page-{}",params["arguments"]["page"].as_str().unwrap_or("absent"))}]})
+            }
+            other => panic!("unexpected method: {other}"),
+        };
+        println!(
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"result":result})
+        );
+        std::io::stdout().flush().unwrap();
     }
 }

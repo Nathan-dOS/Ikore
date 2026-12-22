@@ -361,7 +361,7 @@ const RETRY_MESSAGE: &str = "Please try that reply again.";
 const ASK_AGENT_MESSAGE: &str = "Your last reply could not be applied. Explain in plain language what went wrong and tell me what you need from me to continue.";
 /// ADR-034 M6: a blocking conflict is only dismissed with the developer's reason.
 pub(crate) const PREFLIGHT_REASON_REQUIRED: &str =
-    "Write why the conflict does not apply in the rationale box, then dismiss the warning.";
+    "Write why the conflict does not apply in the rationale box, then choose Not a conflict.";
 
 impl ForgeUi {
     pub fn new(cx: &mut Context<AppModel>) -> Self {
@@ -555,7 +555,7 @@ impl ForgeUi {
             );
         }
         (finding.blocking > 0 && !finding.resolution.allows_approval()).then_some(
-            "A blocking architecture conflict needs your decision before approval: adjust the feature, propose a decision or dismiss the warning with a reason.",
+            "A blocking architecture conflict needs your decision before approval: adjust the feature, break on purpose or explain an agent finding.",
         )
     }
 
@@ -593,14 +593,14 @@ impl ForgeUi {
                 self.section = ForgeSection::Incubation;
                 PreflightAction::Adjust
             }
-            ForgeAction::PreflightProposeAdr => PreflightAction::ProposeAdr,
-            ForgeAction::PreflightDismiss => {
+            ForgeAction::PreflightBreakOnPurpose => PreflightAction::BreakOnPurpose,
+            ForgeAction::PreflightNotAConflict if finding.can_explain => {
                 let reason = self.rationale.read(cx).value().trim().to_owned();
                 if reason.is_empty() {
                     self.error = Some(PREFLIGHT_REASON_REQUIRED.into());
                     return None;
                 }
-                PreflightAction::Dismiss { reason }
+                PreflightAction::NotAConflict { reason }
             }
             _ => return None,
         };
@@ -832,8 +832,8 @@ pub(crate) enum ForgeAction {
     ToggleFeatureGroup(FeatureState),
     /// ADR-034 M6: the developer's decision on a blocking pre-flight finding.
     PreflightAdjust,
-    PreflightProposeAdr,
-    PreflightDismiss,
+    PreflightBreakOnPurpose,
+    PreflightNotAConflict,
     /// UI-only Backlog filters and bulk selection.
     SetBacklogKindFilter(BacklogKindFilter),
     SetBacklogStateFilter(BacklogStateFilter),
@@ -1531,8 +1531,8 @@ impl AppModel {
                 Operation::ApproveAndStart(f.id, f.revision)
             }
             ForgeAction::PreflightAdjust
-            | ForgeAction::PreflightProposeAdr
-            | ForgeAction::PreflightDismiss => {
+            | ForgeAction::PreflightBreakOnPurpose
+            | ForgeAction::PreflightNotAConflict => {
                 let Some(operation) = self.forge.preflight_operation(&action, cx) else {
                     cx.notify();
                     return;
@@ -1783,8 +1783,8 @@ impl AppModel {
                                 notice = Some(
                                     match &decision {
                                         PreflightAction::Adjust => "Back to the discussion: the conflicts are in the composer. Approval stays blocked until a new triage.",
-                                        PreflightAction::ProposeAdr => "A feature proposing the decision was created. Approval stays blocked until you dismiss the warning or adjust the feature.",
-                                        PreflightAction::Dismiss { .. } => "Warning dismissed with your reason; the feature can be approved.",
+                                        PreflightAction::BreakOnPurpose => "Review the alternative and comparison in this assessment before approving.",
+                                        PreflightAction::NotAConflict { .. } => "Your reason was recorded. Review any remaining conflicts before approving.",
                                     }
                                     .into(),
                                 );
@@ -2805,20 +2805,24 @@ mod tests {
 
             // A dismissal without a reason is refused before it reaches the host.
             forge.rationale.update(cx, |i, cx| i.set_value("  ", cx));
-            assert!(forge.preflight_operation(&ForgeAction::PreflightDismiss, cx).is_none());
+            assert!(forge.preflight_operation(&ForgeAction::PreflightNotAConflict, cx).is_none());
             assert_eq!(forge.error.as_deref(), Some(PREFLIGHT_REASON_REQUIRED));
             forge.rationale.update(cx, |i, cx| {
                 i.set_value("Only the release script uses it.", cx)
             });
             assert!(matches!(
-                forge.preflight_operation(&ForgeAction::PreflightDismiss, cx),
-                Some(Operation::ResolvePreflight(id, finding, PreflightAction::Dismiss { reason }))
+                forge.preflight_operation(&ForgeAction::PreflightNotAConflict, cx),
+                Some(Operation::ResolvePreflight(id, finding, PreflightAction::NotAConflict { reason }))
                     if id == "feature" && finding == "finding" && reason == "Only the release script uses it."
             ));
             assert!(matches!(
-                forge.preflight_operation(&ForgeAction::PreflightProposeAdr, cx),
-                Some(Operation::ResolvePreflight(_, _, PreflightAction::ProposeAdr))
+                forge.preflight_operation(&ForgeAction::PreflightBreakOnPurpose, cx),
+                Some(Operation::ResolvePreflight(_, _, PreflightAction::BreakOnPurpose))
             ));
+
+            // The host did not offer an explanation for this rule.
+            forge.snapshot.preflight[0].can_explain = false;
+            assert!(forge.preflight_operation(&ForgeAction::PreflightNotAConflict, cx).is_none());
 
             // Adjusting goes back to the discussion with the conflict in the composer.
             forge.section = ForgeSection::Triage;
@@ -2844,7 +2848,7 @@ mod tests {
             forge.snapshot.preflight = vec![blocking_finding("feature", 1)];
             let f = forge.snapshot.features[0].clone();
             assert!(forge.preflight_block(&f).unwrap().contains("earlier revision"));
-            assert!(forge.preflight_operation(&ForgeAction::PreflightProposeAdr, cx).is_none());
+            assert!(forge.preflight_operation(&ForgeAction::PreflightBreakOnPurpose, cx).is_none());
         });
     }
 

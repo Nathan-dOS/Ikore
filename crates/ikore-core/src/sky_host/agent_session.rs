@@ -65,6 +65,13 @@ pub(crate) struct AgentSkySession {
     agent_id: String,
     agent_label: String,
     toolbox_permissions: AgentPermissionsV1,
+    /// The execution and agent version mediated writes are attributed to (`N51` rules 2 and 8);
+    /// the Sky step key and version "1" when unset.
+    writer: Option<(String, String)>,
+    /// Source of the definition that granted the commands (`N100`, `F28 3A`).
+    definition: Option<crate::toolbox::approval::CommandSource>,
+    /// Check files a return round may not write (`N216`, `F28 3B`).
+    protected: Option<globset::GlobSet>,
 }
 
 struct ToolboxGrantGuard {
@@ -307,6 +314,9 @@ impl PersistenceService {
             agent_id,
             agent_label,
             toolbox_permissions,
+            writer: None,
+            definition: None,
+            protected: None,
         })
     }
 }
@@ -470,6 +480,29 @@ impl AgentSkySession {
         self
     }
 
+    /// Attributes mediated writes to a pipeline execution and the agent version it runs
+    /// (`N51` rules 2 and 8), instead of this Sky step.
+    pub(crate) fn with_writer(mut self, execution: &str, version: &str) -> Self {
+        self.writer = Some((execution.to_owned(), version.to_owned()));
+        self
+    }
+
+    /// The definition whose commands this agent may run: a new command shows the commit that
+    /// holds the running revision, never an arbitrary `HEAD` (`N100`).
+    pub(crate) fn with_definition(
+        mut self,
+        definition: Option<crate::toolbox::approval::CommandSource>,
+    ) -> Self {
+        self.definition = definition;
+        self
+    }
+
+    /// Refuses writes to the check files of a return round (`N216`).
+    pub(crate) fn with_protected(mut self, protected: Option<globset::GlobSet>) -> Self {
+        self.protected = protected;
+        self
+    }
+
     /// Builds the free `Sky — initial feature package` block without opening a
     /// tool token or debiting query budget (`SS-R17`, `4-Q64`, `4-Q119`).
     ///
@@ -516,6 +549,17 @@ impl AgentSkySession {
         request: &LlmRequest,
         cancellation: &CancellationToken,
     ) -> Result<Option<CliCompletion>, TerminalError> {
+        self.run_llm_with_session(terminal, request, cancellation, None)
+            .await
+    }
+
+    pub(crate) async fn run_llm_with_session(
+        &self,
+        terminal: &Arc<TerminalService>,
+        request: &LlmRequest,
+        cancellation: &CancellationToken,
+        author: Option<&(String, String)>,
+    ) -> Result<Option<CliCompletion>, TerminalError> {
         let Some(role) = request.target.agent_role() else {
             return Ok(None);
         };
@@ -544,7 +588,15 @@ impl AgentSkySession {
                     native_resume,
                 },
                 &request.generation_id.0,
-                |turn| terminal.execute_llm_sky_turn(request, cancellation, turn),
+                |mut turn| {
+                    if request.dispatch.unit.is_some() && turn.parent_run_id.is_none() {
+                        // A composed correction can resume only its own unit. A repairer
+                        // and a model reserve start fresh. Path C links subsequent turns.
+                        turn.resume_session_id = author.map(|(session, _)| session.clone());
+                        turn.parent_run_id = author.map(|(_, parent)| parent.clone());
+                    }
+                    terminal.execute_llm_sky_turn(request, cancellation, turn)
+                },
             )
             .await;
         if let Ok(Some(ref completion)) = result
@@ -573,6 +625,16 @@ impl AgentSkySession {
         Call: FnMut(SkyCliTurn) -> Fut,
         Fut: Future<Output = Result<Option<C>, TerminalError>>,
     {
+        let external =
+            self.definition.is_some() && !self.toolbox_permissions.external_mcp.is_empty();
+        let unavailable = || {
+            TerminalError::Process(
+                "External MCP requires the authenticated Ikore CLI bridge.".to_string(),
+            )
+        };
+        if external && !capabilities.supports_mcp {
+            return Err(unavailable());
+        }
         if !capabilities.supports_mcp && !capabilities.native_resume {
             eprintln!(
                 "{}: transport_unavailable: {}",
@@ -599,18 +661,27 @@ impl AgentSkySession {
                     "{}: Sky is unavailable: {}",
                     self.execution.0, error.error.message
                 );
+                if external {
+                    return Err(unavailable());
+                }
                 return call(SkyCliTurn::default()).await;
             }
         };
-        let effective_permissions = self
-            .service
-            .resolve_effective_agent_permissions(
-                &self.project,
-                &self.agent_id,
-                &self.toolbox_permissions,
-            )
-            .unwrap_or_else(|_| self.toolbox_permissions.clone());
-        let has_toolbox_scope = !effective_permissions.read_files.folders.is_empty()
+        // For file pipelines the engine already froze the node's permissions after applying
+        // local overrides and the ceiling. Reapplying overrides here would reopen removed tools.
+        let effective_permissions = if self.definition.is_some() {
+            self.toolbox_permissions.clone()
+        } else {
+            self.service
+                .resolve_effective_agent_permissions(
+                    &self.project,
+                    &self.agent_id,
+                    &self.toolbox_permissions,
+                )
+                .unwrap_or_else(|_| self.toolbox_permissions.clone())
+        };
+        let has_toolbox_scope = external
+            || !effective_permissions.read_files.folders.is_empty()
             || !effective_permissions.write_files.folders.is_empty()
             || !effective_permissions.run_commands.is_empty();
         if has_toolbox_scope {
@@ -622,7 +693,9 @@ impl AgentSkySession {
         }
         let context = &step.transport.context;
         let policy = &step.transport.policy;
-        if policy.capabilities.is_empty() {
+        // An agent with host tools and no Sky search still needs the authenticated pipe: the
+        // toolbox travels on it (`F28 3A`).
+        if policy.capabilities.is_empty() && !has_toolbox_scope {
             return call(SkyCliTurn::default()).await;
         }
         let bridge = bridge_binary();
@@ -632,6 +705,9 @@ impl AgentSkySession {
             bridge.is_none(),
             bridge.unwrap_or_default(),
         );
+        if external && !matches!(decision, CliTransportDecision::Mcp { .. }) {
+            return Err(unavailable());
+        }
         if let CliTransportDecision::Disabled { red_alert, .. } = &decision {
             eprintln!("transport_unavailable: {red_alert}");
             let package = match self.app.initial_feature_package(&step) {
@@ -658,20 +734,33 @@ impl AgentSkySession {
         // install the resolved toolbox grant (`N9` overrides included) for this authenticated
         // execution, and guarantee revocation on every exit path via RAII drop guard.
         // Strictly additive: default native CLI tools are not disabled (`F28-Q32`).
-        let _toolbox_guard = if has_toolbox_scope {
+        let toolbox_guard = if has_toolbox_scope {
+            let (writer_execution, writer_version) = self
+                .writer
+                .clone()
+                .unwrap_or_else(|| (self.execution.0.clone(), "1".to_owned()));
             let toolbox_grant = crate::toolbox::bridge::Grant::new(
                 self.service.clone(),
                 &self.project,
                 &effective_permissions,
                 None,
             )
+            .with_protected(self.protected.clone())
+            .with_source(self.definition.clone())
             .with_writer(crate::mediated_writes::Actor::agent(
-                &self.execution.0,
+                &writer_execution,
                 &self.agent_id,
                 &self.agent_label,
-                "1",
+                &writer_version,
             ))
             .with_agent(&self.agent_id, &self.agent_label);
+            let toolbox_grant = if external {
+                toolbox_grant
+                    .with_external_servers(&writer_execution, &effective_permissions.external_mcp)
+                    .map_err(|msg| TerminalError::Process(msg.into()))?
+            } else {
+                toolbox_grant
+            };
             self.app
                 .transport()
                 .grant_tools(&issued.plaintext_token, toolbox_grant)
@@ -682,6 +771,9 @@ impl AgentSkySession {
         } else {
             None
         };
+        if external && toolbox_guard.is_none() {
+            return Err(unavailable());
+        }
         let package = self
             .app
             .initial_feature_package(&step)
@@ -715,6 +807,10 @@ impl AgentSkySession {
             let _ = bridge_binary;
             decision =
                 negotiate_cli_transport_with_bridge(&capabilities, policy, true, PathBuf::new());
+        }
+        // No Path C fallback can provide the authenticated toolbox.
+        if external {
+            return Err(unavailable());
         }
         match decision {
             CliTransportDecision::PathC {
@@ -765,13 +861,19 @@ impl AgentSkySession {
                 return Ok(None);
             };
             let key = format!("{call_prefix}:{round}");
-            let Some(reply) = ikore_sky::tools::loops::path_c_reply(
-                self.app.transport().tools(),
-                context,
-                policy,
-                completion.output(),
-                &key,
-            ) else {
+            // A search embeds with the synchronous provider, which must not run on
+            // the async thread (`ollama.rs`).
+            let reply = {
+                let tools = Arc::clone(self.app.transport().tools());
+                let (context, policy) = (context.clone(), policy.clone());
+                let output = completion.output().to_owned();
+                tokio::task::spawn_blocking(move || {
+                    ikore_sky::tools::loops::path_c_reply(&tools, &context, &policy, &output, &key)
+                })
+                .await
+                .map_err(|error| TerminalError::Process(error.to_string()))?
+            };
+            let Some(reply) = reply else {
                 return Ok(Some(completion));
             };
             let session = completion.session_id().ok_or_else(|| {
@@ -791,6 +893,10 @@ impl AgentSkySession {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "agent_session_path_c_tests.rs"]
+mod path_c_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1206,6 +1312,9 @@ mod tests {
             agent_id: session.agent_id.clone(),
             agent_label: session.agent_label.clone(),
             toolbox_permissions: session.toolbox_permissions.clone(),
+            writer: None,
+            definition: None,
+            protected: None,
         };
         let gateway = CaptureGateway::new();
         let req = sample_api_request(&project, Some(pulse_id));

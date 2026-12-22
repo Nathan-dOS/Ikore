@@ -2076,6 +2076,26 @@ impl TerminalRepository {
             if let Some((frozen_backend, frozen_model)) = frozen
                 && (frozen_backend.as_deref() != request.backend.map(CliBackend::as_str)
                     || frozen_model.as_deref() != request.model.as_deref())
+                && !(slot_kind == "ephemeral"
+                    && self
+                        .host
+                        .quota_retry_account(
+                            &transaction,
+                            crate::host::QuotaRetry {
+                                project: &request.project_id,
+                                pulse: pulsation_id,
+                                role: role.as_str(),
+                                agent_run: request.agent_run_id.as_deref(),
+                                llm_execution: request.llm_execution_id.as_deref(),
+                                job: request.job_id.as_deref(),
+                                parent_run: request.parent_run_id.as_deref(),
+                                from_backend: frozen_backend.as_deref(),
+                                from_model: frozen_model.as_deref(),
+                                backend: request.backend.map(CliBackend::as_str),
+                                model: request.model.as_deref(),
+                            },
+                        )
+                        .is_some())
             {
                 return Err(TerminalError::ModelMismatch {
                     expected: format!(
@@ -4765,6 +4785,28 @@ pub struct CliProcessSpec {
     pub resume_session_id: Option<String>,
 }
 
+#[cfg(feature = "bench-overrides")]
+static BENCH_CLAUDE_EFFORT: std::sync::OnceLock<ThinkingLevel> = std::sync::OnceLock::new();
+
+/// Fixes the effort of every later Claude run in this process, whatever the role or
+/// catalog profile asks for. For a one-profile measurement (`F28-Q117`): the default
+/// pipelines fix their effort and offer no setting.
+#[cfg(feature = "bench-overrides")]
+pub fn set_bench_claude_effort(level: ThinkingLevel) {
+    let _ = BENCH_CLAUDE_EFFORT.set(level);
+}
+
+#[cfg(feature = "bench-overrides")]
+fn bench_effort(mut request: CliInvocationRequest) -> CliInvocationRequest {
+    if request.backend == CliBackend::Claude
+        && let Some(level) = BENCH_CLAUDE_EFFORT.get()
+    {
+        request.thinking_level = *level;
+        request.model_profile = None;
+    }
+    request
+}
+
 pub fn build_process_spec(
     host: &dyn TerminalHost,
     request: CliInvocationRequest,
@@ -4913,6 +4955,9 @@ pub struct AutomationStepRequest {
     /// `EcoQoS` + background CPU cap (`N153`, `G7`). Developer-triggered and `alwaysForeground`
     /// runs keep `false`.
     pub background: bool,
+    /// Native CLI subagents are allowed and recorded instead of stopping the run (`N115`, `I35`);
+    /// only an agent block that opts in sets it (`F28 3A`).
+    pub allow_cli_subagents: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -5298,6 +5343,44 @@ fn resolve_cli_account_id(
         .transpose()
 }
 
+// Composition and file pipelines bind a project account. Never inherit a global
+// interactive selection from some other project (N107).
+fn pipeline_directory(
+    db_path: &Path,
+    project: &str,
+    backend: CliBackend,
+) -> Result<isolation::RunDirectory, TerminalError> {
+    let db = crate::history::open(db_path)?;
+    let selected: Option<String> = db
+        .query_row(
+            "SELECT account_id FROM project_cli_accounts
+        WHERE project_id=?1 AND backend=?2",
+            params![project, backend.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let account = match selected.as_deref() {
+        Some(id) if id != "primary" => {
+            let registered: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cli_accounts WHERE id=?1 AND backend=?2)",
+                params![id, backend.as_str()],
+                |r| r.get(0),
+            )?;
+            if !registered {
+                return Err(TerminalError::Validation(
+                    "The selected CLI account is unavailable.".into(),
+                ));
+            }
+            Some(uuid::Uuid::parse_str(id).map_err(|e| TerminalError::Validation(e.to_string()))?)
+        }
+        _ => None,
+    };
+    Ok(isolation::RunDirectory::new(
+        db_path.parent().unwrap_or(Path::new(".")),
+        account,
+    )?)
+}
+
 fn profile_directory_for_project(
     db_path: &Path,
     project_id: Option<&str>,
@@ -5349,6 +5432,28 @@ impl TerminalService {
     ) -> Result<Self, TerminalError> {
         let db_path = db_path.into();
         let quota = Arc::new(crate::quota::QuotaMeter::new(db_path.clone()));
+        Self::new_with_quota(db_path, runtime, event_sink, host, quota)
+    }
+
+    /// Isolated constructor whose quota meter never touches host CLI sessions or credentials.
+    pub fn new_with_offline_quota(
+        db_path: impl Into<PathBuf>,
+        runtime: Handle,
+        event_sink: Arc<dyn TerminalEventSink>,
+        host: Arc<dyn TerminalHost>,
+    ) -> Result<Self, TerminalError> {
+        let db_path = db_path.into();
+        let quota = Arc::new(crate::quota::QuotaMeter::offline(db_path.clone()));
+        Self::new_with_quota(db_path, runtime, event_sink, host, quota)
+    }
+
+    fn new_with_quota(
+        db_path: PathBuf,
+        runtime: Handle,
+        event_sink: Arc<dyn TerminalEventSink>,
+        host: Arc<dyn TerminalHost>,
+        quota: Arc<crate::quota::QuotaMeter>,
+    ) -> Result<Self, TerminalError> {
         let repository =
             TerminalRepository::new(db_path.clone(), host.clone()).with_quota_meter(quota.clone());
         repository.recover_interrupted_runs()?;
@@ -5757,6 +5862,25 @@ impl TerminalService {
     where
         F: std::future::Future<Output = Vec<CliAvailability>>,
     {
+        let runtime = self.runtime.clone();
+        let host = self.host.clone();
+        let db_path = self.repository.db_path.clone();
+        self.discovery_for_launch_with_background(backend, discover, move || {
+            scan_cli_discovery(runtime, host, db_path)
+        })
+        .await
+    }
+
+    async fn discovery_for_launch_with_background<F, B>(
+        &self,
+        backend: CliBackend,
+        discover: impl FnOnce() -> F,
+        background_discover: impl FnOnce() -> B + Send + 'static,
+    ) -> Vec<CliAvailability>
+    where
+        F: std::future::Future<Output = Vec<CliAvailability>>,
+        B: std::future::Future<Output = Vec<CliAvailability>> + Send + 'static,
+    {
         let snapshot = self
             .discovery_cache
             .lock()
@@ -5775,7 +5899,7 @@ impl TerminalService {
                 }) =>
             {
                 if !fresh {
-                    self.refresh_discovery_in_background();
+                    self.refresh_discovery_in_background_with(background_discover);
                 }
                 items
             }
@@ -5801,18 +5925,18 @@ impl TerminalService {
         }
     }
 
-    fn refresh_discovery_in_background(&self) {
+    fn refresh_discovery_in_background_with<B>(&self, discover: impl FnOnce() -> B + Send + 'static)
+    where
+        B: std::future::Future<Output = Vec<CliAvailability>> + Send + 'static,
+    {
         use std::sync::atomic::Ordering;
         if self.discovery_refreshing.swap(true, Ordering::SeqCst) {
             return;
         }
         let cache = self.discovery_cache.clone();
         let refreshing = self.discovery_refreshing.clone();
-        let runtime = self.runtime.clone();
-        let host = self.host.clone();
-        let db_path = self.repository.db_path.clone();
         self.runtime.spawn(async move {
-            let items = scan_cli_discovery(runtime, host, db_path).await;
+            let items = discover().await;
             store_cli_discovery(&cache, items);
             refreshing.store(false, Ordering::SeqCst);
         });
@@ -6682,11 +6806,33 @@ impl TerminalService {
         )
     }
 
+    /// For unconsented, read-only observations the CLI gets a fresh session.
+    /// Retain run state and accounting, never the prompt or either stream.
+    pub async fn execute_transient_automation_step(
+        self: &Arc<Self>,
+        request: AutomationStepRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<AutomationStepCompletion, TerminalError> {
+        self.automation_turn(request, cancellation, sky_mcp::SkyCliTurn::default(), true)
+            .await
+    }
+
     pub async fn execute_automation_sky_turn(
+        self: &Arc<Self>,
+        request: AutomationStepRequest,
+        cancellation: &CancellationToken,
+        sky: sky_mcp::SkyCliTurn,
+    ) -> Result<AutomationStepCompletion, TerminalError> {
+        self.automation_turn(request, cancellation, sky, false)
+            .await
+    }
+
+    async fn automation_turn(
         self: &Arc<Self>,
         mut request: AutomationStepRequest,
         cancellation: &CancellationToken,
         sky: sky_mcp::SkyCliTurn,
+        transient: bool,
     ) -> Result<AutomationStepCompletion, TerminalError> {
         if sky.path_c {
             request.schema = None;
@@ -6737,8 +6883,36 @@ impl TerminalService {
         let executable = availability
             .executable_path
             .ok_or_else(|| TerminalError::NotFound(format!("{} CLI", request.backend.label())))?;
-        let hardening_guard =
-            self.launch_directory_for_project(&request.project_id, request.backend)?;
+        let pipeline = request.slot_id.starts_with("pipeline:");
+        let hardening_guard = if pipeline {
+            pipeline_directory(
+                &self.repository.db_path,
+                &request.project_id,
+                request.backend,
+            )?
+        } else {
+            self.launch_directory_for_project(&request.project_id, request.backend)?
+        };
+        if pipeline && let Some(parent) = sky.parent_run_id.as_deref() {
+            let authorized:bool=self.repository.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM terminal_runs t JOIN pipeline_terminal_accounts a
+                  ON a.terminal_run_id=t.id WHERE t.id=?1 AND a.account_id=?2 AND t.project_id=?3
+                  AND t.slot_id=?4 AND t.backend=?5 AND t.model IS ?6 AND t.native_session_id=?7
+                  AND t.detected_cli_version=?8 AND t.adapter_contract_version=1 AND t.status='completed')",
+                params![parent,hardening_guard.account_id(),request.project_id,request.slot_id,request.backend.as_str(),
+                    request.model,sky.resume_session_id,availability.version],|r|r.get(0))?;
+            // A Path C follow-up delivers a tool result within one CLI turn. It
+            // still needs the same parent, account, adapter, slot and workspace.
+            // Cross-pipeline calls also require a persisted session at placement.
+            if !authorized
+                || (!sky.path_c && !resume_capability(request.backend).can_resume_pipeline_session)
+            {
+                return Err(TerminalError::Validation(
+                    "The original CLI session, account or adapter changed. The call cannot resume."
+                        .into(),
+                ));
+            }
+        }
         let mut schema_guard = None;
         let schema_file = match (&request.schema, request.backend) {
             (Some(schema), CliBackend::Codex) => {
@@ -6833,6 +7007,21 @@ impl TerminalService {
         let run = self
             .repository
             .set_adapter_metadata(&run.id, availability.version.as_deref())?;
+        if pipeline {
+            self.repository.connection()?.execute(
+                "INSERT INTO pipeline_terminal_accounts(terminal_run_id,account_id) VALUES(?1,?2)",
+                params![run.id, hardening_guard.account_id()],
+            )?;
+        }
+        if request.allow_cli_subagents
+            && let Ok(conn) = self.repository.connection()
+        {
+            let _ = conn.execute(
+                "INSERT INTO runtime_settings(key,value,updated_at) VALUES(?1,'1',?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                params![format!("cli.allow_subagents.{}", run.id), Utc::now().to_rfc3339()],
+            );
+        }
         self.record_prepared_cli_input(
             &run.project_id,
             run.pulsation_id.as_deref(),
@@ -6871,6 +7060,8 @@ impl TerminalService {
                 None,
                 Some(cli_output_ceiling(AUTOMATION_OUTPUT_TOKENS)),
                 Some(request.background),
+                transient,
+                hardening_guard.is_extra_account(),
             )
             .await;
         cancellation_bridge.abort();
@@ -7000,7 +7191,44 @@ impl TerminalService {
         // Specialty overrides may change effort only; a stale or conflicting
         // transport/model override is a structural host failure.
         let mut config = config;
+        let mut reserve_account = None;
         if let Some(unit) = &request.dispatch.unit {
+            if unit.frozen_transport == "cli"
+                && config.execution_mode == AgentExecutionMode::CliProcess
+                && let Some(pulse) = request.pulsation_id.as_deref()
+                && let Some(backend) = unit.frozen_backend.as_deref().and_then(CliBackend::parse)
+                && backend != config.backend
+                && matches!(
+                    &request.target,
+                    ikore_contracts::AgentExecutionTarget::Ephemeral { .. }
+                )
+                && (sky.parent_run_id.is_none() || sky.path_c)
+                && let Some(authorized_account) = host.quota_retry_account(
+                    &self.repository.connection()?,
+                    crate::host::QuotaRetry {
+                        project: &request.project_id,
+                        pulse,
+                        role: agent_role.as_str(),
+                        agent_run: request.agent_run_id.as_deref(),
+                        llm_execution: Some(request.execution_id.0.as_str()),
+                        job: request.job_id.as_deref(),
+                        parent_run: sky.parent_run_id.as_deref(),
+                        from_backend: Some(config.backend.as_str()),
+                        from_model: config.model.as_deref(),
+                        backend: Some(backend.as_str()),
+                        model: Some(unit.frozen_model.as_str()),
+                    },
+                )
+            {
+                reserve_account = Some(authorized_account);
+                config.backend = backend;
+                config.model = Some(unit.frozen_model.clone());
+                config.model_profile = None;
+                config.thinking_level = ThinkingLevel::Default;
+                config.custom_executable = None;
+                config.custom_args.clear();
+                config.custom_risk_ack = false;
+            }
             let selected_transport = if config.execution_mode == AgentExecutionMode::CliProcess {
                 "cli"
             } else {
@@ -7027,7 +7255,8 @@ impl TerminalService {
                 });
             }
         }
-        if let Some(unit) = &request.dispatch.unit
+        if reserve_account.is_none()
+            && let Some(unit) = &request.dispatch.unit
             && let Some(specialty) = self
                 .repository
                 .specialty_override(&request.project_id, &unit.executor_kind)?
@@ -7174,8 +7403,43 @@ impl TerminalService {
                 )
             }
         };
-        let hardening_guard =
-            self.launch_directory_for_project(&request.project_id, config.backend)?;
+        let hardening_guard = if let Some(authorized) = reserve_account {
+            // Use the exact account the host approved. Global selection can change
+            // while the CLI is being discovered, even from an unrelated project.
+            let account = match authorized {
+                crate::host::ApprovedAccount::Primary => None,
+                crate::host::ApprovedAccount::Extra(id) => Some(id),
+            };
+            isolation::RunDirectory::new(
+                self.repository.db_path.parent().unwrap_or(Path::new(".")),
+                account,
+            )?
+        } else if request.dispatch.unit.is_some() {
+            pipeline_directory(
+                &self.repository.db_path,
+                &request.project_id,
+                config.backend,
+            )?
+        } else {
+            self.launch_directory_for_project(&request.project_id, config.backend)?
+        };
+        if let Some(unit) = &request.dispatch.unit
+            && let Some(parent) = sky.parent_run_id.as_deref()
+        {
+            let permitted:bool=self.repository.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM terminal_runs t JOIN pipeline_terminal_accounts p ON p.terminal_run_id=t.id
+                  WHERE t.id=?1 AND t.slot_kind='ephemeral' AND t.slot_id=?2 AND t.project_id=?3 AND t.pulsation_id=?4
+                    AND t.backend=?5 AND t.model IS ?6 AND t.native_session_id=?7 AND t.status='completed'
+                    AND t.detected_cli_version=?8 AND t.adapter_contract_version=1 AND p.account_id=?9)",
+                params![parent,format!("ephemeral:{}:{}",unit.stage_execution_id,unit.unit_id),request.project_id,
+                    request.pulsation_id,config.backend.as_str(),config.model,sky.resume_session_id,detected_version,
+                    hardening_guard.account_id()],|r|r.get(0))?;
+            if !permitted {
+                return Err(TerminalError::Validation(
+                    "This unit cannot resume the selected session.".into(),
+                ));
+            }
+        }
         let mut schema_guard = None;
         let schema = match &request.response_format {
             ResponseFormat::JsonSchema { schema, .. } if !sky.path_c => {
@@ -7351,6 +7615,12 @@ impl TerminalService {
         let run = self
             .repository
             .set_adapter_metadata(&run.id, detected_version.as_deref())?;
+        if request.dispatch.unit.is_some() {
+            self.repository.connection()?.execute(
+                "INSERT INTO pipeline_terminal_accounts(terminal_run_id,account_id) VALUES(?1,?2)",
+                params![run.id, hardening_guard.account_id()],
+            )?;
+        }
         if request.dispatch.allow_cli_subagents
             && let Ok(conn) = self.repository.connection()
         {
@@ -7410,6 +7680,8 @@ impl TerminalService {
                     .is_none()
                     .then(|| cli_output_ceiling(request.max_output_tokens)),
                 None,
+                false,
+                hardening_guard.is_extra_account(),
             )
             .await;
         cancellation_bridge.abort();
@@ -7556,7 +7828,7 @@ impl TerminalService {
                 }
                 Ok(guard)
             }) {
-            Ok(_guard) => {
+            Ok(guard) => {
                 self.run_process_inner(
                     &run,
                     spec,
@@ -7566,6 +7838,8 @@ impl TerminalService {
                     None,
                     None,
                     Some(false),
+                    false,
+                    guard.is_extra_account(),
                 )
                 .await
             }
@@ -7614,6 +7888,8 @@ impl TerminalService {
         policy_override: Option<AgentTimeoutPolicy>,
         output_ceiling: Option<u64>,
         background_override: Option<bool>,
+        transient: bool,
+        extra_account: bool,
     ) -> Result<CliProcessOutcome, TerminalError> {
         if cancellation.is_cancelled() {
             return Err(TerminalError::Cancelled);
@@ -7856,7 +8132,9 @@ impl TerminalService {
         // G9 / N207: open the host-managed timed recording session off the UI thread and write
         // the exact redacted prompt sent to stdin. A recording failure emits ONE visible warning
         // and never aborts the CLI run.
-        let (recording_session, recording_init_warning) = {
+        let (recording_session, recording_init_warning) = if transient {
+            (Some(StreamCapture::Transient), None)
+        } else {
             let host_for_rec = self.host.clone();
             let db_for_rec = self.repository.db_path.clone();
             let run_for_rec = running.clone();
@@ -7864,7 +8142,7 @@ impl TerminalService {
             match tokio::task::spawn_blocking(move || {
                 match host_for_rec.open_recording_session(&db_for_rec, &run_for_rec) {
                     Ok(Some(mut session)) => match session.write_prompt(&prompt_for_rec) {
-                        Ok(()) => (Some(session), None),
+                        Ok(()) => (Some(StreamCapture::Recording(session)), None),
                         Err(err) => (None, Some(err)),
                     },
                     Ok(None) => (None, None),
@@ -7929,10 +8207,7 @@ impl TerminalService {
             output_ceiling,
             Some(Arc::clone(&output_completion)),
             vec![safe_workspace.path().to_path_buf(), original_workspace],
-            spec.environment
-                .iter()
-                .find(|(k, _)| k == "CODEX_HOME")
-                .map(|(_, v)| PathBuf::from(v).join("sessions")),
+            resolve_codex_sessions_root(&spec, extra_account),
             recording_session,
         ));
         let stdout_task = tokio::spawn(read_process_stream(
@@ -8504,6 +8779,11 @@ fn coordinate_process_events_blocking(
     )
 }
 
+enum StreamCapture {
+    Recording(Box<dyn TerminalRecordingSession>),
+    Transient,
+}
+
 async fn coordinate_process_events_with_completion(
     repository: TerminalRepository,
     event_sink: Arc<dyn TerminalEventSink>,
@@ -8517,7 +8797,7 @@ async fn coordinate_process_events_with_completion(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     codex_sessions_root: Option<PathBuf>,
-    recording_session: Option<Box<dyn TerminalRecordingSession>>,
+    recording_session: Option<StreamCapture>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let failure_token = abort_token.clone();
     let failure_reason = abort_reason.clone();
@@ -8565,7 +8845,7 @@ fn coordinate_process_events_blocking_inner(
     output_ceiling: Option<u64>,
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
-    recording_session: Option<Box<dyn TerminalRecordingSession>>,
+    recording_session: Option<StreamCapture>,
 ) -> Result<ProcessEventSummary, TerminalError> {
     let mut tracker = ActivityTracker::start(
         PulseIdentity {
@@ -8613,8 +8893,13 @@ fn coordinate_tracked(
     output_completion: Option<Arc<Mutex<Option<StreamEnd>>>>,
     workspace_roots: Vec<PathBuf>,
     tracker: &mut ActivityTracker,
-    mut recording_session: Option<Box<dyn TerminalRecordingSession>>,
+    capture: Option<StreamCapture>,
 ) -> Result<ProcessEventSummary, TerminalError> {
+    let transient = matches!(capture, Some(StreamCapture::Transient));
+    let mut recording_session = match capture {
+        Some(StreamCapture::Recording(writer)) => Some(writer),
+        _ => None,
+    };
     let host_owner = repository.host.clone();
     let host = host_owner.as_ref();
     // A live target the redactor finds anything in is withheld (specification 5.2).
@@ -8623,6 +8908,7 @@ fn coordinate_tracked(
             .is_ok_and(|result| result.count == 0)
     };
     let mut writer = AuditWriter {
+        transient,
         repository: &repository,
         event_sink: &event_sink,
         run: &run,
@@ -8951,8 +9237,10 @@ fn coordinate_tracked(
             summary.finish_reason = Some(reason);
         }
         if let Some(session_id) = native_session_id {
-            // Claude repeats its session id on every frame; one write is enough.
-            if persisted_session_id.as_deref() != Some(session_id.as_str()) {
+            // Transient zero-retention runs skip persisting `native_session_id` to SQLite,
+            // while still retaining the session ID in memory so Codex rollout model provenance
+            // (`codex_turn_context`) can verify the generation identity without weakening checks.
+            if !transient && persisted_session_id.as_deref() != Some(session_id.as_str()) {
                 if let Err(error) = repository.set_native_session_id(&run.id, &session_id) {
                     signal_process_abort(
                         &abort_token,
@@ -9493,6 +9781,7 @@ impl HeldAuditEvent {
 /// before any fragment reaches SQLite or subscribers. A run that fails
 /// publishes only the host's action summaries (ADR-040, M1).
 struct AuditWriter<'a> {
+    transient: bool,
     repository: &'a TerminalRepository,
     event_sink: &'a Arc<dyn TerminalEventSink>,
     run: &'a TerminalRun,
@@ -9720,6 +10009,13 @@ impl AuditWriter<'_> {
     /// Redacts the held events, records them in one transaction (ADR-040,
     /// A14) and publishes them.
     fn persist_held(&mut self) -> Result<Vec<TerminalEvent>, TerminalError> {
+        if self.transient {
+            // Both streams, tool arguments and results may echo the prompt.
+            // Keep the operational answer in memory for validation by the host.
+            self.sequence = self.sequence.saturating_sub(self.held.len() as u64);
+            self.held.clear();
+            return Ok(Vec::new());
+        }
         if self.held.is_empty() {
             return Ok(Vec::new());
         }
@@ -10269,6 +10565,43 @@ pub fn background_control_for_run(
     }
     Ok(Some(control))
 }
+fn resolve_codex_sessions_root(spec: &CliProcessSpec, extra_account: bool) -> Option<PathBuf> {
+    resolve_codex_sessions_root_with_env(spec, extra_account, &|name| env::var_os(name))
+}
+
+fn resolve_codex_sessions_root_with_env(
+    spec: &CliProcessSpec,
+    extra_account: bool,
+    env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    // An explicit `CODEX_HOME` in `spec.environment` (set by `isolation::RunDirectory::configure`
+    // for extra accounts and custom backends) always takes precedence and is exclusive.
+    if let Some((_, dir)) = spec
+        .environment
+        .iter()
+        .rfind(|(k, _)| k.eq_ignore_ascii_case("CODEX_HOME"))
+    {
+        let trimmed = dir.trim();
+        return (!trimmed.is_empty()).then(|| PathBuf::from(trimmed).join("sessions"));
+    }
+    // An extra account missing its isolated `CODEX_HOME` must never fall back to primary home.
+    if extra_account {
+        return None;
+    }
+    // Primary account launches inherit `CODEX_HOME`, `USERPROFILE`, and `HOME` via
+    // `copy_safe_environment`, matching `codex-cli` and `quota::sources::codex_sessions_root`.
+    let home = env_lookup("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env_lookup("USERPROFILE")
+                .filter(|value| !value.is_empty())
+                .or_else(|| env_lookup("HOME").filter(|value| !value.is_empty()))
+                .map(|home| PathBuf::from(home).join(".codex"))
+        })?;
+    Some(home.join("sessions"))
+}
+
 fn copy_safe_environment(command: &mut Command) {
     let go = command
         .as_std()

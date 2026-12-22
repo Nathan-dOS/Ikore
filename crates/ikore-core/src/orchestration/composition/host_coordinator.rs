@@ -17,7 +17,7 @@ use super::{
     PersistenceService, PersistenceServiceError, Project, Pulsation, PulsationStage,
     PulsationStatus, Uuid, params,
 };
-use crate::agent_runtime::{LlmCallOutput, dispatch_llm};
+use crate::agent_runtime::{LlmCallOutput, dispatch_with_session};
 use crate::llm::{AgentExecutionTarget, LlmRequest};
 use crate::orchestration::composition::aggregate::{self, LegacyAcceptance};
 use crate::orchestration::composition::budget::{Pool, derive_budget};
@@ -111,6 +111,8 @@ enum PoolPreference {
     /// An initial permit while the account still holds one, else extra.
     InitialThenExtra,
     Extra,
+    /// An automatic return round, paid by the stage's loop reserve (`N217`, `F28-Q57`).
+    LoopRound,
 }
 
 /// One dispatch's failure, classified for recovery.
@@ -962,6 +964,39 @@ impl PersistenceService {
         evidence
             .findings
             .extend(unreachable_script_findings(&inputs.sources));
+        // F28 3G: the accepted architecture rules and the declared fit, against what the
+        // delivery touched (`N283`, `N290`). Findings for the review, never a block.
+        let touched: Vec<String> = inputs
+            .sources
+            .iter()
+            .filter(|source| source.origin.class() == EvidenceClass::Candidate)
+            .map(|source| source.path.as_str().to_owned())
+            .collect();
+        if !touched.is_empty() {
+            let project = self.project_of(pulsation_id)?;
+            let service = self.clone();
+            let pulsation = pulsation_id.to_owned();
+            // Counting the graph reads Sky's index and the manifests: off the async runtime.
+            let checked = tokio::task::spawn_blocking(move || {
+                service.architecture_close_findings(&project, &pulsation, &touched)
+            })
+            .await
+            .map_err(|error| PersistenceServiceError::Runtime(error.to_string()));
+            match checked {
+                Ok(Ok(found)) => {
+                    evidence.findings.extend(found.findings);
+                    for gap in found.gaps {
+                        evidence
+                            .gaps
+                            .push(EvidenceGap::global(GapCode::CheckUnverifiable, gap));
+                    }
+                }
+                Ok(Err(error)) | Err(error) => evidence.gaps.push(EvidenceGap::global(
+                    GapCode::CheckUnverifiable,
+                    format!("The architecture rules could not be checked: {error}"),
+                )),
+            }
+        }
         if !reads.workspace_available {
             evidence.gaps.push(EvidenceGap::global(
                 GapCode::WorkspaceUnavailable,
@@ -1709,7 +1744,24 @@ impl PersistenceService {
             // a production defect surfaced by a test.
             let stage = comp::Stage::from_pulsation(execution.stage);
             let owner = self.attribute_failures(execution, &failing, stage)?;
+            // With a loop reserve, the owning unit gets up to its automatic return rounds
+            // (`N213`, `N217`, `F28-Q57`); otherwise its single correction from the extra pool.
+            let (loop_rounds, loop_used) = match &owner {
+                Some(unit) => {
+                    let db = self.connection()?;
+                    let rounds = Self::load_ledger(&db, &execution.budget_account_id)?
+                        .loop_rounds_per_unit();
+                    let used = Self::unit_loop_rounds_used(
+                        &db,
+                        &execution.budget_account_id,
+                        &unit.logical_unit_key,
+                    )?;
+                    (rounds, used)
+                }
+                None => (0, 0),
+            };
             let can_repair = match &owner {
+                Some(_) if loop_rounds > 0 => loop_used < loop_rounds,
                 Some(unit) if !repaired.contains(&unit.id) => {
                     let db = self.connection()?;
                     let used = Self::unit_extra_used(
@@ -1744,6 +1796,11 @@ impl PersistenceService {
                         preparation,
                         &unit,
                         diagnostics,
+                        if loop_rounds > 0 {
+                            PoolPreference::LoopRound
+                        } else {
+                            PoolPreference::Extra
+                        },
                         project,
                         runtime_config,
                         cancellation,
@@ -1780,11 +1837,23 @@ impl PersistenceService {
                     cancellation,
                 )
                 .await?;
+            // The owner spent its automatic return rounds: the stage pauses for the developer
+            // with "One more round" (Retry) and "Stop" (`N218`, `F28-Q58`).
+            let loop_exhausted = loop_rounds > 0 && owner.is_some() && loop_used >= loop_rounds;
             let failure = UnitFailure {
                 class: FailureClass::ValidationFailed,
-                code: "validation_failed".into(),
+                code: if loop_exhausted {
+                    "loop_exhausted".into()
+                } else {
+                    "validation_failed".into()
+                },
                 diagnostic: format!(
-                    "Check `{}` {} ({classification}). {}",
+                    "{}Check `{}` {} ({classification}). {}",
+                    if loop_exhausted {
+                        format!("Still failing after {loop_rounds} automatic return rounds. ")
+                    } else {
+                        String::new()
+                    },
                     snapshot.profile.check_ref,
                     receipt_status_label(receipt.status),
                     receipt
@@ -1869,6 +1938,7 @@ impl PersistenceService {
         preparation: &StagePreparation,
         unit: &UnitRow,
         diagnostics: Vec<String>,
+        pool: PoolPreference,
         project: &Project,
         runtime_config: &AgentRuntimeConfig,
         cancellation: &CancellationToken,
@@ -1901,7 +1971,7 @@ impl PersistenceService {
                 preparation,
                 &reopened,
                 kind,
-                PoolPreference::Extra,
+                pool,
                 Some(&correction),
                 project,
                 runtime_config,
@@ -2884,6 +2954,7 @@ impl PersistenceService {
             &budget,
             policy_sha.as_str(),
         )?;
+
         let batch_sha = tx
             .query_row(
                 "SELECT manifest_sha256 FROM pulsation_batches WHERE pulsation_id=?1",
@@ -2934,6 +3005,17 @@ impl PersistenceService {
                 return Ok(None);
             }
         };
+        // A Retry shares the account it reopens: the frozen plan states the account's loop
+        // reserve, none for an account opened before it existed (`F28-Q57`).
+        let mut plan = plan;
+        let account_reserve = Self::load_ledger(&tx, &account_id)?
+            .limits
+            .and_then(|limits| limits.loop_reserve);
+        if plan.budget.loop_reserve != account_reserve {
+            plan.budget.loop_reserve = account_reserve;
+            plan.plan_sha256 = comp::canonical_sha256(&plan, &["planSha256"])
+                .map_err(|e| composition_invalid(&e))?;
+        }
         Self::admit_execution(
             &tx,
             pulse,
@@ -3197,12 +3279,19 @@ impl PersistenceService {
                 reason.describe()
             ));
         }
-        let offered = offered_decisions_v4(
+        let mut offered = offered_decisions_v4(
             failure.class,
             execution.stage,
             remaining.extra_invocations,
             failure.rejected_answer,
         );
+        // After the automatic return rounds, "One more round" is the Retry, paid by the extra
+        // pool while it lasts (`N217`, `N218`).
+        if failure.code == "loop_exhausted"
+            && let Some(offered) = offered.as_mut()
+        {
+            offered.allow_retry = remaining.extra_invocations > 0;
+        }
         let parked = match &offered {
             Some(offered) => Self::record_stage_failure_checkpoint_v4(
                 &tx,
@@ -3407,6 +3496,7 @@ impl PersistenceService {
             None
         };
         let mut kind = unit.executor_kind;
+        let mut loop_round = false;
         loop {
             if cancellation.is_cancelled() {
                 self.cancel_execution(&execution.id)?;
@@ -3419,7 +3509,9 @@ impl PersistenceService {
             // so its units may already have to use the extra pool); any
             // correction draws from the extra pool. The reservation
             // transaction settles the pool against the live ledger.
-            let pool = if unit.generation == 1 && correction.is_none() {
+            let pool = if loop_round {
+                PoolPreference::LoopRound
+            } else if unit.generation == 1 && correction.is_none() {
                 PoolPreference::InitialThenExtra
             } else {
                 PoolPreference::Extra
@@ -3452,6 +3544,47 @@ impl PersistenceService {
                 Err(error) => return Err(error),
             };
             carried = None;
+            // A rejected answer goes back to the same unit as a return round while the stage's
+            // loop reserve allows (`N214`, `N217`, `F28-Q57`). Plans frozen before the reserve
+            // keep their single correction from the extra pool.
+            if attempt.repairable && attempt.correction.is_some() {
+                let db = self.connection()?;
+                let ledger = Self::load_ledger(&db, &execution.budget_account_id)?;
+                let rounds = ledger.loop_rounds_per_unit();
+                if rounds > 0 {
+                    let used = Self::unit_loop_rounds_used(
+                        &db,
+                        &execution.budget_account_id,
+                        &unit.logical_unit_key,
+                    )?;
+                    drop(db);
+                    if used < rounds {
+                        let mut db = self.connection()?;
+                        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        let fresh = Self::load_units(&tx, &execution.id)?
+                            .into_iter()
+                            .find(|u| u.id == unit.id)
+                            .ok_or_else(|| {
+                                PersistenceServiceError::Runtime("Missing unit.".into())
+                            })?;
+                        let next = Self::next_unit_generation(&tx, &fresh)?;
+                        tx.commit()?;
+                        unit = next;
+                        kind = repair_kind(unit.executor_kind).unwrap_or(unit.executor_kind);
+                        correction = attempt.correction.clone();
+                        loop_round = true;
+                        continue;
+                    }
+                    let mut exhausted = attempt;
+                    exhausted.code = "loop_exhausted".into();
+                    exhausted.diagnostic = format!(
+                        "{} The unit still fails after {rounds} automatic return rounds.",
+                        exhausted.diagnostic
+                    );
+                    return Ok(UnitOutcome::Failed(Box::new((unit, exhausted))));
+                }
+            }
+            loop_round = false;
             // One bounded correction/retry per unit, only for repairable
             // faults and only while the shared allowance permits it.
             let can_repair = attempt.repairable && unit.generation == 1;
@@ -3498,7 +3631,57 @@ impl PersistenceService {
         }
     }
 
-    /// One reserved, dispatched, parsed and validated attempt of a unit.
+    /// Only the latest attempt of the previous generation can supply a session.
+    /// A different adapter, account, unit, project or model gets the normal fresh repairer.
+    async fn author_session(
+        &self,
+        execution: &ExecutionRow,
+        unit: &UnitRow,
+        project: &str,
+    ) -> Result<Option<(String, String)>, PersistenceServiceError> {
+        let prior:Option<(String,String,String,String)>=self.connection()?.query_row(
+            "SELECT t.native_session_id,t.id,t.backend,t.detected_cli_version
+               FROM stage_work_unit_attempts a JOIN terminal_runs t ON t.agent_run_id=a.agent_run_id
+               JOIN pipeline_terminal_accounts p ON p.terminal_run_id=t.id
+               JOIN composition_policy_snapshots s ON s.id=a.profile_snapshot_id
+               JOIN cli_agent_configs c ON c.project_id=t.project_id AND c.agent_role=t.agent_role
+               LEFT JOIN project_cli_accounts ac ON ac.project_id=t.project_id AND ac.backend=t.backend
+              WHERE a.execution_id=?1 AND a.unit_id=?2 AND a.unit_generation=?3 AND a.executor_kind=?4
+                AND a.ordinal=(SELECT max(b.ordinal) FROM stage_work_unit_attempts b WHERE b.unit_id=a.unit_id)
+                AND t.slot_id=?5 AND t.slot_kind='ephemeral' AND t.project_id=?6 AND t.pulsation_id=?7
+                AND t.status='completed' AND t.adapter_contract_version=1 AND length(trim(t.detected_cli_version))>0
+                AND length(trim(t.native_session_id))>0 AND t.session_fingerprint IS NOT NULL
+                AND t.backend=json_extract(s.snapshot_json,'$.backend') AND t.model=a.effective_model
+                AND c.execution_mode='cli_process' AND c.backend=t.backend AND c.model=t.model
+                AND p.account_id=COALESCE(ac.account_id,'primary')
+              ORDER BY t.rowid DESC LIMIT 1",
+            params![execution.id,unit.id,unit.generation.saturating_sub(1),unit.executor_kind.as_str(),
+                format!("ephemeral:{}:{}",execution.id,unit.id),project,execution.pulsation_id],
+            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+        ).optional()?;
+        let Some((session, parent, backend, version)) = prior else {
+            return Ok(None);
+        };
+        let Some(backend) = crate::terminals::CliBackend::parse(&backend) else {
+            return Ok(None);
+        };
+        if !ikore_terminal::resume_capability(backend).can_resume_pipeline_session {
+            return Ok(None);
+        }
+        let terminals = self
+            .terminal_service
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(terminals) = terminals else {
+            return Ok(None);
+        };
+        let (installed, _, _) = terminals.automation_sky_transport(backend).await;
+        Ok((installed.as_deref() == Some(version.as_str())).then_some((session, parent)))
+    }
+
+    /// Keep a quota retry in the very same return round. A repair still has one
+    /// generation, two distinct attempts and exactly one debit to the loop reserve.
     async fn attempt_unit(
         &self,
         job: &Job,
@@ -3512,6 +3695,149 @@ impl PersistenceService {
         project: &Project,
         runtime_config: &AgentRuntimeConfig,
         cancellation: &CancellationToken,
+    ) -> Result<AttemptResult, PersistenceServiceError> {
+        let author = if kind.is_repair() && correction.is_some() {
+            self.author_session(execution, unit, &project.id).await?
+        } else {
+            None
+        };
+        let first_kind = if author.is_some() {
+            unit.executor_kind
+        } else {
+            kind
+        };
+        let initial = self
+            .attempt_once(
+                job,
+                execution,
+                index,
+                preparation,
+                unit,
+                first_kind,
+                pool,
+                correction,
+                project,
+                runtime_config,
+                cancellation,
+                None,
+                author.as_ref(),
+            )
+            .await?;
+        let AttemptResult::Failed(failure) = &initial else {
+            return Ok(initial);
+        };
+        let trigger = crate::host::fallback::FallbackTrigger::from_error_code(&failure.code);
+        if !matches!(
+            kind,
+            ExecutorKind::CodeRepairer | ExecutorKind::TestRepairer
+        ) || !trigger.may_trigger_automatic_fallback()
+            || correction.is_none()
+            || cancellation.is_cancelled()
+        {
+            return Ok(initial);
+        }
+        let Some(reserve) = Self::authorized_repair_reserve(
+            &*self.connection()?,
+            &project.id,
+            execution,
+            unit,
+            first_kind,
+            &failure.code,
+        )?
+        else {
+            return Ok(initial);
+        };
+        self.attempt_once(
+            job,
+            execution,
+            index,
+            preparation,
+            unit,
+            kind,
+            PoolPreference::Extra,
+            correction,
+            project,
+            runtime_config,
+            cancellation,
+            Some((&reserve, &failure.code, first_kind)),
+            None,
+        )
+        .await
+    }
+
+    /// Select only an opted-in CLI and model from the signed-off mandate. Configuration
+    /// can narrow that approval. It cannot add a new backend or rotate accounts.
+    fn authorized_repair_reserve(
+        db: &Connection,
+        project: &str,
+        execution: &ExecutionRow,
+        unit: &UnitRow,
+        kind: ExecutorKind,
+        code: &str,
+    ) -> Result<Option<crate::orchestration::mandate::ModelReserve>, PersistenceServiceError> {
+        let Some((mandate, _)) = Self::current_mandate(db, &execution.pulsation_id)? else {
+            return Ok(None);
+        };
+        let role = AgentRole::for_stage(execution.stage.as_db_value());
+        let Some(primary) = mandate.transport_for(role.as_str()) else {
+            return Ok(None);
+        };
+        if primary.transport != "cli" || mandate.project_id != project {
+            return Ok(None);
+        }
+        let failed:Option<(String,String,String)>=db.query_row(
+            "SELECT json_extract(s.snapshot_json,'$.backend'),a.effective_model,p.account_id
+               FROM stage_work_unit_attempts a JOIN composition_policy_snapshots s ON s.id=a.profile_snapshot_id
+               JOIN stage_work_units u ON u.id=a.unit_id
+               JOIN terminal_runs t ON t.agent_run_id=a.agent_run_id
+               JOIN pipeline_terminal_accounts p ON p.terminal_run_id=t.id
+              WHERE a.execution_id=?1 AND a.unit_id=?2 AND a.unit_generation=?3
+                AND a.executor_kind=?4 AND a.state='rejected' AND a.error_code=?5
+                AND u.generation=a.unit_generation AND u.state='failed'
+                AND json_extract(s.snapshot_json,'$.transport')='cli'
+              ORDER BY a.ordinal DESC LIMIT 1",
+            params![execution.id,unit.id,unit.generation,kind.as_str(),code],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        ).optional()?;
+        let Some((backend, model, account)) = failed else {
+            return Ok(None);
+        };
+        if primary.backend.as_deref() != Some(backend.as_str()) {
+            return Ok(None);
+        }
+        let live = crate::host::fallback::approved_reserves_in(
+            db,
+            project,
+            role.as_str(),
+            &backend,
+            &model,
+        )?;
+        Ok(mandate
+            .capabilities
+            .model_reserves
+            .into_iter()
+            .find(|item| item.from_account_id == account && live.contains(item)))
+    }
+
+    /// One reserved, dispatched, parsed and validated attempt of a unit.
+    async fn attempt_once(
+        &self,
+        job: &Job,
+        execution: &ExecutionRow,
+        index: &PlanIndex<'_>,
+        preparation: &StagePreparation,
+        unit: &UnitRow,
+        kind: ExecutorKind,
+        pool: PoolPreference,
+        correction: Option<&CorrectionContext>,
+        project: &Project,
+        runtime_config: &AgentRuntimeConfig,
+        cancellation: &CancellationToken,
+        reserve: Option<(
+            &crate::orchestration::mandate::ModelReserve,
+            &str,
+            ExecutorKind,
+        )>,
+        author: Option<&(String, String)>,
     ) -> Result<AttemptResult, PersistenceServiceError> {
         let sanitization_started = std::time::Instant::now();
         let policy = policy_for(kind);
@@ -3574,11 +3900,21 @@ impl PersistenceService {
                     kind.as_str()
                 ))
             })?;
-        let profile: EffectiveProfile = serde_json::from_value(Self::policy_snapshot_json(
+        let mut profile: EffectiveProfile = serde_json::from_value(Self::policy_snapshot_json(
             &*self.connection()?,
             profile_binding.profile_snapshot_id.as_str(),
         )?)
         .map_err(|e| PersistenceServiceError::Runtime(e.to_string()))?;
+        if let Some((chosen, _, _)) = reserve {
+            let backend =
+                crate::terminals::CliBackend::parse(&chosen.backend).ok_or_else(|| {
+                    PersistenceServiceError::Validation("Invalid reserve CLI.".into())
+                })?;
+            profile.backend = Some(chosen.backend.clone());
+            profile.requested_model = chosen.model.clone();
+            profile.schema_flavor = SchemaFlavor::for_cli_backend(backend);
+            profile.thinking_level = Some("default".into());
+        }
         let prompt = render_unit_prompt(
             &execution.plan,
             &unit.spec,
@@ -3613,28 +3949,41 @@ impl PersistenceService {
                 params![unit.id, unit.generation],
                 |r| r.get(0),
             )?;
-            let pool = match pool {
-                PoolPreference::Extra => Pool::Extra,
-                PoolPreference::InitialThenExtra => {
-                    let remaining =
-                        Self::load_ledger(&tx, &execution.budget_account_id)?.remaining();
-                    if remaining.initial_invocations > 0 {
-                        Pool::Initial
-                    } else {
+            let reserved = match pool {
+                PoolPreference::LoopRound => Self::reserve_loop_round(
+                    &tx,
+                    &execution.budget_account_id,
+                    &execution.id,
+                    unit,
+                    ordinal,
+                    unit.spec.max_output_tokens,
+                    prompt_chars,
+                ),
+                PoolPreference::Extra | PoolPreference::InitialThenExtra => {
+                    let pool = if pool == PoolPreference::Extra {
                         Pool::Extra
-                    }
+                    } else {
+                        let remaining =
+                            Self::load_ledger(&tx, &execution.budget_account_id)?.remaining();
+                        if remaining.initial_invocations > 0 {
+                            Pool::Initial
+                        } else {
+                            Pool::Extra
+                        }
+                    };
+                    Self::reserve_invocation(
+                        &tx,
+                        &execution.budget_account_id,
+                        &execution.id,
+                        unit,
+                        pool,
+                        ordinal,
+                        unit.spec.max_output_tokens,
+                        prompt_chars,
+                    )
                 }
             };
-            let reservation = match Self::reserve_invocation(
-                &tx,
-                &execution.budget_account_id,
-                &execution.id,
-                unit,
-                pool,
-                ordinal,
-                unit.spec.max_output_tokens,
-                prompt_chars,
-            ) {
+            let reservation = match reserved {
                 Ok(reservation) => reservation,
                 Err(PersistenceServiceError::Validation(message)) => {
                     return Ok(AttemptResult::Failed(UnitFailure {
@@ -3649,6 +3998,71 @@ impl PersistenceService {
                 }
                 Err(error) => return Err(error),
             };
+            // The switch, warning, effective profile and permit commit together.
+            // Any stale grant rolls the whole reservation back before a process exists.
+            let profile_id = if let Some((chosen, code, first_kind)) = reserve {
+                use crate::host::fallback::{
+                    FallbackRequest, FallbackTrigger, ReserveAlertOption, record_switch_in,
+                };
+                use crate::terminals::CliBackend;
+                if Self::authorized_repair_reserve(
+                    &tx,
+                    &project.id,
+                    execution,
+                    unit,
+                    first_kind,
+                    code,
+                )?
+                .as_ref()
+                    != Some(chosen)
+                {
+                    return Err(PersistenceServiceError::Validation(
+                        "The approved model reserve changed before dispatch.".into(),
+                    ));
+                }
+                let parse = |name: &str| {
+                    CliBackend::parse(name).ok_or_else(|| {
+                        PersistenceServiceError::Validation("Invalid reserve CLI.".into())
+                    })
+                };
+                let (id, _) = record_switch_in(
+                    &tx,
+                    &FallbackRequest {
+                        project_id: &project.id,
+                        pipeline_id: crate::host::quota_runtime::DEFAULT_PIPELINE_ID,
+                        execution_id: &execution.pulsation_id,
+                        agent_id: &chosen.role,
+                        current_backend: parse(&chosen.from_backend)?,
+                        current_model: Some(&chosen.from_model),
+                        trigger: FallbackTrigger::from_error_code(code),
+                        reset_at: None,
+                        auto_resume: false,
+                        config_override: None,
+                        permitted_switch_account_ids: None,
+                    },
+                    &chosen.from_account_id,
+                    &ReserveAlertOption {
+                        backend: parse(&chosen.backend)?,
+                        model: chosen.model.clone(),
+                        account_id: chosen.account_id.clone(),
+                        account_label: String::new(),
+                        shares_exhausted_quota: false,
+                        permitted_by_project: true,
+                    },
+                    self.clock.now().to_rfc3339(),
+                )?;
+                profile.source = format!("quota_reserve:{id}");
+                Self::snapshot_policy(
+                    &tx,
+                    "executor_profile",
+                    Some(&project.id),
+                    &serde_json::to_value(&profile)
+                        .map_err(|e| PersistenceServiceError::Runtime(e.to_string()))?,
+                )?
+                .0
+            } else {
+                profile_binding.profile_snapshot_id.as_str().to_owned()
+            };
             let attempt = Self::create_attempt(
                 &tx,
                 &job.id,
@@ -3657,7 +4071,7 @@ impl PersistenceService {
                 ordinal,
                 &reservation.id,
                 kind,
-                profile_binding.profile_snapshot_id.as_str(),
+                &profile_id,
                 &profile,
             )?;
             let fresh = Self::load_units(&tx, &execution.id)?
@@ -3891,12 +4305,13 @@ impl PersistenceService {
                 .map_err(|error| eprintln!("Sky is unavailable for this work unit: {error}"))
                 .ok()
         };
-        let dispatched = dispatch_llm(
+        let dispatched = dispatch_with_session(
             self.llm_router.as_ref(),
             terminal_service.as_ref(),
             &request,
             cancellation,
             sky.as_ref(),
+            author,
         )
         .await;
         let db = self.connection()?;

@@ -75,7 +75,11 @@ pub fn classify_command_kind(command: &AllowedCommandV1) -> Kind {
     }
 }
 
+#[path = "external.rs"]
+mod external;
+
 pub struct Grant {
+    external: std::collections::BTreeMap<String, external::Server>,
     service: PersistenceService,
     project: String,
     agent_id: String,
@@ -87,7 +91,9 @@ pub struct Grant {
     receipts: Mutex<HashMap<String, Receipt>>,
     rewrites: HashMap<usize, Vec<Receipt>>,
     git: bool,
-    definition: Option<PathBuf>,
+    definition: Option<crate::toolbox::approval::CommandSource>,
+    /// Check files a return round may not touch (`N216`, `F28 3B`).
+    protected: Option<globset::GlobSet>,
     stop: CancellationToken,
 }
 impl Grant {
@@ -100,6 +106,7 @@ impl Grant {
         Self {
             service,
             project: project.into(),
+            external: Default::default(),
             agent_id: "agent".into(),
             agent_label: "Agent".into(),
             actor: None,
@@ -123,9 +130,22 @@ impl Grant {
                 .iter()
                 .any(|p| p == "." || p == "**")
                 && permissions.read_files.extensions.is_empty(),
-            definition,
+            definition: definition.map(|path| {
+                crate::toolbox::approval::CommandSource::Definition { path, sha256: None }
+            }),
+            protected: None,
             stop: CancellationToken::new(),
         }
+    }
+    /// The full source of the grant's commands, for the developer's trust question (`N100`).
+    pub fn with_source(mut self, source: Option<crate::toolbox::approval::CommandSource>) -> Self {
+        self.definition = source;
+        self
+    }
+    /// Refuses, for this grant, writes to the files a return round's checks use (`N216`).
+    pub fn with_protected(mut self, protected: Option<globset::GlobSet>) -> Self {
+        self.protected = protected;
+        self
     }
     /// Associates an explicit agent identity and display label with this grant for refusal auditing (`I33`).
     pub fn with_agent(
@@ -170,7 +190,7 @@ impl Grant {
         true
     }
     fn tools(&self) -> Vec<Value> {
-        let mut list = vec![];
+        let mut list = self.external_tools();
         if self.actor.is_some() && !self.read.folders.is_empty() {
             list.push(json!({"name":"read_file","description":"Read a project file or confirm its absence and issue a receipt.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}));
             if !self.write.folders.is_empty() {
@@ -278,6 +298,7 @@ enum Call {
 }
 #[derive(Default)]
 pub struct Bridge {
+    external: external::Host,
     grants: Mutex<HashMap<ExecutionId, Arc<Grant>>>,
     pub queues: Families,
 }
@@ -338,7 +359,13 @@ impl Bridge {
     pub(crate) fn recognizes(name: &str) -> bool {
         matches!(
             name,
-            "read_file" | "write_file" | "run_command" | "git_status" | "git_diff"
+            "read_file"
+                | "write_file"
+                | "run_command"
+                | "git_status"
+                | "git_diff"
+                | "external_mcp_list"
+                | "external_mcp_call"
         )
     }
     pub(crate) async fn dispatch(
@@ -350,6 +377,13 @@ impl Bridge {
     ) -> Result<Value, &'static str> {
         let started = Instant::now();
         let grant = self.grant(id).ok_or(REFUSED_OUTSIDE_PERMISSION_REPLY)?;
+        if matches!(tool, "external_mcp_list" | "external_mcp_call") {
+            let result = self.external.dispatch(&grant, tool, args, live).await;
+            if matches!(&result,Err(reason) if *reason==REFUSED_OUTSIDE_PERMISSION_REPLY) {
+                self.record_external_refusal(id, "external MCP request");
+            }
+            return result;
+        }
         let call = match grant.parse(tool, args) {
             Ok(call) => call,
             Err("tool_not_granted") => {
@@ -380,10 +414,10 @@ impl Bridge {
             Some(
                 grant
                     .service
-                    .authorize_command(
+                    .authorize_command_from(
                         &grant.project,
                         command,
-                        grant.definition.as_deref(),
+                        grant.definition.as_ref(),
                         &grant.stop,
                     )
                     .await
@@ -438,6 +472,30 @@ impl Bridge {
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&key)
                         .ok_or("read_first")?;
+                    // The literal path and the path as the file system spells it (8.3 short
+                    // names, case) are both checked against the protected set (`N216`).
+                    let protected = shared.protected.as_ref().is_some_and(|set| {
+                        let literal = receipt.path().replace('\\', "/");
+                        set.is_match(literal.as_str())
+                            || shared
+                                .service
+                                .project_workspace_root(&shared.project)
+                                .and_then(|root| {
+                                    crate::pipeline_files::canonical_relative(&root, &literal)
+                                })
+                                .is_some_and(|resolved| set.is_match(resolved.as_str()))
+                    });
+                    if protected {
+                        let _ = shared.service.record_permission_refusal(
+                            &actor.execution,
+                            &shared.project,
+                            &shared.agent_id,
+                            &shared.agent_label,
+                            &format!("write_file({}) to a protected check file", receipt.path()),
+                            None,
+                        );
+                        return Err(REFUSED_OUTSIDE_PERMISSION_REPLY);
+                    }
                     if !in_scope(&shared.write, receipt.path()) || shared.stop.is_cancelled() {
                         if !shared.stop.is_cancelled() {
                             let path = receipt.path().to_owned();

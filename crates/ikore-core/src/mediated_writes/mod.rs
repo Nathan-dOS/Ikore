@@ -165,6 +165,13 @@ impl PersistenceService {
             return Err(invalid("REVIEW.md is developer policy."));
         }
         let db = self.connection()?;
+        // F28 3A: an agent never rewrites a pipeline definition, its own included, by any
+        // spelling of the path (short names, case).
+        if actor.author != Author::Developer
+            && crate::pipeline_files::resolves_to_definition(&root(&db, project)?, &relative)
+        {
+            return Err(invalid("Pipeline definitions are developer policy."));
+        }
         ownership::active(&db, project, &actor.execution)?;
         crate::git_tool::base::guard(&db, project, &actor.execution)?;
         let before = current(&root(&db, project)?, &relative)?;

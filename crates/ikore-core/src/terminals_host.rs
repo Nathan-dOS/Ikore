@@ -70,6 +70,103 @@ impl TerminalUsageRecorder for CliUsageRecorder {
 }
 
 impl TerminalHost for CoreTerminalHost {
+    fn quota_retry_account(
+        &self,
+        db: &rusqlite::Connection,
+        retry: ikore_terminal::host::QuotaRetry<'_>,
+    ) -> Option<ikore_terminal::host::ApprovedAccount> {
+        use crate::persistence_service::PersistenceService;
+        let (Some(from), Some(original), Some(target), Some(model)) = (
+            retry.from_backend,
+            retry.from_model,
+            retry.backend,
+            retry.model,
+        ) else {
+            return None;
+        };
+        let Ok(Some((mandate, _))) = PersistenceService::current_mandate(db, retry.pulse) else {
+            return None;
+        };
+        if mandate.project_id != retry.project
+            || !mandate.transport_for(retry.role).is_some_and(|primary| {
+                primary.transport == "cli" && primary.backend.as_deref() == Some(from)
+            })
+        {
+            return None;
+        }
+        let Ok(current) = crate::host::fallback::approved_reserves_in(
+            db,
+            retry.project,
+            retry.role,
+            from,
+            original,
+        ) else {
+            return None;
+        };
+        let chosen = current.iter().find(|entry| {
+            entry.backend == target
+                && entry.model == model
+                && mandate.capabilities.model_reserves.contains(entry)
+        })?;
+        let permitted:bool=db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM stage_work_unit_attempts a
+                  JOIN stage_executions e ON e.id=a.execution_id
+                  JOIN agent_runs r ON r.id=a.agent_run_id
+                  JOIN stage_work_units u ON u.id=a.unit_id AND u.generation=a.unit_generation
+                  JOIN stage_invocation_reservations v ON v.id=a.reservation_id
+                  JOIN composition_policy_snapshots s ON s.id=a.profile_snapshot_id
+                  JOIN agent_fallback_history h ON json_extract(s.snapshot_json,'$.source')='quota_reserve:' || h.id
+                  JOIN stage_work_unit_attempts prior ON prior.unit_id=a.unit_id
+                    AND prior.unit_generation=a.unit_generation AND prior.ordinal=a.ordinal-1
+                  JOIN cli_agent_configs c ON c.project_id=h.project_id AND c.agent_role=h.agent_id
+                WHERE h.project_id=?1 AND e.pulsation_id=?2 AND h.execution_id=?2 AND h.agent_id=?3
+                  AND a.agent_run_id=?4 AND a.llm_execution_id=?5 AND r.job_id=?6
+                  AND h.from_backend=?7 AND h.from_model=?8 AND h.to_backend=?9 AND h.to_model=?10
+                  AND h.from_account_id=?11 AND h.to_account_id=?12
+                  AND c.execution_mode='cli_process' AND c.backend=h.from_backend AND c.model=h.from_model
+                  AND v.pool='extra' AND v.state='started' AND v.llm_execution_id=a.llm_execution_id
+                  AND NOT EXISTS(SELECT 1 FROM stage_loop_reservations l WHERE l.reservation_id=v.id)
+                  AND prior.state='rejected'
+                  AND (prior.executor_kind=a.executor_kind OR
+                       ((prior.executor_kind='code_implementer' AND a.executor_kind='code_repairer'
+                         OR prior.executor_kind='test_author' AND a.executor_kind='test_repairer')
+                        AND EXISTS(SELECT 1 FROM terminal_runs t JOIN pipeline_terminal_accounts p ON p.terminal_run_id=t.id
+                            WHERE t.agent_run_id=prior.agent_run_id AND t.parent_run_id IS NOT NULL
+                              AND t.backend=h.from_backend AND t.model=h.from_model AND p.account_id=h.from_account_id)))
+                  AND prior.error_code IN ('quota_exhausted','quota_limit','account_quota_limit')
+                  AND a.state='running' AND u.state='running' AND a.effective_model=h.to_model
+                  AND ((a.executor_kind='code_repairer' AND e.stage='Code' AND h.agent_id='backend_agent')
+                    OR (a.executor_kind='test_repairer' AND e.stage='Test' AND h.agent_id='test_agent'))
+                  AND ((?13 IS NULL AND NOT EXISTS(SELECT 1 FROM terminal_runs t WHERE t.agent_run_id=a.agent_run_id))
+                    OR (?13 IS NOT NULL
+                        AND EXISTS(SELECT 1 FROM terminal_runs t JOIN pipeline_terminal_accounts p ON p.terminal_run_id=t.id
+                            WHERE t.id=?13 AND t.agent_run_id=a.agent_run_id AND t.status='completed'
+                              AND t.backend=h.to_backend AND t.model=h.to_model AND p.account_id=h.to_account_id)
+                        AND NOT EXISTS(SELECT 1 FROM terminal_runs t
+                            WHERE t.agent_run_id=a.agent_run_id AND (t.backend<>h.to_backend OR t.model<>h.to_model)))))",
+            params![retry.project,retry.pulse,retry.role,retry.agent_run,retry.llm_execution,retry.job,
+                from,original,target,model,chosen.from_account_id,chosen.account_id,retry.parent_run],
+            |r|r.get(0)
+        ).ok()?;
+        if !permitted {
+            return None;
+        }
+        use ikore_terminal::host::ApprovedAccount;
+        if chosen.account_id == crate::host::accounts::PRIMARY_ACCOUNT_ID {
+            Some(ApprovedAccount::Primary)
+        } else {
+            let id = uuid::Uuid::parse_str(&chosen.account_id).ok()?;
+            let registered: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM cli_accounts WHERE id=?1 AND backend=?2)",
+                    params![chosen.account_id, chosen.backend],
+                    |r| r.get(0),
+                )
+                .ok()?;
+            registered.then_some(ApprovedAccount::Extra(id))
+        }
+    }
     fn record_run_status(
         &self,
         transaction: &rusqlite::Connection,

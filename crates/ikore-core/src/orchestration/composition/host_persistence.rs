@@ -404,6 +404,19 @@ impl PersistenceService {
                 now
             ],
         )?;
+        if let Some(reserve) = &budget.loop_reserve {
+            db.execute(
+                "INSERT INTO stage_budget_loop_reserves(budget_account_id,rounds_per_unit,output_token_limit,prompt_char_limit,created_at)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    id,
+                    reserve.rounds_per_unit,
+                    reserve.output_token_limit,
+                    reserve.prompt_character_limit,
+                    now
+                ],
+            )?;
+        }
         Ok(id)
     }
 
@@ -439,18 +452,37 @@ impl PersistenceService {
                     initial_prompt_character_limit: r.get(4)?,
                     extra_prompt_character_limit: r.get(5)?,
                     max_in_flight_units: 1,
+                    loop_reserve: None,
                 })
             },
         )?;
-        let held = |pool: &str| -> Result<(u32, u32, u32), PersistenceServiceError> {
+        let mut limits = limits;
+        limits.loop_reserve = db
+            .query_row(
+                "SELECT rounds_per_unit,output_token_limit,prompt_char_limit FROM stage_budget_loop_reserves WHERE budget_account_id=?1",
+                [account_id],
+                |r| {
+                    Ok(crate::orchestration::composition::LoopReserveV1 {
+                        rounds_per_unit: r.get(0)?,
+                        output_token_limit: r.get(1)?,
+                        prompt_character_limit: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        // Loop rounds are stored in the extra pool but held against the loop reserve.
+        let held = |pool: &str,
+                    loop_rounds: bool|
+         -> Result<(u32, u32, u32), PersistenceServiceError> {
             Ok(db.query_row(
-                "SELECT COUNT(*),COALESCE(SUM(reserved_output_tokens),0),COALESCE(SUM(reserved_prompt_chars),0) FROM stage_invocation_reservations WHERE budget_account_id=?1 AND pool=?2 AND state<>'released'",
-                params![account_id, pool],
+                "SELECT COUNT(*),COALESCE(SUM(reserved_output_tokens),0),COALESCE(SUM(reserved_prompt_chars),0) FROM stage_invocation_reservations r WHERE budget_account_id=?1 AND pool=?2 AND state<>'released' AND EXISTS(SELECT 1 FROM stage_loop_reservations l WHERE l.reservation_id=r.id)=?3",
+                params![account_id, pool, loop_rounds],
                 |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)? as u32)),
             )?)
         };
-        let (initial_count, initial_output, initial_chars) = held("initial")?;
-        let (extra_count, extra_output, extra_chars) = held("extra")?;
+        let (initial_count, initial_output, initial_chars) = held("initial", false)?;
+        let (extra_count, extra_output, extra_chars) = held("extra", false)?;
+        let (loop_count, loop_output, loop_chars) = held("extra", true)?;
         Ok(AccountLedger {
             limits: Some(limits),
             held_initial_invocations: initial_count,
@@ -459,6 +491,9 @@ impl PersistenceService {
             held_extra_output_tokens: extra_output,
             held_initial_prompt_chars: initial_chars,
             held_extra_prompt_chars: extra_chars,
+            held_loop_invocations: loop_count,
+            held_loop_output_tokens: loop_output,
+            held_loop_prompt_chars: loop_chars,
         })
     }
 
@@ -468,10 +503,62 @@ impl PersistenceService {
         logical_unit_key: &str,
     ) -> Result<u32, PersistenceServiceError> {
         Ok(db.query_row(
-            "SELECT COUNT(*) FROM stage_invocation_reservations WHERE budget_account_id=?1 AND logical_unit_key=?2 AND pool='extra' AND state<>'released'",
+            "SELECT COUNT(*) FROM stage_invocation_reservations r WHERE budget_account_id=?1 AND logical_unit_key=?2 AND pool='extra' AND state<>'released' AND NOT EXISTS(SELECT 1 FROM stage_loop_reservations l WHERE l.reservation_id=r.id)",
             params![account_id, logical_unit_key],
             |r| r.get(0),
         )?)
+    }
+
+    /// Automatic return rounds a unit holds in its account, across Retry generations.
+    pub(crate) fn unit_loop_rounds_used(
+        db: &Connection,
+        account_id: &str,
+        logical_unit_key: &str,
+    ) -> Result<u32, PersistenceServiceError> {
+        Ok(db.query_row(
+            "SELECT COUNT(*) FROM stage_loop_reservations l JOIN stage_invocation_reservations r ON r.id=l.reservation_id WHERE l.budget_account_id=?1 AND l.logical_unit_key=?2 AND r.state<>'released'",
+            params![account_id, logical_unit_key],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Reserves one automatic return round against the loop reserve (`N217`, `F28-Q57`).
+    pub(crate) fn reserve_loop_round(
+        db: &Connection,
+        account_id: &str,
+        execution_id: &str,
+        unit: &UnitRow,
+        ordinal: u64,
+        output_tokens: u32,
+        prompt_chars: u32,
+    ) -> Result<ReservationRow, PersistenceServiceError> {
+        let ledger = Self::load_ledger(db, account_id)?;
+        let used = Self::unit_loop_rounds_used(db, account_id, &unit.logical_unit_key)?;
+        ledger
+            .can_reserve_loop(output_tokens, prompt_chars, used)
+            .map_err(|e| composition_invalid(&e))?;
+        let id = Uuid::new_v4().to_string();
+        let now = Self::now_iso();
+        db.execute(
+            "INSERT INTO stage_invocation_reservations(id,budget_account_id,execution_id,unit_id,logical_unit_key,idempotency_key,pool,reserved_output_tokens,reserved_prompt_chars,state,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,'extra',?7,?8,'reserved',?9,?9)",
+            params![
+                id,
+                account_id,
+                execution_id,
+                unit.id,
+                unit.logical_unit_key,
+                format!("{execution_id}:{}:{}:{ordinal}", unit.id, unit.generation),
+                output_tokens,
+                prompt_chars,
+                now
+            ],
+        )?;
+        db.execute(
+            "INSERT INTO stage_loop_reservations(reservation_id,budget_account_id,logical_unit_key,created_at) VALUES(?1,?2,?3,?4)",
+            params![id, account_id, unit.logical_unit_key, now],
+        )?;
+        Ok(ReservationRow { id })
     }
 
     /// Reserves one invocation atomically. The idempotency key ties the
@@ -2098,6 +2185,7 @@ mod tests {
                 initial_prompt_character_limit: 64_000,
                 extra_prompt_character_limit: 64_000,
                 max_in_flight_units: 1,
+                loop_reserve: None,
             },
             "policy",
         )
@@ -2323,6 +2411,7 @@ mod tests {
             initial_prompt_character_limit: 64_000,
             extra_prompt_character_limit: 64_000,
             max_in_flight_units: 1,
+            loop_reserve: None,
         };
         let again = PersistenceService::open_budget_account(
             &db,

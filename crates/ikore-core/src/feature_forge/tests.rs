@@ -2196,7 +2196,7 @@ async fn triage_analysis_records_the_verdict_without_reopening_the_feature() {
 }
 
 #[tokio::test]
-async fn triage_analysis_recommending_approval_advances_a_ready_feature() {
+async fn triage_analysis_recommending_approval_never_approves_by_itself() {
     let f = Fixture::new();
     let feature = f.feature("Export workflow");
     let runtime = analysis_runtime(&f, triage_payload("approve"));
@@ -2205,10 +2205,27 @@ async fn triage_analysis_recommending_approval_advances_a_ready_feature() {
         .unwrap();
     runtime.wait_for_idle().await;
 
+    // `N251`: the recommendation is recorded; the approval stays the developer's.
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
-    assert_eq!(stored.state, FeatureState::Approved);
-    assert_eq!(stored.approved_revision, Some(feature.revision));
+    assert_eq!(stored.state, FeatureState::InTriage);
+    assert_eq!(stored.approved_revision, None);
     assert_eq!(stored.evaluation.confidence, Some(4));
+    let turn = runtime
+        .history(&f.project, &feature.id)
+        .unwrap()
+        .into_iter()
+        .find(|turn| turn.kind == TurnKind::Triage)
+        .unwrap();
+    assert!(
+        turn.assistant_message
+            .unwrap()
+            .contains("the developer approves")
+    );
+    f.forge()
+        .approve(&f.project, &feature.id, feature.revision)
+        .unwrap();
+    let stored = f.forge().get(&f.project, &feature.id).unwrap();
+    assert_eq!(stored.approved_revision, Some(feature.revision));
 }
 
 #[tokio::test]
@@ -3781,7 +3798,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
                 &f.project,
                 &feature.id,
                 &finding.id,
-                PreflightAction::Dismiss {
+                PreflightAction::NotAConflict {
                     reason: "  ".into()
                 },
             )
@@ -3793,7 +3810,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::Dismiss {
+            PreflightAction::NotAConflict {
                 reason: "The helper runs only in the release script, not in the app.".into(),
             },
         )
@@ -3818,7 +3835,7 @@ async fn triage_reads_the_accepted_decisions_and_a_blocking_conflict_stops_appro
 }
 
 #[tokio::test]
-async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
+async fn a_legacy_finding_cannot_spawn_an_unrelated_feature_or_bypass_review() {
     let f = Fixture::new();
     f.decisions();
     let feature = f.feature("Export workflow");
@@ -3830,24 +3847,25 @@ async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
     .await;
     let finding = f.forge().snapshot(&f.project).unwrap().preflight[0].clone();
 
-    let proposed = f
+    let before = f.forge().snapshot(&f.project).unwrap().features.len();
+    let error = f
         .forge()
         .resolve_preflight(
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::ProposeAdr,
+            PreflightAction::BreakOnPurpose,
         )
-        .unwrap();
-    assert_eq!(proposed.resolution, PreflightResolution::AdrProposed);
-    let proposal_id = proposed.proposal_feature_id.clone().unwrap();
-    let proposal = f.forge().get(&f.project, &proposal_id).unwrap();
-    assert_eq!(proposal.state, FeatureState::Incubating);
-    assert!(proposal.title.contains("Export workflow"));
+        .unwrap_err();
+    assert!(error.to_string().contains("creation assessment"));
+    assert_eq!(
+        f.forge().snapshot(&f.project).unwrap().features.len(),
+        before
+    );
+    assert!(serde_json::from_str::<PreflightAction>(r#"{"kind":"propose_adr"}"#).is_err());
     assert!(
-        proposal
-            .original_idea
-            .contains("observatory/decisions/a-native.md")
+        serde_json::from_str::<PreflightAction>(r#"{"kind":"dismiss","reason":"Ignore."}"#)
+            .is_err()
     );
     assert!(
         f.forge()
@@ -3867,11 +3885,7 @@ async fn adjusting_or_proposing_a_decision_keeps_the_approval_blocked() {
         )
         .unwrap();
     assert_eq!(adjusted.resolution, PreflightResolution::Adjusted);
-    assert_eq!(
-        adjusted.proposal_feature_id.as_deref(),
-        Some(proposal_id.as_str()),
-        "the proposal stays linked"
-    );
+    assert!(adjusted.proposal_feature_id.is_none());
     assert!(
         f.forge()
             .approve(&f.project, &feature.id, feature.revision)
@@ -3896,7 +3910,7 @@ async fn a_changed_decision_or_a_new_revision_needs_a_new_triage() {
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::Dismiss {
+            PreflightAction::NotAConflict {
                 reason: "Accepted for the release script only.".into(),
             },
         )
@@ -3945,8 +3959,11 @@ async fn a_changed_decision_or_a_new_revision_needs_a_new_triage() {
         "an old revision's finding cannot be resolved for the new one"
     );
 
-    // Triaging the new revision without conflicts lets the approval through.
+    // Triaging the new revision without conflicts lets the developer's approval through.
     triaged(&f, &revised, triage_with_conflicts("approve", json!([]))).await;
+    f.forge()
+        .approve(&f.project, &revised.id, revised.revision)
+        .unwrap();
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
     assert_eq!(stored.approved_revision, Some(revised.revision));
     let latest = f.forge().snapshot(&f.project).unwrap().preflight[0].clone();
@@ -3968,6 +3985,13 @@ async fn an_advisory_conflict_or_a_project_without_decisions_never_blocks() {
         ),
     )
     .await;
+    // `N251`: triage records the verdict; the developer approves without being blocked by an
+    // advisory conflict.
+    let stored = f.forge().get(&f.project, &feature.id).unwrap();
+    assert_eq!(stored.state, FeatureState::InTriage);
+    f.forge()
+        .approve(&f.project, &feature.id, feature.revision)
+        .unwrap();
     let stored = f.forge().get(&f.project, &feature.id).unwrap();
     assert_eq!(stored.state, FeatureState::Approved);
     let finding = &f.forge().snapshot(&f.project).unwrap().preflight[0];
@@ -3985,6 +4009,13 @@ async fn an_advisory_conflict_or_a_project_without_decisions_never_blocks() {
             .unwrap()
             .contains("ARCHITECTURAL CONFORMANCE")
     );
+    assert_eq!(
+        bare.forge().get(&bare.project, &feature.id).unwrap().state,
+        FeatureState::InTriage
+    );
+    bare.forge()
+        .approve(&bare.project, &feature.id, feature.revision)
+        .unwrap();
     assert_eq!(
         bare.forge().get(&bare.project, &feature.id).unwrap().state,
         FeatureState::Approved
@@ -4235,7 +4266,7 @@ async fn a_dismissed_conflict_reaches_the_specification_brief_of_the_batch() {
             &f.project,
             &feature.id,
             &finding.id,
-            PreflightAction::Dismiss {
+            PreflightAction::NotAConflict {
                 reason: "The helper runs only in the release script, not in the app.".into(),
             },
         )

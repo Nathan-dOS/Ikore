@@ -655,7 +655,7 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
             Icon::ShieldCheck,
             theme::success(),
             if finding.resolution == PreflightResolution::Dismissed {
-                "Architecture conformance: Dismissed".to_owned()
+                "Architecture decision recorded".to_owned()
             } else {
                 "Architecture conformance: Clear".to_owned()
             },
@@ -783,7 +783,7 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
     match finding.resolution {
         PreflightResolution::Dismissed => {
             card_el = card_el.child(div().text_sm().text_color(theme::text()).child(format!(
-                "Dismissed: {}",
+                "Recorded reason: {}",
                 finding.reason.as_deref().unwrap_or("")
             )));
         }
@@ -805,23 +805,25 @@ fn preflight_card(model: &AppModel, f: &Feature, cx: &mut Context<AppModel>) -> 
                 .gap_2()
                 .child(button(
                     "preflight-adjust",
-                    "Adjust the feature",
+                    "Adjust feature",
                     ForgeAction::PreflightAdjust,
                     cx,
                 ))
                 .child(gated_button(
                     "preflight-propose-adr",
-                    "Propose a decision",
-                    ForgeAction::PreflightProposeAdr,
+                    "Break on purpose",
+                    ForgeAction::PreflightBreakOnPurpose,
                     finding.resolution != PreflightResolution::AdrProposed,
                     cx,
                 ))
-                .child(button(
-                    "preflight-dismiss",
-                    "Dismiss with the rationale below",
-                    ForgeAction::PreflightDismiss,
-                    cx,
-                )),
+                .when(finding.can_explain, |actions| {
+                    actions.child(button(
+                        "preflight-dismiss",
+                        "Not a conflict",
+                        ForgeAction::PreflightNotAConflict,
+                        cx,
+                    ))
+                }),
         );
     }
     Some(card_el)

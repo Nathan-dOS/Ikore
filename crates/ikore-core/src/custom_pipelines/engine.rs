@@ -199,12 +199,44 @@ impl PersistenceService {
     /// the ceilings allow and waits for one to finish or for a wakeup.
     pub(super) async fn run_automation_lane(&self, shutdown: &CancellationToken) {
         let service = self.clone();
-        match tokio::task::spawn_blocking(move || service.recover_automation_lane()).await {
+        match tokio::task::spawn_blocking(move || {
+            service.recover_automation_lane()?;
+            // F28 3A: repository pipelines left running by a closed app, and conversions
+            // from the database it left half done (F28-Q41).
+            service.recover_pipeline_executions()?;
+            service.requeue_running_visualizers()?;
+            service.reconcile_legacy_exports()?;
+            service.reconcile_pending_forge_on_startup()
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => eprintln!("automation lane recovery: {error}"),
             Err(error) => eprintln!("automation lane recovery: {error}"),
         }
         let mut steps = JoinSet::new();
+        // F28 3D: occurrences a closed app left taken but not started.
+        let service = self.clone();
+        if let Ok(Ok(left_over)) =
+            tokio::task::spawn_blocking(move || service.left_over_schedule_occurrences()).await
+        {
+            for due in left_over {
+                let service = self.clone();
+                let stop = shutdown.clone();
+                // Closing the app never waits on a precheck: the occurrence stays due and is
+                // handed back at the next start.
+                steps.spawn(async move {
+                    tokio::select! {
+                        _ = stop.cancelled() => {}
+                        _ = service.run_schedule_occurrence(due) => {}
+                    }
+                });
+            }
+        }
+        // The scheduler looks when the app opens and then every minute (`N125`).
+        let mut next_schedule_tick = std::time::Instant::now();
+        let mut next_defaults_pass = std::time::Instant::now();
+        let charges_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         loop {
             // Register BEFORE inspection so a wakeup between the two is not lost.
             let notified = self.runtime_control.wakeup.notified();
@@ -215,6 +247,13 @@ impl PersistenceService {
             }
             if !self.host().can_claim() {
                 tokio::select! { _=shutdown.cancelled()=>break, _=tokio::time::sleep(Duration::from_millis(250))=>continue }
+            }
+            // F28 3A: the files of projects with pending events are read again first.
+            let service = self.clone();
+            match tokio::task::spawn_blocking(move || service.refresh_event_listeners()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("pipeline definitions: {error}"),
+                Err(error) => eprintln!("pipeline definitions: {error}"),
             }
             // M3: events of the Ikore pipeline become runs before admission.
             let service = self.clone();
@@ -267,6 +306,143 @@ impl PersistenceService {
                     }
                     Err(error) => {
                         eprintln!("automation lane: {error}");
+                        break;
+                    }
+                }
+            }
+            if std::time::Instant::now() >= next_schedule_tick {
+                next_schedule_tick = std::time::Instant::now() + Duration::from_secs(60);
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.tick_pipeline_schedules()).await {
+                    Ok(Ok(due)) => {
+                        for due in due {
+                            let service = self.clone();
+                            let stop = shutdown.clone();
+                            steps.spawn(async move {
+                                tokio::select! {
+                                    _ = stop.cancelled() => {}
+                                    _ = service.run_schedule_occurrence(due) => {}
+                                }
+                            });
+                        }
+                    }
+                    Ok(Err(error)) => eprintln!("pipeline schedules: {error}"),
+                    Err(error) => eprintln!("pipeline schedules: {error}"),
+                }
+            }
+            // F28 3C: long-wait reminders of checkpoints, and their Visualizers, which nothing
+            // waits for.
+            let service = self.clone();
+            match tokio::task::spawn_blocking(move || {
+                // A reminder that cannot be written never stops the Visualizers.
+                if let Err(error) = service.tick_checkpoint_reminders() {
+                    eprintln!("checkpoint reminders: {error}");
+                }
+                service.claim_checkpoint_visualizer()
+            })
+            .await
+            {
+                Ok(Ok(Some(claim))) => {
+                    let service = self.clone();
+                    steps.spawn(async move { service.run_checkpoint_visualizer(claim).await });
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => eprintln!("pipeline checkpoints: {error}"),
+                Err(error) => eprintln!("pipeline checkpoints: {error}"),
+            }
+            // F28 3D: a stop made inside another transaction reaches the processes here.
+            let service = self.clone();
+            if let Ok(Err(error)) =
+                tokio::task::spawn_blocking(move || service.sweep_stopped_node_processes()).await
+            {
+                eprintln!("pipeline processes: {error}");
+            }
+            // F28 3D: joins whose deadline passed call the developer (`N69`).
+            let service = self.clone();
+            if let Ok(Err(error)) =
+                tokio::task::spawn_blocking(move || service.tick_join_deadlines()).await
+            {
+                eprintln!("pipeline joins: {error}");
+            }
+            // F28 3D: action nodes the host runs itself, without a CLI slot (`N46`, `N127`).
+            loop {
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.claim_next_action_node()).await {
+                    Ok(Ok(Some(claim))) => {
+                        let service = self.clone();
+                        steps.spawn(async move { service.run_action_node(claim).await });
+                    }
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        eprintln!("pipeline action nodes: {error}");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("pipeline action nodes: {error}");
+                        break;
+                    }
+                }
+            }
+            // F28 3E: every few seconds, the defaults that stopped half-way move on, and the
+            // Star repair rounds that may start now start (Sky queues the Stars in its own
+            // transaction, without a wakeup).
+            if std::time::Instant::now() >= next_defaults_pass {
+                next_defaults_pass = std::time::Instant::now() + Duration::from_secs(5);
+                let service = self.clone();
+                if let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(move || service.kick_star_repairs()).await
+                {
+                    eprintln!("star repair: {error}");
+                }
+                // F28 3G: the charge of the whole project, one step between batches, off the
+                // lane: a layer's commit runs the repository's hooks. One pass at a time,
+                // panic-safe and joined on lane shutdown.
+                if !charges_in_flight.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    struct ClearOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                    impl Drop for ClearOnDrop {
+                        fn drop(&mut self) {
+                            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    let service = self.clone();
+                    let guard = ClearOnDrop(charges_in_flight.clone());
+                    let handle = tokio::runtime::Handle::current();
+                    steps.spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _guard = guard;
+                            if let Err(error) = handle.block_on(service.advance_project_charges()) {
+                                eprintln!("project charge: {error}");
+                            }
+                            // The rule engine at each new commit, and the commit of a portrait
+                            // made outside a charge (F28 3G cut 3).
+                            if let Err(error) = service.architecture_rules_pass() {
+                                eprintln!("architecture rules: {error}");
+                            }
+                            if let Err(error) = handle.block_on(service.commit_portrait_updates()) {
+                                eprintln!("architecture portrait: {error}");
+                            }
+                        })
+                        .await;
+                    });
+                }
+            }
+            // F28 3A: ready agents of repository pipelines, through unified admission.
+            loop {
+                let service = self.clone();
+                match tokio::task::spawn_blocking(move || service.claim_next_pipeline_node()).await
+                {
+                    Ok(Ok(Some(claim))) => {
+                        let service = self.clone();
+                        let stop = shutdown.clone();
+                        steps.spawn(async move { service.run_pipeline_node(claim, stop).await });
+                    }
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        eprintln!("pipeline files lane: {error}");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("pipeline files lane: {error}");
                         break;
                     }
                 }
@@ -646,7 +822,9 @@ impl PersistenceService {
             token.cancel();
         }
         let result = {
-            let work = self.execute_claimed_step(&claim, &token);
+            let work = crate::orchestration::panic_guard::catching_panics(
+                self.execute_claimed_step(&claim, &token),
+            );
             tokio::pin!(work);
             tokio::select! {
                 result = &mut work => result,
@@ -655,6 +833,7 @@ impl PersistenceService {
                     work.await
                 }
             }
+            .unwrap_or_else(StepResult::failed)
         };
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();
@@ -1194,6 +1373,7 @@ impl PersistenceService {
                     schema: verdict.then(stage_verdict_json_schema),
                     deadline,
                     background,
+                    allow_cli_subagents: false,
                 };
                 let completion = if let Some(grant) = agent_step.sky.as_deref() {
                     let (version, mcp, resume) = terminals.automation_sky_transport(backend).await;

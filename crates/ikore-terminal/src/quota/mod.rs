@@ -211,6 +211,34 @@ impl QuotaCollectors for LiveCollectors {
     }
 }
 
+/// Collectors that never read host CLI profiles, rollout files, or network endpoints.
+/// Used by isolated test services so tests cannot observe the developer's local sessions.
+pub(crate) struct OfflineCollectors;
+
+impl QuotaCollectors for OfflineCollectors {
+    fn codex_app_server(
+        &self,
+        _executable: PathBuf,
+    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
+        Box::pin(async { Err(SourceError::from(UnavailableReason::Disabled)) })
+    }
+
+    fn codex_rollout(&self) -> Result<QuotaReading, SourceError> {
+        Err(SourceError::from(UnavailableReason::Disabled))
+    }
+
+    fn credential_file(&self, _backend: CliBackend) -> Option<PathBuf> {
+        None
+    }
+
+    fn endpoint(
+        &self,
+        _backend: CliBackend,
+    ) -> BoxFuture<'static, Result<QuotaReading, SourceError>> {
+        Box::pin(async { Err(SourceError::from(UnavailableReason::Disabled)) })
+    }
+}
+
 /// Retry pacing of one source (G6).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Backoff {
@@ -438,6 +466,11 @@ impl QuotaMeter {
             Arc::new(LiveCollectors::from_environment()),
             ikore_contracts::env_flag_with_legacy("DISABLE_QUOTA_ENDPOINTS"),
         )
+    }
+
+    /// A quota meter with every host-reading collector turned off, for isolated tests.
+    pub fn offline(db_path: impl Into<PathBuf>) -> Self {
+        Self::with_collectors(db_path, Arc::new(OfflineCollectors), true)
     }
 
     pub(crate) fn with_collectors(

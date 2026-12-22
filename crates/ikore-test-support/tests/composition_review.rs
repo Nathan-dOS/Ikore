@@ -391,13 +391,23 @@ impl FixtureOnPath {
             .lock()
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
-        fs::copy(
-            env!("CARGO_BIN_EXE_cli_fixture"),
-            directory
-                .path()
-                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .unwrap();
+        // The other CLIs the host may look for are fixtures too: a name left out lets the host
+        // find the CLI installed on the machine.
+        let mut names = vec![name];
+        for other in ["codex", "claude", "gemini", "opencode", "agy"] {
+            if other != name {
+                names.push(other);
+            }
+        }
+        for each in names {
+            fs::copy(
+                env!("CARGO_BIN_EXE_cli_fixture"),
+                directory
+                    .path()
+                    .join(format!("{each}{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .unwrap();
+        }
         let original = std::env::var_os("PATH");
         let mut paths = vec![directory.path().to_path_buf()];
         if let Some(original) = original.as_ref() {

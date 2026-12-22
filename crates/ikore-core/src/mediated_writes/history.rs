@@ -261,6 +261,65 @@ impl PersistenceService {
         result
     }
 }
+/// A developer save of a project file that is not the editor's `.md`/`.txt` path: a pipeline
+/// definition (`F28 3A`). The replacement is atomic and only lands on the bytes the developer
+/// read; it is journaled into an execution's diff when that execution owns the path, exactly
+/// like an editor save.
+impl PersistenceService {
+    pub(crate) fn write_developer_file(
+        &self,
+        project: &str,
+        relative: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(), Error> {
+        if self.host().closing() {
+            return Err(invalid("The app is closing."));
+        }
+        if let Some(text) = after {
+            super::validate_text(text)?;
+        }
+        let relative = crate::orchestration::RelativeSourcePath::new(relative)
+            .map_err(|_| invalid("Invalid path."))?
+            .as_str()
+            .to_owned();
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let root = root(&tx, project)?;
+        let held: Option<String> = rusqlite::OptionalExtension::optional(tx.query_row(
+            "SELECT execution FROM write_owners WHERE project=?1 AND path_key=?2",
+            params![project, ownership::key(&relative)],
+            |r| r.get(0),
+        ))?;
+        let journal = match &held {
+            Some(execution) => Some(prepare(
+                &tx,
+                project,
+                &Actor::developer(execution),
+                &relative,
+                before,
+                after,
+            )?),
+            None => None,
+        };
+        let result = apply(&root, &relative, before, after);
+        if let Some(seq) = journal {
+            complete(&tx, seq, result.is_ok())?;
+        }
+        if result.is_ok() {
+            crate::persistence_service::pipeline_loops::note_developer_save(
+                &tx,
+                project,
+                &relative,
+                after.map(str::as_bytes),
+                &PersistenceService::now_iso(),
+            )?;
+        }
+        tx.commit()?;
+        result
+    }
+}
+
 /// A save from the application editor is part of a live execution's diff
 /// only while that execution owns the path. Ordinary editor saves keep their
 /// existing revision and path policy and are never copied into agent history.
@@ -309,9 +368,46 @@ impl PersistenceService {
                 .map_err(io)?,
             );
         }
+        let content = request.content.clone();
         let result = write_workspace_file_atomic(folder, request)?;
         if let Some(seq) = journal {
             complete(&tx, seq, true).map_err(io)?;
+        }
+        // A save during a guarded round is the developer's, not the round's (`N216`).
+        let guarded: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pipeline_round_guards)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Error::from)
+            .map_err(io)?;
+        if guarded {
+            let projects = tx
+                .prepare("SELECT id, workspace_path FROM projects")
+                .map_err(Error::from)
+                .map_err(io)?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(Error::from)
+                .map_err(io)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Error::from)
+                .map_err(io)?;
+            for (project, root) in projects {
+                if Path::new(&root)
+                    .canonicalize()
+                    .is_ok_and(|r| r == canonical)
+                {
+                    crate::persistence_service::pipeline_loops::note_developer_save(
+                        &tx,
+                        &project,
+                        &path,
+                        Some(content.as_bytes()),
+                        &PersistenceService::now_iso(),
+                    )
+                    .map_err(io)?;
+                }
+            }
         }
         tx.commit().map_err(Error::from).map_err(io)?;
         Ok(result)

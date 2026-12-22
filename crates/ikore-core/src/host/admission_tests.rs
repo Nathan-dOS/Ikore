@@ -411,6 +411,7 @@ fn priority_order_viewing_over_developer_over_background_and_always_foreground()
         retrigger: RetriggerPolicy::Queue,
         always_foreground: true,
         may_exceed_quota: false,
+        silent: false,
         max_tokens_per_execution: None,
         artifact_types: Vec::new(),
         agents: vec![AgentBlockV1 {
@@ -431,14 +432,19 @@ fn priority_order_viewing_over_developer_over_background_and_always_foreground()
             fallback: Default::default(),
             produces_summary: false,
             allow_cli_subagents: false,
+            checkpoint: None,
+            calls: Vec::new(),
         }],
         links: Vec::new(),
         input: PipelineInputPort {
             delivery: vec![agent_id],
             hidden_from: Vec::new(),
             trigger: PortTrigger::Manual,
+            inputs: Vec::new(),
         },
         output: None,
+        actions: Vec::new(),
+        max_hops: None,
     };
     let fg_policy = resolve_agent_runtime_policy(Some(&pipeline_file), "a1");
     assert!(fg_policy.always_foreground);

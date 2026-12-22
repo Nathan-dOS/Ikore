@@ -237,6 +237,9 @@ pub struct BudgetFact {
     /// A unit of that execution is still pending or failed.
     pub unit_waiting: bool,
     pub extra_pools: Vec<PoolFact>,
+    /// The stage's reserve for automatic return rounds (`N217`, `F28-Q57`); empty for plans
+    /// frozen before it.
+    pub loop_pools: Vec<PoolFact>,
 }
 
 /// One host check of the latest composed execution.
@@ -749,6 +752,32 @@ fn guardrails(inputs: &LayerInputs) -> LayerV1 {
             }
             layer.item(
                 format!("{} extra {}", budget.stage, pool.name),
+                format!("{} of {} left", pool.left, pool.limit),
+                if low {
+                    LayerState::Attention
+                } else {
+                    LayerState::Clear
+                },
+            );
+        }
+        for pool in sorted(&budget.loop_pools) {
+            if pool.limit == 0 {
+                continue;
+            }
+            let low = budget.active
+                && pool.left.saturating_mul(100)
+                    < pool.limit.saturating_mul(LOW_EXTRA_BUDGET_PERCENT);
+            if low {
+                layer.flag(
+                    LayerState::Attention,
+                    format!(
+                        "Less than {LOW_EXTRA_BUDGET_PERCENT}% of the {} return-round {} is left.",
+                        budget.stage, pool.name
+                    ),
+                );
+            }
+            layer.item(
+                format!("{} return-round {}", budget.stage, pool.name),
                 format!("{} of {} left", pool.left, pool.limit),
                 if low {
                     LayerState::Attention

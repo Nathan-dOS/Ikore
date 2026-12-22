@@ -90,6 +90,16 @@ impl AgentSkyStructureType {
 }
 
 /// A role in the static V3 stage weights table. Integrator and Learning use its default weights.
+/// What an agent may do with a Constellation type it is granted (`N231`). A grant that names
+/// none may do all three, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSkyStructureOp {
+    Ensure,
+    Inspect,
+    SetProse,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentSkyRole {
     Intake,
@@ -138,6 +148,9 @@ pub struct AgentSkyGrantV1 {
     pub delete_star_kinds: Vec<AgentSkyStarKind>,
     #[serde(default)]
     pub structure_types: Vec<AgentSkyStructureType>,
+    /// The Constellation operations of `structure_types`; empty means all of them (`N231`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structure_ops: Vec<AgentSkyStructureOp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_limit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +278,7 @@ impl AgentSkyGrantV1 {
             || has_duplicates(&self.propose_star_kinds)
             || has_duplicates(&self.delete_star_kinds)
             || has_duplicates(&self.structure_types)
+            || has_duplicates(&self.structure_ops)
             || self
                 .stage
                 .as_ref()

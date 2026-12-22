@@ -3,9 +3,9 @@ use super::{
     FeatureState, ForgeEvent, ForgeSnapshot, Serialize, TurnError, TurnFailure, TurnFailureKind,
     cap_notices, service,
     service::{
-        FeatureForgeService, apply_approval, apply_evaluation, check_source, decode,
-        dependency_cycle, editable_feature, editable_feature_excluding_turn, enum_string, feature,
-        id, invalid, now, save_brief, text, upsert_dependency, validate_evaluation,
+        FeatureForgeService, apply_evaluation, check_source, decode, dependency_cycle,
+        editable_feature, editable_feature_excluding_turn, enum_string, feature, id, invalid, now,
+        save_brief, text, upsert_dependency, validate_evaluation,
     },
 };
 use crate::{
@@ -839,7 +839,7 @@ impl FeatureAgentRuntime {
         }
 
         let mut db = self.persistence.connection()?;
-        let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if cancellation.is_cancelled() {
             return Err(
                 TurnFailure::new(TurnFailureKind::Cancelled, "Feature analysis cancelled").into(),
@@ -869,10 +869,9 @@ impl FeatureAgentRuntime {
         )?;
 
         let mut skipped_approval = None;
-        let mut approved = false;
         if result.recommendation == TriageRecommendation::Approve && finding.blocking > 0 {
             skipped_approval = Some(
-                "a blocking architecture conflict needs a decision first: adjust the feature, propose a decision or dismiss the warning with a reason"
+                "a blocking architecture conflict needs a decision first: adjust the feature, break on purpose or explain an agent finding"
                     .to_owned(),
             );
         } else if result.recommendation == TriageRecommendation::Approve {
@@ -886,21 +885,10 @@ impl FeatureAgentRuntime {
                 skipped_approval =
                     Some("this revision is already approved and its tasks already exist".into());
             } else {
-                // A savepoint, because approval writes tasks before it can fail on
-                // a changed source or an unresolvable proposal dependency. Without
-                // it a late failure would leave half-inserted tasks behind in the
-                // turn commit below.
-                let savepoint = tx.savepoint()?;
-                match apply_approval(&savepoint, &f.project_id, &triaged, f.revision) {
-                    Ok(_) => {
-                        savepoint.commit()?;
-                        approved = true;
-                    }
-                    Err(error) => {
-                        drop(savepoint);
-                        skipped_approval = Some(error.to_string());
-                    }
-                }
+                // `N251`: an analysis never approves by itself. The recommendation is recorded;
+                // the developer approves in the Assessment (F28 3F).
+                skipped_approval =
+                    Some("the developer approves the feature; an analysis only recommends".into());
             }
         }
 
@@ -934,24 +922,15 @@ impl FeatureAgentRuntime {
                 TriageRecommendation::Archive => "archive",
             },
             result.rationale,
-            match (&skipped_approval, approved) {
-                (Some(reason), _) => {
+            match &skipped_approval {
+                Some(reason) => {
                     format!("\n\nApproval was recommended but not applied: {reason}.")
                 }
-                (None, true) => "\n\nScope approved and tasks created.".into(),
-                (None, false) => String::new(),
+                None => String::new(),
             }
         );
         tx.execute("UPDATE forge_turns SET status='completed',assistant_message=?2,response_json=?3,updated_at=?4 WHERE id=?1",params![turn,display,service::json(&result)?,now()])?;
         tx.commit()?;
-        // Publication reconciliation opens its own connection and writes to disk,
-        // so it can only run once the turn is committed -- and it must not fail
-        // the turn, since a publication conflict is separately reported and
-        // recoverable through retry_plan_publications.
-        if approved {
-            let _ = FeatureForgeService::new(self.persistence.clone())
-                .reconcile_plan_publications(&f.project_id);
-        }
         Ok(())
     }
 

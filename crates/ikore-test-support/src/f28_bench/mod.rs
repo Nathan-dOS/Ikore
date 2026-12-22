@@ -9,6 +9,14 @@
 //! the measured code reads `std::time::Instant` directly; the pure logic below does not.
 
 pub mod baseline;
+pub mod bb1;
+pub mod claude_shim;
+pub mod consumption;
+pub mod forge;
+pub mod limits;
+pub mod live_claude;
+pub mod live_codex;
+pub mod live_forge;
 pub mod m1_database;
 pub mod m1b_wal_lifecycle;
 pub mod m2_cli_ceiling;
@@ -16,6 +24,7 @@ pub mod m3_resource_cost;
 pub mod m4_bridge_queues;
 pub mod m5_background;
 pub mod probe;
+pub mod telemetry;
 pub mod win;
 
 use std::fs;

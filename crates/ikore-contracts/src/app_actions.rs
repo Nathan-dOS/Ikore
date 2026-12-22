@@ -194,6 +194,9 @@ pub struct InboundMessageV1 {
     fields: BTreeMap<String, Value>,
 }
 
+/// Maximum compact JSON on one pipeline edge, including the host origin (F28-Q49).
+pub const MAX_INBOUND_MESSAGE_BYTES: usize = 64 * 1024;
+
 impl InboundMessageV1 {
     /// Constructs an immutable inbound message with host-owned `origin` and payload `fields`.
     pub fn new(origin: OriginEnvelopeV1, fields: BTreeMap<String, Value>) -> Self {
@@ -210,9 +213,18 @@ impl InboundMessageV1 {
         &self.fields
     }
 
-    /// Validates key count and key syntax against `N98` bounds.
+    /// Validates key count and syntax (N98) and the entire wire envelope (F28-Q49).
     pub fn validate(&self) -> Vec<ContractViolation> {
         let mut violations = Vec::new();
+        if !crate::validation::fits_json_budget(self, MAX_INBOUND_MESSAGE_BYTES) {
+            violations.push(ContractViolation::new(
+                "app_actions.message_too_large",
+                "fields",
+                format!(
+                    "The message with its origin exceeds {MAX_INBOUND_MESSAGE_BYTES} JSON bytes."
+                ),
+            ));
+        }
         if self.fields.len() > MAX_LIST_ITEMS {
             violations.push(ContractViolation::new(
                 "app_actions.fields_too_many",
@@ -332,9 +344,9 @@ pub struct ActionContractV1 {
 
 /// Returns the frozen named-input contract for `action`, when one is defined (`N59`, `N126`).
 ///
-/// `AppActionKind::CreateFeature` and `AppActionKind::Pulsation` intentionally return
-/// `None`: Feature Forge is being redesigned separately and `N126` currently freezes
-/// only `Commit` and `PullRequest`.
+/// `AppActionKind::CreateFeature` takes no named input: the app delivers what it froze for the
+/// creation, and the pipeline file keeps the action's structural contract (`I74`, checked in
+/// `PipelineFileV1::validate`). `AppActionKind::Pulsation` intentionally returns `None`.
 pub fn action_contract(action: AppActionKind) -> Option<ActionContractV1> {
     match action {
         AppActionKind::Commit => Some(ActionContractV1 {
@@ -353,7 +365,12 @@ pub fn action_contract(action: AppActionKind) -> Option<ActionContractV1> {
             ],
             optional_input_names: vec!["linkedIssue"],
         }),
-        AppActionKind::CreateFeature | AppActionKind::Pulsation => None,
+        AppActionKind::CreateFeature => Some(ActionContractV1 {
+            action,
+            input_names: Vec::new(),
+            optional_input_names: Vec::new(),
+        }),
+        AppActionKind::Pulsation => None,
     }
 }
 
@@ -518,13 +535,31 @@ mod tests {
         let mut long_key = BTreeMap::new();
         long_key.insert("k".repeat(MAX_TEXT_BYTES + 1), json!(1));
         let violations = InboundMessageV1::new(sample_origin(), long_key).validate();
+        assert_eq!(violations.len(), 2);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.code == "app_actions.message_too_large" && v.path == "fields")
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.code == "app_actions.field_key_too_long" && v.path == "fields")
+        );
+
+        let mut oversized = BTreeMap::new();
+        oversized.insert(
+            "body".to_owned(),
+            json!("x".repeat(super::MAX_INBOUND_MESSAGE_BYTES)),
+        );
+        let violations = InboundMessageV1::new(sample_origin(), oversized).validate();
         assert_eq!(violations.len(), 1);
-        assert_eq!(violations[0].code, "app_actions.field_key_too_long");
+        assert_eq!(violations[0].code, "app_actions.message_too_large");
         assert_eq!(violations[0].path, "fields");
     }
 
     #[test]
-    fn action_contracts_match_n126_fields_and_leave_forge_actions_uncontracted() {
+    fn action_contracts_match_n126_fields_and_create_feature_takes_no_input() {
         let commit_contract = action_contract(AppActionKind::Commit).unwrap();
         assert_eq!(commit_contract.action, AppActionKind::Commit);
         assert_eq!(
@@ -578,7 +613,9 @@ mod tests {
             pr_input
         );
 
-        assert_eq!(action_contract(AppActionKind::CreateFeature), None);
+        // F28 3F (`I74`): "Create feature" takes no named input; its contract is structural.
+        let create = action_contract(AppActionKind::CreateFeature).unwrap();
+        assert!(create.input_names.is_empty());
         assert_eq!(action_contract(AppActionKind::Pulsation), None);
     }
 
@@ -627,10 +664,11 @@ mod tests {
         assert_eq!(violations[0].code, "app_actions.input_duplicate");
         assert_eq!(violations[0].path, "inputs.patch");
 
-        let no_contract = validate_replacement_inputs(AppActionKind::CreateFeature, &[]);
-        assert_eq!(no_contract.len(), 1);
-        assert_eq!(no_contract[0].code, "app_actions.no_contract");
-        assert_eq!(no_contract[0].path, "action");
+        assert!(validate_replacement_inputs(AppActionKind::CreateFeature, &[]).is_empty());
+        let with_input =
+            validate_replacement_inputs(AppActionKind::CreateFeature, &["idea".into()]);
+        assert_eq!(with_input.len(), 1);
+        assert_eq!(with_input[0].code, "app_actions.input_unknown");
 
         let no_contract_pulsation = validate_replacement_inputs(AppActionKind::Pulsation, &[]);
         assert_eq!(no_contract_pulsation.len(), 1);

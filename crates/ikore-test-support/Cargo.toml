@@ -32,7 +32,7 @@ test = true
 [dependencies]
 chrono.workspace = true
 ikore-contracts.workspace = true
-ikore-core = { workspace = true, features = ["quota-credential-collectors"] }
+ikore-core = { workspace = true, features = ["quota-credential-collectors", "bench-overrides"] }
 ikore-sky.workspace = true
 refinery = { version = "0.10", features = ["rusqlite"] }
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }

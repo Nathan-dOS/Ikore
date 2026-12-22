@@ -54,7 +54,40 @@ impl TerminalService {
         runtime: Handle,
         event_sink: Arc<dyn TerminalEventSink>,
     ) -> Result<Self, TerminalError> {
+        // Test builds (`cfg(test)` or dev-only `test-db-template`, verified by
+        // `scripts/check-crate-boundaries.ps1`) isolate quota collection so no test
+        // reads the developer's local CLI sessions or credentials.
+        #[cfg(any(test, feature = "test-db-template"))]
+        {
+            Self::new_with_offline_quota(db_path, runtime, event_sink)
+        }
+        #[cfg(not(any(test, feature = "test-db-template")))]
+        {
+            Self::new_with_live_quota(db_path, runtime, event_sink)
+        }
+    }
+
+    pub fn new_with_live_quota(
+        db_path: impl Into<PathBuf>,
+        runtime: Handle,
+        event_sink: Arc<dyn TerminalEventSink>,
+    ) -> Result<Self, TerminalError> {
         let inner = Arc::new(ikore_terminal::TerminalService::new(
+            db_path,
+            runtime,
+            event_sink,
+            host(),
+        )?);
+        let repository = TerminalRepository(inner.repository().clone());
+        Ok(Self { inner, repository })
+    }
+
+    pub fn new_with_offline_quota(
+        db_path: impl Into<PathBuf>,
+        runtime: Handle,
+        event_sink: Arc<dyn TerminalEventSink>,
+    ) -> Result<Self, TerminalError> {
+        let inner = Arc::new(ikore_terminal::TerminalService::new_with_offline_quota(
             db_path,
             runtime,
             event_sink,

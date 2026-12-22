@@ -705,6 +705,7 @@ impl PersistenceService {
                 if execution.starts_with("forge-") {
                     crate::feature_forge::service::FeatureForgeService::new(self.clone())
                         .reconcile_plan_publications(&project)?;
+                    let _ = self.reconcile_pending_feature_creations(&project);
                 } else if execution.starts_with("drawing-") {
                     crate::companion_drawings::workspace_sync::sync_project(self, &project)?;
                 }

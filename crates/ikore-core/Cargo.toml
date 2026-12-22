@@ -14,6 +14,8 @@ description = "Framework-agnostic domain and application core for Ikore"
 # local quota sources do not depend on this feature.
 default = []
 quota-credential-collectors = ["ikore-terminal/quota-credential-collectors"]
+# Benchmarks only; see the ikore-terminal manifest.
+bench-overrides = ["ikore-terminal/bench-overrides"]
 # Test builds only: new test databases are copied from a migrated template
 # (src/test_db_template.rs). Enable it only from [dev-dependencies]; the crate
 # boundary check rejects it on a normal dependency.
@@ -31,6 +33,9 @@ anyhow.workspace = true
 # graph through rustls; none adds a package.
 base64 = "0.23"
 chrono.workspace = true
+# IANA time zones for scheduled pipelines (`N125`, `F28-Q48`); MIT OR Apache-2.0.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+iana-time-zone = "0.1"
 fs2 = "0.4"
 futures.workspace = true
 globset = "0.4"
@@ -49,6 +54,9 @@ rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
+# F28 3A: the strict pipeline reader reads libyaml events directly (positions and aliases);
+# the same engine `serde_yaml` already uses, so no package is added.
+unsafe-libyaml = "0.2.11"
 sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"

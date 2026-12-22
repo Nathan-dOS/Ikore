@@ -165,6 +165,20 @@ pub struct ExecutorCapability {
     pub context_scope: ikore_contracts::UnitContextScope,
 }
 
+/// A pre-authorized CLI reserve for the same role. Account IDs are routing identities,
+/// never credentials. A later configuration change cannot add to this approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelReserve {
+    pub role: String,
+    pub from_backend: String,
+    pub from_model: String,
+    pub from_account_id: String,
+    pub backend: String,
+    pub model: String,
+    pub account_id: String,
+}
+
 /// A canonical role's transport as resolved when the mandate was issued.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +205,9 @@ pub struct MandateCapabilities {
     pub executors: Vec<ExecutorCapability>,
     /// One per role of the stages after the Specification, sorted by role.
     pub transports: Vec<TransportCapability>,
+    /// Kept absent on previous mandates to preserve the original digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_reserves: Vec<ModelReserve>,
     pub recipe_policy_sha256: String,
     /// Enabled validation profiles, sorted by check handle.
     pub checks: Vec<CheckCapability>,

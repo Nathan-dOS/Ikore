@@ -6,7 +6,7 @@ use super::{
     CreateFeatureRequest, CreatePulsationFromTasksRequest, CreateTasksRequest, DependencyOrigin,
     DispatchGateStatus, Feature, FeatureAgentRuntime, FeatureBrief, FeatureDependency,
     FeatureEvaluation, FeatureState, FeatureTurn, ForgeNavigation, ForgeSnapshot, Serialize,
-    TaskDraft, TaskSelection, Wave, WorkTask,
+    TaskDraft, TaskKind, TaskSelection, Wave, WorkTask,
 };
 use crate::orchestration::ContentSha256;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
@@ -291,36 +291,9 @@ impl FeatureForgeService {
         Self { persistence }
     }
     pub fn create(&self, request: CreateFeatureRequest) -> Result<Feature, Error> {
-        text(&request.title, 200)?;
-        text(&request.idea, 20_000)?;
         let mut db = self.persistence.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        check_project(&tx, &request.project_id)?;
-        if let Some(result) = replay(
-            &tx,
-            &request.project_id,
-            &request.request_id,
-            "create_feature",
-            &request,
-        )? {
-            return Ok(result);
-        }
-        let feature_id = id();
-        let brief = FeatureBrief::default();
-        tx.execute("INSERT INTO forge_features(id,project_id,title,original_idea,brief_json,evaluation_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![feature_id,request.project_id,request.title.trim(),request.idea,json(&brief)?,json(&FeatureEvaluation::default())?,now()])?;
-        tx.execute(
-            "INSERT INTO forge_feature_revisions(feature_id,revision,brief_json) VALUES(?1,1,?2)",
-            params![feature_id, json(&brief)?],
-        )?;
-        let result = feature(&tx, &request.project_id, &feature_id)?;
-        record(
-            &tx,
-            &request.project_id,
-            &request.request_id,
-            "create_feature",
-            &request,
-            &result,
-        )?;
+        let result = create_feature_in_tx(&tx, &request)?;
         tx.commit()?;
         Ok(result)
     }
@@ -445,7 +418,7 @@ impl FeatureForgeService {
         expected: u64,
         mut brief: FeatureBrief,
     ) -> Result<Feature, Error> {
-        if json(&brief)?.len() > 250_000 {
+        if json(&brief)?.len() > MAX_BRIEF_BYTES {
             return Err(invalid("Feature brief exceeds its budget"));
         }
         let mut db = self.persistence.connection()?;
@@ -475,13 +448,12 @@ impl FeatureForgeService {
         editable_feature(&tx, &f, expected)?;
         let result = apply_approval(&tx, project, &f, expected)?;
         tx.commit()?;
-        self.persistence.notify_automation_wakeup();
         self.reconcile_plan_publications(project)?;
+        self.persistence.notify_automation_wakeup();
         Ok(result)
     }
     /// ADR-034 M6: the developer's decision on a blocking pre-flight finding
-    /// of the feature's current revision. Adjust and Propose ADR keep the
-    /// approval blocked; only a dismissal with a reason releases it.
+    /// of the current revision. Changing a rule requires a creation assessment.
     pub fn resolve_preflight(
         &self,
         project: &str,
@@ -505,60 +477,92 @@ impl FeatureForgeService {
         if finding.resolution == PreflightResolution::Dismissed {
             return Err(invalid("This finding was already dismissed"));
         }
-        let (resolution, reason, proposal) = match action {
-            PreflightAction::Adjust => (PreflightResolution::Adjusted, None, None),
-            PreflightAction::ProposeAdr => {
-                let mut idea = format!(
-                    "Proposed from the triage of \"{}\" (revision {}). The feature conflicts with these accepted decisions:\n",
-                    f.title, f.revision
-                );
-                for conflict in &finding.conflicts {
-                    idea.push_str(&format!(
-                        "- {} ({:?}): {}\n",
-                        finding
-                            .decision_path(conflict)
-                            .unwrap_or(&conflict.decision_ref),
-                        conflict.severity,
-                        conflict.conflict
+        // A legacy triage carries its model's evidence only. A creation finding also
+        // carries the exact run that must own every architecture decision.
+        let link = creation_assessment(&*self.persistence.connection()?, project, &finding)?;
+        if let Some((creation, version)) = &link {
+            let view = self
+                .persistence
+                .feature_creation(creation)?
+                .ok_or_else(|| invalid("Refresh this assessment."))?;
+            if view.step != crate::persistence_service::forge_creation::CreationStep::Assessment
+                || view.assessment.as_ref().map(|(v, _)| v) != Some(version)
+            {
+                return Err(invalid("Refresh this assessment."));
+            }
+            let mut open = view
+                .architecture
+                .into_iter()
+                .flat_map(|a| a.ruptures)
+                .filter(|r| matches!(r.state.as_str(), "open" | "review"));
+            if matches!(action, PreflightAction::Adjust) {
+                self.persistence.change_feature_creation(
+                    creation,
+                    crate::persistence_service::forge_creation::CreationStep::Plan,
+                    "Revise the plan to avoid the assessed architecture conflicts.",
+                )?;
+            } else if let Some(r) = open.next() {
+                if open.next().is_some() {
+                    return Err(invalid(
+                        "Choose one rule at a time in the current assessment.",
                     ));
                 }
-                idea.push_str("Decide whether the decision changes. Until then the original feature stays blocked.");
-                let title: String = format!("Architecture decision for {}", f.title)
-                    .chars()
-                    .take(200)
-                    .collect();
-                let proposal = self.create(CreateFeatureRequest {
-                    project_id: project.into(),
-                    request_id: format!("preflight-adr-{finding_id}"),
-                    title,
-                    idea,
-                })?;
-                (PreflightResolution::AdrProposed, None, Some(proposal.id))
+                match &action {
+                    PreflightAction::BreakOnPurpose => self
+                        .persistence
+                        .request_rupture_analysis(creation, *version, &r.rule_id)?,
+                    PreflightAction::NotAConflict { reason } => self
+                        .persistence
+                        .mark_creation_non_conflict(creation, *version, &r.rule_id, reason)?,
+                    PreflightAction::Adjust => return Err(invalid("Refresh the adjusted plan.")),
+                }
+                return preflight_finding_for(
+                    &*self.persistence.connection()?,
+                    feature_id,
+                    f.revision,
+                )?
+                .filter(|updated| updated.id == finding.id)
+                .ok_or_else(|| invalid("Refresh this assessment."));
+            } else {
+                return Err(invalid(
+                    "Wait for the comparison or refresh this assessment.",
+                ));
             }
-            PreflightAction::Dismiss { reason } => {
+        }
+        let (resolution, reason) = match action {
+            PreflightAction::Adjust => (PreflightResolution::Adjusted, None),
+            PreflightAction::BreakOnPurpose => {
+                return Err(invalid(
+                    "Open the current creation assessment and choose the accepted rule to break.",
+                ));
+            }
+            PreflightAction::NotAConflict { reason } => {
                 let reason = reason.trim().to_owned();
                 let chars = reason.chars().count();
                 if chars == 0 || chars > preflight::MAX_REASON_CHARS {
                     return Err(invalid(format!(
-                        "Dismissing a blocking conflict needs a reason of 1 to {} characters",
+                        "Not a conflict needs a reason of 1 to {} characters",
                         preflight::MAX_REASON_CHARS
                     )));
                 }
-                (PreflightResolution::Dismissed, Some(reason), None)
+                (PreflightResolution::Dismissed, Some(reason))
             }
         };
         let mut db = self.persistence.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if resolution == PreflightResolution::Dismissed {
+            crate::persistence_service::forge_creation::rupture::check_agent_findings(
+                &tx,
+                project,
+                &finding.inputs,
+                &finding.conflicts,
+            )?;
+        }
         let changed = tx.execute(
-            "UPDATE forge_preflight_findings SET resolution=?2,reason=?3,proposal_feature_id=COALESCE(?4,proposal_feature_id),resolved_at=?5 WHERE id=?1 AND resolution=?6",
-            params![
-                finding_id,
-                resolution.as_str(),
-                reason,
-                proposal,
-                now(),
-                finding.resolution.as_str()
-            ],
+            "UPDATE forge_preflight_findings SET resolution=?2,reason=?3,resolved_at=?4
+              WHERE id=?1 AND resolution=?5 AND feature_revision=(SELECT revision FROM forge_features WHERE id=?6)
+              AND id=(SELECT id FROM forge_preflight_findings WHERE feature_id=?6 ORDER BY created_at DESC,rowid DESC LIMIT 1)",
+            params![finding_id,resolution.as_str(),reason,now(),finding.resolution.as_str(),feature_id],
         )?;
         if changed != 1 {
             return Err(invalid(
@@ -730,6 +734,41 @@ pub(crate) fn enum_string(value: &impl Serialize) -> Result<String, Error> {
         .ok_or_else(|| invalid("Expected enum string"))?
         .into())
 }
+pub(crate) fn create_feature_in_tx(
+    tx: &Connection,
+    request: &CreateFeatureRequest,
+) -> Result<Feature, Error> {
+    text(&request.title, 200)?;
+    text(&request.idea, 20_000)?;
+    check_project(tx, &request.project_id)?;
+    if let Some(result) = replay(
+        tx,
+        &request.project_id,
+        &request.request_id,
+        "create_feature",
+        request,
+    )? {
+        return Ok(result);
+    }
+    let feature_id = id();
+    let brief = FeatureBrief::default();
+    tx.execute("INSERT INTO forge_features(id,project_id,title,original_idea,brief_json,evaluation_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",params![feature_id,request.project_id,request.title.trim(),request.idea,json(&brief)?,json(&FeatureEvaluation::default())?,now()])?;
+    tx.execute(
+        "INSERT INTO forge_feature_revisions(feature_id,revision,brief_json) VALUES(?1,1,?2)",
+        params![feature_id, json(&brief)?],
+    )?;
+    let result = feature(tx, &request.project_id, &feature_id)?;
+    record(
+        tx,
+        &request.project_id,
+        &request.request_id,
+        "create_feature",
+        request,
+        &result,
+    )?;
+    Ok(result)
+}
+
 pub(crate) fn feature(db: &Connection, project: &str, feature_id: &str) -> Result<Feature, Error> {
     let row=db.query_row("SELECT id,project_id,title,original_idea,revision,approved_revision,state,brief_json,evaluation_json,structural_level,wave,position,archive_reason FROM forge_features WHERE id=?1 AND project_id=?2",params![feature_id,project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,Option<u64>>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?,r.get::<_,u8>(9)?,r.get::<_,Option<String>>(10)?,r.get::<_,i64>(11)?,r.get::<_,Option<String>>(12)?))).optional()?.ok_or_else(||invalid("Feature not found in this project"))?;
     Ok(Feature {
@@ -784,7 +823,101 @@ pub(crate) fn validate_task(draft: &TaskDraft) -> Result<(), Error> {
     }
     Ok(())
 }
+pub(crate) const MAX_BRIEF_BYTES: usize = 250_000;
+
+/// Keep both entry points under the same story contract, including manual revisions.
+fn validate_story_scope(b: &FeatureBrief) -> Result<(), Error> {
+    use ikore_contracts::forge::{FeatureBriefV1, SuccessKindV1};
+    if b.stories.is_empty() {
+        if !b.edge_cases.is_empty()
+            || !b.success_criteria.is_empty()
+            || b.technical_direction.is_some()
+            || b.task_stories.values().any(|links| !links.is_empty())
+            || b.criterion_stories.values().any(|links| !links.is_empty())
+        {
+            return Err(invalid("The brief has story fields without any stories."));
+        }
+        return Ok(());
+    }
+    let scope = FeatureBriefV1 {
+        stories: b.stories.clone(),
+        edge_cases: b.edge_cases.clone(),
+        success_criteria: b.success_criteria.clone(),
+        technical_direction: b.technical_direction.clone(),
+        ..Default::default()
+    };
+    if let Some((_, message)) = scope.story_errors().into_iter().next() {
+        return Err(invalid(message));
+    }
+    let stories: HashSet<_> = b.stories.iter().map(|s| s.id.as_str()).collect();
+    let criteria: HashSet<_> = b.criteria.iter().map(|c| c.id.as_str()).collect();
+    let task_keys: HashSet<_> = b.task_plan_ids.iter().map(String::as_str).collect();
+    let valid = |ids: &[String]| {
+        ids.iter().collect::<HashSet<_>>().len() == ids.len()
+            && ids.iter().all(|id| stories.contains(id.as_str()))
+    };
+    if criteria.len() != b.criteria.len()
+        || criteria.len() != b.criterion_stories.len()
+        || b.criterion_stories
+            .iter()
+            .any(|(id, links)| !criteria.contains(id.as_str()) || links.is_empty() || !valid(links))
+        || b.tasks.len() != task_keys.len()
+        || task_keys.len() != b.task_plan_ids.len()
+        || task_keys.len() != b.task_stories.len()
+        || task_keys.len() != b.task_criterion_links.len()
+    {
+        return Err(invalid(
+            "Restore the approved story, criterion and task links before saving.",
+        ));
+    }
+    for (t, id) in b.tasks.iter().zip(&b.task_plan_ids) {
+        if !b.task_stories.get(id).is_some_and(|ids| {
+            valid(ids)
+                && (!ids.is_empty() || matches!(t.kind, TaskKind::Foundation | TaskKind::Refactor))
+        }) || !b
+            .task_criterion_links
+            .get(id)
+            .is_some_and(|links| links.iter().all(|link| criteria.contains(link.as_str())))
+        {
+            return Err(invalid("A task has unknown or missing story links."));
+        }
+    }
+    for measure in &b.success_criteria {
+        if measure.kind == SuccessKindV1::Verifiable
+            && (measure.criterion_ids.iter().any(|id| {
+                !b.criterion_stories.get(id).is_some_and(|links| {
+                    links.iter().any(|story| measure.story_ids.contains(story))
+                })
+            }) || measure.story_ids.iter().any(|story| {
+                !measure.criterion_ids.iter().any(|id| {
+                    b.criterion_stories
+                        .get(id)
+                        .is_some_and(|links| links.contains(story))
+                })
+            }))
+        {
+            return Err(invalid(
+                "The verifiable result no longer matches its acceptance criteria.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A pending or conflicting Create feature publication fences every dispatch path.
+pub(crate) fn creation_publication_ready(db: &Connection, f: &Feature) -> Result<bool, Error> {
+    Ok(db.query_row("SELECT NOT EXISTS(
+        SELECT 1 FROM forge_creations c
+        LEFT JOIN forge_creation_approvals a ON a.creation_id=c.id
+        WHERE c.project_id=?1 AND c.step='ready'
+            AND ((a.feature_id=?2 AND a.revision=?3) OR (a.creation_id IS NULL AND c.feature_id=?2))
+            AND (NOT EXISTS(SELECT 1 FROM forge_publications p WHERE p.feature_id=?2 AND p.revision=?3 AND p.state='applied')
+            OR EXISTS(SELECT 1 FROM forge_rupture_publications s WHERE s.creation_id=c.id AND s.state<>'published'))
+    )",params![f.project_id,f.id,f.revision],|row|row.get(0))?)
+}
+
 pub(crate) fn validate_ready_brief(brief: &FeatureBrief) -> Result<(), Error> {
+    validate_story_scope(brief)?;
     super::assumptions::validate_assumptions(brief)?;
     if brief
         .assumptions
@@ -901,6 +1034,18 @@ pub(crate) fn apply_approval(
     f: &Feature,
     expected: u64,
 ) -> Result<Feature, Error> {
+    approve_revision(db, project, f, expected, true)
+}
+
+/// Corrective work covers an outstanding obligation. A matching title on delivered work
+/// cannot prove it was fulfilled.
+pub(crate) fn approve_revision(
+    db: &Connection,
+    project: &str,
+    f: &Feature,
+    expected: u64,
+    reuse_done: bool,
+) -> Result<Feature, Error> {
     // Approval happens once per revision. Running it twice supersedes the tasks
     // the first run created and inserts a fresh copy of every one of them, so a
     // caller that skips this check silently duplicates delivered work. `approve`
@@ -919,7 +1064,11 @@ pub(crate) fn apply_approval(
         check_source(db, project, source)?;
     }
     db.execute("UPDATE work_tasks SET state='superseded',updated_at=?2 WHERE feature_id=?1 AND state='ready'",params![feature_id,now()])?;
-    let done_tasks = done_tasks_by_title(db, project, feature_id)?;
+    let done_tasks = if reuse_done {
+        done_tasks_by_title(db, project, feature_id)?
+    } else {
+        HashMap::new()
+    };
     // Allocate every identity first so proposals can depend on later proposals.
     // A proposal whose title matches an already-done task of this feature reuses
     // that task's real id instead of inserting a duplicate: `done_tasks` only
@@ -974,6 +1123,33 @@ pub(crate) fn apply_approval(
             params![proposed[index].id, json(&persisted)?],
         )?;
     }
+    if !f.brief.task_plan_ids.is_empty() {
+        let mut brief = f.brief.clone();
+        brief.task_bindings = proposed
+            .iter()
+            .zip(&brief.task_plan_ids)
+            .map(|(t, local)| (t.id.clone(), local.clone()))
+            .collect();
+        let encoded = json(&brief)?;
+        if brief.task_bindings.len() != proposed.len() || encoded.len() > MAX_BRIEF_BYTES {
+            return Err(invalid(
+                "The approved tasks need distinct identities within the brief budget.",
+            ));
+        }
+        // This transaction allocated the actual task ids. Never rewrite an older approval.
+        if db.execute(
+            "UPDATE forge_feature_revisions SET brief_json=?3
+            WHERE feature_id=?1 AND revision=?2 AND approved_at IS NULL",
+            params![feature_id, expected, encoded],
+        )? != 1
+        {
+            return Err(invalid("The approved revision cannot be changed."));
+        }
+        db.execute(
+            "UPDATE forge_features SET brief_json=?3 WHERE id=?1 AND revision=?2",
+            params![feature_id, expected, encoded],
+        )?;
+    }
     db.execute("UPDATE forge_features SET approved_revision=revision,state='approved',updated_at=?2 WHERE id=?1",params![feature_id,now()])?;
     db.execute(
         "UPDATE forge_feature_revisions SET approved_at=?3 WHERE feature_id=?1 AND revision=?2",
@@ -991,6 +1167,7 @@ pub(crate) fn apply_approval(
             "kind": "domain_event",
             "event": "feature_approved",
             "featureId": feature_id,
+            "revision": result.revision,
             "title": result.title,
         }),
         &now(),
@@ -1017,6 +1194,7 @@ fn map_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<PreflightFinding> {
         inputs_sha256: row.get(4)?,
         conflicts: serde_json::from_str(&conflicts).map_err(|e| json_error(5, e))?,
         blocking: row.get(6)?,
+        can_explain: false,
         resolution: PreflightResolution::parse(&resolution).unwrap_or(PreflightResolution::Pending),
         reason: row.get(8)?,
         proposal_feature_id: row.get(9)?,
@@ -1026,19 +1204,47 @@ fn map_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<PreflightFinding> {
 
 const FINDING_COLUMNS: &str = "id,feature_id,feature_revision,inputs_json,inputs_sha256,conflicts_json,blocking,resolution,reason,proposal_feature_id,created_at";
 
+fn creation_assessment(
+    db: &Connection,
+    project: &str,
+    finding: &PreflightFinding,
+) -> Result<Option<(String, u32)>, Error> {
+    Ok(db.query_row(
+        "SELECT c.id,a.version FROM forge_preflight_findings f
+         JOIN forge_creation_artifacts a ON a.execution_run=f.turn_id AND a.kind='assessment'
+         JOIN forge_creations c ON c.id=a.creation_id AND c.feature_id=f.feature_id AND c.project_id=f.project_id
+         JOIN forge_creation_architecture v ON v.creation_id=c.id
+         WHERE f.id=?1 AND f.feature_revision=?2 AND f.project_id=?3",
+        params![finding.id,finding.feature_revision,project],|r|Ok((r.get(0)?,r.get(1)?))
+    ).optional()?)
+}
+
 /// The latest pre-flight finding of every feature of `project`.
 fn latest_preflight_findings(
     db: &Connection,
     project: &str,
 ) -> Result<Vec<PreflightFinding>, Error> {
-    Ok(db
+    let mut findings=db
         .prepare(&format!(
             "SELECT {FINDING_COLUMNS} FROM forge_preflight_findings f WHERE f.project_id=?1
              AND f.rowid=(SELECT g.rowid FROM forge_preflight_findings g WHERE g.feature_id=f.feature_id ORDER BY g.created_at DESC,g.rowid DESC LIMIT 1)
              ORDER BY f.feature_id"
         ))?
         .query_map([project], map_finding)?
-        .collect::<Result<Vec<_>, _>>()?)
+        .collect::<Result<Vec<_>, _>>()?;
+    for finding in &mut findings {
+        use crate::persistence_service::forge_creation::rupture;
+        if finding.blocking > 0 && finding.resolution == PreflightResolution::Pending {
+            finding.can_explain = match creation_assessment(db, project, finding)? {
+                Some((id, version)) => rupture::can_explain_single(db, &id, version)?,
+                None => {
+                    rupture::check_agent_findings(db, project, &finding.inputs, &finding.conflicts)
+                        .is_ok()
+                }
+            };
+        }
+    }
+    Ok(findings)
 }
 
 /// The latest finding of one feature revision, if a triage recorded one.
@@ -1084,6 +1290,7 @@ pub(crate) fn insert_preflight_finding(
         inputs_sha256: inputs.sha256(),
         conflicts: conflicts.to_vec(),
         blocking,
+        can_explain: false,
         resolution,
         reason: None,
         proposal_feature_id: None,
@@ -1134,7 +1341,7 @@ pub(crate) fn admit_preflight(
     };
     if finding.blocking > 0 && !finding.resolution.allows_approval() {
         return Err(invalid(
-            "preflight_conflict_unresolved: a blocking architecture conflict needs a decision: adjust the feature, propose a decision or dismiss the warning with a reason",
+            "preflight_conflict_unresolved: a blocking architecture conflict needs a decision: adjust the feature, break on purpose or explain an agent finding",
         ));
     }
     let root: String = db.query_row(
@@ -1316,6 +1523,24 @@ pub(crate) fn save_brief(
     previous: &Feature,
     brief: &mut FeatureBrief,
 ) -> Result<(), Error> {
+    brief.task_bindings.clear();
+    let prior = &previous.brief;
+    if !prior.stories.is_empty() && brief.stories.is_empty() {
+        if prior.tasks != brief.tasks || prior.criteria != brief.criteria {
+            return Err(invalid(
+                "Revise the stories and their links together with a changed plan.",
+            ));
+        }
+        brief.stories = prior.stories.clone();
+        brief.edge_cases = prior.edge_cases.clone();
+        brief.success_criteria = prior.success_criteria.clone();
+        brief.technical_direction = prior.technical_direction.clone();
+        brief.task_plan_ids = prior.task_plan_ids.clone();
+        brief.criterion_stories = prior.criterion_stories.clone();
+        brief.task_stories = prior.task_stories.clone();
+        brief.task_criterion_links = prior.task_criterion_links.clone();
+    }
+    validate_story_scope(brief)?;
     super::assumptions::carry_reviews(&previous.brief, brief)?;
     persist_brief_revision(db, &previous.id, previous.revision, brief)
 }
@@ -1327,7 +1552,7 @@ pub(super) fn persist_brief_revision(
     brief: &FeatureBrief,
 ) -> Result<(), Error> {
     let encoded = json(brief)?;
-    if encoded.len() > 250_000 {
+    if encoded.len() > MAX_BRIEF_BYTES {
         return Err(invalid("Feature brief exceeds its budget"));
     }
     if db.execute("UPDATE forge_features SET revision=revision+1,brief_json=?3,state='incubating',wave=NULL,updated_at=?4 WHERE id=?1 AND revision=?2",params![feature_id,expected,encoded,now()])?!=1 { return Err(invalid("Feature revision changed")); }

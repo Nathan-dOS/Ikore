@@ -801,6 +801,10 @@ pub(crate) fn trigger_help(trigger: &PipelineTrigger) -> String {
             ..
         } => "Starts when Companion Notes captures a new note.".into(),
         PipelineTrigger::DomainEvent {
+            event: DomainEvent::NoteReady,
+            ..
+        } => "Starts once when the Notes pipeline has structured a captured note.".into(),
+        PipelineTrigger::DomainEvent {
             event: DomainEvent::DocsStale,
             ..
         } => "Starts when linked documentation goes stale after code changes.".into(),

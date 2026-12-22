@@ -56,6 +56,25 @@ impl NoteScribeRuntime {
         let mut db = persistence.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let at = now();
+        // Each turn the closed app left running ends as a failed Notes execution.
+        let left: Vec<(String, String, String)> = tx
+            .prepare(
+                "SELECT n.project_id, t.note_id, t.id FROM companion_note_turns t
+                   JOIN companion_notes n ON n.id=t.note_id WHERE t.status='running'",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        for (project, note_id, turn_id) in &left {
+            crate::persistence_service::pipeline_defaults::record_notes_execution_in(
+                &tx,
+                project,
+                note_id,
+                turn_id,
+                crate::pipeline_files::execution::ExecutionStatus::Failed,
+                Some(restarted),
+                &at,
+            )?;
+        }
         tx.execute(
             "UPDATE companion_note_turns SET status='interrupted',failure_json=?1,updated_at=?2 WHERE status='running'",
             params![
@@ -469,7 +488,34 @@ impl NoteScribeRuntime {
             ],
         )?;
         record_turn_end(&tx, turn, "completed")?;
+        crate::persistence_service::pipeline_defaults::record_notes_execution_in(
+            &tx,
+            &turn.project,
+            &turn.note_id,
+            &turn.turn_id,
+            crate::pipeline_files::execution::ExecutionStatus::Completed,
+            None,
+            &at,
+        )?;
+        // The note became structured: `NoteReady` goes out once, and only to a pipeline that
+        // listens to it (`N227`). A refinement keeps the note ready and sends nothing.
+        // A listener that cannot start never undoes the structured note.
+        if turn.kind == NoteTurnKind::Structure {
+            crate::persistence_service::pipeline_defaults::best_effort_in(
+                &tx,
+                "note_ready",
+                |db| {
+                    crate::persistence_service::pipeline_defaults::send_note_ready_in(
+                        db,
+                        &turn.project,
+                        &turn.note_id,
+                        &at,
+                    )
+                },
+            );
+        }
         tx.commit()?;
+        self.persistence.notify_automation_wakeup();
         Ok(())
     }
 
@@ -502,6 +548,19 @@ impl NoteScribeRuntime {
             )?;
         }
         record_turn_end(&tx, turn, if cancelled { "cancelled" } else { "failed" })?;
+        crate::persistence_service::pipeline_defaults::record_notes_execution_in(
+            &tx,
+            &turn.project,
+            &turn.note_id,
+            &turn.turn_id,
+            if cancelled {
+                crate::pipeline_files::execution::ExecutionStatus::Cancelled
+            } else {
+                crate::pipeline_files::execution::ExecutionStatus::Failed
+            },
+            Some(&failure.technical),
+            &at,
+        )?;
         tx.commit()?;
         Ok(())
     }

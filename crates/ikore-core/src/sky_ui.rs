@@ -825,23 +825,28 @@ fn sky_index_exists(sky_dir: &Path, project_id: &str) -> bool {
     sky_index_artifact_paths(sky_dir, project_id).is_ok_and(|paths| paths[0].is_file())
 }
 
-fn read_git_head_branch_fast(workspace_root: &Path) -> Option<String> {
+/// The Git directory of the repository holding `workspace_root`, following a worktree's
+/// `gitdir:` pointer, read from the files alone.
+pub(crate) fn git_dir_of(workspace_root: &Path) -> Option<PathBuf> {
     let repo_root = workspace_root
         .ancestors()
         .find(|dir| dir.join(".git").exists())?;
     let dot_git = repo_root.join(".git");
-    let git_dir = if dot_git.is_dir() {
-        dot_git
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let pointer = fs::read_to_string(&dot_git).ok()?;
+    let raw = pointer.trim().strip_prefix("gitdir:")?.trim();
+    let path = PathBuf::from(raw);
+    Some(if path.is_absolute() {
+        path
     } else {
-        let pointer = fs::read_to_string(&dot_git).ok()?;
-        let raw = pointer.trim().strip_prefix("gitdir:")?.trim();
-        let path = PathBuf::from(raw);
-        if path.is_absolute() {
-            path
-        } else {
-            repo_root.join(path)
-        }
-    };
+        repo_root.join(path)
+    })
+}
+
+pub(crate) fn read_git_head_branch_fast(workspace_root: &Path) -> Option<String> {
+    let git_dir = git_dir_of(workspace_root)?;
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let trimmed = head.trim();
     if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {

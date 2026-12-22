@@ -4,11 +4,13 @@
 
 pub mod app_actions;
 pub mod app_commands;
+pub mod architecture;
 pub mod component_tree;
 pub mod custom_pipeline;
 pub mod env;
 pub mod exchange;
 pub mod external_changes;
+pub mod forge;
 pub mod git_tool;
 pub mod identity;
 pub mod line_diff;

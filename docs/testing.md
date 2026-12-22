@@ -192,7 +192,13 @@ causes on 2026-12-02, open for a product decision:
 Tests create their directories with `tempfile` in `%TEMP%`. A test that is
 killed, or a `TempDir` whose removal fails because of a Windows file lock,
 leaves its `.tmp*` directory behind. On 2026-12-02 there were 2,036 of them,
-5.6 GiB in total. They are safe to delete when no test is running.
+5.6 GiB in total; on 2026-12-21, about 94,000 (250 GB).
+
+`scripts/test-tier.ps1` and `scripts/gate-stage7.ps1` therefore point `TEMP` and
+`TMP` to `%TEMP%\ikore-tests\<run>`, report what was left and delete that folder
+at the end, also after a failure. Set `IKORE_KEEP_TEST_TEMP=1` to keep it for a
+diagnosis. A direct `cargo nextest` run still writes to `%TEMP%`; those
+directories are safe to delete when no test is running.
 
 ## Sky agent mechanisms
 
@@ -1276,3 +1282,132 @@ Run `cargo nt --profile strict --no-fail-fast -E 'binary_id(ikore-test-support::
 The automation test `host_tool_commit_and_push_pipeline_runs_in_automation_lane_and_links_git_operation` exercises two stacked commits. It checks each branch request, verifies that automation left the checkout alone, simulates the developer's switch, resumes the interrupted step and verifies both commit ancestry and the remote tip in a local bare repository.
 
 The lock matcher and backoff follow the MIT-licensed Orca implementation. The license and source revision are in [locks.rs](../crates/ikore-core/src/git_tool/locks.rs). A retry probes the file again. No test asks the host to remove it.
+
+## Feature 28 runtime checks across sublayers 3A–3E
+
+See [runtime evidence](../quality/f28-3a-3e-runtime-2026-12-20.md) and [offline limits](../quality/f28-3a-3e-limits-2026-12-20.md). Use an isolated checkout fixture and a temporary database. Never run these migrations on a developer profile. An ordinary test uses local CLI fixtures and loopback services only.
+
+- Reproduce I59 with `cargo nextest run --locked --workspace --test f28_implementation_loop --profile strict -E 'test(quota_fallback_in_code_and_test_)'`. Check the process arguments and account directory, attempt generations and reservations, then both files delivered. The OpenCode author resumes. The Claude author uses a fresh repairer. Both recover from the simulated quota through an approved, fresh Gemini repairer.
+- Exercise delivery with `f28_pipeline_calls_e2e`, `f28_pipeline_files_e2e`, `f28_pipeline_schedule_e2e` and `f28_default_pipelines_e2e`. The external stdio fixture is reached through the authenticated host bridge on Windows. An unexpected destination is denied before launch. Path C tool results are scoped to their originating turn. A waiting call requires a resumable native session.
+- To test a private typed consultation (N72), run `cargo nextest run --locked --workspace --lib --test f28_pipeline_calls_e2e --profile strict -E 'test(n72_)'`. Authorize a target with `permissions.consultAgents` and declare the response in `artifactTypes`. The caller ends its turn with, for example, `CALL {"agent":"specialist","artifact":"risk","question":"Is the risk low?"}`. The host starts only the target in a separate execution with no tools, validates the artifact and returns it to the original session. No ordinary exporter or graph edge participates in that round trip.
+- In the core library, select `test(pipeline_schedules::) | test(pipeline_calls::) | test(pipeline_engine::) | test(external_mcp_) | test(star_repair::)`. These tests cover replay, lost responses, isolation, precheck revocation, admission and termination under contention, and conflict retention across correction rounds.
+- For migration V114 use `f28_create_feature_stories_upgrade`. For boundary measurements use `--lib --test f28_offline_limits --profile strict --success-output immediate -E 'test(q49_)'` with one nextest worker. Record sizes and elapsed times separately. Bench ledgers use distinct rehearsal and measured identities. The Q49 selectors cover incomplete reservations, attributed receipts and recovery without an external call. Provider work requires separate authorization.
+
+## Feature 28 repository pipelines and the return loop
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_files::) | test(pipeline_engine::) | test(pipeline_edits::) | test(pipeline_generics::) | test(pipeline_legacy::) | test(pipeline_loops::) | binary_id(ikore-test-support::f28_pipeline_files_e2e) | binary_id(ikore-test-support::f28_pipeline_loop_e2e) | binary_id(ikore-test-support::f28_layer3_upgrade)'` for the focused tests. The full Windows tier and workspace doctests remain the publication gates.
+
+- The end-to-end files run the supervisor's automation lane with the official CLIs played by `cli_fixture` on PATH. An agent's instructions pick the fixture's answer with `pipeline-step-fixture:<kind>`. The loop kinds (`loop-artifact`, `loop-author`, `loop-reviewer`, `loop-fix`) answer differently once the prompt carries `## Your previous attempt was sent back`, which is how the host's excerpt reaches a return round.
+- `checker` is another copy of `cli_fixture`. As a repository check command it passes only when `src/fixed.txt` exists in the workspace and otherwise prints a failing cargo-style test report. The test approves it for the project first, as the developer would (`N100`).
+- `weakener` is another `cli_fixture` copy that rewrites `tests/check.txt` when run as a repository command. `loop-fix-indirect` runs it through the toolbox on its round, so the protected test changes outside the bridge's write tool; the host must fail the round, put the original back and keep the round's version under the app data's `pipeline-loops/`.
+- `loop-fix` talks to the host toolbox over the real bridge. On its first round it tries to rewrite a protected test, which the bridge refuses and records; the round then fails even though the check would pass, and the protected file keeps its bytes.
+- An author on a reviewer's round may add `CONTEST <finding id>: <evidence>` lines after its answer. The host strips them before the artifact is checked, and when every blocking finding of the next rejection is contested the execution pauses for the developer instead of spending a round (`N299`).
+- CLI failure reactions (`N41`) are unit tests on `TerminalError` values: quota waits for its reset (`pipeline_node_waits.not_before`), a crash retries once, and a full context, an expired login or a spent time limit pause for the developer. No test calls a real model.
+- `definition_folder_is_recognised_by_any_spelling` uses the volume's 8.3 short names when they exist; on a volume without them it checks only case and separators.
+- In the default `Implementação` pipeline the return rounds are paid by the stage plan's loop reserve (`StageBudgetV1.loopReserve`, F28-Q57). `f28_implementation_loop` makes the implementer and every repair keep a bug the host check rejects and expects two rounds from the reserve, no extra-pool reservation, and a parked stage with `loop_exhausted` that still offers Retry. The budget unit tests check that a plan without the reserve keeps its canonical bytes, so plans frozen before it keep their hash and their single correction.
+
+## Feature 28 pipeline checkpoints
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_checkpoints::) | test(pipeline_visualizer::) | test(/a_checkpoint_waits_for_the_developer/)'` for the focused tests.
+
+- A checkpoint is written in the transaction that records the agent's delivery. `a_pending_checkpoint_survives_the_app_dying_and_the_first_answer_wins` opens a second service on the same data, as a new process after a kill would, and makes two threads answer at once: exactly one answer is applied.
+- Reminders use an injected clock: one at 30 minutes and one at 4 hours, never more, also after a restart. The text counts the files the execution holds and the executions waiting for them.
+- The Visualizer is a real CLI process in `a_checkpoint_waits_for_the_developer_and_its_visualizer_never_holds_it`: `cli_fixture` answers the Visualizer prompt with an agent-written tree. The unit tests feed invalid, tampered and late trees straight to `finish_checkpoint_visualizer`.
+
+## Feature 28 linked pipelines, actions and schedules
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_schedules::) | test(pipeline_actions::) | test(pipeline_calls::) | test(sky_matrix::) | binary(f28_pipeline_schedule_e2e) | binary(f28_pipeline_actions_e2e) | binary(f28_pipeline_calls_e2e)'` for the focused tests.
+
+- Every end-to-end test of this group copies `cli_fixture` under the name of every CLI the host may look for (`codex`, `claude`, `gemini`, `opencode`, `agy`, plus `gh`, `checker` where used) to the front of `PATH`. A name left out lets the host find the CLI installed on the machine: the run then waits on it (about 50 s per run) or reaches a real account.
+- Schedules use a manual clock. The unit tests cover a time the clock skips (New York, 14 March 2027), a time that happens twice, the days filter, the tolerance, the single "missed" line after days closed, two services ticking at once, and the zone kept from the first time the schedule was seen. `f28_pipeline_schedule_e2e` runs the precheck as `checker` and the lane's start-up pass after an occurrence was taken but not started.
+- Action nodes run real Git on a temporary repository, with a local bare remote for the push. The two commit tests have the author write through the toolbox bridge, so they run on Windows only, like the 3A and 3B bridge tests; the pull request and checks tests run on Linux too. The pre-commit hook is a shell script, so it needs Git's `sh` (Git for Windows on Windows) and `git hook run` (Git 2.36 or newer). `cli_fixture` plays `gh`: the checks it reports come one line at a time from `.git/fixture-gh-checks` (a JSON array, `RATE_LIMIT`, or `NO_CHECKS` for `gh`'s own "no checks reported" error), and each call is written to `.git/fixture-gh-calls`.
+- Linked pipelines use `opencode` for the agents that call, because only a CLI that resumes its session may call and wait; the `call-helper` fixture fails if its answered run does not get `--session` back. The test of three callers sets a project limit of three CLIs, so the called pipeline can only run if the callers gave their slots back.
+
+## Feature 28 default pipelines
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(pipeline_defaults::) | test(star_repair::) | test(sky_chart::) | test(notes_pipeline_tests::) | binary(f28_default_pipelines_e2e) | binary(f28_default_pipelines_upgrade)'` for the focused tests.
+
+- The unit tests of `star-repair` and `sky-chart` build a real Observatory and Sky index in a temporary folder and play the agent's Sky tool calls themselves, through the same Sky step every round of the agent shares. They register a Sky app with no embedding provider (`install_sky_app_for_tests`), so no test reaches a model server.
+- Sky queues the stale Stars in its writer's transaction; the lane starts the rounds every 5 s, only with the checkout on the queued branch (a folder outside Git is on `HEAD`) and no pulsation running. Unit tests call `kick_star_repairs` for that pass, which also resumes an interrupted default and sends a paused one back to its queue.
+- `f28_default_pipelines_e2e` runs on Windows only, like the other Sky custom-agent tests. A Sky the engine does not use writes the index before the change; the engine's own Sky then reads the changed checkout, so Sky's `stars.stale` event goes through the writer as it does in the app. `cli_fixture` plays the Star Repairer and the Sky Charter over Path C (one tool call, then the final answer) and counts each call in `default-pipelines.calls` next to itself, so the chart without consent is proven to reach no CLI.
+- `f28_default_pipelines_upgrade` migrates a database to V105 with the four Feature 27 templates seeded as the old app seeded them, three of them active, a finished run and a pending note event, then opens it with the current app.
+- The Notes tests drive the Notes runtime with a scripted gateway: the default `Notes` pipeline is the runtime, so they count the Scribe's calls directly. `NoteReady` reaches repository pipelines only; the Feature 27 outbox (`V79`) has a `CHECK` on its four events, and Layer 3 migrations never change an existing table.
+
+## Feature 28 project charge
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(project_charge::) | test(project_portrait::) | test(architecture_graph::) | binary(f28_default_pipelines_e2e)'` for the focused tests.
+
+- The charge tests build a Git repository with two Regions (one without a Constellation), index it with a Sky app that has no embedding provider, and play the Sky Charter's tool calls themselves; each batch is one claim of the `builtin:sky-chart` execution. `advance_project_charge` is the lane's step; a test calls it as the lane would.
+- Layer 3 is a claim of `builtin:sky-summary`: the test inspects each module's `Purpose` and sets it through Sky's tools. Layer 4 is a claim of `builtin:architecture-portrait`: the test answers as the Teodolito with the portrait's JSON and calls the host's verdict, which writes the `hub`.
+- The commit of each layer is real Git on the temporary repository: the tests read `git rev-list --count`, the files of each commit (only `observatory/`) and its author.
+- A reopened app is a second `PersistenceService` on the same data folder; the charge goes on from its next batch.
+- `the_charge_samples_waits_for_the_developer_then_commits_the_four_layers` (Windows) runs the same flow through the lane with `cli_fixture` as the Sky Charter, the summarizer and the Teodolito.
+- The portrait tests (`project_portrait::tests`) build a Cargo workspace with three crates and a Python folder, run the brownfield map and the import resolution the way the scheduler does, and start a charge already in layer 4. They cover the facts (a part without a graph is "not measured"), a wrong count sent back through the loop, the map in the `hub`, the bands, the limit, the order, the refusal that waits for new evidence, and that only an accepted proposal reaches the rules, Sky and the Forge's M6.
+- `architecture_graph::tests` count facts on a graph built by hand, without a database.
+- The rule engine tests (`architecture_rules::tests`) commit by hand in a Cargo workspace, tell the brownfield map which file changed (`record_workspace_change`, as the workspace watcher does) and run `check_architecture` as the lane would. They cover the card for a change by hand, its fix, an expired exception, the close inside and beyond an approved break, "Update the portrait" and "Portrait this part" at exactly 100%, and a portrait outside a charge committed by the lane's pass.
+- The measurements with real models (BB1 to BB3) run through the ledger of `f28_bench::consumption`; `f28_bench::bb1` holds the written rules of this repository as the reference. Their tests and `bb1_rehearsal_runs_one_ledger_cell_of_the_charge_offline` run offline; no default test calls a model.
+- `f28_architecture_close_e2e` runs a composed pulsation to its Integrator with an accepted rule the delivery breaks, and reads the finding in the reviewer's prompt. The workspace needs `observatory/sky.toml`, or Sky indexes no symbol and the graph is empty.
+
+## Feature 28 "Create feature" (Forge pipeline)
+
+Run `cargo nt --profile strict --no-fail-fast -E 'test(forge_creation::) | test(recommended_option_comes_first) | test(multi_task_dependency_cycle) | test(plan_review_) | test(create_feature_contract_) | binary(f28_create_feature_e2e) | binary(f28_create_feature_upgrade) | binary(f28_create_feature_prumo_upgrade) | binary(f28_default_pipelines_upgrade)'` for the focused regressions. The full Windows tier and workspace doctests remain the publication gates.
+
+- [3F cut 3](../quality/f28-3f-create-feature-r3-2026-12-19.md) adds `forge_creation::tests::story_tests` for story and success links, verbatim human input, partial correction at a named revision, concurrent replay, the approved integration checkpoint, the published note, UUID bindings in the actual Specification input, and V3/V4 batch budgets. The tests check the direct dispatch and start APIs during a publication conflict. `f28_create_feature_stories_upgrade` interrupts the populated V111 upgrade and reopens it twice. The corrective worker test in `f28_create_feature_e2e` skips Amber, reaches Compass and Prumo, reopens at review, and checks both revision files.
+- `forge_creation::tests` uses an injected `TestClock` (zero sleeps or manual timestamp overrides) to verify the 6-step journey, 3-question cap and recommended-first ordering, `sources`/`assumptions`/principles (`I1`) validation, multi-task Kahn cycle detection and `N218` loop exhaustion recovery, Prumo's independent plan review (`PlanReviewV1`, `I9` 5–10 checklist + 3 fixed `N309` questions, `ReviewerReturnsToAuthor` loop, `"Proceed with warnings"` refusing to bypass host `I5` criticals, flagged `I9` checklist items blocking approval, `"Ask for another plan"` `N121` card-note digest deduplication while preserving Plan v1 intact, and bad-plan qualification across vague criterion / out-of-scope task / over-budget batch / greenfield without foundation plus valid control), deferred dependency commits and human-link preservation, `forge_project_settings` wave limit and exact ICE tie-breaking, crash recovery and concurrent `finish_feature_creation` / `reconcile_pending_feature_creations`, `ImplementNow` through `start.rs`, zero-agent dependency-only `"Mudar"`, Companion note links, budget pause coordination with checkpoints and `resume_pipeline_execution`, `EditAndApprove` validation, head-of-line outbox starvation prevention, and a 63-feature / 433-task graph scale fixture.
+- `f28_create_feature_e2e` drives the real production automation lane (`run_job_worker_until` + `TerminalService` + `cli_fixture`) through the 6 steps with reopen survival, Compass contract return loops, Prumo's independent session rejecting a greenfield plan without foundation and returning to Compass (including `LoopExhausted` + `"Proceed with warnings"` and `"Ask for another plan"` re-entering Prumo), automatic `FeatureApproved` listener dispatch after disk publication, and (on Windows, where the Sky MCP named-pipe bridge runs) live Sky MCP read-only grants and cross-round budget exhaustion for Amber, Compass, Prumo (3 read-only queries shared across rounds), and Sextant (`I76`).
+- `f28_create_feature_upgrade` builds a populated `V109` database (Forge features, revisions, human dependencies, pipeline executions), upgrades additively to `V110`, verifies reopen idempotency, and tests rollback and reapplication after an interrupted migration transaction.
+- `f28_create_feature_prumo_upgrade` builds a populated `V110` database containing an in-flight 3-agent creation (legacy `models_json` without `prumo`), upgrades additively to `V111`, verifies backward-compatible model deserialization, `"Mudar"` preserving the frozen 3-agent graph, reopen idempotency, and rollback/reapplication after an interrupted migration transaction.
+
+### Architecture in Create feature (F28 3F cut 4)
+
+[Cut 4](../quality/f28-3f-create-feature-r4-2026-12-19.md) combines the 3G rule engine with the four Forge roles. Run the tests from the repository root with a single Cargo build at a time. On Windows use the regular workspace target and four test threads.
+
+```powershell
+$env:NEXTEST_TEST_THREADS = '4'
+$f = 'test(forge_creation::) | test(forge::tests::) | binary(~f28_create_feature) | test(approve_feature) | test(apply_approval_is_idempotent) | test(triage_analysis_never_recreates_tasks) | test(f28_bench::forge::) | test(architecture_rules::tests::) | test(architecture_graph::tests::) | test(project_portrait::tests::) | test(preflight) | test(legacy_finding)'
+cargo nextest list --locked --workspace --lib --test f28_create_feature_e2e --test f28_create_feature_upgrade --test f28_create_feature_prumo_upgrade --test f28_create_feature_stories_upgrade -E $f
+cargo nextest run --locked --workspace --lib --test f28_create_feature_e2e --test f28_create_feature_upgrade --test f28_create_feature_prumo_upgrade --test f28_create_feature_stories_upgrade --profile strict --no-fail-fast -E $f
+```
+
+- `forge_creation::tests::architecture_tests` builds temporary checkouts with accepted rules, only Stars, or no indexing permission. It uses a manual clock, the production graph, real project databases, two writers racing at a barrier, interrupted turns, an interrupted Sky publication and a new service instance to verify recovery.
+- `f28_create_feature_e2e` drives the subprocess fixture. The no-Sky control supplies a marker in a package name, verifies its arrival, echoes it on stderr and in an invalid answer, then scans application data and notes after reopening. The Windows BB3 control uses a disposable ledger and checks both paths to approval.
+- `f28_create_feature_stories_upgrade` also tests V112 to V113. Check that the interrupted upgrade leaves the populated older journey valid and no fake architecture.
+- `f28_bench::forge::tests` rehearses [Forge and BB2](../quality/f28-3f-bb2-protocol-2026-12-19.md) and [BB3](../quality/f28-3f-bb3-protocol-2026-12-19.md). These tests exercise local accounting, resumption, pairing and scoring. Neither this filter nor the full suite authorizes a provider call.
+
+### Claude series on one profile (`F28-Q117`)
+
+`f28_bench live-claude <probe|forge|bb1|status|redo>` (`live_claude.rs`,
+`claude_shim.rs`) measures 54 cells with `claude-haiku-5-5` at `medium` for every
+role: 51 Forge, BB2 and BB3 cells and 3 BB1 cells. `forge` and `bb1` run one cell
+and stop; `--only <id prefix>` chooses it. `redo --cell <id> --reason <text>` puts
+a failed cell back.
+
+- A copy of the binary runs as `claude` in front of `PATH`. It refuses another
+  model or effort and records the arguments, the names of the session variables it received,
+  the observed models, the usage by type and the plan windows. It records no
+  prompt or answer.
+- The allowance (`target/f28-live-bench/claude-allowance.json`) reserves a cell's
+  ceiling before its first call, so an interrupted cell keeps it. A new cell does
+  not start when the last reading puts the five-hour window at 80% or the weekly
+  window at 90%, or when paid extra usage is on. The diaries are per candidate;
+  the Codex diaries are never written.
+- One run at a time holds the state folder. An interrupted attempt gets its
+  receipt from its telemetry at the next start. A model divergence, or a base A or
+  B cell that never reached the Sky over MCP, halts the series until a `redo`.
+  After a new commit, name the candidate with `--candidate`.
+- The effort override is the `bench-overrides` feature of `ikore-terminal`, enabled
+  only by this crate; the application never calls it.
+- `--rehearsal --claude <fixture> --state-dir <dir>` runs the same path on
+  `cli_fixture`; `tests/f28_bench_claude_rehearsal.rs` does this in every run.
+
+### Opt-in bounded live benchmark runner, Codex provenance, and passive telemetry
+
+The opt-in binary `f28_bench` (`crates/ikore-test-support/src/bin/f28_bench.rs`) exposes `live-q49`, `live-bb1 [--max-cells N]`, and `live-forge [--max-cells N]` for explicitly authorized real-model measurements (`live_codex.rs`, `live_forge.rs`, `telemetry.rs`). Default workspace test runs (`cargo nextest`, `scripts/test-tier.ps1`) never invoke any real CLI or provider.
+
+- **Offline unit coverage (strict, 0 provider calls):**
+  - `f28_bench::live_codex::tests`: `GlobalAllowance` conservative accounting, `Bb1PollStop` fail-fast on terminal batch failures, and `rewrite_codex_shim_args` (`--no-subagents` kept on fresh `codex exec`, omitted on `codex exec resume`, unauthorized model rejected).
+  - `f28_bench::live_forge::tests`: exact 111-cell plan enumeration, lock contention refusal, resume without duplication, filtered execution (`execute_bounded_filtered` keeping unbuilt historical cuts `R1`–`R3` `Pending`), missing BB3 delivery invalidation, and greenfield allowlist path safety.
+  - `f28_bench::telemetry::tests`: overlap-safe interval deduplication (`summarize_evidence_repetition`), cross-request artifact sharing (`summarize_cross_request_sharing`), passive Codex rollout parsing (`inspect_codex_rollout_passive`), and real SQLite `V97`/`V110`/`V113` passive extraction (`collect_passive_trial_telemetry`) verifying zero raw prompt or artifact text leakage.
+- **Codex model provenance regressions (`ikore-terminal`):**
+  - `codex_primary_account_resolves_sessions_root_and_extra_account_stays_strictly_isolated` and `codex_primary_account_provenance_rejects_unverified_edge_cases_and_accepts_correlated_turn` prove primary-account rollout root resolution without weakening identity checks or falling back from extra accounts.
+  - `codex_transient_run_verifies_model_without_persisting_session_id` proves zero-retention `transient` Codex runs verify `codex_turn_context` in memory while keeping `native_session_id == NULL` and zero persisted stream events in SQLite.

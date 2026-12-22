@@ -45,6 +45,16 @@ impl RunDirectory {
             account,
         })
     }
+    pub(super) fn account_id(&self) -> String {
+        self.account
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "primary".into())
+    }
+
+    pub(super) fn is_extra_account(&self) -> bool {
+        self.account.is_some()
+    }
+
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
@@ -219,6 +229,7 @@ pub fn apply_grants(
                     && !permissions.read_files.folders.is_empty()
             }
             "run_command" => !permissions.run_commands.is_empty(),
+            "external_mcp_list" | "external_mcp_call" => !permissions.external_mcp.is_empty(),
             "git_status" | "git_diff" => {
                 permissions
                     .read_files
@@ -440,6 +451,58 @@ mod tests {
             assert_ne!(a.profile(backend).unwrap(), b.profile(backend).unwrap());
         }
     }
+    #[test]
+    fn external_mcp_wrappers_require_the_pipeline_grant_even_when_announced() {
+        let injection = SkyMcpInjection {
+            bridge_binary: "bridge".into(),
+            pipe_name: "private".into(),
+            token: "fixture-token".into(),
+            announced_tools: vec![
+                "external_mcp_list".into(),
+                "external_mcp_call".into(),
+                "run_command".into(),
+            ],
+        };
+        for permitted in [false, true] {
+            let mut p = AgentPermissionsV1::default();
+            p.run_commands
+                .push(ikore_contracts::pipeline_file::AllowedCommandV1 {
+                    executable: "cargo".into(),
+                    args: vec!["test".into()],
+                });
+            if permitted {
+                p.external_mcp.push("registered-id".into());
+            }
+            let mut command = spec();
+            apply_grants(
+                &mut command,
+                CliBackend::Claude,
+                &p,
+                Some(&injection),
+                false,
+            )
+            .unwrap();
+            let tools = command
+                .args
+                .windows(2)
+                .find(|args| args[0] == "--allowedTools")
+                .unwrap()[1]
+                .split(',')
+                .collect::<Vec<_>>();
+            let expected = if permitted {
+                vec![
+                    "mcp__ikore__external_mcp_list",
+                    "mcp__ikore__external_mcp_call",
+                    "mcp__ikore__run_command",
+                ]
+            } else {
+                vec!["mcp__ikore__run_command"]
+            };
+            assert_eq!(tools, expected);
+            assert!(!command.args.join(" ").contains("registered-id"));
+        }
+    }
+
     #[test]
     fn scoped_tool_injection() {
         let mut s = spec();

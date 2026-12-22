@@ -22,6 +22,53 @@ pub(super) struct Fixture {
 #[path = "review_run_tests.rs"]
 mod review_runs;
 
+/// F28 3F (`I75`, F28-Q44): the handoff template as an installation that seeded it keeps it,
+/// with its version and history, after 3F retired it.
+fn seed_retired_feature_handoff(f: &Fixture) {
+    use crate::custom_pipelines::{
+        CUSTOM_PIPELINE_SCHEMA_VERSION, CanonicalPipelineRole, CanonicalStep, DomainEvent,
+    };
+    let definition = CustomPipelineDefinitionV1 {
+        schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
+        trigger: PipelineTrigger::DomainEvent {
+            event: DomainEvent::FeatureApproved,
+            stage: None,
+        },
+        steps: vec![
+            PipelineStep::Canonical(CanonicalStep {
+                id: "feature-readiness".into(),
+                label: "Feature agent".into(),
+                role: CanonicalPipelineRole::FeatureAgent,
+                instructions_append: String::new(),
+            }),
+            PipelineStep::Gate(GateStep {
+                id: "confirm-handoff".into(),
+                label: "Confirm handoff notes".into(),
+                prompt: "Review the readiness checklist and approve to complete handoff.".into(),
+            }),
+        ],
+    };
+    let json = serde_json::to_string(&definition).unwrap();
+    let db = f.db();
+    db.execute(
+        "INSERT OR IGNORE INTO custom_pipelines(id, scope, project_id, name, description,
+             current_version, archived, created_at, updated_at, parent_pipeline_id, template_key)
+         VALUES('builtin-feature-handoff', 'global', NULL, 'Feature handoff review',
+                'Prepares an implementation readiness checklist after a feature is approved.',
+                1, 0, '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z', NULL,
+                'builtin:feature-handoff')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO custom_pipeline_versions(pipeline_id, version, definition_json,
+             definition_sha256, created_at)
+         VALUES('builtin-feature-handoff', 1, ?1, ?2, '2026-11-26T00:00:00Z')",
+        rusqlite::params![json, crate::exchange::render::sha256_hex(&json)],
+    )
+    .unwrap();
+}
+
 pub(super) fn fixture() -> Fixture {
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
@@ -789,14 +836,9 @@ fn a_global_pipeline_serves_each_project_that_adds_it_and_is_adopted_when_it_ope
         .collect();
     assert_eq!(offered_user_globals.len(), 1);
     assert_eq!(offered_user_globals[0].id, global.id);
-    assert_eq!(
-        offered
-            .available_globals
-            .iter()
-            .filter(|g| g.is_builtin)
-            .count(),
-        4
-    );
+    // F28 3E (`I61`) replaced three templates and 3F (`I75`, F28-Q44) retired the handoff: a
+    // new installation offers no built-in template.
+    assert!(offered.available_globals.iter().all(|g| !g.is_builtin));
     let added = saved(
         f.service
             .activate_custom_pipeline(&other, &global.id)
@@ -1567,7 +1609,8 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
         .iter()
         .filter(|g| g.is_builtin)
         .collect();
-    assert_eq!(builtins.len(), 4);
+    // F28 3E (`I61`) replaced three templates and 3F (`I75`, F28-Q44) retired the handoff.
+    assert!(builtins.is_empty());
     assert!(
         builtins
             .iter()
@@ -1577,12 +1620,24 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
         snapshot
             .available_globals
             .iter()
-            .take(4)
+            .take(1)
             .all(|g| g.is_builtin)
     );
+    assert_eq!(
+        f.service
+            .default_pipelines(&f.project)
+            .unwrap()
+            .iter()
+            .map(|view| view.pipeline_id.as_str())
+            .collect::<Vec<_>>(),
+        ["builtin:star-repair", "builtin:sky-chart", "builtin:notes"]
+    );
 
-    // Reopening leaves the four templates unique and preserves zero user global count.
+    // Reopening leaves an installation's retired template unique (F28 3F, `I75`, F28-Q44: the
+    // handoff row an older installation seeded is never seeded again nor removed) and
+    // preserves zero user global count.
     drop(snapshot);
+    seed_retired_feature_handoff(&f);
     let _reopened = PersistenceService::initialize(f._data.path()).unwrap();
     let db = f.db();
     let template_count: i64 = db
@@ -1592,7 +1647,7 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(template_count, 4);
+    assert_eq!(template_count, 1);
 
     // User can still create all MAX_GLOBAL_PIPELINES user global pipelines.
     for idx in 0..MAX_GLOBAL_PIPELINES {
@@ -1617,9 +1672,12 @@ fn builtin_default_pipelines_seed_idempotently_and_keep_user_global_quota() {
 #[test]
 fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive_and_children() {
     let f = fixture();
+    // F28 3F (`I75`, F28-Q44): no template is seeded any more; an installation that seeded the
+    // handoff keeps its row, which stays a built-in.
+    seed_retired_feature_handoff(&f);
     let activated = saved(
         f.service
-            .activate_custom_pipeline(&f.project, "builtin-companion-notes")
+            .activate_custom_pipeline(&f.project, "builtin-feature-handoff")
             .unwrap(),
     );
     assert!(activated.is_builtin());
@@ -1660,7 +1718,7 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
                 project_id: f.project.clone(),
                 pipeline_id: activated.id.clone(),
                 trigger: Some(PipelineTrigger::DomainEvent {
-                    event: crate::custom_pipelines::DomainEvent::FeatureApproved,
+                    event: crate::custom_pipelines::DomainEvent::NoteCaptured,
                     stage: None,
                 }),
             })
@@ -1669,7 +1727,7 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
     assert_eq!(
         overridden.trigger_override,
         Some(PipelineTrigger::DomainEvent {
-            event: crate::custom_pipelines::DomainEvent::FeatureApproved,
+            event: crate::custom_pipelines::DomainEvent::NoteCaptured,
             stage: None,
         })
     );
@@ -1692,7 +1750,7 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
     }
     let child = saved(f.create_in(
         &f.project,
-        "My Companion Notes",
+        "My Feature Handoff",
         "project",
         Some(&activated.id),
         child_def.steps,
@@ -1707,10 +1765,18 @@ fn builtin_templates_are_immutable_but_support_activate_trigger_override_archive
 #[tokio::test]
 async fn canonical_pipeline_step_builds_hardened_context_and_refuses_custom_cli_backend() {
     let f = fixture();
-    let activated = saved(
-        f.service
-            .activate_custom_pipeline(&f.project, "builtin-companion-notes")
-            .unwrap(),
+    // F28 3E (`I61`): no template runs the Notes Scribe any more; a pipeline of the project
+    // with the same canonical step does, through the same path.
+    let activated = f.create(
+        "Notes Scribe copy",
+        vec![PipelineStep::Canonical(
+            crate::custom_pipelines::CanonicalStep {
+                id: "structure-note".into(),
+                label: "Notes Scribe".into(),
+                role: crate::custom_pipelines::CanonicalPipelineRole::NotesScribe,
+                instructions_append: String::new(),
+            },
+        )],
     );
     let run_id = f
         .service
@@ -1764,14 +1830,35 @@ fn domain_trigger_outbox_fires_on_all_four_events_and_dispatches_idempotently() 
     use ikore_sky::observatory::{ConstellationId, StarId};
 
     let f = fixture();
-    // Activate the three remaining domain-event built-in pipelines plus a
-    // project pipeline listening to Sky's `docs_stale` event.
-    for id in [
-        "builtin-companion-notes",
-        "builtin-checkpoint-visualizer",
-        "builtin-feature-handoff",
+    // Project pipelines listen to the approval, the note, the Integrator checkpoint (F28 3E,
+    // `I61`; 3F, `I75`: no template listens any more) and Sky's `docs_stale` event.
+    for (name, event, stage) in [
+        ("Feature listener", DomainEvent::FeatureApproved, None),
+        ("Note listener", DomainEvent::NoteCaptured, None),
+        (
+            "Integrator checkpoint listener",
+            DomainEvent::CheckpointReady,
+            Some("Integrator".to_owned()),
+        ),
     ] {
-        saved(f.service.activate_custom_pipeline(&f.project, id).unwrap());
+        saved(
+            f.service
+                .save_custom_pipeline(SaveCustomPipelineRequest {
+                    project_id: f.project.clone(),
+                    pipeline_id: None,
+                    expected_version: None,
+                    name: name.into(),
+                    description: String::new(),
+                    definition: CustomPipelineDefinitionV1 {
+                        schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
+                        trigger: PipelineTrigger::DomainEvent { event, stage },
+                        steps: vec![agent("listen")],
+                    },
+                    scope: Some("project".into()),
+                    parent_pipeline_id: None,
+                })
+                .unwrap(),
+        );
     }
     saved(
         f.service
@@ -1952,9 +2039,29 @@ fn domain_trigger_outbox_fires_on_all_four_events_and_dispatches_idempotently() 
 fn deleting_a_project_purges_domain_trigger_outbox_and_keeps_builtins() {
     let f = fixture();
     let (_other_ws, other) = second_project(&f, "Temp Outbox");
+    use crate::custom_pipelines::{CUSTOM_PIPELINE_SCHEMA_VERSION, DomainEvent};
+    // F28 3F (`I75`, F28-Q44): an installation's retired handoff row, and a project pipeline that
+    // listens to the approval in its place.
+    seed_retired_feature_handoff(&f);
     saved(
         f.service
-            .activate_custom_pipeline(&other, "builtin-feature-handoff")
+            .save_custom_pipeline(SaveCustomPipelineRequest {
+                project_id: other.clone(),
+                pipeline_id: None,
+                expected_version: None,
+                name: "Feature listener".into(),
+                description: String::new(),
+                definition: CustomPipelineDefinitionV1 {
+                    schema_version: CUSTOM_PIPELINE_SCHEMA_VERSION,
+                    trigger: PipelineTrigger::DomainEvent {
+                        event: DomainEvent::FeatureApproved,
+                        stage: None,
+                    },
+                    steps: vec![agent("listen")],
+                },
+                scope: Some("project".into()),
+                parent_pipeline_id: None,
+            })
             .unwrap(),
     );
     let db = f.db();
@@ -1993,7 +2100,8 @@ fn deleting_a_project_purges_domain_trigger_outbox_and_keeps_builtins() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(remaining_builtins, 4);
+    // The installation's retired handoff row survives the project's deletion.
+    assert_eq!(remaining_builtins, 1);
 }
 
 #[test]

@@ -12,13 +12,15 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CompositionError, ErrorCode, Handle, Invariant, MAX_UNITS_PER_PLAN, RemainingBudgetV1,
-    StageBudgetV1,
+    CompositionError, ErrorCode, Handle, Invariant, LoopReserveV1, MAX_UNITS_PER_PLAN,
+    RemainingBudgetV1, StageBudgetV1,
 };
 
 pub const MIN_PROMPT_CHARACTER_LIMIT: u32 = 64_000;
 pub const EXTRA_INVOCATION_LIMIT: u32 = 2;
 pub const PER_UNIT_EXTRA_INVOCATION_LIMIT: u32 = 1;
+/// Automatic return rounds per unit (`N217`, `F28-Q57`); the developer may start one more.
+pub const DEFAULT_LOOP_ROUNDS_PER_UNIT: u32 = 2;
 
 /// `P = max(64000, 4 * context_chars_limit)`, in Unicode scalar values.
 pub fn prompt_character_limit(context_chars_limit: usize) -> u32 {
@@ -103,6 +105,13 @@ pub fn derive_budget(
         initial_prompt_character_limit: p,
         extra_prompt_character_limit: if units.is_empty() { 0 } else { p },
         max_in_flight_units: max_in_flight_units.clamp(1, 2),
+        // Every round may need a unit's whole share, so the stage reserves the limit once per
+        // automatic round; the rounds of all units draw from it.
+        loop_reserve: (!units.is_empty()).then(|| LoopReserveV1 {
+            rounds_per_unit: DEFAULT_LOOP_ROUNDS_PER_UNIT,
+            output_token_limit: b.saturating_mul(DEFAULT_LOOP_ROUNDS_PER_UNIT),
+            prompt_character_limit: p.saturating_mul(DEFAULT_LOOP_ROUNDS_PER_UNIT),
+        }),
     };
     Ok((budget, reservations))
 }
@@ -142,6 +151,10 @@ pub struct AccountLedger {
     pub held_extra_output_tokens: u32,
     pub held_initial_prompt_chars: u32,
     pub held_extra_prompt_chars: u32,
+    /// Loop rounds held against the loop reserve (`F28-Q57`); never part of the extra pool.
+    pub held_loop_invocations: u32,
+    pub held_loop_output_tokens: u32,
+    pub held_loop_prompt_chars: u32,
 }
 
 impl AccountLedger {
@@ -155,6 +168,7 @@ impl AccountLedger {
             initial_prompt_character_limit: 1,
             extra_prompt_character_limit: 0,
             max_in_flight_units: 1,
+            loop_reserve: None,
         });
         RemainingBudgetV1 {
             initial_invocations: limits
@@ -228,6 +242,61 @@ impl AccountLedger {
             }
         }
         Ok(())
+    }
+
+    /// Whether one more automatic return round of a unit fits the loop reserve (`N217`).
+    /// `unit_rounds_used` counts the unit's rounds across Retry generations of the account.
+    pub fn can_reserve_loop(
+        &self,
+        output_tokens: u32,
+        prompt_chars: u32,
+        unit_rounds_used: u32,
+    ) -> Result<(), CompositionError> {
+        let exhausted = |message: String| {
+            Err(CompositionError::new(
+                Invariant::Sc013,
+                ErrorCode::BudgetExhausted,
+                message,
+            ))
+        };
+        let Some(reserve) = self
+            .limits
+            .as_ref()
+            .and_then(|limits| limits.loop_reserve.as_ref())
+        else {
+            return exhausted("This stage plan reserves no return rounds.".into());
+        };
+        if unit_rounds_used >= reserve.rounds_per_unit {
+            return exhausted(format!(
+                "This unit already used its {} automatic return rounds.",
+                reserve.rounds_per_unit
+            ));
+        }
+        if reserve
+            .output_token_limit
+            .saturating_sub(self.held_loop_output_tokens)
+            < output_tokens
+        {
+            return exhausted("The stage's return rounds have no output allowance left.".into());
+        }
+        if reserve
+            .prompt_character_limit
+            .saturating_sub(self.held_loop_prompt_chars)
+            < prompt_chars
+        {
+            return exhausted(
+                "The stage's return rounds have no prompt character allowance left.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The automatic rounds a unit may take, or zero for a plan frozen before the loop reserve.
+    pub fn loop_rounds_per_unit(&self) -> u32 {
+        self.limits
+            .as_ref()
+            .and_then(|limits| limits.loop_reserve.as_ref())
+            .map_or(0, |reserve| reserve.rounds_per_unit)
     }
 
     /// Applies a reservation after `can_reserve` succeeded.
@@ -321,5 +390,63 @@ mod tests {
         // Another unit could use the stage's last extra call, but not more output than remains.
         assert!(ledger.can_reserve(Pool::Extra, 1, 1, 0).is_err());
         assert_eq!(ledger.remaining().extra_output_tokens, 0);
+    }
+
+    #[test]
+    fn a_plan_reserves_two_return_rounds_per_unit_and_never_more() {
+        use crate::orchestration::composition::Validate;
+        let (budget, _) = derive_budget(
+            8_000,
+            10_000,
+            &[estimate("a", 2_000), estimate("b", 2_000)],
+            2,
+        )
+        .unwrap();
+        let reserve = budget.loop_reserve.clone().unwrap();
+        assert_eq!(reserve.rounds_per_unit, DEFAULT_LOOP_ROUNDS_PER_UNIT);
+        assert_eq!(reserve.output_token_limit, 16_000);
+        assert!(budget.validate().is_ok());
+        let mut ledger = AccountLedger {
+            limits: Some(budget.clone()),
+            ..AccountLedger::default()
+        };
+        assert_eq!(ledger.loop_rounds_per_unit(), 2);
+        ledger.can_reserve_loop(4_000, 1_000, 0).unwrap();
+        ledger.can_reserve_loop(4_000, 1_000, 1).unwrap();
+        assert!(
+            ledger.can_reserve_loop(4_000, 1_000, 2).is_err(),
+            "third automatic round"
+        );
+        // The rounds of all units share one allowance.
+        ledger.held_loop_output_tokens = 14_000;
+        assert!(ledger.can_reserve_loop(4_000, 1_000, 0).is_err());
+        // A round never draws the extra pool, and the extra pool keeps its single permit.
+        assert_eq!(
+            ledger.remaining().extra_invocations,
+            budget.extra_invocation_limit
+        );
+        // More than three rounds per unit is refused by the contract.
+        let mut wider = budget.clone();
+        wider.loop_reserve.as_mut().unwrap().rounds_per_unit = 4;
+        assert!(wider.validate().is_err());
+    }
+
+    #[test]
+    fn a_plan_frozen_before_the_loop_reserve_keeps_its_bytes_and_its_single_correction() {
+        // The budget of a plan frozen before the reserve, byte for byte as it was stored.
+        let stored = r#"{"initialInvocationLimit":1,"extraInvocationLimit":2,"perUnitExtraInvocationLimit":1,"initialOutputTokenLimit":8000,"extraOutputTokenLimit":8000,"initialPromptCharacterLimit":64000,"extraPromptCharacterLimit":64000,"maxInFlightUnits":1}"#;
+        let budget: StageBudgetV1 = serde_json::from_str(stored).unwrap();
+        assert_eq!(budget.loop_reserve, None);
+        assert_eq!(
+            serde_json::to_string(&budget).unwrap(),
+            stored,
+            "the same canonical bytes, so the same plan hash"
+        );
+        let ledger = AccountLedger {
+            limits: Some(budget),
+            ..AccountLedger::default()
+        };
+        assert_eq!(ledger.loop_rounds_per_unit(), 0);
+        assert!(ledger.can_reserve_loop(1, 1, 0).is_err());
     }
 }

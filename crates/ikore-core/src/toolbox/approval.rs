@@ -232,16 +232,37 @@ impl PersistenceService {
         source: Option<&Path>,
         stop: &CancellationToken,
     ) -> Result<Resolved, Error> {
+        let provenance = source.map(|path| CommandSource::Definition {
+            path: path.to_owned(),
+            sha256: None,
+        });
+        self.authorize_command_from(project, item, provenance.as_ref(), stop)
+            .await
+    }
+    /// [`Self::authorize_command`] for a grant whose source is known in full (`N100`).
+    pub(crate) async fn authorize_command_from(
+        &self,
+        project: &str,
+        item: &Declaration,
+        source: Option<&CommandSource>,
+        stop: &CancellationToken,
+    ) -> Result<Resolved, Error> {
         let root = self.build_root(project)?;
         let resolved = item.resolve(&root)?;
         if !self.command_approved(project, item)? {
             let origin = root.clone();
-            let definition = source.map(Path::to_owned);
-            let commit =
-                tokio::task::spawn_blocking(move || origin_commit(&origin, definition.as_deref()))
-                    .await
-                    .ok()
-                    .flatten();
+            let source = source.cloned();
+            let commit = tokio::task::spawn_blocking(move || match source {
+                None => origin_commit(&origin, None),
+                Some(CommandSource::Definition { path, sha256 }) => {
+                    origin_commit_pinned(&origin, &path, sha256.as_deref())
+                }
+                // A definition the app stores has no commit to vouch for it.
+                Some(CommandSource::Local) => None,
+            })
+            .await
+            .ok()
+            .flatten();
             let reply = self.host().commands.ask(Question {
                 id: 0,
                 text: item.text(),
@@ -290,11 +311,50 @@ impl PersistenceService {
         outcome.map_err(cli_error)
     }
 }
-fn origin_commit(root: &Path, definition: Option<&Path>) -> Option<String> {
+/// Where a command grant comes from, for the developer's trust question (`N100`, `F28 3A`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandSource {
+    /// A repository definition; `sha256` pins the revision that granted the command, so a
+    /// working file that no longer holds that revision shows no commit.
+    Definition {
+        path: std::path::PathBuf,
+        sha256: Option<String>,
+    },
+    /// A definition stored by the app, outside the repository.
+    Local,
+}
+
+/// [`origin_commit`] for a pinned revision: the commit is shown only when the clean working file
+/// still holds the revision the execution runs.
+pub(crate) fn origin_commit_pinned(
+    root: &Path,
+    definition: &Path,
+    sha256: Option<&str>,
+) -> Option<String> {
+    if let Some(expected) = sha256 {
+        let bytes = std::fs::read(root.join(definition)).ok()?;
+        if crate::orchestration::ContentSha256::of(&bytes).as_str() != expected {
+            return None;
+        }
+    }
+    origin_commit(root, Some(definition))
+}
+
+/// The commit the developer is asked to trust for a new command: the last one that changed the
+/// definition granting it. A definition with uncommitted changes (or never committed) has no
+/// such commit: the question then shows a local definition, never an unrelated `HEAD` (`N100`).
+pub(crate) fn origin_commit(root: &Path, definition: Option<&Path>) -> Option<String> {
     let git = CoreGitRunner::from_system_path().ok()?;
     let mut args = vec!["--no-pager", "log", "-1", "--format=%H", "--"];
     if let Some(file) = definition {
-        args.push(file.to_str()?);
+        let path = file.to_str()?;
+        let status = git
+            .run(root, &["status", "--porcelain", "--", path], None, true)
+            .ok()?;
+        if !status.success || !status.stdout.iter().all(u8::is_ascii_whitespace) {
+            return None;
+        }
+        args.push(path);
     }
     let out = git.run(root, &args, None, true).ok()?;
     let hash = String::from_utf8(out.stdout).ok()?.trim().to_owned();
