@@ -1975,3 +1975,6 @@ fn a_region_edge_inside_one_package_is_checked_without_retaining_raw_close_evide
     assert!(!p.root.join("observatory").exists());
     no_marker(&p.data, marker);
 }
+
+#[path = "create_feature_placement_budget_tests.rs"]
+mod placement_budget_tests;

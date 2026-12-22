@@ -17,6 +17,7 @@ historical check applies to the source and environment identified in that report
 | Feature 28 Sublayer 3G, cut 1 | [The charge of the whole project, layers 1 and 2](f28-3g-r1-project-charge-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 2 | [Module summaries, the architecture portrait and its proposals](f28-3g-r2-architecture-portrait-2026-12-18.md) |
 | Feature 28 Sublayer 3G, cut 3 | [The architecture rule engine and the decisive proof of 3G](f28-3g-r3-rule-engine-2026-12-18.md) |
+| Feature 28 layer 3, measurements | [Every role on one light profile: the charge, the portrait, fit marks and the Forge comparison](f28-3-haiku-medium-2026-12-22.md) |
 | Feature 28 Sublayer 3F, cut 1 | ["Create feature" as one pipeline execution, host verdicts, recovery, and measurement protocol](f28-3f-create-feature-r1-2026-12-19.md) |
 | Feature 28 Sublayer 3F, cut 3 | [Stories, approved direction, corrective revisions and story batches](f28-3f-create-feature-r3-2026-12-19.md) |
 | Feature 28 sublayers 3A–3E | [Sessions, external tools, handoffs and schedule recovery](f28-3a-3e-runtime-2026-12-20.md) |
