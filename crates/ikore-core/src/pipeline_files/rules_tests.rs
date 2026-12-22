@@ -32,11 +32,11 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 
 struct Project {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     service: PersistenceService,
     id: String,
     app: Arc<SkyApp>,
+    _dir: tempfile::TempDir,
 }
 
 /// `api` (six route files) and `db` both import `domain`; `api` never imports `db`.

@@ -27,11 +27,11 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 struct Workspace {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     service: PersistenceService,
     project: String,
     _app: Arc<SkyApp>,
+    _dir: tempfile::TempDir,
 }
 
 fn write(root: &Path, path: &str, text: &str) {

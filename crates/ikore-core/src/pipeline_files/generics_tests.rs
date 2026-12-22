@@ -25,8 +25,8 @@ struct Project {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     service: PersistenceService,
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {

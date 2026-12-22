@@ -35,9 +35,9 @@ input: {delivery: [plan], trigger: {kind: manual}}
 ";
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     service: PersistenceService,
     project: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {

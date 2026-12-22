@@ -37,12 +37,12 @@ impl TerminalEventSink for CollectSink {
 }
 
 struct Harness {
-    _data: TempDir,
-    _workspace: TempDir,
     project_id: String,
     database_path: PathBuf,
     terminals: Arc<TerminalService>,
     sink: Arc<CollectSink>,
+    _data: TempDir,
+    _workspace: TempDir,
 }
 
 fn harness(custom_args: Vec<String>) -> Harness {

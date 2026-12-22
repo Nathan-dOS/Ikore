@@ -801,10 +801,10 @@ pub(crate) fn find_real_codex() -> Result<PathBuf, String> {
 }
 
 pub(crate) struct CodexShimGuard {
-    _dir: tempfile::TempDir,
     original_path: Option<std::ffi::OsString>,
     pub telemetry_path: PathBuf,
     pub quota_flag_path: PathBuf,
+    _dir: tempfile::TempDir,
 }
 
 impl CodexShimGuard {
@@ -981,12 +981,12 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 pub(crate) struct LiveIkoreHarness {
-    _data: tempfile::TempDir,
     service: PersistenceService,
     project: String,
     runtime: Option<tokio::runtime::Runtime>,
     worker: Option<tokio::task::JoinHandle<()>>,
     stop: CancellationToken,
+    _data: tempfile::TempDir,
 }
 
 impl LiveIkoreHarness {

@@ -21,10 +21,10 @@ input: {delivery: [writer], trigger: {kind: manual}}
 ";
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     service: PersistenceService,
     project: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {

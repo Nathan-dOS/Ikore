@@ -36,10 +36,10 @@ input: {delivery: [plan], hiddenFrom: [code], trigger: {kind: manual}}
 ";
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     root: std::path::PathBuf,
     service: PersistenceService,
     project: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture(yaml: &str) -> Fixture {

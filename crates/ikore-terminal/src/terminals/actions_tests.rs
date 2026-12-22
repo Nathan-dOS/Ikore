@@ -37,9 +37,9 @@ impl TerminalEventSink for Collect {
 }
 
 struct Harness {
-    _data: tempfile::TempDir,
     repository: TerminalRepository,
     run: TerminalRun,
+    _data: tempfile::TempDir,
 }
 
 fn start_run(backend: CliBackend, model: Option<&str>) -> Harness {

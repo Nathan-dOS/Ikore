@@ -36,9 +36,9 @@ const PASS: &str = r#"{"verdict": "pass", "summary": "Fine.", "findings": []}"#;
 const REJECT: &str = r#"{"verdict": "reject", "summary": "The plan skips the tests.", "findings": [{"id": "f1", "severity": "blocking", "message": "Add a step that runs the tests."}]}"#;
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     service: PersistenceService,
     project: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture(yaml: &str) -> Fixture {

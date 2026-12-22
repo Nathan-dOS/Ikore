@@ -259,9 +259,9 @@ mod tests {
     use crate::persistence_service::{CreatePulsationRequest, EnsureProjectForWorkspaceRequest};
 
     struct Fixture {
+        service: PersistenceService,
         _data: tempfile::TempDir,
         _workspaces: Vec<tempfile::TempDir>,
-        service: PersistenceService,
     }
 
     impl Fixture {

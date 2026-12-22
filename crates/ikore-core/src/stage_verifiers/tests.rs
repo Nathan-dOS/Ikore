@@ -22,11 +22,11 @@ use crate::stage_verifiers::{
 };
 
 struct Fixture {
-    _data: tempfile::TempDir,
-    _workspace: tempfile::TempDir,
     service: PersistenceService,
     project: String,
     workspace_path: String,
+    _data: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {

@@ -9,10 +9,10 @@ use crate::terminals::{
 use std::fs;
 
 struct Fixture {
-    _data: tempfile::TempDir,
-    workspace: tempfile::TempDir,
     db_path: PathBuf,
     run: TerminalRun,
+    _data: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 impl Fixture {

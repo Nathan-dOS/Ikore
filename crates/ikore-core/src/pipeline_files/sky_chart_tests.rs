@@ -29,11 +29,11 @@ const RATE_PYTHON: &str = "def shipping_rate(weight):\n    return weight * 3\n\n
 const VAT_PYTHON: &str = "def vat_amount(amount):\n    return amount * 21 // 100\n";
 
 struct Repo {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     service: PersistenceService,
     project: String,
     app: Arc<SkyApp>,
+    _dir: tempfile::TempDir,
 }
 
 fn note(id: &str, title: &str, region: &str, stars: &str, extra: &str) -> String {
