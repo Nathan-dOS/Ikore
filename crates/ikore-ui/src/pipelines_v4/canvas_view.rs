@@ -31,6 +31,8 @@ use crate::widgets::{StateMark, icon, info_tip, state_mark, text_tooltip};
 
 /// Tiles narrower than this keep only their state and name in the header.
 const COMPACT_HEAD: f32 = 176.0;
+/// And narrower than this write the name a little smaller.
+const SMALL_HEAD: f32 = 110.0;
 const NARROW_HEAD: f32 = 262.0;
 /// How long the dot of a handoff takes to cross its line (`N162`).
 const HANDOFF_SECONDS: f32 = 0.3;
@@ -353,7 +355,10 @@ fn tile_frame(
         .h(px(rect.h))
         .rounded(px((16.0 * scale).clamp(7.0, 16.0)))
         .border_1()
-        .border_color(if link_source || dragging {
+        .border_color(if detailed && inside == Some(tile.id.as_str()) {
+            // Inside a pipeline the canvas is its ground: an edge of the frame would only cross it.
+            gpui::Rgba::default()
+        } else if link_source || dragging {
             theme::accent()
         } else if current {
             theme::mix(theme::accent(), theme::border(), 0.75)
@@ -725,7 +730,7 @@ fn tile_head(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(if width < SMALL_HEAD { 11.5 } else { 12.5 }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
                     .child(tile.title.clone()),
@@ -898,7 +903,10 @@ fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<Any
     ];
     layer.extend(arrows.iter().map(|arrow| {
         let link = &links[arrow.index];
-        let width = world::arrow_label_width(&link.label);
+        let label = arrow.label;
+        let scale = tiles
+            .get(&link.from_pipeline_id)
+            .map_or(1.0, |tile| world::arrow_label_scale(tile.w));
         let selector = format!("inter-arrow-pill:{}", arrow.index);
         let name = |id: &str| {
             model
@@ -911,12 +919,10 @@ fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<Any
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .absolute()
-            .left(px((arrow.label_at[0] - width * 0.5).round()))
-            .top(px(
-                (arrow.label_at[1] - world::ARROW_LABEL_HEIGHT * 0.5).round()
-            ))
-            .w(px(width))
-            .h(px(world::ARROW_LABEL_HEIGHT))
+            .left(px(label.x.round()))
+            .top(px(label.y.round()))
+            .w(px(label.w))
+            .h(px(label.h))
             .rounded(px(6.0))
             .border_1()
             .border_color(faded(
@@ -928,7 +934,7 @@ fn arrows_layer(model: &AppModel, inside: Option<&str>, now: Instant) -> Vec<Any
             .items_center()
             .justify_center()
             .font_family(theme::FONT_MONO)
-            .text_size(px(10.5))
+            .text_size(px(world::ARROW_LABEL_SIZE * scale))
             .text_color(color)
             .tooltip(text_tooltip(format!(
                 "{} {} {} · {}",

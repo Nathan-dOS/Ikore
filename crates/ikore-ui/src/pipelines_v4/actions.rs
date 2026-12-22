@@ -684,6 +684,9 @@ impl AppModel {
         };
         self.pipelines_v4.selected_node = Some((pipeline_id.clone(), agent_id.clone()));
         self.work_panel.open_agent_tab(tab);
+        if let Some(window) = window.as_deref() {
+            self.make_room_for_work_panel(window, cx);
+        }
         self.set_context_rail_collapsed(false, cx);
         self.edit_agent_in_panel(pipeline_id, agent_id, name, instructions, cx);
         if let Some(window) = window {
@@ -1425,7 +1428,7 @@ impl AppModel {
             let mut input = NativeTextInput::new("", cx)
                 .enter_inserts_newline()
                 .compact()
-                .max_rows(20);
+                .fills();
             input.set_value(first.content.clone(), cx);
             input
         });

@@ -203,6 +203,18 @@ impl NowRunning {
                     ikore_core::persistence_service::PulsationStatus::Running
                         | ikore_core::persistence_service::PulsationStatus::Planning
                 );
+                // Neither is a run that stopped to ask.
+                if active.status == ikore_core::persistence_service::PulsationStatus::Checkpoint
+                    && !feature.is_empty()
+                {
+                    return Self {
+                        dot: status.tone.color(),
+                        tone: status.tone,
+                        text: format!("{feature} · {} waits for you", step_label(status.stage)),
+                        busy: false,
+                        also: None,
+                    };
+                }
                 if goes_on && !feature.is_empty() {
                     return Self {
                         dot: status.tone.color(),

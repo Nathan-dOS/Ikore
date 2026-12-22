@@ -37,6 +37,8 @@ pub(crate) enum VisualQaScenario {
     PipelinesDrawing,
     PipelinesEmpty,
     PipelinesRunForm,
+    /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core: no demonstration.
+    PipelinesProject,
 }
 
 impl VisualQaScenario {
@@ -57,6 +59,7 @@ impl VisualQaScenario {
             "4b-drawing" => Some(Self::PipelinesDrawing),
             "4b-empty" => Some(Self::PipelinesEmpty),
             "4b-run-form" => Some(Self::PipelinesRunForm),
+            "4b-project" => Some(Self::PipelinesProject),
             _ => None,
         }
     }
@@ -78,6 +81,7 @@ impl VisualQaScenario {
             Self::PipelinesDrawing => "4b-drawing",
             Self::PipelinesEmpty => "4b-empty",
             Self::PipelinesRunForm => "4b-run-form",
+            Self::PipelinesProject => "4b-project",
         }
     }
 }
@@ -218,8 +222,13 @@ impl AppModel {
             let theme_override = qa.theme_override;
             let rm_override = qa.reduced_motion_override;
             qa.applied = true;
-            qa.core = self.core.take();
-            self.workspace_backend = None;
+            let real = scenario == VisualQaScenario::PipelinesProject;
+            if !real {
+                let core = self.detach_core();
+                if let Some(qa) = self.visual_qa.as_mut() {
+                    qa.core = core;
+                }
+            }
 
             if let Some(mode) = theme_override {
                 self.theme_mode = mode;
@@ -231,15 +240,39 @@ impl AppModel {
                 motion::set_qa_motion_override(Some(rm));
             }
 
-            seed_offline_shell_fixture(self, cx);
-
-            self.show_visual_qa_scenario(scenario, window, cx);
+            if real {
+                if let Ok(path) = std::env::var("IKORE_VISUAL_QA_WORKSPACE") {
+                    self.open_selected_workspace(path, cx);
+                }
+                self.select_view(AppView::Agents, cx);
+            } else {
+                seed_offline_shell_fixture(self, cx);
+                self.show_visual_qa_scenario(scenario, window, cx);
+            }
             window.request_animation_frame();
             return;
         }
 
-        // The app may still be reading its empty database when the scenario starts.
-        self.set_status_message("Session saved");
+        let Some(scenario) = self.visual_qa.as_ref().map(|qa| qa.scenario) else {
+            return;
+        };
+        if scenario == VisualQaScenario::PipelinesProject {
+            let loading = self.pipelines_v4.tiles.is_empty()
+                || self.pipelines_v4.load_task.is_some()
+                || self.canvas.busy;
+            if loading {
+                // A project without a session opens on Home.
+                if self.open_project_id(cx).is_some() && self.active_view() != AppView::Agents {
+                    self.select_view(AppView::Agents, cx);
+                }
+                window.request_animation_frame();
+                return;
+            }
+            self.projects_sidebar.open = true;
+        } else {
+            // The app may still be reading its empty database when the scenario starts.
+            self.set_status_message("Session saved");
+        }
         let Some(qa) = self.visual_qa.as_mut() else {
             return;
         };
@@ -308,6 +341,7 @@ impl AppModel {
                 });
             }
             VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
+            VisualQaScenario::PipelinesProject => {}
             VisualQaScenario::PipelinesInside => {
                 self.select_view(AppView::Agents, cx);
                 implementation(self, cx);
@@ -335,6 +369,12 @@ impl AppModel {
             }
             VisualQaScenario::PipelinesEditApprove => {
                 self.seed_pipelines_demo(true, cx);
+                self.pulsations.update(cx, |state, _| {
+                    if let Some(run) = state.pulsations.first_mut() {
+                        run.status = PulsationStatus::Checkpoint;
+                        run.stage = PulsationStage::Code;
+                    }
+                });
                 self.select_view(AppView::Agents, cx);
                 implementation(self, cx);
                 self.open_staged_edit_approve_v4(cx);

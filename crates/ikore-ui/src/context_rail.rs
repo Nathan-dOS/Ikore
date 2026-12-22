@@ -40,6 +40,9 @@ pub(crate) fn effective_collapsed(model: &AppModel, window: &Window, cx: &App) -
     (forced || model.context_rail_collapsed(cx), forced)
 }
 
+/// The foot of the panel, where the Companion button rests.
+pub(crate) const COMPANION_STRIP: f32 = 44.0;
+
 /// The single right panel, or `None` on Home and whenever collapsed (`N211`: zero 48px strip).
 pub(crate) fn context_rail(
     model: &AppModel,
@@ -127,7 +130,15 @@ pub(crate) fn context_rail(
                     .flex_col()
                     .children(head)
                     .child(crate::work_panel::tab_strip(model, tabs_toggle, cx))
-                    .child(body),
+                    .child(body)
+                    // The Companion button sits on this strip, and covers nothing.
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .h(px(COMPANION_STRIP))
+                            .border_t_1()
+                            .border_color(theme::border()),
+                    ),
             )
             .into_any_element(),
     )
@@ -140,8 +151,6 @@ fn overview(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        // The Companion button floats over this corner: the last line scrolls clear of it.
-        .pb(px(56.0))
         .flex()
         .flex_col()
         .child(actions_card(model, cx))
@@ -214,7 +223,11 @@ fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         px(13.0),
                         status.tone.color(),
                     ))
-                    .child(format!("{} · {}", status.agent_name, status.state)),
+                    .child(format!(
+                        "{} · {}",
+                        crate::pipeline_status::step_label(status.stage),
+                        status.state
+                    )),
             )
             .into_any_element(),
         None => card

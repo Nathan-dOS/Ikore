@@ -117,6 +117,15 @@ pub(crate) fn resources_tab_panel(model: &AppModel, cx: &mut Context<AppModel>) 
             .or_default()
             .push(owner);
     }
+    // The project on screen first, then the others by name.
+    let open = model.open_project_id(cx);
+    let mut projects: Vec<_> = projects.into_iter().collect();
+    projects.sort_by_cached_key(|(project, _)| {
+        (
+            Some(project) != open.as_ref(),
+            model.sidebar_project_name(project, cx).0,
+        )
+    });
     for (project, runs) in projects {
         let (name, branch) = model.sidebar_project_name(&project, cx);
         rows.push(Row {

@@ -180,7 +180,12 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
         .absolute()
         .right(if panel_open { px(18.0) } else { px(12.0) })
         // Above the status bar, and above the agent dock when it shows (ADR-040, 9.6).
-        .bottom(px(38.0) + inset)
+        .bottom(if panel_open {
+            // Centred on the strip the panel keeps for it.
+            px(35.0 + (crate::context_rail::COMPANION_STRIP - LAUNCHER_HEIGHT) / 2.0) + inset
+        } else {
+            px(38.0) + inset
+        })
         .max_w(px((width - 24.0).max(100.0)))
         .flex()
         .flex_col()
@@ -349,13 +354,15 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
     deferred(stack).with_priority(12).into_any_element()
 }
 
+const LAUNCHER_HEIGHT: f32 = 30.0;
+
 /// The way to the Companion from every screen, with how many decisions wait in it.
 fn launcher(pending: usize, cx: &mut Context<AppModel>) -> AnyElement {
     div()
         .id("dock-launcher")
         .debug_selector(|| "dock-launcher".into())
         .tab_index(0)
-        .h(px(30.0))
+        .h(px(LAUNCHER_HEIGHT))
         .px(px(12.0))
         .rounded(px(9.0))
         .border_1()

@@ -607,8 +607,6 @@ pub(crate) fn execution(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        // The Companion button floats over this corner: the last line scrolls clear of it.
-        .pb(px(56.0))
         .flex()
         .flex_col()
         .child(next_step(model, shown, cx))

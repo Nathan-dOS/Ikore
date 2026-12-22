@@ -37,6 +37,8 @@ const DETAIL_FULL: f32 = 0.3;
 /// Block scale a pipeline opens at: never smaller than readable, never larger than life size.
 const MIN_FOCUS_SCALE: f32 = 0.72;
 const MAX_FOCUS_SCALE: f32 = 0.95;
+/// It opens a little smaller when that is what keeps every row clear of the floating bars.
+const MIN_FOCUS_SCALE_TALL: f32 = 0.62;
 const MIN_ZOOM: f32 = 0.18;
 const MAX_ZOOM: f32 = 6.0;
 /// Room the floating toolbar, legend and zoom box take around the overview.
@@ -283,7 +285,8 @@ pub(crate) fn focus_camera(
     let bottom = bottom_bars(viewport) + 12.0;
     let height = (viewport[1] - OVERVIEW_TOP - bottom).max(120.0);
     let fit = (width / content.w).min(height / content.h);
-    let scale = fit.clamp(MIN_FOCUS_SCALE, MAX_FOCUS_SCALE);
+    let floor = (height / content.h).clamp(MIN_FOCUS_SCALE_TALL, MIN_FOCUS_SCALE);
+    let scale = fit.clamp(floor, MAX_FOCUS_SCALE);
     let [mut cx, mut cy] = content.center();
     let half_w = width / (2.0 * scale);
     let half_h = height / (2.0 * scale);
@@ -847,13 +850,23 @@ pub(crate) struct TileArrow {
     /// Index into the arrows it was built from.
     pub(crate) index: usize,
     pub(crate) curve: Curve,
-    pub(crate) label_at: Point2,
+    /// Where its label sits.
+    pub(crate) label: Rect,
 }
 
-pub(crate) const ARROW_LABEL_HEIGHT: f32 = 20.0;
+const ARROW_LABEL_HEIGHT: f32 = 20.0;
+pub(crate) const ARROW_LABEL_SIZE: f32 = 10.5;
 
-pub(crate) fn arrow_label_width(label: &str) -> f32 {
-    label.chars().count() as f32 * 6.3 + 16.0
+/// Labels shrink a little with small tiles, and stay readable.
+pub(crate) fn arrow_label_scale(tile_width: f32) -> f32 {
+    (tile_width / TILE_WIDTH / 0.36).clamp(0.86, 1.0)
+}
+
+fn arrow_label_size(label: &str, scale: f32) -> Point2 {
+    [
+        label.chars().count() as f32 * 6.3 * scale + 16.0 * scale * scale,
+        ARROW_LABEL_HEIGHT * scale * scale,
+    ]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -894,9 +907,16 @@ impl Side {
     /// thumbnail, so neither the line nor its label covers an icon.
     fn anchor(self, tile: Rect, place: usize, count: usize) -> Point2 {
         let share = (place + 1) as f32 / (count + 1) as f32;
+        // Under the thumbnail, near the foot of the tile.
+        let low = if count == 1 {
+            let label = ARROW_LABEL_HEIGHT * arrow_label_scale(tile.w);
+            tile.bottom() - (tile.h * 0.13).max(label * 0.5 + 3.0)
+        } else {
+            tile.y + tile.h * (0.64 + 0.32 * share)
+        };
         match self {
-            Side::Left => [tile.x - 2.0, tile.y + tile.h * (0.64 + 0.32 * share)],
-            Side::Right => [tile.right() + 2.0, tile.y + tile.h * (0.64 + 0.32 * share)],
+            Side::Left => [tile.x - 2.0, low],
+            Side::Right => [tile.right() + 2.0, low],
             Side::Top => [tile.x + tile.w * share, tile.y - 2.0],
             Side::Bottom => [tile.x + tile.w * share, tile.bottom() + 2.0],
         }
@@ -983,15 +1003,9 @@ pub(crate) fn tile_arrows(
             *q,
         ];
         let mut label_at = curve_point(&curve, 0.5);
-        let width = arrow_label_width(&link.label);
-        let rect = |at: Point2| {
-            Rect::new(
-                at[0] - width * 0.5,
-                at[1] - ARROW_LABEL_HEIGHT * 0.5,
-                width,
-                ARROW_LABEL_HEIGHT,
-            )
-        };
+        let scale = arrow_label_scale(tiles[&link.from_pipeline_id].w);
+        let [width, height] = arrow_label_size(&link.label, scale);
+        let rect = |at: Point2| Rect::new(at[0] - width * 0.5, at[1] - height * 0.5, width, height);
         for _ in 0..6 {
             if !labels
                 .iter()
@@ -999,13 +1013,13 @@ pub(crate) fn tile_arrows(
             {
                 break;
             }
-            label_at[1] += ARROW_LABEL_HEIGHT + 4.0;
+            label_at[1] += height + 4.0;
         }
         labels.push(rect(label_at));
         placed.push(TileArrow {
             index,
             curve,
-            label_at,
+            label: rect(label_at),
         });
     }
     placed
@@ -1193,10 +1207,7 @@ mod tests {
         assert_ne!(placed[0].curve[0], placed[1].curve[3]);
         for (i, a) in placed.iter().enumerate() {
             for b in &placed[i + 1..] {
-                let apart = (a.label_at[0] - b.label_at[0]).abs()
-                    >= arrow_label_width("feature created")
-                    || (a.label_at[1] - b.label_at[1]).abs() >= ARROW_LABEL_HEIGHT;
-                assert!(apart, "labels {i} stack");
+                assert!(!a.label.intersects(b.label), "labels {i} stack");
             }
         }
     }

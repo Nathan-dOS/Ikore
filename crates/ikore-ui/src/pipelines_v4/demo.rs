@@ -69,7 +69,11 @@ struct Run {
 impl Run {
     fn entry(&self) -> SessionEntry {
         SessionEntry {
-            kind: SessionKind::Pipeline,
+            kind: if self.title == "Implementation" {
+                SessionKind::Pulsation
+            } else {
+                SessionKind::Pipeline
+            },
             id: self.id.into(),
             title: self.title.into(),
             detail: self.title.to_lowercase().replace(' ', "-"),

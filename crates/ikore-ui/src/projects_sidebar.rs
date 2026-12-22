@@ -357,11 +357,14 @@ fn session_turn(session: &SessionEntry, priority: ExecutionPriority) -> (String,
             models.push(model);
         }
     }
-    let models = models
-        .iter()
-        .map(|model| model.trim_start_matches("claude-"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    // One chip per row: the names of the agents need the room more than a second model does.
+    let models = match models.as_slice() {
+        [] => String::new(),
+        [only] => only.trim_start_matches("claude-").to_owned(),
+        [first, rest @ ..] => {
+            format!("{} +{}", first.trim_start_matches("claude-"), rest.len())
+        }
+    };
     let who = match run.agents.as_slice() {
         [] => priority.label().to_owned(),
         [first, ..] => {

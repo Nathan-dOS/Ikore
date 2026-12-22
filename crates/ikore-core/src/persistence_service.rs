@@ -2628,6 +2628,7 @@ impl PersistenceService {
                 | "notes"
                 | "canvas"
                 | "agents"
+                | "learning"
                 | "settings"
                 | "logs"
                 | "forge"
@@ -2635,7 +2636,7 @@ impl PersistenceService {
                 | "feature-forge"
         ) {
             return Err(PersistenceServiceError::Validation(
-                "activeView must be `home`, `workspace`, `pulsations`, `vault`, `chat`, `notes`, `canvas`, `agents`, `settings`, `logs` or `forge`."
+                "activeView must be `home`, `workspace`, `pulsations`, `vault`, `chat`, `notes`, `canvas`, `agents`, `learning`, `settings`, `logs` or `forge`."
                     .to_string(),
             ));
         }
@@ -3528,7 +3529,7 @@ impl PersistenceService {
         let work_panel_tab = match request.work_panel_tab.as_deref().map(str::trim) {
             Some(tab) if !WORK_PANEL_TABS.contains(&tab) => {
                 return Err(PersistenceServiceError::Validation(
-                    "workPanelTab must be `general`, `files`, `search` or `run`.".to_string(),
+                    "workPanelTab must be `execution`, `history`, `files` or `search`.".to_string(),
                 ));
             }
             tab => tab.map(str::to_owned),
@@ -7432,7 +7433,9 @@ fn brownfield_consent_key(project_id: &str) -> String {
 /// The ids of the UI's work panel tabs the session keeps (PI-Desktop analysis,
 /// PD7; Run from ADR-042, item 6). Diff is never kept: what it compares lives
 /// in the UI's memory.
-const WORK_PANEL_TABS: [&str; 4] = ["general", "files", "search", "run"];
+/// `general` and `run` are the names of before the unified panel (`N181`): sessions still hold
+/// them, and the UI reads both as Execution.
+const WORK_PANEL_TABS: [&str; 6] = ["execution", "history", "files", "search", "general", "run"];
 
 fn work_panel_tab_key(project_id: &str) -> String {
     format!("ui.work_panel_tab.{project_id}")

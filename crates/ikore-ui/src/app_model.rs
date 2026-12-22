@@ -1274,6 +1274,18 @@ impl AppModel {
         }
     }
 
+    /// Puts the core and every backend aside, so the demonstration reads and writes nothing.
+    pub(crate) fn detach_core(&mut self) -> Option<Arc<AppCore>> {
+        self.workspace_backend = None;
+        self.pulsations_backend = None;
+        self.vault_backend = None;
+        self.settings_backend = None;
+        self.agents_backend = None;
+        self.logs_backend = None;
+        self.chat_backend = None;
+        self.core.take()
+    }
+
     pub fn status(&self) -> &SharedString {
         &self.status
     }
@@ -9314,7 +9326,7 @@ impl AppModel {
         cx.notify();
     }
 
-    fn session_request(&self, cx: &gpui::App) -> Option<SaveUiSessionRequest> {
+    pub(crate) fn session_request(&self, cx: &gpui::App) -> Option<SaveUiSessionRequest> {
         let workspace = self.workspace.read(cx);
         let project_id = workspace.project_id.as_ref()?.to_string();
         let workspace_root = workspace.root_path.as_ref()?.to_string();

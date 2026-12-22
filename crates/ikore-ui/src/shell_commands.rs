@@ -392,7 +392,7 @@ impl AppModel {
                 (true, "Toggled projects sidebar".into())
             }
             UiCommand::ToggleWorkPanel => {
-                self.toggle_context_rail(cx);
+                self.toggle_work_panel(window, cx);
                 (true, "Toggled work panel".into())
             }
             UiCommand::SelectWorkPanelTab(tab) => {

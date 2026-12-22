@@ -489,7 +489,6 @@ pub(crate) fn history_tab(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEl
         .min_h_0()
         .overflow_y_scroll()
         .pt(px(6.0))
-        .pb(px(56.0))
         .flex()
         .flex_col();
     let project = model.open_project_id(cx).unwrap_or_default();
@@ -879,8 +878,7 @@ impl AppModel {
         if self.active_view() == AppView::Home {
             self.select_view(AppView::Agents, cx);
         }
-        let (_, forced) = crate::context_rail::effective_collapsed(self, window, cx);
-        if !forced && self.context_rail_collapsed(cx) {
+        if self.make_room_for_work_panel(window, cx) && self.context_rail_collapsed(cx) {
             self.set_context_rail_collapsed(false, cx);
         }
         cx.notify();
@@ -923,6 +921,37 @@ impl AppModel {
 
     /// Opens the panel on `tab`. Home has no panel, so the shortcut goes to Workspace first;
     /// a window too narrow for the panel says so instead.
+    /// The panel and the projects do not fit side by side in a small window: what the developer
+    /// asked for last stays. False when the window is too narrow for the panel alone.
+    pub(crate) fn make_room_for_work_panel(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (_, forced) = crate::context_rail::effective_collapsed(self, window, cx);
+        if !forced {
+            return true;
+        }
+        if window.viewport_size().width < crate::sizing::CONTEXT_RAIL_AUTO_COLLAPSE_BELOW {
+            return false;
+        }
+        self.projects_sidebar.user_toggled = true;
+        self.projects_sidebar.open = false;
+        cx.notify();
+        true
+    }
+
+    /// Shows or hides the panel. In a small window where the projects take its place, showing it
+    /// closes them.
+    pub(crate) fn toggle_work_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (_, forced) = crate::context_rail::effective_collapsed(self, window, cx);
+        if forced && self.make_room_for_work_panel(window, cx) {
+            self.set_context_rail_collapsed(false, cx);
+        } else {
+            self.toggle_context_rail(cx);
+        }
+    }
+
     pub(crate) fn open_work_panel_tab(
         &mut self,
         tab: WorkPanelTab,
@@ -932,8 +961,7 @@ impl AppModel {
         if self.active_view() == AppView::Home {
             self.select_view(AppView::Workspace, cx);
         }
-        let (_, forced) = crate::context_rail::effective_collapsed(self, window, cx);
-        if forced {
+        if !self.make_room_for_work_panel(window, cx) {
             self.push_header_notice(
                 crate::session::HeaderNoticeKind::Notice,
                 format!(

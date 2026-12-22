@@ -711,10 +711,10 @@ fn tab(
         .h(px(26.0))
         .overflow_hidden()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(5.0))
         .relative()
-        .pl(px(8.0))
-        .pr(if shown { px(4.0) } else { px(8.0) })
+        .pl(px(6.0))
+        .pr(if shown { px(3.0) } else { px(6.0) })
         .rounded(px(theme::RADIUS_BTN))
         .border_1()
         .border_color(if shown {
@@ -805,9 +805,14 @@ fn dock_title(model: &AppModel, tabs: &[AgentSummary]) -> Option<String> {
     if !pipelines.all(|pipeline| pipeline == Some(first)) {
         return None;
     }
+    run_title(model, first)
+}
+
+/// `Implementation #43`: the run of a pipeline the canvas shows.
+fn run_title(model: &AppModel, pipeline: &str) -> Option<String> {
     let state = &model.pipelines_v4;
-    let tile = state.tile(first)?;
-    let shown = state.shown_execution(first);
+    let tile = state.tile(pipeline)?;
+    let shown = state.shown_execution(pipeline);
     let run = tile
         .executions
         .iter()
@@ -837,7 +842,14 @@ fn expanded_dock(
         .unwrap_or_default();
     // The chip shows only for an older run: the latest needs no way back.
     let place = place.filter(|(index, _)| *index > 1);
-    let title = dock_title(model, tabs);
+    let title = if tabs.is_empty() {
+        model
+            .pipelines_v4
+            .selected_pipeline_id()
+            .and_then(|pipeline| run_title(model, pipeline))
+    } else {
+        dock_title(model, tabs)
+    };
     let named = title.is_some();
     let on_canvas = model.active_view() == AppView::Agents
         && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas;
@@ -857,7 +869,7 @@ fn expanded_dock(
                 div()
                     .debug_selector(|| "agent-dock-pipeline-filter".into())
                     .flex_shrink_0()
-                    .mr(px(8.0))
+                    .mr(px(4.0))
                     .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme::text())
@@ -1051,6 +1063,11 @@ pub(crate) fn agent_follow_control(
         } else {
             theme::accent()
         })
+        .tooltip(crate::widgets::text_tooltip(if following {
+            "The terminal follows whoever has the turn"
+        } else {
+            "Follow whoever has the turn again"
+        }))
         .when(!following, |control| {
             control
                 .cursor_pointer()
@@ -1062,11 +1079,7 @@ pub(crate) fn agent_follow_control(
         } else {
             theme::text_subtle()
         }))
-        .child(if following {
-            "Following"
-        } else {
-            "Follow the turn"
-        })
+        .child(if following { "Following" } else { "Follow" })
         .into_any_element()
 }
 

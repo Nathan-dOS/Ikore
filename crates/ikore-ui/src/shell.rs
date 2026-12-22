@@ -745,7 +745,9 @@ fn top_breadcrumb_line(
     let is_git_repo = model.sky.is_git_repo();
     let sub_item = active_sub_item_label(model, active, cx);
     let has_sub_item = sub_item.is_some();
-    let (_, forced_collapsed) = crate::context_rail::effective_collapsed(model, window, cx);
+    // Too narrow even with the projects closed.
+    let forced_collapsed =
+        window.viewport_size().width < crate::sizing::CONTEXT_RAIL_AUTO_COLLAPSE_BELOW;
     let reveal_opacity = panel_reveal_progress.unwrap_or(1.0);
 
     let separator = || crate::widgets::icon(Icon::ChevronRight, px(11.0), theme::text_subtle());
@@ -1281,7 +1283,8 @@ fn running_pipeline(model: &AppModel, cx: &App) -> Option<crate::pipeline_status
         .filter(|entry| entry.project.id == open)
         .flat_map(|entry| &entry.sessions)
         .filter(|session| {
-            session.kind == SessionKind::Pipeline && session.status == SessionStatus::Running
+            matches!(session.kind, SessionKind::Pipeline | SessionKind::Pulsation)
+                && session.status == SessionStatus::Running
         });
     let session = running.next()?;
     let run = session.run.as_ref()?;

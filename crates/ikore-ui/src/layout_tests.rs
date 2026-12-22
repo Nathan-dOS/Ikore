@@ -8214,6 +8214,22 @@ fn work_panel_tabs_reach_the_project_files_from_any_view(cx: &mut TestAppContext
         (AppView::Workspace, crate::work_panel::WorkPanelTab::Search)
     );
     assert!(visual.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window)));
+    // The projects and the panel do not fit a small window together: the one asked for stays.
+    visual.simulate_resize(size(px(1280.0), px(800.0)));
+    model.update(visual, |m, cx| {
+        m.projects_sidebar.open = true;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let hidden = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            crate::context_rail::effective_collapsed(model.read(cx), window, cx).0
+        })
+    };
+    assert!(hidden(visual));
+    click(visual, "topline-show-panel");
+    assert!(!hidden(visual));
+    assert!(!model.read_with(visual, |m, _| m.projects_sidebar.open));
     // A window too narrow for the panel says so instead of opening it.
     visual.simulate_resize(size(px(960.0), px(640.0)));
     visual.run_until_parked();

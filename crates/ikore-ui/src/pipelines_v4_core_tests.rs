@@ -335,3 +335,50 @@ fn a_run_takes_the_case_the_developer_wrote_and_the_file_stays_the_same(cx: &mut
         );
     });
 }
+
+/// The names the screens and the panel tabs give themselves are the names the core keeps. When
+/// the core did not know one, no session was saved and the app opened from zero.
+#[gpui::test]
+fn the_core_keeps_the_session_of_every_screen_and_every_panel_tab(cx: &mut TestAppContext) {
+    use ikore_core::persistence_service::LoadUiSessionRequest;
+
+    use crate::work_panel::WorkPanelTab;
+
+    let screen = Screen::open(cx, |_, _| {});
+    let mut kept = |view: AppView, tab: WorkPanelTab| {
+        let (core, request) = screen.model.update(screen.visual, |m, cx| {
+            m.work_panel.tab = tab;
+            let mut request = m.session_request(cx).unwrap();
+            request.active_view = view.id().into();
+            (m.core.clone().unwrap(), request)
+        });
+        let project_id = request.project_id.clone();
+        core.persistence()
+            .save_ui_session(request)
+            .unwrap_or_else(|error| panic!("{view:?} with {tab:?}: {error}"));
+        core.persistence()
+            .load_ui_session(LoadUiSessionRequest { project_id })
+            .unwrap()
+            .session
+            .unwrap()
+    };
+    for view in AppView::ALL {
+        let session = kept(view, WorkPanelTab::Execution);
+        assert_eq!(AppView::from_id(&session.active_view), view);
+    }
+    for tab in [
+        WorkPanelTab::Execution,
+        WorkPanelTab::History,
+        WorkPanelTab::Files,
+        WorkPanelTab::Search,
+    ] {
+        let session = kept(AppView::Agents, tab);
+        assert_eq!(
+            session
+                .work_panel_tab
+                .as_deref()
+                .and_then(WorkPanelTab::from_id),
+            Some(tab)
+        );
+    }
+}

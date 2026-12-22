@@ -73,6 +73,8 @@ pub(crate) struct NativeTextInput {
     /// Rows a multiline input grows to before it scrolls internally. Six suits
     /// a chat composer; a field holding a written answer needs more.
     max_rows: usize,
+    /// Takes the height its parent leaves, instead of growing with the text.
+    fills: bool,
     rows: Vec<InputRow>,
     scroll_y: Pixels,
     follow_caret: bool,
@@ -102,6 +104,7 @@ impl NativeTextInput {
             multiline: false,
             enter_inserts_newline: false,
             max_rows: 6,
+            fills: false,
             rows: Vec::new(),
             scroll_y: px(0.0),
             follow_caret: true,
@@ -149,6 +152,12 @@ impl NativeTextInput {
     /// Raises the height cap of a multiline input. No effect single-line.
     pub(crate) fn max_rows(mut self, rows: usize) -> Self {
         self.max_rows = rows.max(1);
+        self
+    }
+
+    /// An editor as tall as its parent, however short the text is. No effect single-line.
+    pub(crate) fn fills(mut self) -> Self {
+        self.fills = true;
         self
     }
 
@@ -583,7 +592,13 @@ impl Render for NativeTextInput {
             .when(self.multiline && self.enter_inserts_newline, |d| {
                 d.key_context("NativeTextInput MultilineEditor").py(px(8.0))
             })
-            .flex_shrink_0()
+            .map(|d| {
+                if self.multiline && self.fills {
+                    d.flex_1().min_h_0()
+                } else {
+                    d.flex_shrink_0()
+                }
+            })
             .w_full()
             .min_w_0()
             .flex()
@@ -601,7 +616,7 @@ impl Render for NativeTextInput {
             } else {
                 theme::border_strong()
             })
-            .bg(theme::canvas())
+            .bg(theme::surface())
             .text_color(theme::text())
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -777,12 +792,15 @@ impl Element for MultilineInputElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, ()) {
         let input = self.input.clone();
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
         style.min_size.width = px(0.0).into();
+        if input.read(cx).fills {
+            style.size.height = relative(1.0).into();
+        }
         let id = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.unwrap_or(match available.width {
                 gpui::AvailableSpace::Definite(width) => width,

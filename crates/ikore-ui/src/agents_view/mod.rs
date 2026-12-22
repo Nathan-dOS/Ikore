@@ -1500,6 +1500,37 @@ mod tests {
             ("canvas layout", include_str!("../agents_canvas/layout.rs")),
             ("pipelines_v4 mod", include_str!("../pipelines_v4/mod.rs")),
             (
+                "pipelines_v4 agent_panel",
+                include_str!("../pipelines_v4/agent_panel.rs"),
+            ),
+            (
+                "pipelines_v4 blocks",
+                include_str!("../pipelines_v4/blocks.rs"),
+            ),
+            ("pipelines_v4 demo", include_str!("../pipelines_v4/demo.rs")),
+            ("pipelines_v4 load", include_str!("../pipelines_v4/load.rs")),
+            ("pipelines_v4 nav", include_str!("../pipelines_v4/nav.rs")),
+            (
+                "pipelines_v4 notices",
+                include_str!("../pipelines_v4/notices.rs"),
+            ),
+            (
+                "pipelines_v4 run_form",
+                include_str!("../pipelines_v4/run_form.rs"),
+            ),
+            (
+                "pipelines_v4 run_panel",
+                include_str!("../pipelines_v4/run_panel.rs"),
+            ),
+            (
+                "pipelines_v4 stage",
+                include_str!("../pipelines_v4/stage.rs"),
+            ),
+            (
+                "pipelines_v4 world",
+                include_str!("../pipelines_v4/world.rs"),
+            ),
+            (
                 "pipelines_v4 actions",
                 include_str!("../pipelines_v4/actions.rs"),
             ),

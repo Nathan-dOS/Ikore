@@ -520,7 +520,7 @@ pub(crate) fn field_control(
                 .rounded_md()
                 .border_1()
                 .border_color(theme::border_strong())
-                .bg(theme::canvas())
+                .bg(theme::surface())
                 .opacity(if enabled { 1.0 } else { 0.55 })
                 .child(
                     canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
