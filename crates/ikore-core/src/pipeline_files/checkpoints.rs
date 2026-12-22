@@ -1382,6 +1382,20 @@ impl PersistenceService {
         Ok(())
     }
 
+    /// Takes back a note the agent never received. A sent one is history and stays (`N121`).
+    pub fn remove_checkpoint_note(&self, note_id: &str) -> Result<(), Error> {
+        let removed = self.connection()?.execute(
+            "DELETE FROM pipeline_checkpoint_notes WHERE id=?1 AND state='unsent' AND batch_id IS NULL",
+            [note_id],
+        )?;
+        if removed == 0 {
+            return Err(Error::Validation(
+                "This note was already sent to the agent.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The line notes of a checkpoint's agent in this execution, sent or not.
     pub fn checkpoint_notes(&self, checkpoint_id: &str) -> Result<Vec<CheckpointNoteView>, Error> {
         let db = self.connection()?;
@@ -1445,7 +1459,9 @@ impl PersistenceService {
     pub fn tick_checkpoint_reminders(&self) -> Result<usize, Error> {
         // A read first: the write lock is taken only while a checkpoint waits.
         let waiting: bool = self.connection()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints WHERE state='pending')",
+            "SELECT EXISTS(SELECT 1 FROM pipeline_checkpoints WHERE state='pending')
+                 OR EXISTS(SELECT 1 FROM checkpoints c JOIN pulsations p ON p.id=c.pulsation_id
+                            WHERE c.status='waiting' AND p.status='checkpoint')",
             [],
             |row| row.get(0),
         )?;
@@ -1497,11 +1513,6 @@ impl PersistenceService {
                 |row| row.get(0),
             )?;
             let file = execution_file(&tx, &execution_id)?;
-            let waited_text = if minutes >= 60 {
-                format!("{} h", minutes / 60)
-            } else {
-                format!("{minutes} min")
-            };
             notify_in(
                 &tx,
                 &project_id,
@@ -1509,10 +1520,11 @@ impl PersistenceService {
                 Some(&id),
                 "checkpoint_waiting",
                 file.silent,
-                &format!(
-                    "The checkpoint of `{}` · `{agent_id}` has waited {waited_text} and holds {} file(s); {waiting} execution(s) wait for them.",
-                    file.name,
-                    held.len()
+                &waiting_text(
+                    &format!("`{}` · `{agent_id}`", file.name),
+                    minutes,
+                    held.len(),
+                    waiting,
                 ),
                 &now_text,
             )?;
@@ -1527,9 +1539,108 @@ impl PersistenceService {
             )?;
             sent += 1;
         }
+        sent += remind_pulsations_in(&tx, now, &now_text)?;
         tx.commit()?;
         Ok(sent)
     }
+}
+
+/// `3 files`, `1 file`: a count with its noun.
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// What a long wait says: who waits, since when, what it holds and who waits for that (`N116`).
+fn waiting_text(who: &str, minutes: i64, files: usize, runs: u32) -> String {
+    let waited = if minutes >= 60 {
+        format!("{} h", minutes / 60)
+    } else {
+        format!("{minutes} min")
+    };
+    let mut text = format!("The checkpoint of {who} has waited {waited}");
+    if files > 0 {
+        text.push_str(&format!(" and holds {}", counted(files, "file")));
+        if runs > 0 {
+            text.push_str(&format!(
+                "; {} {} for them",
+                counted(runs as usize, "execution"),
+                if runs == 1 { "waits" } else { "wait" }
+            ));
+        }
+    }
+    text.push('.');
+    text
+}
+
+/// The same two reminders for the checkpoints of `Implementation` (`N116`). They have no marks
+/// of their own: the reminders already recorded for the checkpoint are the marks.
+fn remind_pulsations_in(
+    tx: &Connection,
+    now: chrono::DateTime<chrono::Utc>,
+    now_text: &str,
+) -> Result<usize, Error> {
+    let waiting: Vec<(String, String, String, String, u64, String)> = tx
+        .prepare(
+            "SELECT c.id, p.id, p.project_id, p.feature_name, COALESCE(p.queue_sequence, 0),
+                    c.created_at
+               FROM checkpoints c JOIN pulsations p ON p.id=c.pulsation_id
+              WHERE c.status='waiting' AND p.status='checkpoint'",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut sent = 0;
+    for (id, pulsation, project_id, name, number, created_at) in waiting {
+        let Ok(created) = chrono::DateTime::parse_from_rfc3339(&created_at) else {
+            continue;
+        };
+        let created = created.with_timezone(&chrono::Utc);
+        let past: Vec<String> = tx
+            .prepare(
+                "SELECT created_at FROM pipeline_notifications
+                  WHERE checkpoint_id=?1 AND kind='checkpoint_waiting'",
+            )?
+            .query_map([&id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let reached = past
+            .iter()
+            .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| (at.with_timezone(&chrono::Utc) - created).num_minutes())
+            .max();
+        let Some(minutes) = REMINDER_MINUTES.into_iter().rev().find(|minutes| {
+            now - created >= chrono::Duration::minutes(*minutes)
+                && reached.is_none_or(|last| last < *minutes)
+        }) else {
+            continue;
+        };
+        let held = files_held(tx, &project_id, &pulsation)?;
+        let runs: u32 = tx.query_row(
+            "SELECT COUNT(DISTINCT execution) FROM write_waiters
+              WHERE project=?1 AND execution<>?2 AND instr(blockers, ?2) > 0",
+            params![project_id, pulsation],
+            |row| row.get(0),
+        )?;
+        notify_in(
+            tx,
+            &project_id,
+            Some(&pulsation),
+            Some(&id),
+            "checkpoint_waiting",
+            false,
+            &waiting_text(&format!("`{name}` #{number}"), minutes, held.len(), runs),
+            now_text,
+        )?;
+        sent += 1;
+    }
+    Ok(sent)
 }
 
 /// The adjustment batch (`N121`): every unsent note on the agent in this execution, with its

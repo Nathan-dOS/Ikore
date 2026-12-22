@@ -136,6 +136,15 @@ pub use project_sessions::{
     PipelineRunSummary, ProjectSessions, SessionAgent, SessionEntry, SessionKind, SessionRun,
     SessionState, SessionStatus,
 };
+#[path = "orchestration/needs_you.rs"]
+mod needs_you;
+pub use needs_you::{
+    ChangedFile, FeatureAsk, Held, LoopFailure, Need, NeedsYouItem, QuotaWait, ReviewSize,
+    WaitingRun,
+};
+#[path = "orchestration/activity_events.rs"]
+mod activity_events;
+pub use activity_events::{ActivityEvent, ActivityKind, EventCursor};
 #[path = "orchestration/serial.rs"]
 mod serial;
 // Reticle P1 with PI-Desktop PD6: what each publication replaced.
@@ -206,6 +215,7 @@ pub(crate) mod project_portrait;
 pub(crate) mod sky_chart;
 #[path = "pipeline_files/star_repair.rs"]
 pub(crate) mod star_repair;
+pub use architecture_rules::{ArchitectureCardView, CardAnswer, CardKind};
 pub use pipeline_checkpoints::{
     CheckpointDecision, CheckpointKind, CheckpointNoteView, CheckpointOutcome, CheckpointQuestion,
     PipelineCheckpointView, PipelineNotification, QuestionChoice,

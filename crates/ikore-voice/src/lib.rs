@@ -8,6 +8,7 @@
 //! the utterance, and short tones ([`earcon`]) report the outcome. Audio is
 //! never stored. This crate knows nothing about notes, projects or the UI:
 //! the host composes it.
+pub mod app_sound;
 pub mod capture;
 pub mod earcon;
 pub mod hotkey;
