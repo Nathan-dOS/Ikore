@@ -737,6 +737,7 @@ pub(super) fn placement(
     c: &CreationRow,
     b: &mut super::FeatureBriefV1,
     errors: &mut Vec<super::FailedCheckV1>,
+    can_ask: bool,
 ) -> Result<Option<String>, Error> {
     use ikore_contracts::forge::{
         AssumptionCategoryV1, BriefAssumptionV1, PlanTaskKindV1, PlanTaskV1,
@@ -854,6 +855,20 @@ pub(super) fn placement(
                 }
                 return Ok(None);
             }
+        }
+        // `I63`: no fourth blocking question; the rest is an assumption to review.
+        if !can_ask {
+            let (o, f) = &options[0];
+            b.assumptions.push(BriefAssumptionV1 {
+                id: "architecture-placement".into(),
+                category: AssumptionCategoryV1::Technical,
+                text: format!("Place the feature in {}.", o.label),
+                reason: format!(
+                    "The conversation's three questions are used; review this location. Host fit: {:?}. {}",
+                    f.mark, o.consequence
+                ),
+            });
+            return Ok(None);
         }
         if encoded.len() > 4000 {
             errors.push(super::check(
