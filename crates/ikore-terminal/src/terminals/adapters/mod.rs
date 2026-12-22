@@ -368,6 +368,8 @@ pub(super) fn build_process_spec(
         ));
     }
     validate_resume_session(request.resume_session_id.as_deref())?;
+    #[cfg(feature = "bench-overrides")]
+    let request = super::bench_effort(request);
     adapter(request.backend).build_process_spec(request)
 }
 

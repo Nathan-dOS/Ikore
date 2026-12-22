@@ -395,6 +395,16 @@ fn main() {
         );
     }
     if let Some(backend) = official_backend {
+        // The benchmark's BB3 delivery: one real edit and one new file in the copy.
+        if stdin.starts_with("Implement the approved plan in this repository.") {
+            assert_eq!(backend, "claude");
+            assert!(args.iter().any(|arg| arg == "acceptEdits"));
+            std::fs::write("src/lib.rs", "pub fn delivered() {}\n").unwrap();
+            std::fs::create_dir_all("crates/extra/src").unwrap();
+            std::fs::write("crates/extra/src/lib.rs", "pub fn added() {}\n").unwrap();
+            emit_official_text(backend, &args, "src/lib.rs crates/extra/src/lib.rs");
+            return;
+        }
         // Feature 28 3E: the default Star Repairer and Sky Charter, over Path C. Each call is
         // counted, so a test proves how many times a default reached its agent.
         if stdin.contains("You are the Star Repairer of Ikore")
@@ -2019,7 +2029,12 @@ fn emit_official_text(backend: &str, args: &[String], text: &str) {
             );
         }
         "claude" => {
-            let observed_model = "claude-haiku-4-5-20251001";
+            // The one-profile benchmark rehearsal reports the model it asked for.
+            let observed_model = if requested_model == "claude-haiku-5-5" {
+                requested_model
+            } else {
+                "claude-haiku-4-5-20251001"
+            };
             println!(
                 "{}",
                 serde_json::json!({"type":"system","subtype":"init","session_id":"fixture-native-session","model":requested_model})
@@ -2032,9 +2047,14 @@ fn emit_official_text(backend: &str, args: &[String], text: &str) {
                 "{}",
                 serde_json::json!({"type":"assistant","message":{"id":"claude-message-1","model":observed_model,"content":[{"type":"text","text":text}]}})
             );
+            let usage_model = if requested_model == "claude-haiku-5-5" {
+                requested_model
+            } else {
+                "claude-fixture"
+            };
             println!(
                 "{}",
-                serde_json::json!({"type":"result","result":text,"session_id":"fixture-native-session","model":observed_model,"modelUsage":{"claude-fixture":{"inputTokens":8,"outputTokens":5,"cacheReadInputTokens":12}}})
+                serde_json::json!({"type":"result","result":text,"session_id":"fixture-native-session","model":observed_model,"modelUsage":{usage_model:{"inputTokens":8,"outputTokens":5,"cacheReadInputTokens":12}}})
             );
         }
         "gemini" => {

@@ -25,7 +25,8 @@ fn unavailable(message: &str) -> IndexError {
 /// Embeddings of the pinned tag from a local Ollama.
 pub struct OllamaEmbeddingProvider {
     client: reqwest::Client,
-    runtime: tokio::runtime::Runtime,
+    /// `None` only while dropping.
+    runtime: Option<tokio::runtime::Runtime>,
     base_url: String,
     model: String,
 }
@@ -52,14 +53,20 @@ impl OllamaEmbeddingProvider {
             .map_err(std::io::Error::other)?;
         Ok(Self {
             client,
-            runtime,
+            runtime: Some(runtime),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             model: model.into(),
         })
     }
 
+    fn runtime(&self) -> Result<&tokio::runtime::Runtime, IndexError> {
+        self.runtime
+            .as_ref()
+            .ok_or_else(|| unavailable("The embedding provider is closing."))
+    }
+
     fn post(&self, path: &str, body: Value) -> Result<Value, IndexError> {
-        self.runtime.block_on(async {
+        self.runtime()?.block_on(async {
             let response = self
                 .client
                 .post(format!("{}{path}", self.base_url))
@@ -78,7 +85,7 @@ impl OllamaEmbeddingProvider {
     }
 
     fn get(&self, path: &str) -> Result<Value, IndexError> {
-        self.runtime.block_on(async {
+        self.runtime()?.block_on(async {
             let response = self
                 .client
                 .get(format!("{}{path}", self.base_url))
@@ -93,6 +100,16 @@ impl OllamaEmbeddingProvider {
                 .await
                 .map_err(|_| unavailable("Ollama sent an unreadable answer."))
         })
+    }
+}
+
+/// The last holder of a Sky app may be an async task, where dropping a runtime
+/// panics; shutting it down in the background does not.
+impl Drop for OllamaEmbeddingProvider {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
     }
 }
 

@@ -302,7 +302,102 @@ mod windows_runner {
         Ok((report, markdown))
     }
 
+    /// One step of the Claude series: `probe`, `forge`, `bb1`, `redo` or `status`.
+    /// `forge` and `bb1` run one cell and stop.
+    fn run_live_claude(
+        action: Option<&str>,
+        flags: &BTreeMap<String, String>,
+    ) -> Result<String, String> {
+        use ikore_test_support::f28_bench::forge::Mode;
+        use ikore_test_support::f28_bench::live_claude as claude;
+
+        let repo_root = repo_root();
+        let default_state = repo_root.join("target").join("f28-live-bench");
+        let state_dir = flags
+            .get("state-dir")
+            .map_or_else(|| default_state.clone(), PathBuf::from);
+        let mode = if flags.contains_key("rehearsal") {
+            Mode::Rehearsal
+        } else {
+            Mode::Measured
+        };
+        if mode == Mode::Rehearsal && (state_dir == default_state || !flags.contains_key("claude"))
+        {
+            return Err("A rehearsal needs its own --state-dir and a --claude fixture.".into());
+        }
+        if mode == Mode::Measured && flags.contains_key("claude") {
+            return Err("A measured run uses the installed claude.".into());
+        }
+        let explicit_candidate = flags.contains_key("candidate");
+        let candidate = match flags.get("candidate") {
+            Some(candidate) => candidate.clone(),
+            None => {
+                let head = std::process::Command::new("git")
+                    .args(["rev-parse", "HEAD"])
+                    .current_dir(&repo_root)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                String::from_utf8_lossy(&head.stdout).trim().to_owned()
+            }
+        };
+        if action == Some("status") {
+            return serde_json::to_string_pretty(&claude::status(&state_dir, &candidate))
+                .map_err(|e| e.to_string());
+        }
+        let run = claude::ClaudeRun {
+            repo_root,
+            state_dir,
+            candidate,
+            wrapper: std::env::current_exe().map_err(|e| e.to_string())?,
+            claude: match flags.get("claude") {
+                Some(path) => PathBuf::from(path),
+                None => claude::find_real_claude()?,
+            },
+            mode,
+            explicit_candidate,
+        };
+        match action {
+            Some("probe") => claude::probe(&run).map(|value| value.to_string()),
+            Some("forge") => {
+                let ledger =
+                    claude::run_forge_cell(&run, flags.get("only").map_or("", String::as_str))?;
+                Ok(format!(
+                    "stopped={:?} missing={:?}",
+                    ledger.stopped,
+                    ledger.missing()
+                ))
+            }
+            Some("bb1") => {
+                let ledger = claude::run_bb1_cell(&run)?;
+                Ok(format!(
+                    "stopped={:?} missing={:?}",
+                    ledger.stopped,
+                    ledger.missing()
+                ))
+            }
+            Some("redo") => {
+                let (Some(cell), Some(reason)) = (flags.get("cell"), flags.get("reason")) else {
+                    return Err("redo needs --cell and --reason.".into());
+                };
+                claude::redo(&run, cell, reason).map(|()| format!("{cell} is pending again."))
+            }
+            _ => Err("usage: f28_bench live-claude <probe|forge|bb1|redo|status>".into()),
+        }
+    }
+
     pub(super) fn run() -> ExitCode {
+        match std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            })
+            .as_deref()
+        {
+            Some("codex") => return ikore_test_support::f28_bench::live_codex::run_codex_shim(),
+            Some("claude") => return ikore_test_support::f28_bench::claude_shim::run_claude_shim(),
+            _ => {}
+        }
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(first) = args.first().cloned() else {
             eprintln!(
@@ -342,6 +437,91 @@ mod windows_runner {
                 }
                 Err(error) => {
                     eprintln!("M4 host failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-bb1" {
+            let state_dir = flags
+                .get("state-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("target").join("f28-live-bench"));
+            let max_cells = flags.get("max-cells").and_then(|v| v.parse::<usize>().ok());
+            return match ikore_test_support::f28_bench::live_codex::run_live_bb1(
+                &repo_root(),
+                &state_dir,
+                max_cells,
+            ) {
+                Ok((ledger, ledger_path)) => {
+                    println!(
+                        "live-bb1 finished: ledger={} stopped={:?} missing={:?}",
+                        ledger_path.display(),
+                        ledger.stopped,
+                        ledger.missing()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-bb1 failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-forge" {
+            let state_dir = flags
+                .get("state-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("target").join("f28-live-bench"));
+            let max_cells = flags.get("max-cells").and_then(|v| v.parse::<usize>().ok());
+            return match ikore_test_support::f28_bench::live_forge::run_live_forge(
+                &repo_root(),
+                &state_dir,
+                max_cells,
+            ) {
+                Ok((ledger, ledger_path)) => {
+                    println!(
+                        "live-forge finished: ledger={} stopped={:?} missing={:?}",
+                        ledger_path.display(),
+                        ledger.stopped,
+                        ledger.missing()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-forge failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-claude" {
+            return match run_live_claude(args.get(1).map(String::as_str), &flags) {
+                Ok(out) => {
+                    println!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-claude failed: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        if first == "live-q49" {
+            let state_dir = flags
+                .get("state-dir")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("target").join("f28-live-bench"));
+            return match ikore_test_support::f28_bench::live_codex::run_live_q49(&state_dir) {
+                Ok((ledger, ledger_path)) => {
+                    println!(
+                        "live-q49 finished: ledger={} stopped={:?} missing={:?}",
+                        ledger_path.display(),
+                        ledger.stopped,
+                        ledger.missing()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("live-q49 failed: {error}");
                     ExitCode::FAILURE
                 }
             };

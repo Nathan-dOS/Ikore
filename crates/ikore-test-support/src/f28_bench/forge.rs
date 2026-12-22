@@ -1,7 +1,9 @@
 //! Local Forge I0 / R1–R4, BB2 and BB3 trial runner. A caller supplies one
 //! isolated, capped delivery per attempt. The runner has no transport, keyring
 //! access or account discovery. Failed trials stay in the denominator.
-use super::consumption::{Budget, CellStatus, FailureKind, Ledger, Next};
+#[cfg(test)]
+use super::consumption::Next;
+use super::consumption::{Budget, CellStatus, FailureKind, Ledger};
 use ikore_contracts::forge::{ArchitectureBaseV1 as Base, FitMarkV1 as Mark};
 use ikore_core::orchestration::ContentSha256;
 use serde::{Deserialize, Serialize};
@@ -199,6 +201,119 @@ pub fn plan(s: &Settings) -> Result<Vec<Trial>, String> {
     Ok(trials)
 }
 
+/// The 51 Forge, BB2 and BB3 cells of the one-profile series (`F28-Q117`), in the order
+/// they run: the gate (one candidate repetition of each seed), three BB2 blocks, BB3, the
+/// I0 control, the other repetitions alternating I0 and candidate, and the other BB2
+/// blocks. BB1 has its own diary. `s.strong` is the only profile.
+pub fn medium_plan(s: &Settings) -> Result<Vec<Trial>, String> {
+    let m: Manifest = serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;
+    if s.candidate.len() != 40
+        || !s.candidate.bytes().all(|b| b.is_ascii_hexdigit())
+        || s.strong != s.light
+        || s.per_attempt == 0
+        || groups().any(|g| !s.budget.per_group_tokens.contains_key(g))
+    {
+        return Err("Pin the candidate, the single profile and the ceilings.".into());
+    }
+    let forge = |cut: &str, seed: &Seed, rep: u32| {
+        let green = seed.id == "F03-greenfield";
+        Trial {
+            id: format!("medium-forge/{cut}/{}/rep{rep}", seed.id),
+            group: "forge".into(),
+            repo: if green {
+                "greenfield".into()
+            } else {
+                m.projects[0].repo.clone()
+            },
+            revision: if green {
+                "v1".into()
+            } else {
+                m.projects[0].rev.clone()
+            },
+            engine: s.candidate.clone(),
+            model: s.strong.clone(),
+            request: seed.request.clone(),
+            answer: seed.answer.clone(),
+            case: None,
+            base: None,
+            route: None,
+            from: None,
+            to: None,
+            path: String::new(),
+            rule: None,
+        }
+    };
+    let scenario_trial = |group: &str, repo: &Project, scenario: &Scenario, base, route| {
+        let suffix = match route {
+            Some(route) => format!("{route:?}"),
+            None => format!("{:?}/{base:?}", scenario.case),
+        };
+        Trial {
+            id: format!("medium-{group}/{}/{suffix}", repo.repo),
+            group: group.into(),
+            repo: repo.repo.clone(),
+            revision: repo.rev.clone(),
+            engine: s.candidate.clone(),
+            model: s.strong.clone(),
+            request: scenario.request.clone(),
+            answer: "Preserve the public behavior outside the stated request.".into(),
+            case: Some(scenario.case),
+            base: Some(base),
+            route,
+            from: Some(scenario.from.clone()),
+            to: scenario.to.clone(),
+            path: scenario.path.clone(),
+            rule: scenario.rule.clone(),
+        }
+    };
+    let first_blocks = [
+        ("Nathan-dOS/Ikore", Case::Breaks),
+        ("sindresorhus/ky", Case::Extends),
+        ("pallets/click", Case::Fits),
+    ];
+    let block = |repo: &Project, scenario: &Scenario| {
+        [Base::A, Base::B, Base::C].map(|base| scenario_trial("bb2", repo, scenario, base, None))
+    };
+
+    let mut trials = Vec::new();
+    trials.extend(m.forge.iter().map(|seed| forge("R4", seed, 1)));
+    for (name, case) in first_blocks {
+        let repo = m.projects.iter().find(|p| p.repo == name);
+        let scenario = repo.and_then(|r| r.seeds.iter().find(|x| x.case == case));
+        let (Some(repo), Some(scenario)) = (repo, scenario) else {
+            return Err(format!("The corpus lacks {name} {case:?}."));
+        };
+        trials.extend(block(repo, scenario));
+    }
+    for repo in &m.projects {
+        for scenario in repo.seeds.iter().filter(|x| x.case == Case::Breaks) {
+            for route in [Route::Fast, Route::Full] {
+                trials.push(scenario_trial("bb3", repo, scenario, Base::A, Some(route)));
+            }
+        }
+    }
+    trials.extend(m.forge.iter().map(|seed| forge("I0", seed, 1)));
+    for rep in 2..=3 {
+        for seed in &m.forge {
+            trials.push(forge("I0", seed, rep));
+            trials.push(forge("R4", seed, rep));
+        }
+    }
+    for repo in &m.projects {
+        for scenario in &repo.seeds {
+            if !first_blocks.contains(&(repo.repo.as_str(), scenario.case)) {
+                trials.extend(block(repo, scenario));
+            }
+        }
+    }
+    if trials.len() != 51
+        || trials.iter().map(|t| &t.id).collect::<BTreeSet<_>>().len() != trials.len()
+    {
+        return Err("Incomplete or duplicate series.".into());
+    }
+    Ok(trials)
+}
+
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Reach {
     pub files: BTreeSet<String>,
@@ -386,9 +501,46 @@ pub(super) fn committed(l: &Ledger, group: Option<&str>, limit: u64) -> u64 {
 pub fn execute(
     path: &Path,
     s: &Settings,
+    driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
+) -> Result<Ledger, String> {
+    execute_bounded(path, s, None, driver)
+}
+
+/// Same as [`execute`], optionally stopping cleanly after `max_cells` executed cells without
+/// marking the next pending cell as failed or setting `stopped`.
+pub fn execute_bounded(
+    path: &Path,
+    s: &Settings,
+    max_cells: Option<usize>,
+    driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
+) -> Result<Ledger, String> {
+    execute_bounded_filtered(path, s, max_cells, |_| true, driver)
+}
+
+/// Same as [`execute_bounded`], executing only pending cells matching `allow` while leaving
+/// excluded cells (such as historical cuts whose pinned binaries are not installed in the current
+/// checkout) untouched as `Pending` (`attempts == 0`) so a future worktree run can execute them in
+/// the exact same ledger without fake reservations or substitution.
+pub fn execute_bounded_filtered(
+    path: &Path,
+    s: &Settings,
+    max_cells: Option<usize>,
+    allow: impl Fn(&Trial) -> bool,
+    driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
+) -> Result<Ledger, String> {
+    execute_plan(path, s, plan(s)?, max_cells, allow, driver)
+}
+
+/// The same executor over an explicit plan, for a series whose matrix is not the frozen
+/// 111-cell one (`medium_plan`). The diary is bound to the plan and settings.
+pub fn execute_plan(
+    path: &Path,
+    s: &Settings,
+    trials: Vec<Trial>,
+    max_cells: Option<usize>,
+    allow: impl Fn(&Trial) -> bool,
     mut driver: impl FnMut(&Trial, u64) -> Result<Measured, FailureKind>,
 ) -> Result<Ledger, String> {
-    let trials = plan(s)?;
     // A stable, OS-owned lock covers every rename, driver call and receipt.
     // A process exit releases it, so only an abandoned Running cell is replayed.
     let mut lock_path = path.as_os_str().to_owned();
@@ -403,15 +555,73 @@ pub fn execute(
     lock.try_lock()
         .map_err(|_| "Another executor holds this measurement ledger.".to_owned())?;
     let mut ledger = open(path, s, &trials)?;
+    let mut executed = 0usize;
     loop {
+        if max_cells.is_some_and(|cap| executed >= cap) {
+            ledger.save(path)?;
+            return Ok(ledger);
+        }
+        if ledger.stopped.is_some() {
+            ledger.save(path)?;
+            return Ok(ledger);
+        }
+        if committed(&ledger, None, s.per_attempt) >= ledger.budget.total_tokens {
+            ledger.stopped = Some("The token budget of the authorization is spent.".to_owned());
+            ledger.save(path)?;
+            return Ok(ledger);
+        }
         let before = ledger.clone();
-        let id = match ledger.next_cell() {
-            Next::Run(id) | Next::Repeat(id) => id,
-            Next::Stop(_) | Next::Finished => {
+        // Always resolve any interrupted Running cell first, identically to `Ledger::next_cell`.
+        let id = if let Some(idx) = ledger
+            .cells
+            .iter()
+            .position(|c| c.status == CellStatus::Running)
+        {
+            if ledger.cells[idx].attempts >= 2 {
+                ledger.cells[idx].status = CellStatus::Failed {
+                    kind: FailureKind::Other,
+                    detail: "Interrupted twice: not tried a third time.".into(),
+                };
                 ledger.save(path)?;
-                return Ok(ledger);
+                continue;
+            }
+            ledger.cells[idx].attempts += 1;
+            ledger.cells[idx].id.clone()
+        } else {
+            let group_spent: BTreeMap<String, u64> = ledger
+                .cells
+                .iter()
+                .map(|c| {
+                    (
+                        c.group.clone(),
+                        committed(&ledger, Some(&c.group), s.per_attempt),
+                    )
+                })
+                .collect();
+            let candidate = ledger.cells.iter().position(|c| {
+                c.status == CellStatus::Pending
+                    && trials.iter().find(|t| t.id == c.id).is_some_and(&allow)
+                    && ledger
+                        .budget
+                        .per_group_tokens
+                        .get(&c.group)
+                        .is_none_or(|limit| {
+                            group_spent.get(&c.group).copied().unwrap_or(0) < *limit
+                        })
+            });
+            match candidate {
+                Some(idx) => {
+                    ledger.cells[idx].status = CellStatus::Running;
+                    ledger.cells[idx].attempts += 1;
+                    ledger.cells[idx].id.clone()
+                }
+                None => {
+                    ledger.save(path)?;
+                    return Ok(ledger);
+                }
             }
         };
+        executed += 1;
         let trial = trials
             .iter()
             .find(|t| t.id == id)

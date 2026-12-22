@@ -813,12 +813,18 @@ fn parse_json_answer<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, ser
         Ok(value) => Ok(value),
         Err(direct_error) => {
             let fenced = answer_json(raw);
-            if fenced != trimmed
-                && let Ok(value) = serde_json::from_str::<T>(fenced)
-            {
-                return Ok(value);
+            if fenced == trimmed {
+                return Err(direct_error);
             }
-            Err(direct_error)
+            // The agent answered with a block: say what is wrong inside it, not that the
+            // prose around it is not JSON. A bare object keeps its own error.
+            serde_json::from_str::<T>(fenced).map_err(|fenced_error| {
+                if trimmed.starts_with('{') {
+                    direct_error
+                } else {
+                    fenced_error
+                }
+            })
         }
     }
 }
@@ -1321,6 +1327,17 @@ impl PersistenceService {
                         "\nThe project has no code yet: start with foundation tasks (wave 0).\n",
                     );
                 }
+                // The reviewer sends back a plan over this limit, so its author knows it.
+                let version = crate::orchestration::PipelineVersion::for_new_batch(
+                    Self::composition_settings_for(&db, &creation.project_id)?.enabled,
+                );
+                let limit = crate::feature_forge::batch_budget::batch_char_limit(
+                    version,
+                    PersistenceService::runtime_config_from(&db)?.context_chars_limit,
+                );
+                text.push_str(&format!(
+                    "\n### Batch size\nThe host measures the frozen Brief and every task together against one batch of {limit} characters. Keep task descriptions and local criteria short, and do not add tasks the Brief does not need.\n"
+                ));
             }
             PRUMO => {
                 let Some((brief_version, brief, _)) =
@@ -1810,10 +1827,15 @@ impl PersistenceService {
             |row| row.get(0),
         )?;
         let root = Path::new(&root_str);
+        // The refusal goes back to the agent, so it names the forms that pass.
+        const ACCEPTED: &str = "Use the relative path of an existing workspace file, an id starting `star_`, `con_` or `seed:`, or an empty list.";
         for source in &brief.sources {
             let trimmed = source.trim();
             if trimmed.is_empty() {
-                failures.push(check("sources", "An entry in `sources` is empty."));
+                failures.push(check(
+                    "sources",
+                    format!("An entry in `sources` is empty. {ACCEPTED}"),
+                ));
                 continue;
             }
             if trimmed.starts_with("star_")
@@ -1825,7 +1847,7 @@ impl PersistenceService {
             match crate::orchestration::RelativeSourcePath::new(trimmed) {
                 Err(_) => failures.push(check(
                     "sources",
-                    format!("Source `{trimmed}` is not a safe workspace-relative path."),
+                    format!("Source `{trimmed}` is not a safe workspace-relative path. {ACCEPTED}"),
                 )),
                 Ok(rel) => {
                     if crate::feature_forge::validate_destination_path(root, rel.as_str()).is_err()
@@ -1836,7 +1858,7 @@ impl PersistenceService {
                     {
                         failures.push(check(
                             "sources",
-                            format!("Source `{trimmed}` does not exist in the workspace or is not readable."),
+                            format!("Source `{trimmed}` does not exist in the workspace or is not readable. {ACCEPTED}"),
                         ));
                     }
                 }

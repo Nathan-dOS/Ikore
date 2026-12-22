@@ -29,6 +29,7 @@ use super::{PersistenceService, PersistenceServiceError as Error};
 use crate::custom_pipelines::prompt;
 use crate::exchange::render::{PROVENANCE_LEGEND, render_for_model};
 use crate::host::policy::{JobOrigin, resolve_agent_runtime_policy};
+use crate::orchestration::panic_guard::catching_panics;
 use crate::pipeline_files::execution::{
     ArtifactView, ExecutionStatus, ExecutionTrigger, NodeOutputs, NodeRunView, NodeStatus,
     PipelineExecutionView, StartPipelineOutcome, StartPipelineRequest, output_contract,
@@ -45,6 +46,18 @@ pub(crate) const NODE_SLOT_PREFIX: &str = "pipeline-node:";
 /// Cancellation-registry key of a running node.
 fn node_cancellation_key(node_run_id: &str) -> String {
     format!("{NODE_SLOT_PREFIX}{node_run_id}")
+}
+
+#[cfg(test)]
+#[path = "engine_panic_tests.rs"]
+mod panic_tests;
+
+/// A node whose task panicked fails like any other, so its slot is released.
+fn panicked_answer(error: String) -> NodeAnswer {
+    NodeAnswer::Failed {
+        error,
+        terminal_run_id: None,
+    }
 }
 
 const INTERRUPTED: &str = "The app closed while this agent ran.";
@@ -964,7 +977,7 @@ impl PersistenceService {
                 reason: reason.clone(),
             }
         } else {
-            let work = self.answer_pipeline_node(&claim, &token);
+            let work = catching_panics(self.answer_pipeline_node(&claim, &token));
             tokio::pin!(work);
             tokio::select! {
                 answer = &mut work => answer,
@@ -973,15 +986,20 @@ impl PersistenceService {
                     work.await
                 }
             }
+            .unwrap_or_else(panicked_answer)
         };
         // The host's own checks after the delivery are not the agent's time (`N217`).
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let answer = match guard {
-            Ok(_) => self.judge_pipeline_answer(&claim, answer, &token).await,
+            Ok(_) => catching_panics(self.judge_pipeline_answer(&claim, answer, &token))
+                .await
+                .unwrap_or_else(panicked_answer),
             Err(_) => answer,
         };
         // The app's defaults: the host judges each Star or symbol and publishes (`F28 3E`).
-        let answer = self.settle_default_answer(&claim, answer).await;
+        let answer = catching_panics(self.settle_default_answer(&claim, answer))
+            .await
+            .unwrap_or_else(panicked_answer);
         self.unregister_job_cancellation(&key);
         let stopping = shutdown.is_cancelled();
         let service = self.clone();
@@ -1430,6 +1448,8 @@ impl PersistenceService {
         claim: &NodeClaim,
         token: &CancellationToken,
     ) -> NodeAnswer {
+        #[cfg(test)]
+        self.panic_if_injected(claim.agent.id.as_str());
         if token.is_cancelled() {
             return NodeAnswer::Cancelled;
         }

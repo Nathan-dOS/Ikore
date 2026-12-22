@@ -4115,3 +4115,9 @@ mod story_tests;
 
 #[path = "create_feature_architecture_tests.rs"]
 mod architecture_tests;
+
+#[path = "create_feature_sources_tests.rs"]
+mod sources_tests;
+
+#[path = "create_feature_hints_tests.rs"]
+mod hints_tests;
