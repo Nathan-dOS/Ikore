@@ -604,6 +604,8 @@ pub struct AppModel {
     pub(crate) command_history: Vec<crate::shell_commands::UiCommandReceipt>,
     /// Env-gated offline visual QA driver (`4A.5`).
     pub(crate) visual_qa: Option<crate::visual_qa::VisualQaSession>,
+    /// Unified v4 `Pipelines` screen state (`4B`: Canvas, Terminals, Resources, Prompt Editor, Skills Chest).
+    pub(crate) pipelines_v4: crate::pipelines_v4::PipelinesV4State,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -652,6 +654,7 @@ impl AppModel {
             .detach();
         model.restore_last_session(cx);
         model.hydrate_ui_preferences();
+        model.hydrate_pipelines_v4_local_state(cx);
         model.performance_probe = crate::performance::start_probe();
         model.visual_qa = crate::visual_qa::VisualQaSession::from_environment();
         model
@@ -1182,6 +1185,7 @@ impl AppModel {
             project_places: HashMap::new(),
             command_history: Vec::new(),
             visual_qa: None,
+            pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -1312,7 +1316,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_shell_single_page);
-            let updates = if shell_single_page {
+            let pipelines_v4_scale = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_pipelines_v4_scale);
+            let updates = if pipelines_v4_scale {
+                crate::performance_pipelines_v4::apply(self, frame, cx)
+            } else if shell_single_page {
                 crate::performance_shell::apply(self, frame, cx)
             } else if agents_canvas {
                 crate::performance_agents_canvas::apply(self, frame, cx)
@@ -1454,6 +1464,9 @@ impl AppModel {
                 self.hydrate_chat_project(project_id, active_conversation, cx);
             }
         }
+        if view != AppView::Agents {
+            self.drop_pipelines_resource_view();
+        }
         match view {
             AppView::Pulsations => {
                 self.refresh_pulsation_usage(cx);
@@ -1478,7 +1491,15 @@ impl AppModel {
             AppView::Vault if self.sky.vault_section == crate::sky::VaultSection::Sky => {
                 self.refresh_sky_overview(cx);
             }
-            AppView::Agents => self.refresh_agents(cx),
+            AppView::Agents => {
+                self.refresh_agents(cx);
+                if self.pipelines_v4.tiles.is_empty() {
+                    self.refresh_pipelines_v4(cx);
+                }
+                if self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Resources {
+                    self.open_pipelines_resource_view(cx);
+                }
+            }
             AppView::Logs => self.refresh_logs(cx),
             AppView::Home => self.refresh_home_stats(false, cx),
             _ => {}
@@ -1494,6 +1515,13 @@ impl AppModel {
         match self.active_view {
             AppView::Pulsations => self.pulsations.read(cx).active_id(),
             AppView::Agents => {
+                if let crate::pipelines_v4::PipelinesZoom::InsidePipeline {
+                    execution_id: Some(id),
+                    ..
+                } = &self.pipelines_v4.zoom
+                {
+                    return Some(id.clone());
+                }
                 let agents = self.agents.read(cx);
                 let pipeline_id = agents.selected_pipeline.as_deref().or(
                     match agents.selected_agent.as_ref() {
@@ -8888,7 +8916,12 @@ impl AppModel {
         self.event_resync_pending = false;
         self.needs_resync = false;
         match self.active_view {
-            AppView::Agents => self.refresh_agents(cx),
+            AppView::Agents => {
+                self.refresh_agents(cx);
+                if self.pipelines_v4.tiles.is_empty() {
+                    self.refresh_pipelines_v4(cx);
+                }
+            }
             AppView::Forge => self.refresh_forge(cx),
             AppView::Notes => self.refresh_notes(cx),
             AppView::Canvas => self.refresh_canvas(cx),
@@ -9211,8 +9244,15 @@ impl AppModel {
         self.refresh_forge(cx);
         // Recover committed drawing mirrors even when the restored view is not Canvas.
         self.refresh_canvas(cx);
+        self.reset_pipelines_v4_for_project_switch(cx);
         match active_view {
-            AppView::Agents => self.refresh_agents(cx),
+            AppView::Agents => {
+                self.refresh_agents(cx);
+                self.refresh_pipelines_v4(cx);
+                if self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Resources {
+                    self.open_pipelines_resource_view(cx);
+                }
+            }
             AppView::Logs => self.refresh_logs(cx),
             AppView::Home => self.refresh_home_stats(true, cx),
             _ => {}

@@ -31,6 +31,11 @@ pub(crate) enum VisualQaScenario {
     ShellPalette,
     ShellCollapsedPanel,
     ShellHome,
+    PipelinesOverview,
+    PipelinesInside,
+    PipelinesAgentEditor,
+    PipelinesTerminals,
+    PipelinesResources,
 }
 
 impl VisualQaScenario {
@@ -41,6 +46,11 @@ impl VisualQaScenario {
             "4a-palette" | "4a-shell-palette" => Some(Self::ShellPalette),
             "4a-collapsed" | "4a-shell-collapsed" => Some(Self::ShellCollapsedPanel),
             "4a-home" | "4a-shell-home" => Some(Self::ShellHome),
+            "4b-overview" | "demo-4b" => Some(Self::PipelinesOverview),
+            "4b-inside" => Some(Self::PipelinesInside),
+            "4b-agent-editor" => Some(Self::PipelinesAgentEditor),
+            "4b-terminals" => Some(Self::PipelinesTerminals),
+            "4b-resources" => Some(Self::PipelinesResources),
             _ => None,
         }
     }
@@ -52,6 +62,11 @@ impl VisualQaScenario {
             Self::ShellPalette => "4a-palette",
             Self::ShellCollapsedPanel => "4a-collapsed",
             Self::ShellHome => "4a-home",
+            Self::PipelinesOverview => "4b-overview",
+            Self::PipelinesInside => "4b-inside",
+            Self::PipelinesAgentEditor => "4b-agent-editor",
+            Self::PipelinesTerminals => "4b-terminals",
+            Self::PipelinesResources => "4b-resources",
         }
     }
 }
@@ -436,6 +451,81 @@ impl AppModel {
                 VisualQaScenario::ShellHome => {
                     self.projects_sidebar.open = false;
                     self.select_view(AppView::Home, cx);
+                }
+                VisualQaScenario::PipelinesOverview => {
+                    self.projects_sidebar.open = true;
+                    self.set_context_rail_collapsed(false, cx);
+                    self.seed_pipelines_v4_prototype_fixture(true, cx);
+                    self.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Canvas, cx);
+                    self.select_view(AppView::Agents, cx);
+                }
+                VisualQaScenario::PipelinesInside => {
+                    self.projects_sidebar.open = false;
+                    self.set_context_rail_collapsed(false, cx);
+                    self.seed_pipelines_v4_prototype_fixture(true, cx);
+                    self.select_view(AppView::Agents, cx);
+                    self.open_pipeline_in_v4(
+                        "implementation".into(),
+                        Some("exec-43".into()),
+                        1200.0,
+                        cx,
+                    );
+                    // Snap flight end for crisp deterministic screenshot.
+                    self.pipelines_v4.flight = None;
+                    self.pipelines_v4.camera_zoom = 1.0;
+                    self.pipelines_v4.camera_pan = [0.0, 0.0];
+                }
+                VisualQaScenario::PipelinesAgentEditor => {
+                    self.projects_sidebar.open = false;
+                    self.set_context_rail_collapsed(false, cx);
+                    self.seed_pipelines_v4_prototype_fixture(true, cx);
+                    self.select_view(AppView::Agents, cx);
+                    self.open_pipeline_in_v4(
+                        "implementation".into(),
+                        Some("exec-43".into()),
+                        1200.0,
+                        cx,
+                    );
+                    self.pipelines_v4.flight = None;
+                    self.pipelines_v4.camera_zoom = 1.0;
+                    self.pipelines_v4.camera_pan = [0.0, 0.0];
+                    self.open_v4_agent_inspector(
+                        "implementation".into(),
+                        "coder".into(),
+                        Some(window),
+                        cx,
+                    );
+                    if let Some(ed) = self.pipelines_v4.instructions_editor.as_mut() {
+                        ed.skills_drawer_open = true;
+                    }
+                }
+                VisualQaScenario::PipelinesTerminals => {
+                    self.projects_sidebar.open = true;
+                    self.set_context_rail_collapsed(true, cx);
+                    self.seed_pipelines_v4_prototype_fixture(true, cx);
+                    self.select_view(AppView::Agents, cx);
+                    self.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Terminals, cx);
+                }
+                VisualQaScenario::PipelinesResources => {
+                    self.projects_sidebar.open = true;
+                    self.set_context_rail_collapsed(true, cx);
+                    self.seed_pipelines_v4_prototype_fixture(true, cx);
+                    self.select_view(AppView::Agents, cx);
+                    self.select_pipelines_tab(crate::pipelines_v4::PipelinesTab::Resources, cx);
+                    // Preserve real OS telemetry while showing representative execution owners in QA screenshots.
+                    let sample = crate::pipelines_v4::actions::offline_sample_resource_snapshot();
+                    if let Some(snap) = self.pipelines_v4.resource_snapshot.as_mut() {
+                        if snap.light.owners.is_empty() {
+                            snap.light.owners = sample.light.owners;
+                            snap.light.active_cli_units = sample.light.active_cli_units;
+                            snap.light.global_cli_cap = sample.light.global_cli_cap;
+                        }
+                        if snap.external_owners.len() <= 1 {
+                            for extra in sample.external_owners.into_iter().skip(1) {
+                                snap.external_owners.push(extra);
+                            }
+                        }
+                    }
                 }
             }
             window.request_animation_frame();

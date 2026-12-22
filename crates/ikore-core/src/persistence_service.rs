@@ -86,6 +86,12 @@ mod cleanup;
 mod composition_cargo_validation;
 #[path = "orchestration/composition/host_coordinator.rs"]
 mod composition_coordinator;
+#[path = "orchestration/composition/human_edit_approve.rs"]
+mod composition_human_edit_approve;
+pub use composition_human_edit_approve::{
+    EditAndApproveStagedCandidateOutcome, EditAndApproveStagedCandidateRequest,
+    StagedCandidateFile, StagedFileEdit,
+};
 #[path = "orchestration/composition/host_persistence.rs"]
 mod composition_persistence;
 #[path = "orchestration/composition/host_recovery_context.rs"]

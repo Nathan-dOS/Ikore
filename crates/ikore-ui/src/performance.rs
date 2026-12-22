@@ -21,6 +21,9 @@ enum BenchmarkScenario {
     /// Feature 28 Sublayer 4A (`ADR-039`): single-page shell transitions with
     /// 3 projects / 15 executions alternating state in the Projects sidebar.
     ShellSinglePage,
+    /// Feature 28 Sublayer 4B (`ADR-039`): unified Pipelines screen at scale
+    /// (15 pipelines / ~120 blocks, thumbnails, overlay arrows, zoom flights).
+    PipelinesV4Scale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -31,6 +34,7 @@ impl BenchmarkScenario {
             "agent-dock-streams" => Some(Self::AgentDock),
             "agents-canvas-physics" => Some(Self::AgentsCanvas),
             "shell-single-page" => Some(Self::ShellSinglePage),
+            "pipelines-v4-scale" => Some(Self::PipelinesV4Scale),
             _ => None,
         }
     }
@@ -42,6 +46,7 @@ impl BenchmarkScenario {
             Self::AgentDock => "agent-dock-streams",
             Self::AgentsCanvas => "agents-canvas-physics",
             Self::ShellSinglePage => "shell-single-page",
+            Self::PipelinesV4Scale => "pipelines-v4-scale",
         }
     }
 
@@ -49,7 +54,11 @@ impl BenchmarkScenario {
     fn streams(self) -> bool {
         matches!(
             self,
-            Self::ThreeStreams | Self::AgentDock | Self::AgentsCanvas | Self::ShellSinglePage
+            Self::ThreeStreams
+                | Self::AgentDock
+                | Self::AgentsCanvas
+                | Self::ShellSinglePage
+                | Self::PipelinesV4Scale
         )
     }
 }
@@ -170,6 +179,11 @@ impl FrameLatencyProbe {
     /// The workload drives the v4 single-page shell + 3 projects / 15 executions (`4A`).
     pub(crate) fn drives_shell_single_page(&self) -> bool {
         self.scenario == BenchmarkScenario::ShellSinglePage
+    }
+
+    /// The workload drives the v4 Pipelines screen at 15 pipelines / 120 blocks (`4B`).
+    pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {
+        self.scenario == BenchmarkScenario::PipelinesV4Scale
     }
 
     pub(crate) fn fixture_frame(&mut self) -> Option<u64> {

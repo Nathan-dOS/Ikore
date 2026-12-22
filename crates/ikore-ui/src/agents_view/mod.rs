@@ -304,7 +304,14 @@ fn archived_panel(
         .into_any_element()
 }
 
-pub(crate) fn agents_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+pub(crate) fn agents_panel(
+    model: &mut AppModel,
+    window: &mut gpui::Window,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    if model.pipelines_v4.has_v4_workspace() {
+        return crate::pipelines_v4::canvas_view::pipelines_screen(model, window, cx);
+    }
     let agents = model.agents.read(cx);
     let loading = agents.loading;
     let busy = agents.busy;
@@ -1491,6 +1498,27 @@ mod tests {
             ("canvas", include_str!("../agents_canvas/mod.rs")),
             ("canvas paint", include_str!("../agents_canvas/paint.rs")),
             ("canvas layout", include_str!("../agents_canvas/layout.rs")),
+            ("pipelines_v4 mod", include_str!("../pipelines_v4/mod.rs")),
+            (
+                "pipelines_v4 actions",
+                include_str!("../pipelines_v4/actions.rs"),
+            ),
+            (
+                "pipelines_v4 canvas",
+                include_str!("../pipelines_v4/canvas_view.rs"),
+            ),
+            (
+                "pipelines_v4 thumb",
+                include_str!("../pipelines_v4/thumb.rs"),
+            ),
+            (
+                "pipelines_v4 terminals",
+                include_str!("../pipelines_v4/terminals_tab.rs"),
+            ),
+            (
+                "pipelines_v4 resources",
+                include_str!("../pipelines_v4/resources_tab.rs"),
+            ),
         ];
         // Spelled apart, so this test does not find itself.
         let words = [

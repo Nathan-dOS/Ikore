@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Sublayer 4B | [Unified Pipelines screen, N303 thumbnails, Instructions editor + Skills Chest, F28-Q56/Q58, Visual QA, and ADR-039 scale validation](f28-4b-validation-2026-12-21.md) |
 | Feature 28 Sublayer 4A | [Common shell, themes, motion engine, unified icons, visual QA, and ADR-039 validation](f28-4a-validation-2026-12-21.md) |
 | Feature 28 Sublayer 3C | [Durable pipeline checkpoints, line notes, reminders and the Visualizer](f28-3c-checkpoints-2026-12-17.md) |
 | Feature 28 Sublayer 3D | [Schedules, action nodes, linked pipelines and the Sky matrix](f28-3d-schedules-actions-and-linked-pipelines-2026-12-18.md) |

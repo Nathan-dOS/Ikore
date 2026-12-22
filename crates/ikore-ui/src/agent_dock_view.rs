@@ -361,16 +361,35 @@ pub(crate) fn dock(
         return None;
     }
     let mode = model.agent_dock.effective_mode(body);
+    let active_v4_pipeline = (model.active_view() == AppView::Agents
+        && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas)
+        .then(|| {
+            model
+                .pipelines_v4
+                .selected_pipeline_id()
+                .map(str::to_string)
+        })
+        .flatten();
     let tabs = model
         .agent_dock
         .tabs()
         .iter()
+        .filter(|agent| match (&active_v4_pipeline, agent) {
+            (Some(pid), AgentIdentifier::PipelineStep { pipeline_id, .. }) => pipeline_id == pid,
+            (Some(pid), AgentIdentifier::Canonical(_)) => pid == "implementation",
+            (Some(_), _) => false,
+            (None, _) => true,
+        })
         .map(|agent| summarize(model, agent, cx))
         .collect::<Vec<_>>();
     let shown = model
         .agent_dock
         .shown()
-        .map(|agent| summarize(model, &agent, cx));
+        .filter(|shown_agent| {
+            active_v4_pipeline.is_none() || tabs.iter().any(|t| &t.agent == shown_agent)
+        })
+        .map(|agent| summarize(model, &agent, cx))
+        .or_else(|| tabs.first().map(|t| summarize(model, &t.agent, cx)));
     let expanded = mode == DockMode::Expanded && model.agent_dock.has_runs();
     let height = if expanded {
         px(model.agent_dock.expanded_height(body))
@@ -773,6 +792,53 @@ fn expanded_dock(
                             )),
                     )
                 }),
+        )
+        .when_some(
+            (model.active_view() == AppView::Agents
+                && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas)
+                .then(|| {
+                    model
+                        .pipelines_v4
+                        .selected_pipeline_id()
+                        .map(str::to_string)
+                })
+                .flatten(),
+            |header, pid| {
+                let title = model
+                    .pipelines_v4
+                    .tile(&pid)
+                    .map(|t| t.title.clone())
+                    .unwrap_or(pid);
+                header
+                    .child(
+                        div()
+                            .id("agent-dock-pipeline-filter")
+                            .debug_selector(|| "agent-dock-pipeline-filter".into())
+                            .flex_shrink_0()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme::border())
+                            .bg(theme::surface_raised())
+                            .text_size(px(10.0))
+                            .text_color(theme::text_muted())
+                            .child(format!("Pipeline · {title}")),
+                    )
+                    .child(crate::widgets::btn(
+                        "agent-dock-all-terminals",
+                        "All terminals",
+                        crate::widgets::ButtonVariant::Ghost,
+                        true,
+                        cx,
+                        |model, cx| {
+                            model.select_pipelines_tab(
+                                crate::pipelines_v4::PipelinesTab::Terminals,
+                                cx,
+                            );
+                        },
+                    ))
+            },
         )
         .when_some(chip, |header, label| {
             header.child(switch_chip("agent-dock-switch-chip", &label, cx))
