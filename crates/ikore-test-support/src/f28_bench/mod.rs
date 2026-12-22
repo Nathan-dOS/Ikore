@@ -10,9 +10,11 @@
 
 pub mod baseline;
 pub mod bb1;
+pub mod claude_shim;
 pub mod consumption;
 pub mod forge;
 pub mod limits;
+pub mod live_claude;
 pub mod live_codex;
 pub mod live_forge;
 pub mod m1_database;

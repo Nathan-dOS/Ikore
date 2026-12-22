@@ -22,7 +22,7 @@ use ikore_contracts::architecture::{
 use ikore_core::persistence_service::{
     ChargeStartOutcome, ChargeState, CreateProjectRequest, PersistenceService,
 };
-use ikore_core::terminals::{CliBackend, TerminalService};
+use ikore_core::terminals::TerminalService;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +32,7 @@ use super::bb1;
 use super::consumption::{Budget, CellStatus, FailureKind, Ledger, Next};
 use super::forge::Mode;
 use super::limits;
+use super::live_forge::{BenchAgent, CODEX_AGENT};
 use crate::{FixedEmbeddingGateway, MemoryCredentialStore};
 
 /// Authorized global token ceiling across all five measurement groups (`F28-Q39` / `F28-Q49`).
@@ -891,7 +892,7 @@ impl Drop for CodexShimGuard {
 // TerminalService, SkyApp, project_charge and Teodolito.
 // ---------------------------------------------------------------------------
 
-fn git_cmd(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_cmd(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -906,10 +907,11 @@ fn git_cmd(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-fn prepare_bb1_repo(
+pub(crate) fn prepare_bb1_repo(
     source_repo: &Path,
     dest: &Path,
     copy_observatory_from: Option<&Path>,
+    commit: &str,
 ) -> Result<String, String> {
     if dest.exists() {
         let _ = std::fs::remove_dir_all(dest);
@@ -922,7 +924,7 @@ fn prepare_bb1_repo(
             "--format=tar",
             "-o",
             &tar_path.to_string_lossy(),
-            CANDIDATE_COMMIT,
+            commit,
         ])
         .current_dir(source_repo)
         .status()
@@ -960,7 +962,7 @@ fn prepare_bb1_repo(
     git_cmd(dest, &["rev-parse", "HEAD"])
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in walkdir::WalkDir::new(src) {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -978,7 +980,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-struct LiveIkoreHarness {
+pub(crate) struct LiveIkoreHarness {
     _data: tempfile::TempDir,
     service: PersistenceService,
     project: String,
@@ -988,10 +990,19 @@ struct LiveIkoreHarness {
 }
 
 impl LiveIkoreHarness {
-    fn start(
+    pub(crate) fn service(&self) -> &PersistenceService {
+        &self.service
+    }
+
+    pub(crate) fn project(&self) -> &str {
+        &self.project
+    }
+
+    pub(crate) fn start(
         state_dir: &Path,
         workspace: &Path,
         need_brownfield_graph: bool,
+        agent: BenchAgent,
     ) -> Result<Self, String> {
         let data = tempfile::tempdir_in(state_dir).map_err(|e| e.to_string())?;
         let deps = ikore_core::AppCoreDependencies::default();
@@ -1017,14 +1028,19 @@ impl LiveIkoreHarness {
             let db = Connection::open(service.database_path()).map_err(|e| e.to_string())?;
             db.execute(
                 "INSERT INTO cli_agent_configs(project_id, agent_role, execution_mode, backend, model,
-                     created_at, updated_at)
-                 VALUES(?1, 'integrator', 'cli_process', 'codex', 'gpt-6-luna', 'now', 'now')",
-                [&project],
+                     thinking_level, created_at, updated_at)
+                 VALUES(?1, 'integrator', 'cli_process', ?2, ?3, COALESCE(?4, 'default'), 'now', 'now')",
+                rusqlite::params![
+                    project,
+                    agent.backend.as_str(),
+                    agent.model,
+                    agent.thinking_level
+                ],
             )
             .map_err(|e| e.to_string())?;
         }
         service
-            .set_project_allowed_models(&project, &[(CliBackend::Codex, "gpt-6-luna".into())])
+            .set_project_allowed_models(&project, &[(agent.backend, agent.model.into())])
             .map_err(|e| e.to_string())?;
         service
             .set_brownfield_onboarding_consent(&project, true)
@@ -1042,7 +1058,12 @@ impl LiveIkoreHarness {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let terminals = TerminalService::new(
+        let terminals = if agent.offline_quota {
+            TerminalService::new_with_offline_quota
+        } else {
+            TerminalService::new
+        };
+        let terminals = terminals(
             service.database_path(),
             runtime.handle().clone(),
             Arc::new(SilentEvents),
@@ -1110,7 +1131,7 @@ impl LiveIkoreHarness {
         })
     }
 
-    fn db_tokens(&self) -> u64 {
+    pub(crate) fn db_tokens(&self) -> u64 {
         Connection::open(self.service.database_path())
             .ok()
             .and_then(|db| {
@@ -1125,7 +1146,7 @@ impl LiveIkoreHarness {
             .unwrap_or(0)
     }
 
-    fn shut_down(&mut self) {
+    pub(crate) fn shut_down(&mut self) {
         self.stop.cancel();
         if let (Some(runtime), Some(worker)) = (self.runtime.take(), self.worker.take()) {
             let _ = runtime.block_on(worker);
@@ -1218,7 +1239,7 @@ pub(crate) fn bb1_stars_poll_decision(
     None
 }
 
-fn check_db_terminal_failure(db_path: &Path) -> Option<String> {
+pub(crate) fn check_db_terminal_failure(db_path: &Path) -> Option<String> {
     let db = Connection::open(db_path).ok()?;
     let _ = db.busy_timeout(Duration::from_secs(2));
     if let Ok((code, msg)) = db.query_row(
@@ -1244,7 +1265,7 @@ fn check_db_terminal_failure(db_path: &Path) -> Option<String> {
     None
 }
 
-fn read_db_provenance_summary(db_path: &Path) -> Value {
+pub(crate) fn read_db_provenance_summary(db_path: &Path) -> Value {
     let Ok(db) = Connection::open(db_path) else {
         return Value::Null;
     };
@@ -1491,9 +1512,10 @@ pub fn run_live_bb1(
         } else {
             None
         };
-        let head_oid = prepare_bb1_repo(repo_root, &work_repo, copy_obs)?;
+        let head_oid = prepare_bb1_repo(repo_root, &work_repo, copy_obs, CANDIDATE_COMMIT)?;
         let need_brownfield_graph = id.starts_with("portrait-");
-        let mut harness = LiveIkoreHarness::start(state_dir, &work_repo, need_brownfield_graph)?;
+        let mut harness =
+            LiveIkoreHarness::start(state_dir, &work_repo, need_brownfield_graph, CODEX_AGENT)?;
         let mut cell_observed_tokens: u64 = 0;
 
         let status = if id.starts_with("stars-") {

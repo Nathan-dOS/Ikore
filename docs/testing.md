@@ -192,7 +192,13 @@ causes on 2026-12-02, open for a product decision:
 Tests create their directories with `tempfile` in `%TEMP%`. A test that is
 killed, or a `TempDir` whose removal fails because of a Windows file lock,
 leaves its `.tmp*` directory behind. On 2026-12-02 there were 2,036 of them,
-5.6 GiB in total. They are safe to delete when no test is running.
+5.6 GiB in total; on 2026-12-21, about 94,000 (250 GB).
+
+`scripts/test-tier.ps1` and `scripts/gate-stage7.ps1` therefore point `TEMP` and
+`TMP` to `%TEMP%\ikore-tests\<run>`, report what was left and delete that folder
+at the end, also after a failure. Set `IKORE_KEEP_TEST_TEMP=1` to keep it for a
+diagnosis. A direct `cargo nextest` run still writes to `%TEMP%`; those
+directories are safe to delete when no test is running.
 
 ## Sky agent mechanisms
 
@@ -1367,6 +1373,32 @@ cargo nextest run --locked --workspace --lib --test f28_create_feature_e2e --tes
 - `f28_create_feature_e2e` drives the subprocess fixture. The no-Sky control supplies a marker in a package name, verifies its arrival, echoes it on stderr and in an invalid answer, then scans application data and notes after reopening. The Windows BB3 control uses a disposable ledger and checks both paths to approval.
 - `f28_create_feature_stories_upgrade` also tests V112 to V113. Check that the interrupted upgrade leaves the populated older journey valid and no fake architecture.
 - `f28_bench::forge::tests` rehearses [Forge and BB2](../quality/f28-3f-bb2-protocol-2026-12-19.md) and [BB3](../quality/f28-3f-bb3-protocol-2026-12-19.md). These tests exercise local accounting, resumption, pairing and scoring. Neither this filter nor the full suite authorizes a provider call.
+
+### Claude series on one profile (`F28-Q117`)
+
+`f28_bench live-claude <probe|forge|bb1|status|redo>` (`live_claude.rs`,
+`claude_shim.rs`) measures 54 cells with `claude-haiku-5-5` at `medium` for every
+role: 51 Forge, BB2 and BB3 cells and 3 BB1 cells. `forge` and `bb1` run one cell
+and stop; `--only <id prefix>` chooses it. `redo --cell <id> --reason <text>` puts
+a failed cell back.
+
+- A copy of the binary runs as `claude` in front of `PATH`. It refuses another
+  model or effort and records the arguments, the names of the session variables it received,
+  the observed models, the usage by type and the plan windows. It records no
+  prompt or answer.
+- The allowance (`target/f28-live-bench/claude-allowance.json`) reserves a cell's
+  ceiling before its first call, so an interrupted cell keeps it. A new cell does
+  not start when the last reading puts the five-hour window at 80% or the weekly
+  window at 90%, or when paid extra usage is on. The diaries are per candidate;
+  the Codex diaries are never written.
+- One run at a time holds the state folder. An interrupted attempt gets its
+  receipt from its telemetry at the next start. A model divergence, or a base A or
+  B cell that never reached the Sky over MCP, halts the series until a `redo`.
+  After a new commit, name the candidate with `--candidate`.
+- The effort override is the `bench-overrides` feature of `ikore-terminal`, enabled
+  only by this crate; the application never calls it.
+- `--rehearsal --claude <fixture> --state-dir <dir>` runs the same path on
+  `cli_fixture`; `tests/f28_bench_claude_rehearsal.rs` does this in every run.
 
 ### Opt-in bounded live benchmark runner, Codex provenance, and passive telemetry
 

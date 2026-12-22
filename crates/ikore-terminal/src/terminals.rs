@@ -4785,6 +4785,28 @@ pub struct CliProcessSpec {
     pub resume_session_id: Option<String>,
 }
 
+#[cfg(feature = "bench-overrides")]
+static BENCH_CLAUDE_EFFORT: std::sync::OnceLock<ThinkingLevel> = std::sync::OnceLock::new();
+
+/// Fixes the effort of every later Claude run in this process, whatever the role or
+/// catalog profile asks for. For a one-profile measurement (`F28-Q117`): the default
+/// pipelines fix their effort and offer no setting.
+#[cfg(feature = "bench-overrides")]
+pub fn set_bench_claude_effort(level: ThinkingLevel) {
+    let _ = BENCH_CLAUDE_EFFORT.set(level);
+}
+
+#[cfg(feature = "bench-overrides")]
+fn bench_effort(mut request: CliInvocationRequest) -> CliInvocationRequest {
+    if request.backend == CliBackend::Claude
+        && let Some(level) = BENCH_CLAUDE_EFFORT.get()
+    {
+        request.thinking_level = *level;
+        request.model_profile = None;
+    }
+    request
+}
+
 pub fn build_process_spec(
     host: &dyn TerminalHost,
     request: CliInvocationRequest,

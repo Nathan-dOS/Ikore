@@ -14,6 +14,8 @@ description = "Framework-agnostic domain and application core for Ikore"
 # local quota sources do not depend on this feature.
 default = []
 quota-credential-collectors = ["ikore-terminal/quota-credential-collectors"]
+# Benchmarks only; see the ikore-terminal manifest.
+bench-overrides = ["ikore-terminal/bench-overrides"]
 # Test builds only: new test databases are copied from a migrated template
 # (src/test_db_template.rs). Enable it only from [dev-dependencies]; the crate
 # boundary check rejects it on a normal dependency.
