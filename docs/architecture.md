@@ -350,6 +350,39 @@ each opens in the work panel's Diff tab against the text the publication
 replaced, which the host keeps for every publication. See
 [ADR-040](adr/040-agent-console.md).
 
+## What waits for the developer
+
+`NeedsYou` in the top bar counts what waits for an answer, in every open
+project. [needs_you](../crates/ikore-core/src/orchestration/needs_you.rs)
+derives the list from the rows that already hold each wait: questions, reviews,
+loops out of rounds, runs without quota, decisions, plans, cards of the
+architecture and feature creations that stopped. It stores nothing. The order
+is what holds more files and runs first, then what is older; a run marked
+silent never enters it, and a project that cannot be read is named instead of
+dropped.
+
+The quick card answers an entry where the developer is, with the command that
+wait already had, so the first answer wins wherever it is given. What cannot be
+taken back asks first, and `Enter` rests on the button that changes nothing. A
+review of more than 5 files or 200 lines, or one the host cannot count, opens on
+a page over the current screen; closing it puts the screen back as it was, in
+the project it was. The line-by-line author comes from `write_history`: the last
+writer of a line owns it, and a line nobody touched has no author. An entry
+never opens the Companion or the card by itself.
+
+[activity_events](../crates/ikore-core/src/orchestration/activity_events.rs)
+reads what happened after a stored cursor, so a restart announces nothing twice.
+A completed run is heard; a silent one is not.
+[app_sounds](../crates/ikore-core/src/app_sounds.rs) decides which of the three
+sounds an event has, and `ikore-voice` plays it, never while a note is being
+dictated. One moment makes one sound.
+
+`ComponentTreeV1` is drawn by one renderer,
+[component_tree](../crates/ikore-ui/src/component_tree.rs), in the review, the
+card and wherever a run publishes one. It has eight components, no action, no
+address and no markup: an unknown component is refused by the contract before
+the interface sees it, and a tree an agent wrote always says so.
+
 Start with the [design summaries](adr/README.md), [test guide](testing.md) and
 [dated validation reports](../quality/README.md). The reports distinguish
 implemented behavior, executed checks and remaining work.
