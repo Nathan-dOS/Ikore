@@ -65,6 +65,7 @@ pub(crate) fn home_panel(
     let start = nothing_open && state.projects.is_empty() && model.needs_you.count() == 0;
     let bounds = state.bounds.clone();
     // Without the panel, the button of the Companion rests over the end of the page.
+    let empty = super::story::Week::empty(&state.week.days);
     let foot_room = if crate::context_rail::effective_collapsed(model, window, cx).0 {
         64.0
     } else {
@@ -105,7 +106,10 @@ pub(crate) fn home_panel(
                     page.child(band(model, 0, at, queue(model, at, cx)))
                         .child(band(model, 1, at, pulses(model, at, cx)))
                         .children(since(model, at, cx).map(|content| band(model, 2, at, content)))
-                        .child(band(model, 3, at, week(model, at, cx)))
+                        // A new project has no week to tell yet.
+                        .when(state.week != empty || state.demo, |page| {
+                            page.child(band(model, 3, at, week(model, at, cx)))
+                        })
                 }),
         );
     div()
@@ -711,6 +715,8 @@ pub(crate) fn next_steps(model: &AppModel, cx: &gpui::App) -> Vec<Step> {
                 None => step.label.to_string(),
             };
             let place = match &step.target {
+                // This one opens over the page: it leads nowhere else.
+                FlowTarget::Forge(crate::forge::ForgeAction::New(_)) => "",
                 FlowTarget::View(view) => view.short_label(),
                 FlowTarget::ForgeSection(_) | FlowTarget::Forge(_) => AppView::Forge.short_label(),
                 FlowTarget::PulsationSection(..) | FlowTarget::Hitl(_) => {
@@ -1406,7 +1412,8 @@ fn away_words(away: Ms) -> String {
 
 fn since(model: &AppModel, at: Instant, cx: &mut Context<AppModel>) -> Option<Div> {
     let state = &model.home_v4;
-    if !state.loaded {
+    // Before a first real absence, nothing happened and nobody left.
+    if !state.loaded || (state.lines.is_empty() && state.away().is_none()) {
         return None;
     }
     let now = state.now();

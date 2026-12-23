@@ -65,6 +65,17 @@ fn x_of(at: Ms, now: Ms, width: f32) -> f32 {
     (part * (width - EDGE)).max(0.0)
 }
 
+/// When what works now began: an agent that goes on after an answer works from the answer on.
+fn turn_of_now(run: &Run) -> Option<Ms> {
+    run.data
+        .agents
+        .iter()
+        .flat_map(|agent| &agent.turns)
+        .filter(|turn| turn.end_ms.is_none())
+        .map(|turn| turn.start_ms)
+        .min()
+}
+
 /// Every run of the last hours on a strip `width` wide, what is alive over the rest.
 pub(crate) fn shapes(project: &Project, now: Ms, width: f32) -> Vec<Shape> {
     let x = |at: Ms| x_of(at, now, width);
@@ -116,7 +127,8 @@ pub(crate) fn shapes(project: &Project, now: Ms, width: f32) -> Vec<Shape> {
             Shape {
                 run: index,
                 state,
-                works: (state == State::Running && run.data.end_ms.is_none()).then_some(at),
+                works: (state == State::Running && run.data.end_ms.is_none())
+                    .then(|| turn_of_now(run).map_or(at, |since| x(since).clamp(from, to))),
                 waits: open.map(|wait| (x(wait.start_ms).clamp(from, to), wait.wait)),
                 passed,
                 steps,

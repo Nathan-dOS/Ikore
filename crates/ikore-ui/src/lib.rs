@@ -49,6 +49,8 @@ mod git_settings_ui;
 mod hitl;
 mod home_v4;
 #[cfg(test)]
+mod home_v4_core_tests;
+#[cfg(test)]
 mod home_v4_tests;
 mod host_dialog;
 pub use host_dialog::open_history_reader;

@@ -14,7 +14,6 @@ use crate::home_v4::{Picked, Tab, line_key, queue_key};
 use crate::motion::MotionTestGuard;
 use crate::needs_you::demo::{BIG, LOOP, QUESTION, SMALL, architecture_items};
 use crate::pulsations_v4::Level;
-use crate::shell_commands::PageTransitionKind;
 
 const STORE: &str = "proj-store";
 
@@ -381,10 +380,8 @@ fn a_run_opens_by_a_zoom_and_escape_folds_it_into_the_same_place(cx: &mut TestAp
     assert_eq!(view(&model, visual), AppView::Home);
     model.read_with(visual, |model, _| {
         assert_eq!(model.home_v4.scroll.offset(), scrolled);
-        assert!(matches!(
-            model.shell_motion.active_transition,
-            Some((PageTransitionKind::HomeZoomOut, _))
-        ));
+        // The way back was taken: a second `Esc` does not take it again.
+        assert!(model.home_v4.came.is_none() && !model.shell_motion.entered_from_home);
     });
     assert_eq!(opened(&model, visual).as_deref(), Some(SMALL));
 }

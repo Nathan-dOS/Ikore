@@ -363,6 +363,20 @@ pub(crate) struct Week {
 }
 
 impl Week {
+    /// The same days with nothing in them.
+    pub(crate) fn empty(days: &[NaiveDate]) -> Self {
+        Self {
+            days: days.to_vec(),
+            input: vec![0; days.len()],
+            output: vec![0; days.len()],
+            runs: vec![0; days.len()],
+            failed: vec![0; days.len()],
+            typical: vec![None; days.len()],
+            rework: vec![None; days.len()],
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn tokens(&self) -> i64 {
         self.input.iter().chain(&self.output).sum()
     }
@@ -438,13 +452,7 @@ pub(crate) fn week(projects: &[&Project], usage: &[&DayUsage], now: Ms) -> Week 
         let day = local(at).date_naive();
         days.iter().position(|known| *known == day)
     };
-    let mut week = Week {
-        input: vec![0; days.len()],
-        output: vec![0; days.len()],
-        runs: vec![0; days.len()],
-        failed: vec![0; days.len()],
-        ..Default::default()
-    };
+    let mut week = Week::empty(&days);
 
     let mut models: HashMap<String, i64> = HashMap::new();
     for used in usage {
@@ -527,7 +535,6 @@ pub(crate) fn week(projects: &[&Project], usage: &[&DayUsage], now: Ms) -> Week 
     week.rework = by_day.iter().map(|day| share(day)).collect();
     week.rework_all = share(&by_day.concat());
     week.rework_before = share(&before);
-    week.days = days;
     week
 }
 

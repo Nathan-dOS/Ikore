@@ -11,6 +11,7 @@ use ikore_core::persistence_service::{IMPLEMENTATION_PIPELINE, Need};
 use super::part;
 use crate::app_model::{AppModel, AppView};
 use crate::flow::FlowTarget;
+use crate::forge::ForgeAction;
 use crate::icons::Icon;
 use crate::motion;
 use crate::pulsations_v4::{Level, SheetTab};
@@ -81,7 +82,12 @@ impl Go {
     fn stays(&self) -> bool {
         matches!(
             self,
-            Self::Step(FlowTarget::OpenProject | FlowTarget::Settings(_) | FlowTarget::Hitl(_))
+            Self::Step(
+                FlowTarget::OpenProject
+                    | FlowTarget::Settings(_)
+                    | FlowTarget::Hitl(_)
+                    | FlowTarget::Forge(ForgeAction::New(_))
+            )
         )
     }
 }
