@@ -2123,3 +2123,109 @@ async fn notes_scribe_runs_companion_scoped_under_the_notes_origin() {
         .expect_err("the Scribe refuses a Custom executable");
     assert!(refused.to_string().contains("Notes Scribe"), "{refused}");
 }
+
+/// Journey 7 of `N170`: ask the Companion what an agent is doing. The turn reads the run it was
+/// asked about and the answer keeps the link to where it read it.
+#[tokio::test]
+async fn the_companion_says_what_an_agent_is_doing_and_links_where_it_read_it() {
+    let _path_lock = PATH_TEST_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    let binaries = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_cli_fixture"),
+        binaries
+            .path()
+            .join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let original_path = std::env::var_os("PATH");
+    let _restore = PathRestore(original_path.clone());
+    let mut paths = vec![binaries.path().to_path_buf()];
+    if let Some(original_path) = original_path {
+        paths.extend(std::env::split_paths(&original_path));
+    }
+    // SAFETY: PATH_TEST_LOCK serializes this mutation and PathRestore restores it.
+    unsafe { std::env::set_var("PATH", std::env::join_paths(paths).unwrap()) };
+
+    let harness = harness(Vec::new());
+    let persistence = PersistenceService::initialize(harness._data.path()).unwrap();
+    rusqlite::Connection::open(&harness.database_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO pipeline_executions(id,project_id,pipeline_id,storage,relative_path,branch,
+               content_sha256,definition_json,trigger_kind,origin,status,created_at,updated_at)
+             VALUES('exec-ferro',?1,'implementation','app','implementation.yaml','main','sha',
+               '{\"name\":\"Implementation\",\"agents\":[{\"id\":\"ferro\",\"displayName\":\"Ferro\",\"agent\":{\"backend\":\"claude\"}}]}',
+               'manual','developer','running','2026-12-20T09:00:00Z','2026-12-20T09:30:00Z')",
+            [&harness.project_id],
+        )
+        .unwrap();
+    let chat = Arc::new(ChatService::new(
+        &harness.database_path,
+        Arc::new(NoIkoreCredentials::default()),
+        Arc::new(NoopChatEventSink),
+    ));
+    chat.attach_terminal_service(harness.terminals.clone());
+    chat.attach_reach(persistence.clone());
+    let conversation = chat
+        .create_conversation(CreateChatConversationRequest {
+            project_id: harness.project_id.clone(),
+            target: ChatExecutionTargetRequest::Cli {
+                backend: CliBackend::Codex,
+                model: None,
+                model_profile: None,
+            },
+        })
+        .unwrap()
+        .conversation;
+    chat.start_turn_in(
+        SendChatMessageRequest {
+            conversation_id: conversation.id.clone(),
+            content: "companion-journey-seven: what is Ferro doing in run=exec-ferro?".into(),
+            expected_target: None,
+        },
+        harness._workspace.path(),
+        Some(&harness.project_id),
+    )
+    .unwrap();
+    assert!(chat.wait_for_idle(Duration::from_secs(30)).await);
+    let loaded = chat
+        .get_conversation(GetChatConversationRequest {
+            conversation_id: conversation.id.clone(),
+        })
+        .unwrap();
+    let assistant = loaded
+        .messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .unwrap();
+    assert_eq!(
+        assistant.status, "completed",
+        "{:?}",
+        assistant.error_message
+    );
+    assert_eq!(
+        assistant.content,
+        "companion-journey-seven: Ferro is implementing the store."
+    );
+    assert!(
+        loaded
+            .tool_calls
+            .iter()
+            .any(|call| call.tool_name == "inspect_run"),
+        "{:?}",
+        loaded.tool_calls
+    );
+    let evidence = persistence
+        .conversation_evidence(&conversation.id)
+        .unwrap()
+        .into_values()
+        .flatten()
+        .collect::<Vec<_>>();
+    assert!(
+        evidence.iter().any(|item| item.subject_id == "exec-ferro"),
+        "{evidence:?}"
+    );
+}

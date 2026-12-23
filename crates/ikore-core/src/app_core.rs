@@ -386,6 +386,7 @@ impl AppCore {
             runtime.clone(),
         ));
         chat.recover_interrupted_turns()?;
+        chat.attach_reach(persistence.clone());
         chat.attach_canvas_authoring(
             crate::companion_drawings::authoring_store::CanvasAuthoringStore::new(
                 crate::companion_drawings::service::CompanionDrawingsService::new(
