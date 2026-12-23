@@ -61,6 +61,11 @@ fn waiting() -> Vec<NeedsYouItem> {
 
 pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>) -> usize {
     if frame == 0 {
+        // The real core knows nothing of this checkpoint: it would put an error in its place.
+        let core = model.detach_core();
+        if let Some(probe) = &mut model.performance_probe {
+            probe.keep_core(core);
+        }
         crate::performance_pipelines_v4::apply(model, 0, cx);
         model.needs_you.seed(waiting());
         model.open_need_review(BIG, cx);
@@ -77,7 +82,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
         review
             .list
             .scroll_by(gpui::px(if down { 57.0 } else { -57.0 }));
-        updated += 1;
+        updated += 1 + usize::from(review.rows.len() == LINES);
     }
     match frame % 60 {
         20 => model.open_needs_you(None, cx),
@@ -88,9 +93,8 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
     // The poll of the app: the same list again, compared and kept.
     if frame.is_multiple_of(15) {
         model.take_needs(waiting(), Vec::new(), false, cx);
-        updated += 1;
     }
-    updated
+    updated + usize::from(model.needs_you.count() == WAITING)
 }
 
 #[cfg(test)]
@@ -102,12 +106,12 @@ mod tests {
     fn the_workload_scrolls_a_large_review_and_walks_the_card(cx: &mut gpui::TestAppContext) {
         let model = cx.new(crate::AppModel::new_for_test);
         model.update(cx, |model, cx| {
-            assert_eq!(super::apply(model, 0, cx), 2);
+            assert_eq!(super::apply(model, 0, cx), 3);
             let review = model.checkpoint_review.as_ref().unwrap();
             assert_eq!(review.files.len(), super::FILES);
             assert_eq!(review.rows.len(), super::LINES);
             for frame in 1..=30 {
-                super::apply(model, frame, cx);
+                assert_eq!(super::apply(model, frame, cx), 3);
             }
             assert!(model.needs_you.open);
             assert_eq!(model.needs_you.count(), super::WAITING);

@@ -28,6 +28,9 @@ const NUMBER_WIDTH: f32 = 46.0;
 const SIGN_WIDTH: f32 = 18.0;
 const LINE_HEIGHT: f32 = 19.0;
 
+/// How long the page takes to come up.
+pub(super) const ARRIVES: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The colour of who wrote a line. The developer has the colour of what is theirs to answer.
 pub(crate) fn author_color(author: &Author) -> Rgba {
     match author {
@@ -98,8 +101,7 @@ pub(crate) fn page(
     Some(
         page.with_animation(
             "checkpoint-review-arrives",
-            gpui::Animation::new(std::time::Duration::from_millis(200))
-                .with_easing(crate::motion::ease_out_cubic),
+            gpui::Animation::new(ARRIVES).with_easing(crate::motion::ease_out_cubic),
             |page, part| page.opacity(part),
         )
         .into_any_element(),

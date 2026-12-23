@@ -78,6 +78,8 @@ pub(crate) struct FrameLatencyProbe {
     scenario: BenchmarkScenario,
     fixture_frames: u64,
     fixture_updates: u64,
+    /// The core of the app, put aside by a scenario it would answer with real data.
+    core: Option<std::sync::Arc<ikore_core::AppCore>>,
 }
 
 impl FrameLatencyProbe {
@@ -110,6 +112,7 @@ impl FrameLatencyProbe {
             scenario,
             fixture_frames: 0,
             fixture_updates: 0,
+            core: None,
         })
     }
 
@@ -202,6 +205,10 @@ impl FrameLatencyProbe {
         let frame = self.fixture_frames;
         self.fixture_frames = self.fixture_frames.saturating_add(1);
         Some(frame)
+    }
+
+    pub(crate) fn keep_core(&mut self, core: Option<std::sync::Arc<ikore_core::AppCore>>) {
+        self.core = core;
     }
 
     pub(crate) fn record_fixture_updates(&mut self, updates: usize) {

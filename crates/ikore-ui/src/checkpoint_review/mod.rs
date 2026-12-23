@@ -5,11 +5,13 @@
 //! visit: `Esc` takes the page away, and the developer is exactly where they were, with the same
 //! zoom, selection and scroll.
 
+pub(crate) mod covered;
 pub(crate) mod lines;
 pub(crate) mod page;
 pub(crate) mod visit;
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, ListAlignment, ListOffset, ListState, SharedString,
@@ -125,6 +127,8 @@ pub(crate) struct CheckpointReview {
     reveal_draft: u8,
     return_focus: Option<FocusHandle>,
     pub(crate) files_scroll: gpui::ScrollHandle,
+    /// When the page came up: until it is opaque, the screen under it is seen.
+    opened: Instant,
     tasks: Vec<Task<()>>,
     /// Resolves when the last change of the notes reached the host.
     note_writes: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -159,7 +163,7 @@ impl CheckpointReview {
             selected: 0,
             wanted: None,
             rows: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(600.0)),
+            list: ListState::new(0, ListAlignment::Top, px(200.0)),
             cursor: None,
             range: None,
             notes: Vec::new(),
@@ -178,10 +182,16 @@ impl CheckpointReview {
             reveal_draft: 0,
             return_focus: None,
             files_scroll: gpui::ScrollHandle::new(),
+            opened: Instant::now(),
             tasks: Vec::new(),
             note_writes: None,
             _general: [subscription, redraw],
         }
+    }
+
+    /// Nothing of the screen under the page can be seen any more.
+    pub(crate) fn hides_the_screen(&self) -> bool {
+        crate::motion::reduced_motion() || self.opened.elapsed() > page::ARRIVES * 2
     }
 
     pub(crate) fn file(&self) -> Option<&FileDiff> {

@@ -396,6 +396,10 @@ impl Render for AppModel {
         }
 
         let review_page = crate::checkpoint_review::page::page(self, window, cx);
+        let screen_hidden = self
+            .checkpoint_review
+            .as_ref()
+            .is_some_and(|review| review.hides_the_screen());
         let sidebar_el = crate::projects_sidebar::projects_sidebar(self, window, cx);
         let right_panel_el = crate::context_rail::context_rail(self, window, cx);
         let right_panel_open = right_panel_el.is_some();
@@ -677,7 +681,7 @@ impl Render for AppModel {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(
+                            .child(crate::checkpoint_review::covered::covered(
                                 div()
                                     .id("shell-center")
                                     .debug_selector(|| "shell-center".into())
@@ -732,8 +736,14 @@ impl Render for AppModel {
                                             )),
                                     )
                                     .children(agent_dock),
-                            )
-                            .when_some(right_panel_el, |body, rail| body.child(rail))
+                                screen_hidden,
+                            ))
+                            .when_some(right_panel_el, |body, rail| {
+                                body.child(crate::checkpoint_review::covered::covered(
+                                    rail,
+                                    screen_hidden,
+                                ))
+                            })
                             .children(review_page.map(|page| {
                                 div()
                                     .absolute()

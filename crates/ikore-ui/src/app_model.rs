@@ -573,7 +573,7 @@ pub struct AppModel {
     chat_target_task: Option<Task<()>>,
     chat_resync_tasks: HashMap<String, Task<()>>,
     session_task: Option<Task<()>>,
-    performance_probe: Option<crate::performance::FrameLatencyProbe>,
+    pub(crate) performance_probe: Option<crate::performance::FrameLatencyProbe>,
     pub(crate) confirm_workspace_overwrite: Option<String>,
     pub(crate) confirm_hitl_reject: bool,
     pub(crate) confirm_stage_reject: bool,
