@@ -28,11 +28,11 @@ A clean-context, read-only review of the diff returned 20 findings. All were con
 | Medium | Shortcuts of the screen under the card or the page still acted on it. | They are off while something covers it. |
 | Medium | Notes were written on the interface thread. | They go to the host in order, off it, and a batch waits for them. |
 
-Driving the release build by mouse and keyboard found four more, all fixed: a long receipt squeezed the count out of the title of the card; a line count had no thousands separator; the demonstration played no sound; and, from 4A, `Ctrl+J` with nothing waiting ran the next step of the project, which in a new one opens the dialog of a new feature.
+Driving the release build by mouse and keyboard found five more, all fixed: a long receipt squeezed the count out of the title of the card; a line count had no thousands separator; the demonstration played no sound; a notice came up over the card, and now waits for it to close; and, from 4A, `Ctrl+J` with nothing waiting ran the next step of the project, which in a new one opens the dialog of a new feature.
 
 ## Evidence
 
-- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`, `target/test-tier/20261223-005130-full.json`): 4,105 passed, 0 failed, 34 skipped at `1942846`. The five flaky tests passed under `--profile strict`. After that commit only the interface changed (`Ctrl+J` with nothing waiting, and the sounds of the demonstration): its 765 tests passed, and the CI of the pull request ran everything again. Formatting, crate boundaries, Clippy with `-D warnings` and doctests passed.
+- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`, `target/test-tier/20261223-005130-full.json`): 4,105 passed, 0 failed, 34 skipped at `1942846`. The five flaky tests passed under `--profile strict`. After that commit only the interface changed (`Ctrl+J` with nothing waiting, notices under the card, and the sounds of the demonstration): its 765 tests passed, and the CI of the pull request ran everything again. Formatting, crate boundaries, Clippy with `-D warnings` and doctests passed.
 - **New suites**: `needs_you_tests` and `activity_events_tests` on a real database, `needs_you::tests` and `checkpoint_review::tests` by keyboard and pointer, `needs_you_core_tests` on a real core with no provider, and `component_tree_tests` at 400 px and at the width of a page.
 - **Protected backend tests**: the eight files stay as they were.
 - **Visual QA**: 112 captures: 14 scenarios, dark and light, normal and reduced motion, 1440x900 and 1280x800, from the release binary, in `target/visual-qa/4C/final/`. The release build was also driven by mouse and keyboard on the demonstration and on a real folder with isolated data.
@@ -54,7 +54,7 @@ The fixed P95 limit of 8.33 ms still fails on this display with the app at rest 
 
 ## Reading a capture
 
-`PrintWindow` may read a frame the GPU is still drawing: the canvas and the text over buttons are missing. The screen itself was right: 60 of 60 readings of the desktop were identical while 4 of 5 captures were cut. `capture-ui-visual.ps1` now keeps the fullest of six frames.
+`PrintWindow` may read a frame the GPU is still drawing: the canvas and the text over buttons are missing. The screen itself was right: 60 of 60 readings of the desktop were identical while 4 of 5 captures were cut. It happens some seconds after the start, while something on the screen moves. `capture-ui-visual.ps1` captures before that, and all 112 images were whole; a longer session by hand should take each image a few times and look at it. The size of the file does not tell a whole frame from a cut one: under a dialog that darkens the screen the cut one is larger.
 
 ## Changes to existing tests
 

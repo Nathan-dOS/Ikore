@@ -295,22 +295,7 @@ try {
                         [IkoreVisualQa.Capture]::RestPointer($hwnd, [int]$Matches[1], [int]$Matches[2])
                         Start-Sleep -Milliseconds 900
                     }
-                    # PrintWindow may read a frame the GPU is still drawing: its last layers are
-                    # missing, and the file is smaller. The fullest of a few frames is the whole one.
-                    $dims = $null
-                    $fullest = 0
-                    $attemptPath = "$pngPath.attempt"
-                    foreach ($attempt in 1..6) {
-                        $read = [IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, $attemptPath)
-                        $length = (Get-Item -LiteralPath $attemptPath).Length
-                        if ($length -gt $fullest) {
-                            $fullest = $length
-                            $dims = $read
-                            Copy-Item -LiteralPath $attemptPath -Destination $pngPath -Force
-                        }
-                        Start-Sleep -Milliseconds 37
-                    }
-                    Remove-Item -LiteralPath $attemptPath -Force
+                    $dims = [IkoreVisualQa.Capture]::CaptureWindowPng($hwnd, $pngPath)
                     [void][IkoreVisualQa.Capture]::RequestClose($hwnd)
                     if (-not $proc.WaitForExit(5000)) {
                         Stop-Process -Id $proc.Id -Force

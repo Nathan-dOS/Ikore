@@ -716,10 +716,20 @@ fn the_key_says_that_nothing_waits_and_starts_nothing(cx: &mut TestAppContext) {
     let view = model.read_with(visual, |m, _| m.active_view());
     press(visual, "ctrl-j");
     assert!(visual.debug_bounds("needs-nothing").is_some());
+    model.update(visual, |m, cx| {
+        m.push_header_notice(HeaderNoticeKind::Notice, "Something happened.", cx);
+    });
+    settle(&model, visual);
+    assert!(
+        visual.debug_bounds("notification-toast").is_none(),
+        "a notice waits for the card, which is in its place"
+    );
     model.read_with(visual, |m, _| {
         assert!(m.needs_you.open && !m.forge.new_open);
         assert_eq!(m.active_view(), view);
     });
     press(visual, "escape");
     assert!(!model.read_with(visual, |m, _| m.needs_you.open));
+    settle(&model, visual);
+    assert!(visual.debug_bounds("notification-toast").is_some());
 }
