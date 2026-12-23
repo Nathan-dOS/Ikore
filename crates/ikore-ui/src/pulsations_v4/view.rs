@@ -265,7 +265,12 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(px(12.0))
-        .child(crate::widgets::empty_panel(Icon::Activity, title, text))
+        // As tall as its words, so what can be done stands right under them.
+        .child(
+            div()
+                .flex_none()
+                .child(crate::widgets::empty_panel(Icon::Activity, title, text)),
+        )
         .when(
             state.error.is_none() && state.read.is_some() && !model.pulses_loading(),
             |panel| {

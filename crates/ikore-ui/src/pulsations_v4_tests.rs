@@ -653,7 +653,7 @@ fn choosing_a_branch_with_enter_closes_the_list(cx: &mut TestAppContext) {
 }
 
 /// A real project, with no demonstration under it.
-fn real<'a>(cx: &'a mut TestAppContext) -> (Entity<AppModel>, &'a mut VisualTestContext) {
+fn real(cx: &mut TestAppContext) -> (Entity<AppModel>, &mut VisualTestContext) {
     let (screen, visual) = cx.add_window_view(|_, cx| Screen(cx.new(crate::layout_tests::fixture)));
     let model = screen.read_with(visual, |screen, _| screen.0.clone());
     visual.simulate_resize(size(px(1440.0), px(900.0)));
