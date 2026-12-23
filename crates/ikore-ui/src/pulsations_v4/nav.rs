@@ -1211,9 +1211,6 @@ impl AppModel {
 
     /// The run open is a pulsation the panels of the app know.
     pub(crate) fn inside_implementation(&self, cx: &gpui::App) -> bool {
-        if self.pulsations_v4.demo {
-            return false;
-        }
         let Level::Inside(id) = &self.pulsations_v4.level else {
             return false;
         };
@@ -1741,6 +1738,7 @@ impl AppModel {
         self.ensure_pulse_search(cx);
         let now = self.pulsations_v4.now();
         self.take_pulse_history(super::demo::history(now, large), cx);
+        super::demo_review::seed(self, cx);
     }
 
     /// The keys of the screen. They are listed in Settings and never on the screen (`N195`).

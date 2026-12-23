@@ -28,6 +28,7 @@ use crate::text_input::NativeTextInput;
 
 pub(crate) mod compact;
 pub(crate) mod demo;
+pub(crate) mod demo_review;
 pub(crate) mod grid;
 pub(crate) mod history;
 pub(crate) mod inside;
@@ -437,7 +438,7 @@ impl PulsationsV4 {
         // A review is read, not looked at: its drawing keeps only what it needs. A small
         // window gives the tabs more of what there is.
         let least = if self.to_review {
-            height - 236.0
+            height - 274.0
         } else {
             (height - 210.0).min(250.0)
         };

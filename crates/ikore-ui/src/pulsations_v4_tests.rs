@@ -421,6 +421,83 @@ fn approving_in_the_demonstration_makes_the_chain_grow(cx: &mut TestAppContext) 
     assert_eq!(waits, None, "nothing waits for the developer any more");
 }
 
+/// The checkpoint of the demonstration, open in the panel the app decides it with.
+fn open_the_review(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
+    click(visual, "pulse-need-first:open");
+    rest(model, visual);
+    assert_eq!(level(model, visual), Level::Inside(WAITING.into()));
+    assert!(visual.debug_bounds("review-decision-bar").is_some());
+    assert!(visual.debug_bounds("brief-decision").is_some());
+}
+
+fn waits(model: &Entity<AppModel>, visual: &mut VisualTestContext) -> bool {
+    model.read_with(visual, |model, _| {
+        let state = &model.pulsations_v4;
+        let run = &state.pulses.runs[state.pulses.run_by_id(WAITING).unwrap()];
+        crate::pulsations_v4::panel::waiting_words(run, state.now()).is_some()
+    })
+}
+
+#[gpui::test]
+fn the_demonstration_is_decided_in_the_review_of_the_app(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    open_the_review(&model, visual);
+    click(visual, "hitl-approve");
+    rest(&model, visual);
+    assert!(!waits(&model, visual), "the approval lets the pulse go on");
+    // The tab stays, with what each agent handed on and nothing left to decide.
+    let (tab, checkpoint) = model.read_with(visual, |model, cx| {
+        let hitl = &model.pulsations.read(cx).hitl;
+        (
+            model.pulsations_v4.sheet_tab,
+            hitl.expected_checkpoint.clone(),
+        )
+    });
+    assert_eq!(tab, SheetTab::Review);
+    assert!(checkpoint.is_none(), "{checkpoint:?}");
+}
+
+#[gpui::test]
+fn the_demonstration_says_it_has_no_agent_to_send_work_back_to(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    open_the_review(&model, visual);
+    let error = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        model.read_with(visual, |model, cx| {
+            model.pulsations.read(cx).hitl.error.clone()
+        })
+    };
+    assert_eq!(error(&model, visual), None);
+    click(visual, "hitl-revision");
+    assert!(error(&model, visual).unwrap().contains("no agent"));
+    assert!(waits(&model, visual));
+    // Rejecting asks twice, and decides nothing either.
+    click(visual, "hitl-reject");
+    click(visual, "hitl-reject");
+    assert!(error(&model, visual).unwrap().contains("no agent"));
+    assert!(waits(&model, visual));
+}
+
+#[gpui::test]
+fn the_other_tabs_of_the_demonstration_keep_what_the_run_left(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    open_the_review(&model, visual);
+    for tab in [
+        "pulsation-preparation",
+        "pulsation-artifacts",
+        "pulsation-overview",
+    ] {
+        click(visual, tab);
+        assert!(visual.debug_bounds("pulsation-section-scroll").is_some());
+        assert!(
+            visual.debug_bounds("pulsation-heading").is_none(),
+            "{tab} has no host to read from"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_run_asked_for_on_another_screen_opens_when_the_screen_does(cx: &mut TestAppContext) {
     let _motion = MotionTestGuard::new();
@@ -510,9 +587,18 @@ fn everything_fits_in_a_small_window_with_long_names(cx: &mut TestAppContext) {
             let body = visual.debug_bounds("pulsation-section-body").unwrap();
             assert!(body.size.height > px(150.0), "{tab:?} at {width}: {body:?}");
         }
-        // The drawing is still seen over the tabs.
-        let open = model.read_with(visual, |model, _| model.pulsations_v4.open_height());
-        assert!(open >= 190.0, "{open} at {width}");
+        // The drawing is still seen over the tabs, unless a small window has a review to read.
+        let open = |visual: &mut VisualTestContext| {
+            model.read_with(visual, |model, _| model.pulsations_v4.open_height())
+        };
+        let review = open(visual);
+        assert!(
+            review >= 190.0 || (height < 700.0 && review == 0.0),
+            "{review} at {width}"
+        );
+        go(&model, visual, Level::Inside(LIVE.into()));
+        let live = open(visual);
+        assert!(live >= 190.0, "{live} at {width}");
     }
 }
 

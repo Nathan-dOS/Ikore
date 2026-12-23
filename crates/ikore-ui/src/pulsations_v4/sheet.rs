@@ -99,9 +99,12 @@ pub(crate) fn sheet(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyE
                 tab.child(div().size(px(7.0)).rounded_full().bg(theme::needs()))
             })
     });
+    // The demonstration has no host behind it: of the panels of the app, only the review that waits
+    // has something to show there.
+    let panels = own && (!state.demo || (tab == SheetTab::Review && pending));
     let body = match tab {
         SheetTab::History => history(model, index, cx),
-        _ if own => crate::pulsations_view::section_panel(model, tab, cx),
+        _ if panels => crate::pulsations_view::section_panel(model, tab, cx),
         SheetTab::Review => page(review(model, run, cx)),
         SheetTab::Preparation => page(preparation(model, run)),
         SheetTab::Artifacts => page(artifacts(model, run)),
