@@ -136,6 +136,12 @@ pub use project_sessions::{
     PipelineRunSummary, ProjectSessions, SessionAgent, SessionEntry, SessionKind, SessionRun,
     SessionState, SessionStatus,
 };
+#[path = "orchestration/pulse_history.rs"]
+mod pulse_history;
+pub use pulse_history::{
+    AgentHistory, AgentTurn, AgentWait, IMPLEMENTATION_PIPELINE, PulseHistory, RunHistory,
+    RunLinkKind, RunOrigin, TurnEnd, WaitFor,
+};
 #[path = "orchestration/needs_you.rs"]
 mod needs_you;
 pub use needs_you::{
