@@ -801,6 +801,7 @@ pub(crate) fn reach_line(
     let (read, out) = model.companion.reach_counts();
     let exhausted = model.companion_reserve_note(conversation_id, cx);
     let amber = exhausted.is_some();
+    let reserved = model.companion.settings.fallback.is_some();
     let projects = if read == 0 && out == 0 {
         "reads this project".to_owned()
     } else {
@@ -848,7 +849,12 @@ pub(crate) fn reach_line(
                     .child(note)
                     .child(info_tip(
                         "companion-reserve-info",
-                        "Its account is over the quota limit. A reserve model, chosen in Settings, answers meanwhile.",
+                        // Without a reserve, say how to have one (`I50`).
+                        if reserved {
+                            "Its account is over the quota limit, so the reserve chosen in Settings answers meanwhile."
+                        } else {
+                            "Its account is over the quota limit. Choose a reserve in Settings, Companion, and it answers meanwhile."
+                        },
                     )),
             )
         })
