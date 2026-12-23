@@ -422,7 +422,7 @@ fn entry(
         .when(lit, |row| {
             row.child(open_part(model, item, width - TEXT_X - PAD_R, cx))
         })
-        .when(!lit, |row| row.child(answers(model, item, false, cx)));
+        .when(!lit, |row| row.child(answers(model, item, false, true, cx)));
     if state.is_fresh(&id) && !lit && !crate::motion::reduced_motion() {
         return row
             .with_animation(
@@ -439,6 +439,62 @@ fn entry(
             .into_any_element();
     }
     row.into_any_element()
+}
+
+/// The entry as a shortcut inside a Companion conversation (`N129`): the same answers, the same
+/// confirmation, the same command.
+pub(crate) fn shortcut(
+    model: &AppModel,
+    item: &NeedsYouItem,
+    floating: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let tone = match words::mark(item) {
+        crate::widgets::StateMark::Failed => theme::danger(),
+        crate::widgets::StateMark::WaitingQuota => theme::warning(),
+        _ => theme::needs(),
+    };
+    let selector = format!("companion-shortcut:{}", item.id);
+    let card = div()
+        .px(px(12.0))
+        .py(px(9.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .min_w_0()
+                .text_size(px(12.5))
+                .child(icon(Icon::TriangleAlert, px(13.0), tone))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(words::title(item)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme::text_subtle())
+                        .child("shortcut"),
+                )
+                .child(info_tip(
+                    format!("companion-shortcut-info:{}", item.id),
+                    "The same button as the original, with the same confirmation. The Companion never acts by itself.",
+                )),
+        )
+        // Already in the conversation: there is nothing to ask the Companion from here.
+        .child(answers(model, item, true, false, cx));
+    let card = if floating {
+        // The floating window is a sheet: the shortcut hangs across it, without a box.
+        crate::sheet::entry(tone, card.mx(px(-12.0)).px(px(14.0)))
+    } else {
+        crate::widgets::edged(tone, card.bg(theme::surface()))
+    };
+    card.debug_selector(move || selector.clone())
+        .into_any_element()
 }
 
 /// Which project and run, and since when.
@@ -568,7 +624,7 @@ fn open_part(model: &AppModel, item: &NeedsYouItem, width: f32, cx: &mut Context
                         .child(div().min_w_0().child(reason.clone()))
                 }),
         )
-        .child(answers(model, item, true, cx))
+        .child(answers(model, item, true, true, cx))
 }
 
 fn first_upper(text: &str) -> String {
@@ -754,6 +810,7 @@ fn answers(
     model: &AppModel,
     item: &NeedsYouItem,
     lit: bool,
+    ask: bool,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     let state = &model.needs_you;
@@ -828,7 +885,9 @@ fn answers(
                         .map(|choice| answer_button(item, choice, lit, cx)),
                 )
                 .child(div().flex_1())
-                .child(ask_companion(item, lit && count < 3, cx)),
+                .when(ask, |line| {
+                    line.child(ask_companion(item, lit && count < 3, cx))
+                }),
         )
         .into_any_element()
 }

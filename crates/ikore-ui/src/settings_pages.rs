@@ -50,6 +50,10 @@ pub(crate) fn page_content(
         SettingsPage::Embeddings => crate::settings_view::embeddings_page(model, hl, cx),
         SettingsPage::Voice => crate::voice_ui::voice_page(model, hl, cx),
         SettingsPage::Mcp => crate::mcp_settings::mcp_page(model, hl, cx),
+        SettingsPage::Companion => crate::settings_host::companion_page(model, hl, cx),
+        SettingsPage::Permissions => crate::settings_host::permissions_page(model, hl, cx),
+        SettingsPage::Runtime => crate::settings_host::runtime_page(model, hl, cx),
+        SettingsPage::Machine => crate::settings_host::machine_page(model, hl, cx),
         SettingsPage::Preparation => crate::settings_view::preparation_page(model, hl, cx),
         SettingsPage::Composition => crate::composition_ui::composition_page(model, hl, cx),
         SettingsPage::Git => crate::git_settings_ui::git_page(model, hl, cx),
@@ -421,6 +425,12 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         shortcut(NAV, "ctrl-b", "Show or hide the work panel", true),
         shortcut(
             NAV,
+            "ctrl-shift-c",
+            "Open, minimize or bring back the floating Companion",
+            true,
+        ),
+        shortcut(
+            NAV,
             "ctrl-shift-e",
             "Show or hide the projects sidebar",
             true,
@@ -469,6 +479,10 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         ),
         shortcut(REVIEW, "r", "Request a revision of the checkpoint", true),
         shortcut(REVIEW, "d", "Reject the checkpoint", true),
+        shortcut(REVIEW, "c", "Confirm the brief item in focus", true),
+        shortcut(REVIEW, "f", "Flag the brief item in focus", true),
+        shortcut(REVIEW, "tab", "Next brief item", true),
+        shortcut(REVIEW, "shift-tab", "Previous brief item", true),
         shortcut(REVIEW, "enter", "Retry a failed stage", true),
         shortcut(REVIEW, "r", "Revise a failed stage", true),
         shortcut(REVIEW, "d", "Abort a failed stage", true),
@@ -511,11 +525,19 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
         ),
         shortcut(
             OVERLAYS,
+            "escape",
+            "In the Companion: clear the search and the project filter",
+            false,
+        ),
+        shortcut(
+            OVERLAYS,
             "enter",
             "In Settings search: open the first result",
             false,
         ),
         shortcut(OVERLAYS, "down", "Open a focused picker", false),
+        shortcut(EDIT, "ctrl-s", "Save a canvas label", true),
+        shortcut(EDIT, "escape", "Leave a canvas label as it was", true),
     ]);
     catalog
 }
@@ -758,6 +780,7 @@ mod tests {
             crate::hitl::register_hitl_keybindings(cx);
             crate::failure_checkpoint::register_failure_keybindings(cx);
             crate::shell::register_navigation_keybindings(cx);
+            crate::canvas::register_canvas_keybindings(cx);
             for shortcut in shortcut_catalog().into_iter().filter(|s| s.bound) {
                 let keystroke = gpui::Keystroke::parse(&shortcut.keys).unwrap();
                 assert!(

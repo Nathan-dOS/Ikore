@@ -26,6 +26,8 @@ enum BenchmarkScenario {
     PipelinesV4Scale,
     /// A large review and the quick card, over the `Pipelines` screen (`4C`, `OV11`).
     ReviewLargeDiff,
+    /// The Companion with 118 conversations of 12 projects and three replies on the way (`4E`).
+    CompanionScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -38,6 +40,7 @@ impl BenchmarkScenario {
             "shell-single-page" => Some(Self::ShellSinglePage),
             "pipelines-v4-scale" => Some(Self::PipelinesV4Scale),
             "review-large-diff" => Some(Self::ReviewLargeDiff),
+            "companion-scale" => Some(Self::CompanionScale),
             _ => None,
         }
     }
@@ -51,6 +54,7 @@ impl BenchmarkScenario {
             Self::ShellSinglePage => "shell-single-page",
             Self::PipelinesV4Scale => "pipelines-v4-scale",
             Self::ReviewLargeDiff => "review-large-diff",
+            Self::CompanionScale => "companion-scale",
         }
     }
 
@@ -64,6 +68,7 @@ impl BenchmarkScenario {
                 | Self::ShellSinglePage
                 | Self::PipelinesV4Scale
                 | Self::ReviewLargeDiff
+                | Self::CompanionScale
         )
     }
 }
@@ -166,8 +171,9 @@ impl FrameLatencyProbe {
                 "p95Ms": p95_ms,
                 "p99Ms": p99_ms,
                 "p50Ms": percentile(&self.frame_intervals_ms, 0.5),
-                "thresholds": { "p95Ms": 8.33, "p99Ms": 16.67 },
-                "passed": fixture_ready && p95_ms <= 8.33 && p99_ms <= 16.67,
+                // The P95 is judged against the idle app by `benchmark-ui-latency.ps1`.
+                "thresholds": { "p99Ms": 16.67 },
+                "passed": fixture_ready && p99_ms <= 16.67,
                 "rawMs": self.frame_intervals_ms,
             }),
         );
@@ -192,6 +198,11 @@ impl FrameLatencyProbe {
     /// The workload drives the v4 Pipelines screen at 15 pipelines / 120 blocks (`4B`).
     pub(crate) fn drives_review(&self) -> bool {
         self.scenario == BenchmarkScenario::ReviewLargeDiff
+    }
+
+    /// The workload drives the Companion tab and its floating windows (`4E`).
+    pub(crate) fn drives_companion(&self) -> bool {
+        self.scenario == BenchmarkScenario::CompanionScale
     }
 
     pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {

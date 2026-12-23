@@ -1055,6 +1055,7 @@ impl AppModel {
 
     fn finish_review(&mut self, id: &str, receipt: String, cx: &mut Context<Self>) {
         self.needs_you.drop_answered(id);
+        self.note_need_answered(id, cx);
         if let Some(review) = self.review_of(id) {
             // The window is not at hand here: the next frame takes the page away.
             review.take_focus = Some(TakeFocus::Back);

@@ -711,7 +711,28 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            if stdin.contains("canvas-authoring-fixture") {
+            if stdin.contains("companion-journey-seven") {
+                // Asks for the run it was asked about, then answers from what came back.
+                let response = if stdin.contains("earlierEventsOmitted") {
+                    serde_json::json!({
+                        "type":"final",
+                        "text":"companion-journey-seven: Ferro is implementing the store."
+                    })
+                } else {
+                    let run = stdin
+                        .split("run=")
+                        .nth(1)
+                        .and_then(|rest| {
+                            rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                                .next()
+                        })
+                        .unwrap_or_default();
+                    serde_json::json!({"type":"tool_calls","calls":[
+                        {"id":"journey-1","name":"inspect_run","arguments":{"runId":run}}
+                    ]})
+                };
+                emit_companion_envelope(backend, response);
+            } else if stdin.contains("canvas-authoring-fixture") {
                 emit_companion_envelope(
                     backend,
                     serde_json::json!({

@@ -130,7 +130,8 @@ pub(crate) fn node(kind: Node, first: bool, last: bool) -> Div {
         .w(px(TEXT_X))
         .when(!first, |rail| rail.child(line(div()).top_0().h(px(CENTRE))))
         .when(!last, |rail| {
-            rail.child(line(div()).top(px(CENTRE)).bottom_0())
+            // One pixel into the next row, or a fractional scale leaves a gap in the line.
+            rail.child(line(div()).top(px(CENTRE)).bottom(px(-1.0)))
         });
     match kind {
         Node::Current => rail
@@ -200,6 +201,25 @@ pub(crate) fn row(
             ))
         })
         .child(node(kind, first, last))
+}
+
+/// Something to act on inside a sheet: no box, a hairline above, and the line that marks what
+/// is open, in the colour of what it waits for.
+pub(crate) fn entry(tone: Rgba, content: Div) -> Div {
+    content
+        .relative()
+        .border_t_1()
+        .border_color(theme::border())
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(10.0))
+                .bottom(px(10.0))
+                .w(px(2.5))
+                .rounded_r(px(2.0))
+                .bg(tone),
+        )
 }
 
 /// The last line of a sheet: the keys that work in it.

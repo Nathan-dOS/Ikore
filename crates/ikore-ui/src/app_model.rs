@@ -314,6 +314,10 @@ pub struct TabBadges {
 pub struct AppModel {
     pub(crate) core: Option<Arc<AppCore>>,
     pub(crate) companion_dock: crate::companion_dock::CompanionDockUi,
+    /// The Companion over every project: the tab's list, filters and records (4E).
+    pub(crate) companion: crate::companion_hub::CompanionHub,
+    /// Settings pages over the host's own commands (`S13`).
+    pub(crate) host_settings: crate::settings_host::HostSettings,
     pub(crate) forge: crate::forge::ForgeUi,
     pub(crate) notes: crate::notes::NotesUi,
     pub(crate) canvas: crate::canvas::CanvasUi,
@@ -396,9 +400,6 @@ pub struct AppModel {
     question_subscriptions: Vec<Subscription>,
     pub(crate) artifact_preview_page: usize,
     pub(crate) vault_search_input: Entity<NativeTextInput>,
-    /// The search over the project's Companion conversations (PD11).
-    pub(crate) chat_search_input: Entity<NativeTextInput>,
-    pub(crate) chat_search_task: Option<Task<()>>,
     pub(crate) vault_rename_input: Entity<NativeTextInput>,
     pub(crate) settings_connection_name_input: Entity<NativeTextInput>,
     pub(crate) settings_connection_model_input: Entity<NativeTextInput>,
@@ -793,7 +794,6 @@ impl AppModel {
         let context_limit_input =
             cx.new(|cx| NativeTextInput::new("Context budget: 2,000 to 80,000 characters", cx));
         let vault_search_input = cx.new(|cx| NativeTextInput::new("Text or regex", cx));
-        let chat_search_input = cx.new(|cx| NativeTextInput::new("Search conversations", cx));
         let vault_rename_input = cx.new(|cx| NativeTextInput::new("New note name", cx));
         let settings_connection_name_input =
             cx.new(|cx| NativeTextInput::new("Connection name", cx));
@@ -979,6 +979,8 @@ impl AppModel {
         Self {
             core,
             companion_dock: crate::companion_dock::CompanionDockUi::default(),
+            companion: crate::companion_hub::CompanionHub::default(),
+            host_settings: crate::settings_host::HostSettings::default(),
             forge: crate::forge::ForgeUi::new(cx),
             notes: crate::notes::NotesUi::new(cx),
             canvas: crate::canvas::CanvasUi::new(cx),
@@ -1042,8 +1044,6 @@ impl AppModel {
             question_subscriptions: Vec::new(),
             artifact_preview_page: 0,
             vault_search_input,
-            chat_search_input,
-            chat_search_task: None,
             vault_rename_input,
             settings_connection_name_input,
             settings_connection_model_input,
@@ -1355,7 +1355,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_review);
-            let updates = if review {
+            let companion = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_companion);
+            let updates = if companion {
+                crate::performance_companion::apply(self, frame, cx)
+            } else if review {
                 crate::performance_review::apply(self, frame, cx)
             } else if pipelines_v4_scale {
                 crate::performance_pipelines_v4::apply(self, frame, cx)
@@ -4590,8 +4596,10 @@ impl AppModel {
         conversation_id: &str,
         cx: &mut Context<Self>,
     ) -> Entity<NativeTextInput> {
-        let input = if let Some(input) = self.chat_composer_inputs.get(conversation_id) {
-            input.clone()
+        let known = self.chat_composer_inputs.get(conversation_id).cloned();
+        let created = known.is_none();
+        let input = if let Some(input) = known {
+            input
         } else {
             let input = if self.chat_composer_inputs.is_empty() {
                 self.chat_initial_input.clone()
@@ -4624,7 +4632,17 @@ impl AppModel {
         {
             self.chat_draft_input = input.clone();
         }
-        if let Some(restored) = self.companion_dock.restored_drafts.remove(conversation_id)
+        // A new field takes back what was written before the project was switched.
+        let restored = self
+            .companion_dock
+            .restored_drafts
+            .remove(conversation_id)
+            .or_else(|| {
+                created
+                    .then(|| self.companion_dock.draft_text(conversation_id))
+                    .flatten()
+            });
+        if let Some(restored) = restored
             && input.read(cx).value().is_empty()
         {
             input.update(cx, |input, cx| input.set_value(restored, cx));
@@ -4658,7 +4676,14 @@ impl AppModel {
     fn chat_composer_changed(&mut self, input: Entity<NativeTextInput>, cx: &mut Context<Self>) {
         if let Some(conversation_id) = self.conversation_for_chat_composer(&input, cx) {
             let content = input.read(cx).value().to_owned();
-            self.companion_draft_changed(conversation_id, content, cx);
+            // An empty field that belongs to no conversation yet has no draft to erase.
+            let mapped = self
+                .chat_composer_inputs
+                .values()
+                .any(|composer| composer.entity_id() == input.entity_id());
+            if mapped || !content.is_empty() {
+                self.companion_draft_changed(conversation_id, content, cx);
+            }
         }
         cx.notify();
     }
@@ -4676,7 +4701,7 @@ impl AppModel {
         }
     }
 
-    fn hydrate_chat_project(
+    pub(crate) fn hydrate_chat_project(
         &mut self,
         project_id: String,
         restored_conversation_id: Option<String>,
@@ -4687,16 +4712,29 @@ impl AppModel {
         if changed_project {
             self.stage_companion_inputs(cx);
             self.persist_companion_immediately(cx);
-            self.chat_tasks.clear();
+            // What the Companion shows keeps its work and its field through the switch.
+            let kept = self.chat.read(cx).kept.clone();
+            self.chat_tasks.retain(|(id, _), _| kept.contains(id));
             self.chat_create_task.take();
             self.chat_target_task.take();
             self.chat_resync_tasks.clear();
-            self.chat_composer_subscriptions.clear();
-            self.chat_composer_inputs.clear();
+            let initial = self.chat_initial_input.entity_id();
+            let initial_kept = self
+                .chat_composer_inputs
+                .iter()
+                .any(|(id, input)| kept.contains(id) && input.entity_id() == initial);
+            self.chat_composer_subscriptions
+                .retain(|id, _| kept.contains(id));
+            self.chat_composer_inputs.retain(|id, _| kept.contains(id));
             self.chat_question_layout.borrow_mut().reset();
-            self.chat_draft_input = self.chat_initial_input.clone();
-            self.chat_draft_input
-                .update(cx, |input, cx| input.clear(cx));
+            if initial_kept {
+                self.chat_draft_input =
+                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
+            } else {
+                self.chat_draft_input = self.chat_initial_input.clone();
+                self.chat_draft_input
+                    .update(cx, |input, cx| input.clear(cx));
+            }
         }
         let generation = self.chat.update(cx, |chat, _| {
             chat.begin_hydration(project_id.clone(), restored_conversation_id.clone())
@@ -4749,6 +4787,7 @@ impl AppModel {
         }) {
             return;
         }
+        self.companion.selected = Some(conversation_id.clone());
         if previous.as_ref().map(AsRef::as_ref) != Some(conversation_id.as_str()) {
             // The questions measured so far belong to the conversation that closed.
             self.chat_question_layout.borrow_mut().reset();
@@ -5306,12 +5345,6 @@ impl AppModel {
         self.chat_tasks.insert(task_key, task);
     }
 
-    pub(crate) fn acknowledge_chat_disclosure(&mut self, cx: &mut Context<Self>) {
-        self.chat
-            .update(cx, |chat, _| chat.acknowledge_disclosure());
-        cx.notify();
-    }
-
     pub(crate) fn send_chat_message(&mut self, cx: &mut Context<Self>) {
         let Some(conversation_id) = self
             .chat
@@ -5352,7 +5385,8 @@ impl AppModel {
             let chat = self.chat.read(cx);
             if content.trim().is_empty()
                 || !chat.composer_available_for(&conversation_id)
-                || !chat.disclosure_accepted_for(&conversation_id)
+                || !(chat.disclosure_accepted_for(&conversation_id)
+                    || self.companion.settings.disclosed)
                 || chat.is_streaming(&conversation_id)
                 || chat.is_busy(&conversation_id)
             {
@@ -9873,7 +9907,16 @@ impl AppModel {
                     ),
                     _ => {}
                 }
-                self.handle_chat_event(envelope, cx)
+                let replied = matches!(
+                    envelope.kind,
+                    ikore_core::chat_service::ChatEventKind::TurnCompleted
+                        | ikore_core::chat_service::ChatEventKind::TurnFailed
+                )
+                .then(|| envelope.conversation_id.clone());
+                self.handle_chat_event(envelope, cx);
+                if let Some(id) = replied {
+                    self.note_companion_reply(&id, cx);
+                }
             }
             // Returned early above, before the generic event-count/status preamble.
             AppEvent::ModelPull(_) => unreachable!(),

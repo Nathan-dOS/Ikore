@@ -3286,6 +3286,11 @@ impl TerminalRepository {
             .map_err(TerminalError::from)
     }
 
+    /// The most processes of one CLI that run at once, as [`Self::set_process_limit`] keeps it.
+    pub fn process_limit(&self, backend: CliBackend) -> Result<u32, TerminalError> {
+        process_limit(&self.db_path, backend, None)
+    }
+
     pub fn set_process_limit(
         &self,
         backend: CliBackend,

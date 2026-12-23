@@ -139,6 +139,29 @@ pub(crate) fn header(
         TileUrgency::Running | TileUrgency::NeedsYou | TileUrgency::WaitingQuota
     );
     let run_id = run.map(|run| run.execution_id.clone());
+    // What "Ask the Companion" attaches: the run shown, by its name.
+    let about = run.map(|run| {
+        let name = run.title.as_deref().unwrap_or(&tile.title);
+        (run.execution_id.clone(), format!("{name} {}", run.label))
+    });
+    // The history of the run links to what was asked about it (`N134`).
+    let asked: Vec<(String, String)> = run_id
+        .iter()
+        .flat_map(|run| {
+            model
+                .companion
+                .conversations
+                .iter()
+                .filter(move |conversation| {
+                    conversation
+                        .attachments
+                        .iter()
+                        .any(|attachment| &attachment.subject_id == run)
+                })
+        })
+        .take(3)
+        .map(|conversation| (conversation.id.clone(), conversation.title.clone()))
+        .collect();
     let paused = run.is_some_and(|run| run.paused);
     let can_pause = live && tile.id != IMPLEMENTATION;
     let jump = |id: &'static str,
@@ -305,9 +328,37 @@ pub(crate) fn header(
                     ButtonVariant::Secondary,
                     true,
                     cx,
-                    |model, window, cx| model.ask_companion_about_run(window, cx),
+                    move |model, window, cx| {
+                        model.ask_companion_about_run(about.clone(), window, cx)
+                    },
                 )),
         )
+        .children(asked.into_iter().map(|(conversation, title)| {
+            let selector = format!("panel-run-asked:{conversation}");
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .text_size(px(12.0))
+                .text_color(theme::text_muted())
+                .cursor_pointer()
+                .hover(|link| link.text_color(theme::text()))
+                .focus_visible(|link| link.text_color(theme::accent()))
+                .child(icon(Icon::Sparkles, px(12.0), theme::purple()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("Asked the Companion: {title}")),
+                )
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    model.open_companion_chat(conversation.clone(), cx)
+                }))
+        }))
         .into_any_element()
 }
 

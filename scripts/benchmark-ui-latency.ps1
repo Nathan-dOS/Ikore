@@ -2,7 +2,7 @@
 param(
     [string]$BinaryPath = '',
     [string]$OutputPath = '',
-    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff')]
+    [ValidateSet('idle', 'dock-closed', 'dock-three-streams', 'agent-dock-streams', 'agents-canvas-physics', 'shell-single-page', 'pipelines-v4-scale', 'review-large-diff', 'companion-scale')]
     [string]$Scenario = 'idle',
     [ValidatePattern('^\d{3,4}x\d{3,4}$')]
     [string]$WindowSize = '1440x900',
@@ -12,7 +12,9 @@ param(
     [int]$WarmupSamples = 20,
     [ValidateRange(5, 120)]
     [int]$TimeoutSeconds = 30,
-    [switch]$EnforceThresholds
+    [switch]$EnforceThresholds,
+    # The idle report of this session. Left out, a scenario measures idle first.
+    [string]$IdleReport = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +27,21 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 }
 $resolvedBinary = (Resolve-Path -LiteralPath $BinaryPath).Path
 $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
+. (Join-Path $PSScriptRoot 'lib\latency-verdict.ps1')
+if ($Scenario -ne 'idle' -and [string]::IsNullOrWhiteSpace($IdleReport)) {
+    $IdleReport = [System.IO.Path]::ChangeExtension($resolvedOutput, $null).TrimEnd('.') + '-idle.json'
+    & $PSCommandPath -BinaryPath $resolvedBinary -OutputPath $IdleReport -Scenario idle `
+        -WindowSize $WindowSize -Samples $Samples -WarmupSamples $WarmupSamples `
+        -TimeoutSeconds $TimeoutSeconds | Out-Null
+}
+$idleP95 = $null
+if (-not [string]::IsNullOrWhiteSpace($IdleReport)) {
+    $idle = Get-Content -LiteralPath $IdleReport -Raw | ConvertFrom-Json
+    if ($idle.scenario -ne 'idle' -or $idle.status -ne 'completed') {
+        throw "$IdleReport is not a completed idle report."
+    }
+    $idleP95 = [double]$idle.p95Ms
+}
 
 if ($null -eq ('IkoreUiBenchmark.NativeWindow' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -197,6 +214,14 @@ try {
             p95 = Get-NearestRankPercentile -Values $privateMemory -Percentile 95
         }
     }) -Force
+    $verdict = Get-LatencyVerdict -P95Ms $report.p95Ms -P99Ms $report.p99Ms -IdleP95Ms $idleP95
+    $ready = -not $report.PSObject.Properties['fixtureReady'] -or [bool]$report.fixtureReady
+    $report | Add-Member -NotePropertyName passed -NotePropertyValue ($ready -and $verdict.passed) -Force
+    $report | Add-Member -NotePropertyName idleP95Ms -NotePropertyValue $idleP95 -Force
+    $report | Add-Member -NotePropertyName thresholds -NotePropertyValue ([pscustomobject]@{
+        p99Ms = $LatencyP99LimitMs
+        p95AboveIdleMs = $LatencyP95AboveIdleMs
+    }) -Force
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resolvedOutput -Encoding utf8
 
     $window = [IkoreUiBenchmark.NativeWindow]::FindVisibleForProcess($process.Id)
@@ -208,7 +233,7 @@ try {
     }
     $report | ConvertTo-Json -Depth 8
     if ($EnforceThresholds -and -not $report.passed) {
-        throw "Gate de latência reprovado: P95=$($report.p95Ms) ms; P99=$($report.p99Ms) ms."
+        throw "Gate de latência reprovado: P95=$($report.p95Ms) ms (idle $idleP95 ms); P99=$($report.p99Ms) ms."
     }
 }
 finally {

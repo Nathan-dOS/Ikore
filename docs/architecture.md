@@ -57,15 +57,19 @@ or foreground glyphs proven outside the existing vertical visibility guard.
 Full text layout, selection and copy remain available; decorated foreground
 runs retain the original painting path.
 
-A conversation's native composer is mounted in one surface at a time. When its
-full Chat is visible, the dock offers a link back to that surface instead of
-drawing the same input twice. Expand minimizes the corresponding dock topic;
-other conversations, drafts and running turns remain available.
+A conversation is either in the Companion tab or in the floating chat, never in
+both, so its composer is mounted once. While it floats, the tab says where it
+went; "Open in tab" takes it back and closes its bubble. The floating chat is one
+window with up to four bubbles, plus a second window when the screen has room,
+drawn inside the app window. A fifth bubble sends the oldest one that is not
+waiting for a reply back to the tab. It never opens by itself.
 
-Core stores dock layout and versioned unsent drafts separately from sent chat
-messages. Monotonic revisions prevent delayed saves from restoring an older
-draft after Send. Decision drafts retain their decision identity and state
-version: restoring text never submits it or renews the authority of an old card.
+Core stores one floating layout for the whole app (`companion.float.v1`) and
+versioned unsent drafts per project, separately from sent chat messages. The
+layout saved per project before `4E` is read once. Monotonic revisions prevent
+delayed saves from restoring an older draft after Send. Decision drafts retain
+their decision identity and state version: restoring text never submits it or
+renews the authority of an old card.
 
 `PendingDecision` is a read-only projection over existing checkpoints, failures,
 clarifications, Forge questions and delivery/reconciliation state. Its identifiers
@@ -382,6 +386,29 @@ dictated. One moment makes one sound.
 card and wherever a run publishes one. It has eight components, no action, no
 address and no markup: an unknown component is refused by the contract before
 the interface sees it, and a tree an agent wrote always says so.
+
+## The Companion across projects
+
+The Companion tab lists the conversations of every project and reads them all,
+except the ones the developer leaves out in Settings.
+[companion_reach](../crates/ikore-core/src/companion_reach/mod.rs) holds what a
+conversation is about (a run, an agent, a checkpoint, a question or an alert),
+where each reply was read from and which replies are unread (`V115`).
+
+A question is scoped without a model, in five layers
+([scope](../crates/ikore-core/src/companion_reach/scope.rs)): what is attached,
+the names it mentions, the open project, a summary of every project, and, when a
+name fits two projects, a question back. The turn gets that scope as a sanitized
+host notice.
+
+Six tools read runs, their steps, terminal output, changed files, agent setup and
+the app's queues and quota. None of them writes. An excluded project is refused,
+and a step nobody recorded is answered as not recorded. Every answer keeps links
+to what it read. Actions stay with the developer: a shortcut card runs the same
+command as the quick card, with the same confirmation.
+
+The Companion has its own model and a reserve, used while the model's account is
+over its quota limit; the stored choice of the conversation does not change.
 
 Start with the [design summaries](adr/README.md), [test guide](testing.md) and
 [dated validation reports](../quality/README.md). The reports distinguish

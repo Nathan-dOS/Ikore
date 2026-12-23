@@ -4,7 +4,7 @@ use crate::pipeline_status::{PipelineStatus, step_label};
 use crate::pulsations::{PIPELINE_STAGES, stage_label};
 use crate::sizing::StyledExt;
 use crate::theme;
-use gpui::{AnyElement, Context, IntoElement, Pixels, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, Pixels, Rgba, SharedString, div, prelude::*, px};
 
 // `btn`/`btn_confirm`/`inline_banner`/`loading_pill` are adopted progressively as each view is
 // touched during the UI flow overhaul (see the navigation/flow plan); until a view is converted,
@@ -19,6 +19,35 @@ pub enum ButtonVariant {
     Selected,
     /// Accent ink on an accent-tinted fill: a suggested action that is not the primary one.
     Tinted,
+}
+
+/// A card with a coloured left edge, as `border-left` draws it. An element has one border
+/// colour, so the edge is a strip behind the card. `card` brings its own opaque background.
+pub(crate) fn edged(tone: Rgba, card: gpui::Div) -> gpui::Div {
+    // The strip reaches under the card on the left only, so the colour cannot fringe elsewhere.
+    div()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(px(12.0))
+                .rounded_tl(px(9.0))
+                .rounded_bl(px(9.0))
+                .bg(tone),
+        )
+        .child(
+            card.ml(px(3.0))
+                .rounded(px(9.0))
+                .rounded_tl(px(6.0))
+                .rounded_bl(px(6.0))
+                .border_t_1()
+                .border_r_1()
+                .border_b_1()
+                .border_color(theme::border_strong()),
+        )
 }
 
 /// Colours, radius, padding and interaction states shared by every text button. The outer

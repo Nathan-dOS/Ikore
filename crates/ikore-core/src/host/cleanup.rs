@@ -134,6 +134,66 @@ pub(crate) fn record_owned_cache_in_db(
     Ok(())
 }
 
+/// Executions older than this are offered for deletion (`I17`).
+pub const HISTORY_OFFER_DAYS: u32 = 90;
+
+/// Finished pulsations older than 90 days that nothing else still needs.
+const OLD_PULSATIONS: &str = "SELECT id FROM pulsations p
+    WHERE p.status IN ('done','failed') AND julianday(p.updated_at) < julianday('now','-90 days')
+      AND NOT EXISTS(SELECT 1 FROM project_pipeline_state s WHERE s.active_pulsation_id = p.id)
+      AND NOT EXISTS(SELECT 1 FROM work_tasks t
+                     WHERE t.completed_pulsation_id = p.id OR t.active_pulsation_id = p.id)
+      AND NOT EXISTS(SELECT 1 FROM artifact_publications a WHERE a.pulsation_id = p.id)
+      AND NOT EXISTS(SELECT 1 FROM base_reconciliations b WHERE b.resumed_pulsation_id = p.id)
+      AND NOT EXISTS(SELECT 1 FROM learning_runs l WHERE l.pulsation_id = p.id)
+      AND NOT EXISTS(SELECT 1 FROM integration_learning_intents i WHERE i.pulsation_id = p.id)
+      AND NOT EXISTS(SELECT 1 FROM pulsation_preparation q
+                     WHERE q.predecessor_id = p.id AND q.pulsation_id <> p.id)";
+const OLD_CUSTOM_RUNS: &str = "SELECT id FROM custom_pipeline_runs
+    WHERE finished_at IS NOT NULL AND julianday(finished_at) < julianday('now','-90 days')";
+/// The Forge, the project's base and a repair still to be decided keep theirs.
+const OLD_EXECUTIONS: &str = "SELECT id FROM pipeline_executions e
+    WHERE e.status IN ('completed','failed','cancelled','interrupted')
+      AND e.finished_at IS NOT NULL AND julianday(e.finished_at) < julianday('now','-90 days')
+      AND NOT EXISTS(SELECT 1 FROM forge_creations f WHERE f.execution_id = e.id)
+      AND NOT EXISTS(SELECT 1 FROM forge_rupture_runs r WHERE r.run_id = e.id)
+      AND NOT EXISTS(SELECT 1 FROM pipeline_node_runs n WHERE n.execution_id = e.id AND (
+            EXISTS(SELECT 1 FROM forge_creation_plan_reviews v WHERE v.node_run_id = n.id)
+            OR EXISTS(SELECT 1 FROM forge_corrective_assessments c WHERE c.node_run_id = n.id)))
+      AND NOT EXISTS(SELECT 1 FROM star_repair_approvals a
+                     WHERE a.execution_id = e.id AND a.state IN ('waiting','deciding'))
+      AND NOT EXISTS(SELECT 1 FROM star_repair_items i
+                     WHERE i.execution_id = e.id AND i.state IN ('pending','in_round','parked'))
+      AND NOT EXISTS(SELECT 1 FROM project_charge_batches b WHERE b.execution_id = e.id)
+      AND NOT EXISTS(SELECT 1 FROM project_charge_steps s WHERE s.execution_id = e.id)
+      AND NOT EXISTS(SELECT 1 FROM project_charge_summaries m WHERE m.execution_id = e.id)
+      AND NOT EXISTS(SELECT 1 FROM architecture_portraits t WHERE t.execution_id = e.id)";
+
+/// One execution and its records. `engine` is 0 for a pulsation, 1 for a custom run and 2 for
+/// a pipeline execution.
+fn delete_run(db: &rusqlite::Connection, run: &str, engine: i64) -> rusqlite::Result<()> {
+    let mut statements = vec![
+        "DELETE FROM execution_timeline_events WHERE execution_id = ?1",
+        "DELETE FROM quota_wait_states WHERE execution_id = ?1",
+    ];
+    statements.extend_from_slice(match engine {
+        0 => &[
+            "DELETE FROM specification_conversations WHERE pulsation_id = ?1",
+            "DELETE FROM specification_question_sets WHERE pulsation_id = ?1",
+            "DELETE FROM pulsation_description_revisions WHERE pulsation_id = ?1",
+            "DELETE FROM stage_acceptances WHERE stage_execution_id IN
+               (SELECT id FROM stage_executions WHERE pulsation_id = ?1)",
+            "DELETE FROM pulsations WHERE id = ?1",
+        ],
+        1 => &["DELETE FROM custom_pipeline_runs WHERE id = ?1"],
+        _ => &["DELETE FROM pipeline_executions WHERE id = ?1"],
+    });
+    for statement in statements {
+        db.execute(statement, [run])?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryOffer {
     pub bytes: u64,
@@ -434,10 +494,19 @@ impl PersistenceService {
         self.evict_cache(&db, base, self.host().limits().cache_bytes)
     }
 
+    /// What "delete executions older than 90 days" would take, and the size of the history
+    /// (`I17`). The app never deletes history by itself.
     pub fn history_offer(&self) -> Result<HistoryOffer, Error> {
         let db = self.connection()?;
-        let eligible=db.query_row("SELECT (SELECT count(*) FROM pulsations WHERE status IN ('done','failed') AND julianday(updated_at)<julianday('now','-90 days')) +
-             (SELECT count(*) FROM custom_pipeline_runs WHERE finished_at IS NOT NULL AND julianday(finished_at)<julianday('now','-90 days'))",[],|r|r.get(0))?;
+        let eligible = db.query_row(
+            &format!(
+                "SELECT (SELECT count(*) FROM ({OLD_PULSATIONS}))
+                      + (SELECT count(*) FROM ({OLD_CUSTOM_RUNS}))
+                      + (SELECT count(*) FROM ({OLD_EXECUTIONS}))"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
         let bytes = self.database_path().metadata()?.len()
             + self
                 .database_path()
@@ -448,8 +517,47 @@ impl PersistenceService {
         Ok(HistoryOffer {
             bytes,
             eligible,
-            older_than_days: 90,
+            older_than_days: HISTORY_OFFER_DAYS,
         })
+    }
+
+    /// Deletes what [`Self::history_offer`] counts, in one transaction: finished executions
+    /// older than 90 days and their records. What the Forge, the project's base, publication,
+    /// learning or a later preparation still points to stays. Returns how many went.
+    pub fn delete_old_history(&self) -> Result<u64, Error> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(&format!(
+            "CREATE TEMP TABLE old_runs(id TEXT PRIMARY KEY, engine INTEGER NOT NULL);
+             INSERT INTO old_runs SELECT id, 0 FROM ({OLD_PULSATIONS});
+             INSERT OR IGNORE INTO old_runs SELECT id, 1 FROM ({OLD_CUSTOM_RUNS});
+             INSERT OR IGNORE INTO old_runs SELECT id, 2 FROM ({OLD_EXECUTIONS});"
+        ))?;
+        // Custom runs go first: an old one may point to what an old pulsation emitted.
+        let runs = tx
+            .prepare("SELECT id, engine FROM old_runs ORDER BY engine = 0, id")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute_batch("DROP TABLE old_runs;")?;
+        let mut removed = 0;
+        for (run, engine) in runs {
+            tx.execute_batch("SAVEPOINT old_run")?;
+            match delete_run(&tx, &run, engine) {
+                Ok(()) => {
+                    tx.execute_batch("RELEASE old_run")?;
+                    removed += 1;
+                }
+                // Something else still points to it: this one stays, the others go.
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    tx.execute_batch("ROLLBACK TO old_run; RELEASE old_run")?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn declare_cleanup(
@@ -481,6 +589,29 @@ impl PersistenceService {
         raw.map(|s| serde_json::from_str(&s).map_err(|e| invalid(&e.to_string())))
             .transpose()
     }
+    /// Runs the declared cleanup now, approved by the developer's click.
+    pub async fn run_approved_cleanup(
+        &self,
+        project: &str,
+        approved: &Recipe,
+    ) -> Result<bool, Error> {
+        let stop = tokio_util::sync::CancellationToken::new();
+        self.run_cleanup(project, approved, Some(Authority::Developer), &stop)
+            .await
+    }
+
+    /// The size, in bytes, past which the app offers the project's cleanup (`I18`).
+    pub fn cleanup_threshold(&self, project: &str) -> Result<Option<u64>, Error> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT threshold FROM host_cleanup WHERE project_id=?1",
+                [project],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn measure_build(&self, project: &str, _reason: Measure) -> Result<BuildReport, Error> {
         let db = self.connection()?;
         let recipe = self

@@ -1538,8 +1538,12 @@ impl AppModel {
                 self.forge_action(crate::forge::ForgeAction::SelectFeature(id), cx);
             }
             SessionKind::Conversation => {
-                self.select_chat_conversation(id, cx);
-                self.select_view(AppView::Chat, cx);
+                if self.floating(&id) {
+                    self.expand_companion_chat(id, cx);
+                } else {
+                    self.show_companion_conversation(id, cx);
+                    self.select_view(AppView::Chat, cx);
+                }
             }
         }
     }

@@ -854,7 +854,8 @@ impl AppModel {
                     .map(|id| (*id).to_owned())
             })
         };
-        if !matches!(choice.act, Act::LetItWait) {
+        let answered = !matches!(choice.act, Act::LetItWait);
+        if answered {
             state.items.retain(|item| item.id != id);
             state.answered.insert(id.to_owned());
         }
@@ -871,11 +872,18 @@ impl AppModel {
         if let Some(text) = text {
             self.show_receipt(text, cx);
         }
+        if answered {
+            self.note_need_answered(id, cx);
+        }
         self.scroll_to_lit();
         cx.notify();
     }
 
     fn send_need(&mut self, id: &str, choice: Choice, text: String, cx: &mut Context<Self>) {
+        // One answer at a time: a second Enter on a written answer would send it twice.
+        if self.needs_you.is_busy(id) {
+            return;
+        }
         let Some(item) = self.needs_you.item(id).cloned() else {
             return;
         };
@@ -1003,6 +1011,9 @@ impl AppModel {
             return;
         };
         self.close_needs_you(cx);
+        if self.ask_companion_with(item.clone(), cx) {
+            return;
+        }
         if let Need::Decision(decision) = &item.need
             && self.companion_dock.project_id.as_deref() == Some(item.project_id.as_str())
             && decision.kind != PendingDecisionKind::BaseReview

@@ -647,6 +647,62 @@ pub(crate) fn compact_control(
     .into_any_element()
 }
 
+/// [`compact_control`] without a box: a word of a line that opens its menu.
+pub(crate) fn quiet_control(
+    id: impl Into<String>,
+    value: impl Into<SharedString>,
+    tip: &'static str,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+) -> AnyElement {
+    let id = id.into();
+    let debug = id.clone();
+    let key_id = id.clone();
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let measured = bounds.clone();
+    let key_bounds = bounds.clone();
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || debug.clone())
+        .relative()
+        .tab_index(0)
+        .h(px(20.0))
+        .px(px(4.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .text_color(if enabled {
+            theme::text_muted()
+        } else {
+            theme::text_subtle()
+        })
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .child(
+            canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(value.into())
+        .tooltip(crate::widgets::text_tooltip(tip))
+        .when(enabled, |control| {
+            control
+                .cursor_pointer()
+                .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
+                .on_click(cx.listener(move |m, _, window, cx| {
+                    m.open_select(&id, bounds.get(), window, cx);
+                }))
+                .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
+                        m.open_select(&key_id, key_bounds.get(), window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+        })
+        .into_any_element()
+}
+
 impl AppModel {
     pub(crate) fn open_select(
         &mut self,

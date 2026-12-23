@@ -95,6 +95,15 @@ pub enum PermissionGrantActor {
 }
 
 /// Suggested override extracted from a refused tool call.
+/// One local permission as Settings lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionOverrideRow {
+    pub agent_id: String,
+    pub agent_label: String,
+    pub kind: PermissionOverrideKind,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestedPermissionOverride {
     pub kind: PermissionOverrideKind,
@@ -519,6 +528,58 @@ impl PersistenceService {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Every local permission the developer granted in a project, for Settings (`S13`).
+    pub fn list_permission_overrides(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PermissionOverrideRow>, Error> {
+        let db = self.connection()?;
+        let rows = db
+            .prepare(
+                "SELECT o.agent_id, i.current_label, o.action_kind, o.action_value
+                 FROM agent_permission_overrides o
+                 LEFT JOIN agent_identities i ON i.agent_id = o.agent_id
+                 WHERE o.project_id = ?1
+                 ORDER BY o.agent_id, o.action_kind, o.action_value",
+            )?
+            .query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(agent_id, label, kind, value)| {
+                Some(PermissionOverrideRow {
+                    agent_label: label.unwrap_or_else(|| agent_id.clone()),
+                    agent_id,
+                    kind: PermissionOverrideKind::parse_db_value(&kind)?,
+                    value,
+                })
+            })
+            .collect())
+    }
+
+    /// Takes a local permission back; the next execution of the agent runs without it.
+    pub fn remove_permission_override(
+        &self,
+        project_id: &str,
+        agent_id: &str,
+        kind: PermissionOverrideKind,
+        value: &str,
+    ) -> Result<bool, Error> {
+        let removed = self.connection()?.execute(
+            "DELETE FROM agent_permission_overrides
+             WHERE project_id = ?1 AND agent_id = ?2 AND action_kind = ?3 AND action_value = ?4",
+            params![project_id, agent_id, kind.as_db_value(), value],
+        )?;
+        Ok(removed > 0)
     }
 
     /// Resolves effective agent permissions for the next execution by merging persisted local

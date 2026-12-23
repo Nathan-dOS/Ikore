@@ -2946,6 +2946,8 @@ fn every_settings_search_entry_is_rendered_on_its_page(cx: &mut TestAppContext) 
     let (model, visual) = cx.add_window_view(|_, cx| {
         let mut model = fixture(cx);
         with_settings_items(&mut model, cx);
+        // The pages of the machine's own settings show their rows once those are read.
+        crate::companion_demo::seed_settings(&mut model, cx);
         model
     });
     visual.simulate_resize(size(px(1440.0), px(900.0)));
@@ -7081,7 +7083,7 @@ fn backlog_task_actions_sit_at_the_card_top_right(cx: &mut TestAppContext) {
 #[gpui::test]
 fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppContext) {
     use ikore_core::chat_service::{
-        ChatConversation, ChatConversationMatch, ChatMessage, ChatTransportKind, ConversationMarks,
+        ChatConversation, ChatMessage, ChatTransportKind, ConversationMarks,
     };
     let conversation = |id: &str, title: &str| ChatConversation {
         id: id.into(),
@@ -7149,11 +7151,11 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
     let fold = visual.debug_bounds("chat-archived-toggle").unwrap();
     assert!(pinned.bottom() <= recent.top(), "{pinned:?} {recent:?}");
     assert!(recent.bottom() <= fold.top());
-    // Pin, archive and delete fit in the row, after the title.
+    // Pin, take with me and archive fit in the row; deleting is in the panel.
     for action in [
         "chat-pin:recent",
+        "companion-take:recent",
         "chat-archive:recent",
-        "chat-delete:recent",
     ] {
         let bounds = visual.debug_bounds(action).unwrap();
         assert!(
@@ -7162,7 +7164,7 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
         );
     }
     click(visual, "chat-archived-toggle");
-    assert!(model.read_with(visual, |m, cx| m.chat.read(cx).show_archived));
+    assert!(model.read_with(visual, |m, _| m.companion.show_archived));
     let archived = visual.debug_bounds("chat-conversation:old").unwrap();
     assert!(archived.top() >= fold.bottom());
     // A finished message can be branched; the queue sits above the composer's field.
@@ -7175,27 +7177,25 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
     assert!(queue.top() >= composer.top() && queued.bottom() <= composer.bottom());
     // Free again with a message waiting, the conversation offers to send it now.
     assert!(visual.debug_bounds("chat-queued-send:0").is_some());
-    // Search results replace the list while they are shown.
+    // Search results of every project replace the list while they are shown (`QC2`).
     model.update(visual, |m, cx| {
-        m.chat.update(cx, |chat, _| {
-            chat.conversation_search = Some(crate::chat::ConversationSearch {
-                query: "work".into(),
-                matches: vec![ChatConversationMatch {
-                    conversation_id: "older".into(),
-                    title: "Older work".into(),
-                    excerpt: Some("…the work on the login…".into()),
-                    updated_at: "now".into(),
-                }],
-                searching: false,
-            });
-        });
+        m.companion.query = "work".into();
+        m.companion.matches = Some(vec![ikore_core::companion_reach::MessageMatch {
+            conversation_id: "older".into(),
+            message_id: None,
+            title: "Older work".into(),
+            excerpt: Some("\u{2026}the work on the login\u{2026}".into()),
+            project_name: "ikore".into(),
+            updated_at: "now".into(),
+        }]);
+        m.companion.lay_out();
         cx.notify();
     });
     visual.run_until_parked();
-    let field = visual.debug_bounds("chat-search-field").unwrap();
+    assert!(visual.debug_bounds("chat-search-field").is_some());
     let found = visual.debug_bounds("chat-search-result:older").unwrap();
-    assert!(found.top() > field.bottom());
-    assert!(found.left() >= field.left() - px(1.0) && found.right() <= field.right() + px(1.0));
+    let column = visual.debug_bounds("companion-list").unwrap();
+    assert!(found.left() >= column.left() && found.right() <= column.right() + px(1.0));
     click(visual, "chat-search-result:older");
     assert_eq!(
         model.read_with(visual, |m, cx| m
@@ -7207,9 +7207,7 @@ fn companion_list_pins_folds_the_archive_searches_and_queues(cx: &mut TestAppCon
         Some("older".to_string())
     );
     click(visual, "chat-search-clear");
-    assert!(model.read_with(visual, |m, cx| {
-        m.chat.read(cx).conversation_search.is_none()
-    }));
+    assert!(model.read_with(visual, |m, _| m.companion.matches.is_none()));
 }
 
 #[gpui::test]
@@ -7295,32 +7293,18 @@ fn companion_conversation_is_a_centred_reading_column(cx: &mut TestAppContext) {
             .debug_bounds("chat-message-model:message-0")
             .is_none()
     );
-    let conversation = visual
-        .debug_bounds("chat-conversation:conversation-1")
-        .unwrap();
+    // Deleting is in the panel, and asks once more before anything goes.
+    let panel = visual.debug_bounds("companion-panel").unwrap();
     let delete = visual.debug_bounds("chat-delete:conversation-1").unwrap();
-    assert!(delete.right() <= conversation.right() && delete.top() >= conversation.top());
-    assert!(delete.size.width <= px(36.0) && delete.size.height <= px(36.0));
+    assert!(delete.left() >= panel.left() && delete.right() <= panel.right());
     click(visual, "chat-delete:conversation-1");
     model.read_with(visual, |model, cx| {
         assert_eq!(
-            model
-                .chat
-                .read(cx)
-                .pending_delete_conversation_id
-                .as_ref()
-                .map(ToString::to_string)
-                .as_deref(),
+            model.companion.confirm_delete.as_deref(),
             Some("conversation-1")
         );
+        assert_eq!(model.chat.read(cx).conversations.len(), 1);
     });
-    assert_eq!(
-        visual
-            .debug_bounds("chat-delete:conversation-1")
-            .unwrap()
-            .size,
-        delete.size
-    );
     click(visual, "chat-copy-message:message-0");
     visual.update(|_, cx| {
         assert_eq!(
@@ -7419,17 +7403,36 @@ fn companion_conversation_is_a_centred_reading_column(cx: &mut TestAppContext) {
                 .messages_by_conversation
                 .get_mut("conversation-1")
                 .unwrap();
+            messages[0].content = sentence.repeat(12);
             messages[1].content = sentence.repeat(60);
         });
         cx.notify();
     });
     visual.run_until_parked();
     let column = visual.debug_bounds("chat-messages-column").unwrap();
+    let question = visual.debug_bounds("chat-message:message-0").unwrap();
     let answer = visual.debug_bounds("chat-message:message-1").unwrap();
     assert!(
         answer.bottom() <= column.bottom(),
         "answer {answer:?} overflows its column {column:?}"
     );
+    // A long question wraps inside its bubble, and the answer stays below it.
+    assert!(
+        question.bottom() <= answer.top(),
+        "question {question:?} runs into the answer {answer:?}"
+    );
+    // In a narrow window, where the column is as wide as its pane, the same holds.
+    visual.simulate_resize(size(px(1100.0), px(800.0)));
+    visual.run_until_parked();
+    let column = visual.debug_bounds("chat-messages-column").unwrap();
+    let answer = visual.debug_bounds("chat-message:message-1").unwrap();
+    assert!(column.size.width < px(700.0), "{column:?}");
+    assert!(
+        answer.bottom() <= column.bottom(),
+        "answer {answer:?} overflows its narrow column {column:?}"
+    );
+    visual.simulate_resize(size(px(1920.0), px(1080.0)));
+    visual.run_until_parked();
     let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
     visual.simulate_event(gpui::ScrollWheelEvent {
         position: scroll.center(),
@@ -7579,6 +7582,15 @@ fn open_conversation_of(
     visual.run_until_parked();
 }
 
+/// Back to the first message of what is open: a conversation opens at its newest one.
+fn read_from_the_top(model: &Entity<AppModel>, visual: &mut VisualTestContext) {
+    model.update(visual, |m, cx| {
+        m.chat_scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
+    });
+    visual.run_until_parked();
+}
+
 /// How far below the top of the conversation's viewport a message is drawn.
 fn message_offset(visual: &mut VisualTestContext, message: &'static str) -> gpui::Pixels {
     let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
@@ -7605,7 +7617,7 @@ fn companion_question_rail_goes_from_one_question_to_another(cx: &mut TestAppCon
     let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
     let composer = visual.debug_bounds("chat-composer").unwrap();
     assert_eq!(rail.size.width, px(26.0));
-    assert!(rail.right() <= scroll.left(), "{rail:?} covers {scroll:?}");
+    assert!(rail.left() >= scroll.right(), "{rail:?} covers {scroll:?}");
     assert!(rail.top() >= scroll.top() && rail.bottom() <= scroll.bottom());
     // A gutter of the same width on the other side keeps the conversation over the composer.
     let offset = (composer.center().x - scroll.center().x).abs();
@@ -7640,6 +7652,8 @@ fn companion_question_rail_goes_from_one_question_to_another(cx: &mut TestAppCon
                 .active(-m.chat_scroll.offset().y)
         })
     };
+    assert_eq!(active(&model, visual), Some(5), "it opens at its newest");
+    read_from_the_top(&model, visual);
     assert_eq!(active(&model, visual), Some(0));
 
     // A click brings the question under the top of the conversation and makes it the active one.
@@ -7726,6 +7740,7 @@ fn companion_question_rail_reaches_the_history_that_is_not_rendered(cx: &mut Tes
     assert!(first.top() >= rail.top() && last.bottom() <= rail.bottom());
     assert!(first.size.height >= px(3.0), "{first:?}");
     // Markers count the whole conversation: the rendered window opens on the eleventh question.
+    read_from_the_top(&model, visual);
     model.read_with(visual, |m, _| {
         assert_eq!(
             m.chat_question_layout
@@ -7751,7 +7766,7 @@ fn companion_question_rail_reaches_the_history_that_is_not_rendered(cx: &mut Tes
 }
 
 #[gpui::test]
-fn companion_composer_offers_the_effort_of_the_model_as_chips(cx: &mut TestAppContext) {
+fn companion_composer_offers_the_effort_of_the_model_in_a_menu(cx: &mut TestAppContext) {
     use ikore_core::chat_service::{ChatConversation, ChatTransportKind};
     use ikore_core::terminals::{
         CliModelCatalogEntry, CliModelCatalogSnapshot, CliModelCatalogSource, CliModelCatalogState,
@@ -7809,53 +7824,36 @@ fn companion_composer_offers_the_effort_of_the_model_as_chips(cx: &mut TestAppCo
         cx.notify();
     });
     visual.run_until_parked();
-    // The levels sit side by side in the composer's target row, `Default` first.
+    // Model, effort and route read as one quiet line of the composer.
     let target = visual.debug_bounds("chat-composer-target").unwrap();
-    let track = visual.debug_bounds("chat-composer-profile").unwrap();
-    assert!(
-        track.left() >= target.left()
-            && track.right() <= target.right()
-            && track.top() >= target.top()
-            && track.bottom() <= target.bottom(),
-        "{track:?} leaves {target:?}"
-    );
-    let mut previous = track.left();
-    for chip in [
-        "chat-composer-profile:",
-        "chat-composer-profile:low",
-        "chat-composer-profile:medium",
-        "chat-composer-profile:high",
-    ] {
-        let bounds = visual
-            .debug_bounds(chip)
-            .unwrap_or_else(|| panic!("missing {chip}"));
-        assert!(
-            bounds.left() >= previous
-                && bounds.right() <= track.right()
-                && bounds.top() >= track.top()
-                && bounds.bottom() <= track.bottom(),
-            "{chip} {bounds:?} leaves {track:?}"
-        );
-        previous = bounds.right();
-    }
-    // The chips are no taller than the buttons beside them, and the row stays on one line.
     let model_control = visual.debug_bounds("chat-composer-model").unwrap();
+    let effort = visual.debug_bounds("chat-composer-profile").unwrap();
     let route = visual.debug_bounds("chat-composer-route").unwrap();
-    assert!(track.size.height <= model_control.size.height, "{track:?}");
+    for bounds in [model_control, effort, route] {
+        assert!(
+            bounds.left() >= target.left()
+                && bounds.right() <= target.right()
+                && bounds.top() >= target.top()
+                && bounds.bottom() <= target.bottom(),
+            "{bounds:?} leaves {target:?}"
+        );
+    }
     assert!(
-        model_control.right() <= track.left() && track.right() <= route.left(),
-        "{model_control:?} {track:?} {route:?}"
+        model_control.right() <= effort.left() && effort.right() <= route.left(),
+        "{model_control:?} {effort:?} {route:?}"
     );
     assert!(route.top() < model_control.bottom(), "the route wrapped");
-    // One click changes the effort of the next message.
-    click(visual, "chat-composer-profile:high");
+    // Two clicks change the effort of the next message.
+    click(visual, "chat-composer-profile");
+    click(visual, "choice:high");
     model.read_with(visual, |m, cx| {
         assert_eq!(
             m.chat.read(cx).selected_cli_model_profile.as_deref(),
             Some("high")
         );
     });
-    click(visual, "chat-composer-profile:");
+    click(visual, "chat-composer-profile");
+    click(visual, "choice:");
     model.read_with(visual, |m, cx| {
         assert_eq!(m.chat.read(cx).selected_cli_model_profile, None);
     });
