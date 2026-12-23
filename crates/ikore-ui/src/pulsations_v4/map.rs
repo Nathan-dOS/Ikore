@@ -81,7 +81,16 @@ impl Map {
             (size[1] - TOP - BOTTOM).max(120.0),
         );
         let k = (width / area.w).min(height / area.h).min(CLOSEST);
+        // When every pipeline fits as well, the map does not move from one pulse to the next.
+        let whole = Rect::bounding(self.tiles.iter().map(|tile| tile.rect)).unwrap_or(area);
         let [x, y] = area.center();
+        let [all_x, all_y] = whole.center();
+        let x = if whole.w * k <= width { all_x } else { x };
+        let y = if (whole.h + 30.0) * k <= height {
+            all_y
+        } else {
+            y
+        };
         Camera {
             x: size[0] * 0.5 - x * k,
             y: TOP + height * 0.5 - y * k,
@@ -314,7 +323,8 @@ pub(crate) fn paint_tile(
             head(pen, on_screen, k, run, state, look.beat);
         });
         // The lines of the drawing, then its agents over them.
-        pen.layer(area, |pen| drawing(pen, tile, run, on_screen, k, look));
+        pen.layer(area, |pen| handoffs(pen, tile, run, on_screen, k, look));
+        pen.layer(area, |pen| agents(pen, tile, run, on_screen, k, look));
         if on_screen.h > 110.0 {
             pen.layer(area, |pen| last_pulses(pen, tile, run, on_screen, k, look));
         }
@@ -351,16 +361,19 @@ fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state:
         Align::Centre,
         None,
     );
-    let right = tile.right() - 18.0 * k;
     let mark = (6.0 * k).max(4.0);
+    // What is alive has a halo, and it stays inside the frame.
+    let halo = if state.live() { 4.0 } else { 0.0 };
+    let right = tile.right() - (18.0 * k).max(mark + halo + 3.0);
+    let words_right = right - mark - 5.0 - halo * 0.8;
     glyph(pen, state, [right, middle], mark, beat);
-    let ink = Ink::new(letters(13.5 * k).max(11.0), theme::text()).strong();
+    let ink = Ink::new(letters(13.5 * k).max(10.5), theme::text()).strong();
     let small = Ink::new(letters(11.5 * k).max(10.0), theme::text_muted()).mono();
     let number = format!("#{}", run.data.number);
     let wide = pen.measure(&number, small);
     let left = number_right(tile, k);
     let y = middle + ink.size * 0.34;
-    let mut room = right - mark - 5.0 - left;
+    let mut room = words_right - left;
     // The words of a state give way to the name: its mark already says it.
     let said = Ink::new(
         letters(11.5 * k).max(10.0),
@@ -372,10 +385,10 @@ fn head(pen: &mut Pen<'_>, tile: Rect, k: f32, run: &super::history::Run, state:
     );
     let whole = pen.measure(&run.data.pipeline_name, ink) + 5.0 + wide;
     let words = pen.measure(state.words(), said);
-    if whole + 8.0 + words <= room {
-        let at = [right - mark - 5.0, middle + said.size * 0.34];
+    if whole + 6.0 + words <= room {
+        let at = [words_right, middle + said.size * 0.34];
         pen.write(state.words(), at, said, Align::Right, None);
-        room -= words + 8.0;
+        room -= words + 6.0;
     }
     let name = pen.write(
         &run.data.pipeline_name,
@@ -408,11 +421,41 @@ pub(crate) fn glyph(pen: &mut Pen<'_>, state: State, at: Point2, radius: f32, be
             );
         }
         State::Idle | State::Queued => pen.ring(at, radius * 0.8, 1.2, theme::text_subtle()),
+        // Told apart from what runs without its colour: the same mark as the lists have.
+        State::NeedsYou => {
+            let color = ink_of(state);
+            pen.disc(at, radius + 1.0 + 2.0 * beat, faded(color, 0.3));
+            pen.disc(at, radius, color);
+            let ink = Ink::new((radius * 1.7).clamp(6.5, 11.0), theme::surface()).strong();
+            pen.write(
+                "?",
+                [at[0], at[1] + ink.size * 0.36],
+                ink,
+                Align::Centre,
+                None,
+            );
+        }
+        State::WaitingQuota => {
+            let color = ink_of(state);
+            pen.ring(at, radius * 0.9, 1.4, color);
+            let [x, y] = at;
+            let hands = [[x, y - radius * 0.5], [x, y], [x + radius * 0.4, y]];
+            pen.stroke(&hands, 1.2, color);
+        }
         live => alive(pen, at, radius * 0.6, ink_of(live), beat),
     }
 }
 
-fn drawing(
+/// Whether a block of the drawing took part in the version this run used.
+fn takes_part(run: Option<&super::history::Run>, id: &str) -> bool {
+    run.is_none_or(|run| {
+        run.data.roster.is_empty()
+            || run.data.roster.iter().any(|known| known == id)
+            || run.agent(id).is_some()
+    })
+}
+
+fn handoffs(
     pen: &mut Pen<'_>,
     tile: &MapTile,
     run: Option<usize>,
@@ -423,19 +466,6 @@ fn drawing(
     let place = |[x, y]: Point2| [on_screen.x + x * k, on_screen.y + y * k];
     let run_data = run.map(|run| &look.pulses.runs[run]);
     let view = &tile.view;
-    let radius = (view.thumbnail.radius * 1.12 * k).max(4.4);
-    let present = |id: &str| {
-        run_data.is_none_or(|run| {
-            run.data.roster.is_empty()
-                || run.data.roster.iter().any(|known| known == id)
-                || run.agent(id).is_some()
-        })
-    };
-    let state_of = |id: &str| {
-        run_data
-            .and_then(|run| run.agent(id))
-            .map_or(State::Idle, |agent| agent_at(agent, look.at))
-    };
     for (edge, drawn) in view.graph.edges.iter().zip(&view.thumbnail.edges) {
         let (from, to) = (&view.graph.nodes[edge.from], &view.graph.nodes[edge.to]);
         let agent = |node: &str| run_data.and_then(|run| run.agent(node));
@@ -458,7 +488,7 @@ fn drawing(
             (false, _, true) => faded(theme::text(), 0.72),
             _ => faded(theme::text_muted(), 0.34),
         };
-        if !present(&from.id) || !present(&to.id) {
+        if !takes_part(run_data, &from.id) || !takes_part(run_data, &to.id) {
             continue;
         }
         let curve = drawn.curve.map(place);
@@ -474,11 +504,29 @@ fn drawing(
             }
         }
     }
-    pen.strokes();
+}
+
+fn agents(
+    pen: &mut Pen<'_>,
+    tile: &MapTile,
+    run: Option<usize>,
+    on_screen: Rect,
+    k: f32,
+    look: &MapLook<'_>,
+) {
+    let place = |[x, y]: Point2| [on_screen.x + x * k, on_screen.y + y * k];
+    let run_data = run.map(|run| &look.pulses.runs[run]);
+    let view = &tile.view;
+    let radius = (view.thumbnail.radius * 1.12 * k).max(4.4);
+    let state_of = |id: &str| {
+        run_data
+            .and_then(|run| run.agent(id))
+            .map_or(State::Idle, |agent| agent_at(agent, look.at))
+    };
     // How far the nearest agent on each side is: the names only take the room there is.
     let centres = &view.thumbnail.centers;
     for (index, (node, centre)) in view.graph.nodes.iter().zip(centres).enumerate() {
-        if !present(&node.id) {
+        if !takes_part(run_data, &node.id) {
             continue;
         }
         let state = state_of(&node.id);
@@ -551,13 +599,19 @@ fn drawing(
                     theme::text_muted()
                 },
             );
-            pen.write(
-                name,
-                [at[0], at[1] + radius + ink.size + 4.0],
-                ink,
-                Align::Centre,
-                Some(room),
-            );
+            // Under its agent, or over it when another one is right below.
+            let taken = radius * 2.0 + ink.size + 6.0;
+            let below = centres.iter().any(|other| {
+                (other[0] - centre[0]).abs() * k < room
+                    && other[1] > centre[1] + 1.0
+                    && (other[1] - centre[1]) * k < taken
+            });
+            let y = if below {
+                at[1] - radius - 5.0
+            } else {
+                at[1] + radius + ink.size + 4.0
+            };
+            pen.write(name, [at[0], y], ink, Align::Centre, Some(room));
         }
     }
 }
@@ -574,11 +628,16 @@ fn last_pulses(
     let Some(lane) = tile.lane else {
         return;
     };
-    let mut last: Vec<_> = look.pulses.runs_of_lane(lane).rev().take(LAST).collect();
-    last.reverse();
-    if last.is_empty() {
+    let all: Vec<_> = look.pulses.runs_of_lane(lane).collect();
+    if all.is_empty() {
         return;
     }
+    // The last ones, or those around the one on screen when it is older.
+    let own = run.map(|run| &look.pulses.runs[run].data.id);
+    let place = all.iter().position(|known| Some(&known.data.id) == own);
+    let end = place.map_or(all.len(), |own| (own + 1 + LAST / 2).max(LAST));
+    let end = end.min(all.len());
+    let last = &all[end.saturating_sub(LAST)..end];
     let (left, right) = (on_screen.x + 16.0 * k, on_screen.right() - 16.0 * k);
     let base = on_screen.bottom() - 10.0 * k;
     pen.fill(
@@ -589,7 +648,7 @@ fn last_pulses(
     for (index, known) in last.iter().enumerate() {
         let x = left + (index as f32 + 0.5) * step;
         let height = (3.0 + 1.9 * known.height() as f32) * k;
-        let own = run.is_some_and(|run| look.pulses.runs[run].data.id == known.data.id);
+        let own = own == Some(&known.data.id);
         let (width, color) = if own {
             (1.8, theme::accent())
         } else if known.state() == State::Failed {

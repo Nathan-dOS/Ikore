@@ -244,7 +244,7 @@ pub(crate) fn paint_bar(pen: &mut Pen<'_>, width: f32, bar: &Bar<'_>) {
                     WaitFor::Review | WaitFor::Answer => theme::needs(),
                 };
                 let (from, to) = (x(wait.start_ms), x(wait.end_ms.unwrap_or(bar.now)));
-                pen.hatch(Rect::new(from, y, to - from, height), color);
+                pen.wait(Rect::new(from, y, to - from, height), color);
             }
         }
         for moment in bar.story.iter().filter(|moment| moment.kind.marked()) {

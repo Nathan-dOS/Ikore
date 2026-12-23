@@ -328,7 +328,7 @@ fn paint_row(
             layout.x(wait.start_ms),
             layout.x(wait.end_ms.unwrap_or(look.now)),
         );
-        pen.hatch(bar(from, to, 1.5), faded(color, 0.9));
+        pen.wait(bar(from, to, 1.5), faded(color, 0.9));
     }
     pen.write(
         &duration(worked(agent, look.now)),

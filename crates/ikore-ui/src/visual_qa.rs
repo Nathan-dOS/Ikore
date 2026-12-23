@@ -569,6 +569,10 @@ impl AppModel {
             VisualQaScenario::PulsesSearch => {
                 let input = self.ensure_pulse_search(cx);
                 input.update(cx, |input, cx| input.set_value("Quartzo", cx));
+                self.pulsations_v4.filter.query = "Quartzo".into();
+                self.pulsations_v4.settle();
+                self.pulsations_v4.search_open = true;
+                return;
             }
             VisualQaScenario::PulsesMap | VisualQaScenario::PulsesReplay => {
                 if let Some(run) = longest {

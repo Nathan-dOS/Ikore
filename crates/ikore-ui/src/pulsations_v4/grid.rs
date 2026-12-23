@@ -349,7 +349,15 @@ fn names(pen: &mut Pen<'_>, layout: &Layout, look: &GridLook<'_>) {
                 Some(NAMES - 10.0 - roles),
             );
         }
-        if row.failed > 0 {
+        if let Some(branch) = row.only_on.as_ref().filter(|_| row.failed == 0) {
+            pen.write(
+                &format!("only on {}", short_branch(branch)),
+                [right, y + 4.0],
+                Ink::new(11.0, theme::text_muted()),
+                Align::Left,
+                Some((look.size[0] - right - 12.0).max(40.0)),
+            );
+        } else if row.failed > 0 {
             pen.write(
                 &format!("failed {} of {}", row.failed, row.ran),
                 [right, y + 4.0],

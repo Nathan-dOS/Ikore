@@ -23,7 +23,7 @@ const GAP_Y: f32 = 16.0;
 const TOP: f32 = 54.0;
 /// The bar of the replay under the drawing.
 const REPLAY: f32 = 78.0;
-const CLOSEST: f32 = 1.2;
+const CLOSEST: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Block {
@@ -467,10 +467,31 @@ pub(crate) fn paint_block(
                 );
             }
             let mut said = state.words().to_owned();
+            let ink = Ink::new(small, theme::text());
             if let Some(agent) = agent.filter(|_| !quiet) {
                 let end = last_end(agent).unwrap_or(look.now).min(look.at);
-                let start = first_start(agent).unwrap_or(end);
-                said = format!("{said} · {}", duration(end - start));
+                // Who waits says for how long it has been waiting.
+                let wait = |wait: &&ikore_core::persistence_service::AgentWait| {
+                    wait.start_ms <= look.at && wait.end_ms.is_none_or(|end| end > look.at)
+                };
+                let waiting = agent.waits.iter().find(wait).filter(|_| state.waits());
+                let start = waiting.map(|wait| wait.start_ms).or(first_start(agent));
+                let end = if waiting.is_some() {
+                    look.at.min(look.now)
+                } else {
+                    end
+                };
+                let took = duration(end - start.unwrap_or(end));
+                let whole = format!("{said} · {took}");
+                let short = took
+                    .replace(" h", "h")
+                    .replace(" min", "m")
+                    .replace(" s", "s");
+                said = if wide.is_none_or(|room| pen.measure(&whole, ink) <= room) {
+                    whole
+                } else {
+                    format!("{said} · {short}")
+                };
             }
             let color = match state {
                 State::Idle => theme::text_subtle(),

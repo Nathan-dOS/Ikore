@@ -558,7 +558,12 @@ fn the_grid_counts_what_repeats_without_a_model() {
             branch: Some("feat/zoom".into()),
         })
     );
-    assert_eq!(grid.variants, ["Zoomer only exists on feat/zoom"]);
+    let only: Vec<(&str, &str)> = grid
+        .rows
+        .iter()
+        .filter_map(|row| Some((row.name.as_str(), row.only_on.as_deref()?)))
+        .collect();
+    assert_eq!(only, [("Zoomer", "feat/zoom")]);
     let row = |id: &str| grid.rows.iter().find(|row| row.agent == id).unwrap();
     // Run 15 failed in the tests: the reviewer was in it and had no turn.
     let column = grid

@@ -184,6 +184,12 @@ impl<'a> Pen<'a> {
         self.fill_with(rect, 0.0, gpui::pattern_slash(color, 1.0, 3.0));
     }
 
+    /// A wait over the bar of who waited: nobody worked there, so the bar does not show through.
+    pub(crate) fn wait(&mut self, rect: Rect, color: Rgba) {
+        self.fill(rect, crate::theme::surface());
+        self.hatch(rect, color);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame(
         &mut self,

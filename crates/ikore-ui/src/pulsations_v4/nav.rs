@@ -694,8 +694,8 @@ impl AppModel {
                 self.pulsations_v4.sheet_tab = tab_of(section);
                 self.pulsations_v4.seen_section = section;
                 self.go_in_pulsations(Level::Inside(id), cx);
-            } else if self.pulsations_v4.load_task.is_some() {
-                // Its history is still being read.
+            } else if self.pulsations_v4.load_task.is_some() || asked.elapsed() < WANTED_FOR {
+                // Its history is still being read, or its project is still opening.
                 self.pulsations_v4.wanted = Some((id, asked));
             }
         }
@@ -987,7 +987,7 @@ impl AppModel {
             return input.clone();
         }
         let input = cx.new(|cx| {
-            NativeTextInput::new("Find a run, an agent or #number", cx)
+            NativeTextInput::new("Run, agent or #number", cx)
                 .compact()
                 .leading_inset(gpui::px(20.0))
         });

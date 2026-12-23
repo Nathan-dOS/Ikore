@@ -12,7 +12,7 @@ use crate::motion;
 const CLOSEST: f64 = 12.0 * MINUTE as f64;
 const FURTHEST: f64 = 16.0 * DAY as f64;
 /// A label of the ruler needs this much room.
-const LABEL_ROOM: f64 = 74.0;
+const LABEL_ROOM: f64 = 64.0;
 /// The wheel and the drag reach their goal in about this long.
 const FOLLOW: f64 = 0.070;
 const INERTIA: f64 = 0.170;
@@ -332,7 +332,8 @@ pub(crate) struct Tick {
 
 /// The marks of the ruler for a span of `width` pixels.
 pub(crate) fn ticks(span: Span, width: f32, now: Ms) -> Vec<Tick> {
-    const STEPS: [Ms; 10] = [
+    // A day without room for its quarters shows only its name.
+    const STEPS: [Ms; 9] = [
         MINUTE,
         5 * MINUTE,
         10 * MINUTE,
@@ -342,7 +343,6 @@ pub(crate) fn ticks(span: Span, width: f32, now: Ms) -> Vec<Tick> {
         2 * HOUR,
         3 * HOUR,
         6 * HOUR,
-        12 * HOUR,
     ];
     let pixel = span.length() / f64::from(width.max(1.0));
     let step = STEPS

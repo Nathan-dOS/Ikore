@@ -394,7 +394,8 @@ pub(crate) fn waiting_buttons(
             move |model, _, cx| model.approve_in_demo(&id, cx),
         ));
     }
-    if own || model.pulsations_v4.demo {
+    // The tab of the review is where the checkpoint is.
+    if (own || model.pulsations_v4.demo) && place != "sheet" {
         let id = run.to_owned();
         row = row.child(small_btn(
             format!("pulse-need-{place}:open"),
@@ -458,7 +459,11 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
         .clone()
         .unwrap_or_else(|| "every branch".into());
     let week = now - 7 * DAY;
-    let recent: Vec<&Pulse> = pulses.pulses.iter().filter(|p| p.start > week).collect();
+    let recent: Vec<&Pulse> = pulses
+        .pulses
+        .iter()
+        .filter(|pulse| pulse.start > week && pulses.passes(pulse, &state.filter))
+        .collect();
     let failed = recent.iter().filter(|p| p.state == State::Failed).count();
     let runs: usize = recent.iter().map(|pulse| pulse.runs.len()).sum();
     let plural = |many: usize, one: &str| {

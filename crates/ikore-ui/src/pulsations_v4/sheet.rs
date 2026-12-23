@@ -2,10 +2,10 @@
 //! review, the preparation, the artifacts and the report the app already had.
 
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
-use ikore_core::persistence_service::WaitFor;
+use ikore_core::persistence_service::{AgentWait, WaitFor};
 
 use super::history::{MomentKind, Ms, Run, State, agent_at, duration, tokens, worked};
-use super::panel::{waiting_buttons, waiting_words};
+use super::panel::waiting_buttons;
 use super::stage::current_moment;
 use super::timeline::{clock, when};
 use super::view::{mark_of, state_chip};
@@ -180,7 +180,9 @@ fn page(content: AnyElement) -> AnyElement {
         .min_h_0()
         .overflow_y_scroll()
         .px(px(16.0))
-        .py(px(10.0))
+        .pt(px(10.0))
+        // The last line can always be read over the Companion's button.
+        .pb(px(48.0))
         .child(div().max_w(px(READING)).child(content))
         .into_any_element()
 }
@@ -382,20 +384,89 @@ fn review(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> AnyElement
     let now = model.pulsations_v4.now();
     let mut column = div().flex().flex_col();
     let mut any = false;
-    if let Some(words) = waiting_words(run, now) {
+    let open = |wait: &&AgentWait| {
+        wait.end_ms.is_none() && matches!(wait.wait, WaitFor::Review | WaitFor::Answer)
+    };
+    let waiting = run
+        .agents()
+        .find_map(|agent| Some((agent, agent.waits.iter().find(open)?)));
+    if let Some((agent, wait)) = waiting {
         any = true;
-        column = column.child(
-            div()
-                .my(px(6.0))
-                .pl(px(12.0))
-                .border_l_2()
-                .border_color(theme::needs())
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(div().text_size(px(13.0)).child(words))
-                .child(waiting_buttons(model, &run.data.id, "sheet", cx)),
+        let what = if wait.wait == WaitFor::Review {
+            "asks for your review"
+        } else {
+            "asks for your answer"
+        };
+        let since = format!(
+            "Waiting since {}, for {}",
+            clock(wait.start_ms),
+            duration(now - wait.start_ms)
         );
+        column = column
+            .child(
+                div()
+                    .my(px(6.0))
+                    .pl(px(14.0))
+                    .border_l_2()
+                    .border_color(theme::needs())
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme::needs())
+                            .child(since),
+                    )
+                    .child(
+                        div()
+                            .pt(px(2.0))
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} {what}", agent.name)),
+                    )
+                    .children(agent.summary.clone().map(|said| {
+                        div()
+                            .pt(px(2.0))
+                            .text_size(px(13.0))
+                            .text_color(theme::text_muted())
+                            .child(said)
+                    }))
+                    .child(div().pt(px(10.0)).child(waiting_buttons(
+                        model,
+                        &run.data.id,
+                        "sheet",
+                        cx,
+                    ))),
+            )
+            .child(heading("What it goes over"));
+        for before in run
+            .agents()
+            .filter(|before| before.agent_id != agent.agent_id && before.summary.is_some())
+        {
+            column = column.child(row(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(state_mark(
+                        format!("review-{}", before.agent_id),
+                        mark_of(agent_at(before, now)),
+                        px(12.0),
+                    ))
+                    .child(agent_name(
+                        &before.agent_id,
+                        &before.name,
+                        Some(readable_id(&before.agent_id)),
+                    ))
+                    .into_any_element(),
+                div()
+                    .truncate()
+                    .text_color(theme::text_muted())
+                    .child(before.summary.clone().unwrap_or_default())
+                    .into_any_element(),
+                number(before.artifacts.join(", ")),
+            ));
+        }
     }
     for agent in run.agents() {
         for wait in &agent.waits {
@@ -575,7 +646,7 @@ fn report(model: &AppModel, run: &Run) -> AnyElement {
         let used = if agent.action {
             String::new()
         } else {
-            format!("  {}", tokens(agent.tokens))
+            tokens(agent.tokens)
         };
         column = column.child(row(
             div()
@@ -598,7 +669,17 @@ fn report(model: &AppModel, run: &Run) -> AnyElement {
                 .text_color(theme::text_muted())
                 .child(said)
                 .into_any_element(),
-            number(format!("{}{used}", duration(worked(agent, now)))),
+            // The numbers stand in columns, so they are compared at a glance.
+            div()
+                .flex()
+                .text_right()
+                .child(
+                    div()
+                        .w(px(84.0))
+                        .child(number(duration(worked(agent, now)))),
+                )
+                .child(div().w(px(126.0)).child(number(used)))
+                .into_any_element(),
         ));
     }
     let length: Ms = run.end_or(now) - run.data.start_ms;

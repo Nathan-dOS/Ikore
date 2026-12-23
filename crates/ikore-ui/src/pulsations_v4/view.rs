@@ -9,6 +9,8 @@ use gpui::{
     MouseUpEvent, SharedString, Window, canvas, div, prelude::*, px,
 };
 
+use ikore_core::persistence_service::RunLinkKind;
+
 use super::grid::GridHit;
 use super::history::{Cell, Ms, Pulse, State, agent_at, duration, tokens, worked};
 use super::lanes::{self, short_branch};
@@ -29,6 +31,8 @@ use crate::widgets::{
 
 const TIP_WIDTH: f32 = 330.0;
 const PREVIEW_WIDTH: f32 = 292.0;
+/// Its line has the whole path to a run, so the field takes only what its words need.
+const SEARCH_WIDTH: f32 = 186.0;
 const REPLAY_HEIGHT: f32 = 58.0;
 
 pub(crate) fn mark_of(state: State) -> StateMark {
@@ -182,7 +186,7 @@ pub(crate) fn pulsations_screen(
                 .when(on_lanes, |screen| screen.child(time_box(model, window, cx)))
         })
         .children(sheet::sheet(model, cx))
-        .children(replay_bar(model, &story, at, cx))
+        .children(replay_bar(model, &story, at, window, cx))
         .children(tip(model))
         .children(chip(model, at))
         .when(empty, |screen| screen.child(nothing(model, cx)))
@@ -666,7 +670,7 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
         .items_center()
         .gap(px(6.0))
         .whitespace_nowrap();
-    let mut action = None;
+    let mut action: Option<gpui::Stateful<gpui::Div>> = None;
     match &state.level {
         Level::Lanes => {
             if state.filter.is_empty() {
@@ -713,7 +717,7 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     );
                     if let Some(branch) = pattern.branch.clone() {
                         let every = if pattern.failed > 1 { "all on" } else { "on" };
-                        line = line.child(quiet(format!("{every} {branch}")));
+                        line = line.child(quiet(format!("{every} {}", short_branch(&branch))));
                         let only = state.grid_branch.as_ref() == Some(&branch);
                         let label = if only {
                             "Show every branch".to_owned()
@@ -723,7 +727,7 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                         action = Some(small_btn(
                             "pulse-grid-branch",
                             label,
-                            ButtonVariant::Ghost,
+                            ButtonVariant::Secondary,
                             true,
                             cx,
                             move |model, _, cx| {
@@ -742,26 +746,17 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     }));
                 }
             }
-            for variant in grid.variants {
-                line = line.child(quiet(format!("· {variant}")));
-            }
         }
         Level::Pulse(_) if state.pulse_view == PulseView::Trace => {
             let pulse = &state.pulses.pulses[state.pulse()?];
-            let whole = (pulse.end.unwrap_or(now) - pulse.start).max(1);
             let spent = state.pulses.where_time_went(pulse, now);
-            line = line.child(quiet("Where the time went:".into()).flex_shrink_0());
-            for (index, part) in spent.iter().take(2).enumerate() {
-                let share = part.time * 100 / whole;
-                let words = format!("{} {} ({share}%)", part.label, duration(part.time));
-                line = line.child(
-                    div()
-                        .min_w_0()
-                        .when(index == 0, |part| part.flex_shrink_0())
-                        .truncate()
-                        .child(words),
-                );
-            }
+            // The two that took the longest; the panel has the rest, side by side.
+            let words =
+                |part: &super::history::Spent| format!("{} {}", part.label, duration(part.time));
+            let most = spent.iter().take(2).map(words).collect::<Vec<_>>();
+            line = line
+                .child(quiet("Longest:".into()).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(most.join(", then ")));
         }
         _ => return None,
     }
@@ -771,13 +766,14 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
             .min_w_0()
             .h(px(30.0))
             .pl(px(12.0))
-            .pr(px(if action.is_some() { 3.0 } else { 12.0 }))
+            .pr(px(if action.is_some() { 4.0 } else { 12.0 }))
             .flex()
             .items_center()
             .gap(px(8.0))
             .text_size(px(12.5))
             .child(line)
-            .children(action.map(|action| action.flex_shrink_0()))
+            // Smaller than a button on its own: it is part of the line.
+            .children(action.map(|action| action.flex_shrink_0().h(px(22.0))))
             .into_any_element(),
     )
 }
@@ -858,18 +854,26 @@ fn arrow(
     )
 }
 
+/// Room on the right of what stands at the foot of the stage: without the right panel the
+/// Companion's button takes the corner.
+pub(crate) fn corner(model: &AppModel, window: &Window, cx: &gpui::App) -> f32 {
+    if crate::context_rail::effective_collapsed(model, window, cx).0 {
+        144.0
+    } else {
+        10.0
+    }
+}
+
 fn time_box(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.pulsations_v4;
     let now = state.now();
     let goal = state.time.goal();
     let current = Preset::of(goal);
-    // Without the right panel the Companion's button takes the corner.
-    let corner = crate::context_rail::effective_collapsed(model, window, cx).0;
     let line = || div().w(px(1.0)).h(px(16.0)).mx(px(3.0)).bg(theme::border());
     floats(div())
         .debug_selector(|| "pulsations-time".into())
         .absolute()
-        .right(px(if corner { 144.0 } else { 12.0 }))
+        .right(px(corner(model, window, cx)))
         .bottom(px(10.0))
         .h(px(32.0))
         .p(px(3.0))
@@ -947,6 +951,7 @@ fn replay_bar(
     model: &AppModel,
     story: &std::rc::Rc<Vec<super::history::Moment>>,
     at: Instant,
+    window: &Window,
     cx: &mut Context<AppModel>,
 ) -> Option<AnyElement> {
     let state = &model.pulsations_v4;
@@ -1032,10 +1037,10 @@ fn replay_bar(
             format!("+{} of {}", duration(shown - pulse.start), duration(whole)),
         )
     };
-    let bottom = if inside {
-        state.sheet_height() + 8.0
+    let (bottom, right) = if inside {
+        (state.sheet_height() + 8.0, 10.0)
     } else {
-        10.0
+        (10.0, corner(model, window, cx))
     };
     let preview = pointer.filter(|_| state.turn.is_none()).map(|x| {
         let moment = replay::bar_time(&pulse, now, width, x);
@@ -1060,7 +1065,7 @@ fn replay_bar(
                     .debug_selector(|| "pulse-replay".into())
                     .absolute()
                     .left(px(10.0))
-                    .right(px(10.0))
+                    .right(px(right))
                     .bottom(px(bottom))
                     .h(px(REPLAY_HEIGHT))
                     .rounded(px(12.0))
@@ -1337,16 +1342,23 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
             ));
             lines.push((about.join(" · "), muted));
             if pulse.runs.len() > 1 {
-                let mut chain: Vec<String> = pulse
-                    .runs
+                // A question to one agent is not a step of the path.
+                let asked = |run: &&usize| {
+                    let origin = pulses.runs[**run].data.origin.as_ref();
+                    origin.is_some_and(|origin| origin.kind == RunLinkKind::Consultation)
+                };
+                let path: Vec<&usize> = pulse.runs.iter().filter(|run| !asked(run)).collect();
+                let mut chain: Vec<String> = path
                     .iter()
                     .take(4)
-                    .map(|run| pulses.runs[*run].label())
+                    .map(|run| pulses.runs[**run].label())
                     .collect();
-                if pulse.runs.len() > 4 {
-                    chain.push(format!("{} more", pulse.runs.len() - 4));
+                if path.len() > 4 {
+                    chain.push(format!("{} more", path.len() - 4));
                 }
-                lines.push((chain.join(" → "), None));
+                if chain.len() > 1 {
+                    lines.push((chain.join(" → "), None));
+                }
             }
             let agents: usize = pulse
                 .runs
@@ -1648,7 +1660,7 @@ pub(crate) fn place_words(model: &AppModel) -> Vec<(String, Option<Level>)> {
             let inside = if pulse.root == run {
                 "inside".to_owned()
             } else {
-                format!("inside {}", pulses.runs[run].label())
+                pulses.runs[run].label()
             };
             words.push((inside, None));
             words
@@ -1729,7 +1741,7 @@ pub(crate) fn search(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         .id("pulsations-search")
         .debug_selector(|| "pulsations-search".into())
         .relative()
-        .w(px(250.0))
+        .w(px(SEARCH_WIDTH))
         .flex_shrink_0()
         .capture_key_down(cx.listener(|model, event: &KeyDownEvent, window, cx| {
             let state = &mut model.pulsations_v4;

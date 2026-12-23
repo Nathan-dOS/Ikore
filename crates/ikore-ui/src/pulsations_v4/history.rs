@@ -62,6 +62,11 @@ impl State {
         )
     }
 
+    /// It stands still until something arrives: a decision, the quota or an answer.
+    pub(crate) fn waits(self) -> bool {
+        self.live() && self != Self::Running
+    }
+
     fn of_turn(end: TurnEnd) -> Self {
         match end {
             TurnEnd::Running => Self::Running,
@@ -988,6 +993,8 @@ pub(crate) struct GridRow {
     pub(crate) average: Option<Ms>,
     /// The branches it failed on.
     failed_on: Vec<String>,
+    /// The only branch whose pipeline has it.
+    pub(crate) only_on: Option<String>,
 }
 
 /// What repeats in the last runs, found by counting and never by a model (`R28`).
@@ -1007,8 +1014,6 @@ pub(crate) struct Grid {
     pub(crate) runs: Vec<usize>,
     pub(crate) rows: Vec<GridRow>,
     pub(crate) pattern: Option<Pattern>,
-    /// `Iris only exists on feat/canvas-zoom`.
-    pub(crate) variants: Vec<String>,
 }
 
 impl Pulses {
@@ -1065,6 +1070,7 @@ impl Pulses {
                     average: (!done.is_empty())
                         .then(|| done.iter().sum::<Ms>() / Ms::try_from(done.len()).unwrap_or(1)),
                     failed_on,
+                    only_on: self.only_branch(&runs, id),
                 }
             })
             .collect();
@@ -1084,7 +1090,6 @@ impl Pulses {
                 },
             });
         Grid {
-            variants: self.variants(&runs, &rows),
             lane,
             runs,
             rows,
@@ -1110,20 +1115,16 @@ impl Pulses {
         }
     }
 
-    /// The agents only one branch has.
-    fn variants(&self, runs: &[usize], rows: &[GridRow]) -> Vec<String> {
-        rows.iter()
-            .filter_map(|row| {
-                let (with, without): (Vec<usize>, Vec<usize>) = runs
-                    .iter()
-                    .copied()
-                    .partition(|run| self.has_agent(*run, &row.agent));
-                let branch = self.runs[*with.first()?].data.branch.as_deref()?;
-                let same = |run: &usize| self.runs[*run].data.branch.as_deref() == Some(branch);
-                (!without.is_empty() && with.iter().all(same) && !without.iter().any(same))
-                    .then(|| format!("{} only exists on {branch}", row.name))
-            })
-            .collect()
+    /// The branch an agent belongs to, when the pipeline of the others does not have it.
+    fn only_branch(&self, runs: &[usize], agent: &str) -> Option<String> {
+        let (with, without): (Vec<usize>, Vec<usize>) = runs
+            .iter()
+            .copied()
+            .partition(|run| self.has_agent(*run, agent));
+        let branch = self.runs[*with.first()?].data.branch.as_deref()?;
+        let same = |run: &usize| self.runs[*run].data.branch.as_deref() == Some(branch);
+        (!without.is_empty() && with.iter().all(same) && !without.iter().any(same))
+            .then(|| branch.to_owned())
     }
 }
 
