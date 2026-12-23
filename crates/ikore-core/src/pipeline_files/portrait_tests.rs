@@ -43,6 +43,11 @@ fn write(root: &Path, path: &str, text: &str) {
 /// A Cargo workspace: `api` (8 files) imports `domain`, `db` imports `domain`, and `web` is
 /// Python, outside every package. The README declares two decisions; the code keeps one.
 fn workspace() -> Workspace {
+    workspace_with(|_| {})
+}
+
+/// The same workspace with the files `extra` writes, in the initial commit too.
+fn workspace_with(extra: impl FnOnce(&Path)) -> Workspace {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");
     write(
@@ -105,6 +110,7 @@ fn workspace() -> Workspace {
     write(&root, "README.md", README);
     write(&root, "AGENTS.md", "Keep the crates small.\n");
     write(&root, "observatory/sky.toml", "format_version = 1\n");
+    extra(&root);
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["config", "user.name", "Developer"]);
     git(&root, &["config", "user.email", "developer@example.com"]);
@@ -961,4 +967,178 @@ fn a_refused_pattern_is_the_same_whatever_the_order_of_its_lists() {
     assert_eq!(tier("gpt-5-mini"), 1);
     assert_eq!(tier("claude-opus-4"), 3);
     assert_eq!(tier("sonnet"), 2);
+}
+
+/// `shell` uses `host`, and `host` re-exports `term`: no file of `shell` ever names `term`.
+/// `left` and `right` name each other, one by an import and one by a full path.
+fn facade_files(root: &Path) {
+    for (name, dependency) in [
+        ("term", None),
+        ("host", Some("term")),
+        ("shell", Some("host")),
+        ("left", Some("right")),
+        ("right", Some("left")),
+    ] {
+        let dependency = dependency.map_or_else(String::new, |on| {
+            format!("\n[dependencies]\n{on} = {{ path = \"../{on}\" }}\n")
+        });
+        write(
+            root,
+            &format!("crates/{name}/Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{dependency}"),
+        );
+    }
+    for (path, text) in [
+        (
+            "crates/term/src/lib.rs",
+            "pub mod history;\npub mod tabs;\n\npub fn ready() -> u32 {\n    0\n}\n",
+        ),
+        (
+            "crates/term/src/tabs.rs",
+            "pub struct Tab;\n\nimpl Tab {\n    pub fn fresh() -> Self {\n        Self\n    }\n}\n\npub fn open_tab() -> u32 {\n    1\n}\n",
+        ),
+        (
+            "crates/term/src/history.rs",
+            "pub fn version() -> u32 {\n    2\n}\n",
+        ),
+        (
+            "crates/host/src/lib.rs",
+            "pub mod direct;\npub mod history;\npub mod tabs;\n",
+        ),
+        ("crates/host/src/tabs.rs", "pub use term::tabs::*;\n"),
+        (
+            "crates/host/src/history.rs",
+            "pub use term::history::version;\n",
+        ),
+        (
+            "crates/host/src/direct.rs",
+            "pub struct Client;\n\nimpl Client {\n    pub fn ready(&self) -> u32 {\n        3\n    }\n}\n\npub trait Greets {}\n\npub fn ping() -> u32 {\n    4\n}\n",
+        ),
+        (
+            "crates/shell/src/lib.rs",
+            "pub mod alias;\npub mod facade_path;\npub mod full_path;\npub mod full_trait;\npub mod glob;\npub mod named;\npub mod renamed;\npub mod shadow;\npub mod variable;\n",
+        ),
+        (
+            "crates/shell/src/named.rs",
+            "use host::tabs::{Tab, open_tab};\n\npub fn run(_tab: Tab) -> u32 {\n    open_tab()\n}\n",
+        ),
+        (
+            "crates/shell/src/glob.rs",
+            "use host::tabs::*;\n\npub fn make() -> Tab {\n    Tab::fresh()\n}\n",
+        ),
+        (
+            "crates/shell/src/renamed.rs",
+            "use host::history::version;\n\npub fn show() -> u32 {\n    version()\n}\n",
+        ),
+        (
+            "crates/shell/src/full_path.rs",
+            "pub fn go() -> u32 {\n    host::direct::ping()\n}\n",
+        ),
+        (
+            "crates/shell/src/facade_path.rs",
+            "pub fn jump() -> u32 {\n    host::tabs::open_tab()\n}\n",
+        ),
+        (
+            "crates/shell/src/full_trait.rs",
+            "pub struct Guest;\n\nimpl host::direct::Greets for Guest {}\n",
+        ),
+        // A variable and an alias with the name of a crate are not that crate.
+        (
+            "crates/shell/src/variable.rs",
+            "use host::direct::Client;\n\npub fn wait(term: &Client) -> u32 {\n    term.ready()\n}\n",
+        ),
+        (
+            "crates/shell/src/alias.rs",
+            "use host::direct as term;\n\npub fn call() -> u32 {\n    term::ready()\n}\n",
+        ),
+        // A module of `shell` with the name of a crate hides it, declared here or by a glob.
+        (
+            "crates/shell/src/shadow/mod.rs",
+            "pub mod inherited;\npub mod term;\n\npub fn local() -> u32 {\n    term::ready()\n}\n",
+        ),
+        (
+            "crates/shell/src/shadow/inherited.rs",
+            "use super::*;\n\npub fn again() -> u32 {\n    term::ready()\n}\n",
+        ),
+        (
+            "crates/shell/src/shadow/term.rs",
+            "pub fn ready() -> u32 {\n    5\n}\n",
+        ),
+        (
+            "crates/left/src/lib.rs",
+            "use right::right_side;\n\npub fn left_side() -> u32 {\n    right_side()\n}\n",
+        ),
+        (
+            "crates/right/src/lib.rs",
+            "pub fn right_side() -> u32 {\n    left::left_side()\n}\n",
+        ),
+    ] {
+        write(root, path, text);
+    }
+}
+
+/// What a file names is its dependency: the facade it imports or the path it writes, never what
+/// stands behind them (`N269`, `F28-Q130`).
+fn assert_files_depend_on_what_they_name(graph: &ProjectGraph) {
+    let parts_of = |file: &str| {
+        let source = format!("crates/shell/src/{file}.rs");
+        assert!(graph.files.contains_key(&source), "{source} was not read");
+        graph
+            .edges
+            .iter()
+            .filter(|(from, _)| *from == source)
+            .map(|(_, to)| graph.files[to].part.as_str())
+            .filter(|part| *part != "shell")
+            .collect::<BTreeSet<_>>()
+    };
+    for file in [
+        "named",
+        "glob",
+        "renamed",
+        "full_path",
+        "facade_path",
+        "full_trait",
+        "variable",
+        "alias",
+    ] {
+        assert_eq!(parts_of(file), BTreeSet::from(["host"]), "{file}.rs");
+    }
+    for file in ["shadow/mod", "shadow/inherited"] {
+        assert_eq!(parts_of(file), BTreeSet::new(), "{file}.rs");
+    }
+    let count = |from: &str, to: &str| {
+        graph
+            .evaluate(&FactCitationV1::NoDependency {
+                scope: GraphScope::Parts,
+                from: from.into(),
+                to: to.into(),
+            })
+            .unwrap()
+            .exceptions
+            .len()
+    };
+    assert_eq!(count("shell", "term"), 0);
+    assert_eq!(count("shell", "host"), 8);
+    assert_eq!(count("host", "term"), 2);
+    // A circle that needs the full path to close is still a circle, and the only one.
+    assert_eq!(graph.cycles(GraphScope::Parts), [["left", "right"]]);
+}
+
+#[test]
+fn the_portrait_graph_stops_at_a_facade_and_counts_a_full_path() {
+    let workspace = workspace_with(facade_files);
+    assert_files_depend_on_what_they_name(&workspace.graph());
+}
+
+#[test]
+fn the_read_only_graph_counts_the_same_dependencies_as_the_portrait() {
+    let workspace = workspace_with(facade_files);
+    let observed = crate::persistence_service::brownfield_resolution::observed_graph(
+        &workspace.root,
+        &workspace.project,
+        crate::orchestration::CollectionBudget::default(),
+    )
+    .unwrap();
+    assert_files_depend_on_what_they_name(&observed);
+    assert_eq!(observed.edges, workspace.graph().edges);
 }
