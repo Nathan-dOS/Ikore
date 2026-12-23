@@ -1,6 +1,7 @@
 //! Moving around the `Pipelines` screen and out of it: opening, leaving and arranging tiles,
 //! loading what they show, the links between them and the jumps to the other screens (`N186`).
 
+use ikore_core::companion_reach::{Attachment, AttachmentKind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -560,7 +561,30 @@ impl AppModel {
         self.refresh_pipelines_v4(cx);
     }
 
-    pub(crate) fn ask_companion_about_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Ask the Companion" on a run: the conversation opens with that run attached (`N134`,
+    /// `I49`). `about` is the run's id and name; without a core or a model it goes to the tab.
+    pub(crate) fn ask_companion_about_run(
+        &mut self,
+        about: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((run, label)) = about
+            && let Some(project) = self.open_project_id(cx)
+        {
+            let attachment = Attachment {
+                kind: AttachmentKind::Run,
+                subject_id: run,
+                project_id: project,
+                label,
+                need_id: None,
+                attached_at: chrono::Utc::now().to_rfc3339(),
+                resolved_at: None,
+            };
+            if self.ask_companion_about(attachment, None, None, cx) {
+                return;
+            }
+        }
         self.dispatch_ui_command(
             UiCommand::Navigate(AppView::Chat),
             "panel-run-companion",

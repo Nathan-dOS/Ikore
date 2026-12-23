@@ -933,6 +933,10 @@ pub(crate) enum SettingsPage {
     Embeddings,
     Voice,
     Mcp,
+    Companion,
+    Permissions,
+    Runtime,
+    Machine,
     Preparation,
     Composition,
     Git,
@@ -963,7 +967,7 @@ impl SettingsGroup {
 }
 
 impl SettingsPage {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::General,
         Self::Usage,
         Self::Projects,
@@ -974,6 +978,10 @@ impl SettingsPage {
         Self::Embeddings,
         Self::Voice,
         Self::Mcp,
+        Self::Companion,
+        Self::Permissions,
+        Self::Runtime,
+        Self::Machine,
         Self::Preparation,
         Self::Composition,
         Self::Git,
@@ -995,6 +1003,10 @@ impl SettingsPage {
             Self::Embeddings => "embeddings",
             Self::Voice => "voice",
             Self::Mcp => "mcp",
+            Self::Companion => "companion",
+            Self::Permissions => "permissions",
+            Self::Runtime => "runtime",
+            Self::Machine => "machine",
             Self::Preparation => "preparation",
             Self::Composition => "composition",
             Self::Git => "git",
@@ -1017,6 +1029,10 @@ impl SettingsPage {
             Self::Embeddings => "Sky embeddings model",
             Self::Voice => "Voice dictation",
             Self::Mcp => "MCP servers",
+            Self::Companion => "Companion",
+            Self::Permissions => "Permissions & external tools",
+            Self::Runtime => "Runtime & accounts",
+            Self::Machine => "This computer",
             Self::Preparation => "Preparation & context",
             Self::Composition => "Stage composition",
             Self::Git => "Git",
@@ -1047,6 +1063,12 @@ impl SettingsPage {
             Self::Mcp => {
                 "Local MCP servers the host runs, and the read-only tools the Companion may call."
             }
+            Self::Companion => "The read-only guide: its model, its reserve and what it reads.",
+            Self::Permissions => {
+                "External MCP servers for agents, and the local permissions you granted."
+            }
+            Self::Runtime => "Processes, quota and the accounts each CLI signs in with.",
+            Self::Machine => "Sleep, disk space, build folders and the history.",
             Self::Preparation => {
                 "Refinement before Specification, the handoff budget and learning after a run."
             }
@@ -1076,6 +1098,10 @@ impl SettingsPage {
             Self::Embeddings => Icon::Database,
             Self::Voice => Icon::Mic,
             Self::Mcp => Icon::Plug,
+            Self::Companion => Icon::MessageSquare,
+            Self::Permissions => Icon::ShieldCheck,
+            Self::Runtime => Icon::Terminal,
+            Self::Machine => Icon::Cpu,
             Self::Preparation => Icon::ListTodo,
             Self::Composition => Icon::Workflow,
             Self::Git => Icon::GitBranch,
@@ -1096,11 +1122,15 @@ impl SettingsPage {
             | Self::Routes
             | Self::Embeddings
             | Self::Voice
-            | Self::Mcp => SettingsGroup::AiModels,
-            Self::Preparation | Self::Composition | Self::Git | Self::Timeouts => {
-                SettingsGroup::Pipeline
-            }
-            Self::Labs | Self::Security | Self::About => SettingsGroup::System,
+            | Self::Mcp
+            | Self::Companion => SettingsGroup::AiModels,
+            Self::Preparation
+            | Self::Composition
+            | Self::Git
+            | Self::Timeouts
+            | Self::Permissions
+            | Self::Runtime => SettingsGroup::Pipeline,
+            Self::Machine | Self::Labs | Self::Security | Self::About => SettingsGroup::System,
         }
     }
 
@@ -1126,6 +1156,16 @@ impl SettingsPage {
                 "mcp model context protocol tools servers capabilities permissions grants companion connectors"
             }
             Self::Preparation => "taskrefine prespec vagueness budget learning brownfield",
+            Self::Companion => {
+                "companion guide model reserve fallback excluded projects scope read-only"
+            }
+            Self::Permissions => {
+                "mcp external server permissions agent folder command grant override"
+            }
+            Self::Runtime => "cli processes concurrency quota limit accounts login ollama eco cpu",
+            Self::Machine => {
+                "sleep awake disk space cleanup build target cache history delete retention"
+            }
             Self::Composition => "v4 composed batches units validation checks overrides",
             Self::Git => "git commit push pull branch rules conventional gh remote",
             Self::Timeouts => "deadline inactivity ceiling streaming",
@@ -1148,6 +1188,10 @@ impl SettingsPage {
                 | Self::Mcp
                 | Self::Git
                 | Self::Timeouts
+                | Self::Companion
+                | Self::Permissions
+                | Self::Runtime
+                | Self::Machine
                 | Self::About
         )
     }

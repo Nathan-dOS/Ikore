@@ -3382,8 +3382,8 @@ pub(crate) mod tests {
             chat.selected_connection_id = Some("conn-1".into());
             chat.conversations = vec![FakeSkyChatBackend::conversation(conv_id)];
             chat.active_conversation = Some(conv_id.to_owned().into());
-            if acknowledge_disclosure {
-                chat.acknowledge_disclosure();
+            if acknowledge_disclosure && let Some(id) = chat.active_conversation.clone() {
+                chat.acknowledge_disclosure_for(&id);
             }
             if streaming {
                 chat.messages_by_conversation.insert(

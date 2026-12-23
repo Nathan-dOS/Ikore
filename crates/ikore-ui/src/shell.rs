@@ -330,6 +330,10 @@ impl AppModel {
             self.dispatch_ui_command(UiCommand::InspectBranch(None), "shell-escape", window, cx);
             return true;
         }
+        // The Companion's search and project filter, the last layer of its tab (`R103`).
+        if self.active_view() == AppView::Chat && self.clear_companion_narrowing(cx) {
+            return true;
+        }
         // 5. Pending g-chord
         if self.shell_motion.pending_g_chord.is_some() {
             self.shell_motion.clear_g_chord();
@@ -381,6 +385,7 @@ impl Render for AppModel {
         self.collect_notifications(cx);
         self.observe_companion_dock(cx);
         self.observe_companion_dock_focus(window, cx);
+        self.observe_companion(cx);
         let projects_trigger = self.observe_projects_sidebar_focus(window, cx);
         self.observe_work_panel_focus(window, cx);
         let unread = self.notifications.queue.unread();
@@ -758,6 +763,10 @@ impl Render for AppModel {
             .child(status_bar(self, badges, cx))
             .child(self.notification_overlay(window, cx))
             .child(crate::companion_dock_view::dock(self, window, cx))
+            .children(
+                crate::companion_flight::overlay(self, window)
+                    .map(|flight| gpui::deferred(flight).with_priority(13)),
+            )
             .children(crate::quota_bar::popover(self, window, cx))
             .children(crate::needs_you::card::overlay(self, window, cx))
             .when_some(self.choice_menu.clone(), |d, menu| {
@@ -801,6 +810,7 @@ fn top_breadcrumb_line(
     let branch_info = model.displayed_branch(cx);
     let is_git_repo = model.sky.is_git_repo();
     let sub_item = active_sub_item_label(model, active, cx);
+    let companion = active == AppView::Chat;
     let has_sub_item = sub_item.is_some();
     // Too narrow even with the projects closed.
     let forced_collapsed =
@@ -906,118 +916,124 @@ fn top_breadcrumb_line(
                             format!("Back to {}", visit.from.project_name)
                         })
                 }))
-                .child(
-                    div()
-                        .id("topline-project")
-                        .debug_selector(|| "topline-project".into())
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_color(theme::text_muted())
-                        .child(crate::animated_icon::AnimatedIcon::interactive(
-                            "topline-repo-icon",
-                            Icon::Repo,
-                            px(13.0),
-                            theme::text_subtle(),
-                        ))
-                        .child(
-                            div()
-                                .max_w(px(160.0))
-                                .truncate()
-                                .child(project_name.unwrap_or_else(|| "All projects".into())),
-                        ),
-                )
-                .when_some(branch_info, |row, (branch_name, readonly)| {
-                    let branch_ink = if readonly {
-                        theme::accent()
-                    } else {
-                        theme::text_muted()
-                    };
-                    row.child(separator()).child(
+                .when(companion, |row| row.child(companion_scope_chip(model, cx)))
+                .when(!companion, |row| {
+                    row.child(
                         div()
-                            .id("topline-branch")
-                            .debug_selector(|| "topline-branch".into())
-                            .flex_shrink_0()
-                            .py(px(2.0))
-                            .rounded_md()
-                            .when(readonly, |b| {
-                                b.px(px(6.0))
-                                    .bg(theme::accent_soft())
-                                    .border_1()
-                                    .border_color(theme::border())
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::surface_hover()))
+                            .id("topline-project")
+                            .debug_selector(|| "topline-project".into())
                             .flex()
                             .items_center()
                             .gap_1()
-                            // An open menu speaks for itself.
-                            .when(!model.sky.branch_switcher.dropdown_open, |b| {
-                                b.tooltip(crate::widgets::text_tooltip(if readonly {
+                            .text_color(theme::text_muted())
+                            .child(crate::animated_icon::AnimatedIcon::interactive(
+                                "topline-repo-icon",
+                                Icon::Repo,
+                                px(13.0),
+                                theme::text_subtle(),
+                            ))
+                            .child(
+                                div()
+                                    .max_w(px(160.0))
+                                    .truncate()
+                                    .child(project_name.unwrap_or_else(|| "All projects".into())),
+                            ),
+                    )
+                })
+                .when_some(
+                    branch_info.filter(|_| !companion),
+                    |row, (branch_name, readonly)| {
+                        let branch_ink = if readonly {
+                            theme::accent()
+                        } else {
+                            theme::text_muted()
+                        };
+                        row.child(separator()).child(
+                            div()
+                                .id("topline-branch")
+                                .debug_selector(|| "topline-branch".into())
+                                .flex_shrink_0()
+                                .py(px(2.0))
+                                .rounded_md()
+                                .when(readonly, |b| {
+                                    b.px(px(6.0))
+                                        .bg(theme::accent_soft())
+                                        .border_1()
+                                        .border_color(theme::border())
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::surface_hover()))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                // An open menu speaks for itself.
+                                .when(!model.sky.branch_switcher.dropdown_open, |b| {
+                                    b.tooltip(crate::widgets::text_tooltip(if readonly {
                                     "You are looking at another branch. Click to go back to yours."
                                 } else {
                                     "Current branch. Click to change it."
                                 }))
-                            })
-                            .on_click(cx.listener(move |model, _, window, cx| {
-                                if readonly {
-                                    model.dispatch_ui_command(
-                                        UiCommand::InspectBranch(None),
-                                        "topline-branch",
-                                        window,
-                                        cx,
-                                    );
-                                } else {
-                                    model.dispatch_ui_command(
-                                        UiCommand::ToggleBranchDropdown,
-                                        "topline-branch",
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .relative()
-                            .child({
-                                let anchor = model.sky.branch_switcher.anchor.clone();
-                                gpui::canvas(
-                                    move |bounds, _, _| anchor.set(bounds),
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .inset_0()
-                            })
-                            .when(model.sky.branch_switcher.dropdown_open, |b| {
-                                b.bg(theme::surface_hover())
-                            })
-                            .child(crate::animated_icon::AnimatedIcon::interactive(
-                                "topline-branch-icon",
-                                Icon::GitBranch,
-                                px(12.0),
-                                branch_ink,
-                            ))
-                            .child(
-                                div()
-                                    .when(is_git_repo, |el| {
-                                        el.debug_selector(|| "sky-branch-selector".into())
-                                    })
-                                    .text_color(branch_ink)
-                                    .max_w(px(160.0))
-                                    .truncate()
-                                    .child(branch_name),
-                            )
-                            .when(readonly, |b| {
-                                b.child(
+                                })
+                                .on_click(cx.listener(move |model, _, window, cx| {
+                                    if readonly {
+                                        model.dispatch_ui_command(
+                                            UiCommand::InspectBranch(None),
+                                            "topline-branch",
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        model.dispatch_ui_command(
+                                            UiCommand::ToggleBranchDropdown,
+                                            "topline-branch",
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .relative()
+                                .child({
+                                    let anchor = model.sky.branch_switcher.anchor.clone();
+                                    gpui::canvas(
+                                        move |bounds, _, _| anchor.set(bounds),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0()
+                                })
+                                .when(model.sky.branch_switcher.dropdown_open, |b| {
+                                    b.bg(theme::surface_hover())
+                                })
+                                .child(crate::animated_icon::AnimatedIcon::interactive(
+                                    "topline-branch-icon",
+                                    Icon::GitBranch,
+                                    px(12.0),
+                                    branch_ink,
+                                ))
+                                .child(
                                     div()
-                                        .id("topline-branch-exit-ro")
-                                        .debug_selector(|| "topline-branch-exit-ro".into())
-                                        .flex_shrink_0()
-                                        .text_size(px(12.0))
-                                        .text_color(theme::accent())
-                                        .child("· read-only"),
+                                        .when(is_git_repo, |el| {
+                                            el.debug_selector(|| "sky-branch-selector".into())
+                                        })
+                                        .text_color(branch_ink)
+                                        .max_w(px(160.0))
+                                        .truncate()
+                                        .child(branch_name),
                                 )
-                            }),
-                    )
-                })
+                                .when(readonly, |b| {
+                                    b.child(
+                                        div()
+                                            .id("topline-branch-exit-ro")
+                                            .debug_selector(|| "topline-branch-exit-ro".into())
+                                            .flex_shrink_0()
+                                            .text_size(px(12.0))
+                                            .text_color(theme::accent())
+                                            .child("· read-only"),
+                                    )
+                                }),
+                        )
+                    },
+                )
                 .child(separator())
                 .child(
                     div()
@@ -1069,21 +1085,24 @@ fn top_breadcrumb_line(
                 .when(active == AppView::Agents, |right| {
                     right.child(crate::pipelines_v4::canvas_view::topline_tabs(model, cx))
                 })
-                .child(crate::widgets::small_icon_button(
-                    "topline-search",
-                    Icon::Search,
-                    "Search commands and screens",
-                    true,
-                    cx,
-                    |model, window, cx| {
-                        model.dispatch_ui_command(
-                            UiCommand::OpenCommandPalette,
-                            "topline-search",
-                            window,
-                            cx,
-                        );
-                    },
-                ))
+                .when(companion, |right| right.child(companion_search(model, cx)))
+                .when(!companion, |right| {
+                    right.child(crate::widgets::small_icon_button(
+                        "topline-search",
+                        Icon::Search,
+                        "Search commands and screens",
+                        true,
+                        cx,
+                        |model, window, cx| {
+                            model.dispatch_ui_command(
+                                UiCommand::OpenCommandPalette,
+                                "topline-search",
+                                window,
+                                cx,
+                            );
+                        },
+                    ))
+                })
                 // `N211`: "Show panel" lives on the top breadcrumb line ONLY while the right panel
                 // is hidden (and on views that host the work panel), keeping zero duplicate buttons.
                 .when(!right_panel_open && active != AppView::Home, |right| {
@@ -1151,8 +1170,113 @@ fn top_breadcrumb_line(
         .into_any_element()
 }
 
+/// The scope of the Companion's list: every project, or one (`R103`).
+fn companion_scope_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let name = model
+        .companion
+        .project_filter
+        .as_deref()
+        .and_then(|id| model.companion.project_name(id))
+        .map_or_else(|| "All projects".to_owned(), str::to_owned);
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+    let measured = bounds.clone();
+    let key_bounds = bounds.clone();
+    div()
+        .id("companion-project-filter")
+        .debug_selector(|| "companion-project-filter".into())
+        .relative()
+        .flex_shrink_0()
+        .tab_index(0)
+        .h(px(24.0))
+        .px(px(9.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(if model.companion.project_filter.is_some() {
+            theme::accent()
+        } else {
+            theme::border_strong()
+        })
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .hover(|style| style.bg(theme::surface_hover()))
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .child(
+            gpui::canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(crate::widgets::icon(
+            Icon::Repo,
+            px(12.0),
+            theme::text_subtle(),
+        ))
+        .child(div().max_w(px(160.0)).truncate().child(name))
+        .child(crate::widgets::icon(
+            Icon::ChevronDown,
+            px(11.0),
+            theme::text_muted(),
+        ))
+        .on_click(cx.listener(move |model, _, window, cx| {
+            model.open_select("companion-project-filter", bounds.get(), window, cx);
+        }))
+        .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                model.open_select("companion-project-filter", key_bounds.get(), window, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .into_any_element()
+}
+
+/// The search over every message of every conversation (`QC2`).
+fn companion_search(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let Some(input) = model.companion.search_input.clone() else {
+        return div().into_any_element();
+    };
+    let written = !model.companion.query.is_empty();
+    div()
+        .id("chat-search-field")
+        .debug_selector(|| "chat-search-field".into())
+        .relative()
+        .w(px(240.0))
+        .flex_shrink_0()
+        .child(input)
+        .child(
+            div()
+                .absolute()
+                .left(px(9.0))
+                .top(px(8.0))
+                .child(crate::widgets::icon(
+                    Icon::Search,
+                    px(13.0),
+                    theme::text_subtle(),
+                )),
+        )
+        .when(written, |field| {
+            field.child(div().absolute().right(px(3.0)).top(px(2.0)).child(
+                crate::widgets::small_icon_button(
+                    "chat-search-clear",
+                    Icon::X,
+                    "Clear the search",
+                    true,
+                    cx,
+                    |model, _, cx| {
+                        model.clear_companion_search(cx);
+                    },
+                ),
+            ))
+        })
+        .into_any_element()
+}
+
 fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App) -> Option<String> {
     match active {
+        AppView::Chat => model
+            .companion_tab_conversation(cx)
+            .and_then(|id| model.companion_title(&id, cx)),
         AppView::Pulsations => model.pulsations.read(cx).active().map(|p| {
             if p.feature_name.trim().is_empty() {
                 p.id.clone()

@@ -259,6 +259,28 @@ pub(crate) fn switch(
         .into_any_element()
 }
 
+/// [`switch`] for rows that come from data, whose ids are not known in advance.
+pub(crate) fn switch_dynamic(
+    id: String,
+    on: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    let selector = id.clone();
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector.clone())
+        .rounded_full()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
+        .tab_index(0)
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
+        .child(crate::widgets::switch(on, true))
+        .into_any_element()
+}
+
 /// A compact picker for the right of a row: the current value and a chevron; opens the shared
 /// select menu, which draws above the modal.
 pub(crate) fn select(

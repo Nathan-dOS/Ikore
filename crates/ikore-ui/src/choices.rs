@@ -295,6 +295,23 @@ impl AppModel {
         if id.starts_with("usage-") {
             return self.usage_choices(id, cx);
         }
+        if id == "companion-project-filter" {
+            let current = self.companion.project_filter.as_deref();
+            return std::iter::once(Choice::new("", "All projects", current.is_none()))
+                .chain(self.companion.projects.iter().map(|project| {
+                    Choice::new(
+                        &project.id,
+                        &project.name,
+                        current == Some(project.id.as_str()),
+                    )
+                }))
+                .collect();
+        }
+        if (id.starts_with("host-") || id.starts_with("companion-"))
+            && let Some(choices) = self.host_choices(id, cx)
+        {
+            return choices;
+        }
         if let Some(choices) = self.voice_choices(id) {
             return choices;
         }
@@ -798,6 +815,15 @@ impl AppModel {
             {
                 self.edit_conversation_target(key, edit, cx);
             }
+            return;
+        }
+        if id == "companion-project-filter" {
+            let project = (!value.is_empty()).then(|| value.to_owned());
+            self.set_companion_project(project, cx);
+            return;
+        }
+        if id.starts_with("host-") || matches!(id, "companion-model" | "companion-reserve") {
+            self.apply_host_choice(id, value, cx);
             return;
         }
         if field.starts_with("chat-") {

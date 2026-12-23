@@ -115,6 +115,11 @@ impl AppModel {
         if self.settings.read(cx).page == SettingsPage::Git {
             self.refresh_git_settings(cx);
         }
+        // A second click that was waiting when Settings closed does not wait any more.
+        self.host_settings.confirm = None;
+        if Self::is_host_page(self.settings.read(cx).page) {
+            self.refresh_host_settings(cx);
+        }
         self.refresh_settings(cx);
         cx.notify();
     }
@@ -173,6 +178,12 @@ impl AppModel {
         }
         if page == SettingsPage::Git && previous != page && self.settings_modal.open {
             self.refresh_git_settings(cx);
+        }
+        if Self::is_host_page(page) && previous != page && self.settings_modal.open {
+            self.host_settings.message = None;
+            self.host_settings.error = None;
+            self.host_settings.confirm = None;
+            self.refresh_host_settings(cx);
         }
         cx.notify();
     }

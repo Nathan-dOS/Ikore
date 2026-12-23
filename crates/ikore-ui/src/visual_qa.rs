@@ -58,6 +58,21 @@ pub(crate) enum VisualQaScenario {
     ReviewClosed,
     Components,
     Sounds,
+    // 4E: the Companion tab, the floating chat and the settings pages.
+    CompanionTab,
+    CompanionScope,
+    CompanionStart,
+    CompanionSearch,
+    CompanionAway,
+    CompanionFloat,
+    CompanionBubbles,
+    CompanionTwo,
+    CompanionMinimized,
+    SettingsCompanion,
+    SettingsMachine,
+    SettingsRuntime,
+    SettingsPermissions,
+    SettingsShortcuts,
     /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core: no demonstration.
     PipelinesProject,
 }
@@ -101,6 +116,21 @@ impl VisualQaScenario {
             "4c-components" => Some(Self::Components),
             "4c-sounds" => Some(Self::Sounds),
             "demo-4c" => Some(Self::PipelinesInside),
+            "4e-tab" => Some(Self::CompanionTab),
+            "4e-scope" => Some(Self::CompanionScope),
+            "4e-start" => Some(Self::CompanionStart),
+            "4e-search" => Some(Self::CompanionSearch),
+            "4e-away" => Some(Self::CompanionAway),
+            "4e-float" => Some(Self::CompanionFloat),
+            "4e-bubbles" => Some(Self::CompanionBubbles),
+            "4e-two" => Some(Self::CompanionTwo),
+            "4e-minimized" => Some(Self::CompanionMinimized),
+            "4e-settings-companion" => Some(Self::SettingsCompanion),
+            "4e-settings-machine" => Some(Self::SettingsMachine),
+            "4e-settings-runtime" => Some(Self::SettingsRuntime),
+            "4e-settings-permissions" => Some(Self::SettingsPermissions),
+            "4e-settings-shortcuts" => Some(Self::SettingsShortcuts),
+            "demo-4e" => Some(Self::CompanionTab),
             _ => None,
         }
     }
@@ -142,6 +172,20 @@ impl VisualQaScenario {
             Self::ReviewClosed => "4c-review-closed",
             Self::Components => "4c-components",
             Self::Sounds => "4c-sounds",
+            Self::CompanionTab => "4e-tab",
+            Self::CompanionScope => "4e-scope",
+            Self::CompanionStart => "4e-start",
+            Self::CompanionSearch => "4e-search",
+            Self::CompanionAway => "4e-away",
+            Self::CompanionFloat => "4e-float",
+            Self::CompanionBubbles => "4e-bubbles",
+            Self::CompanionTwo => "4e-two",
+            Self::CompanionMinimized => "4e-minimized",
+            Self::SettingsCompanion => "4e-settings-companion",
+            Self::SettingsMachine => "4e-settings-machine",
+            Self::SettingsRuntime => "4e-settings-runtime",
+            Self::SettingsPermissions => "4e-settings-permissions",
+            Self::SettingsShortcuts => "4e-settings-shortcuts",
         }
     }
 }
@@ -413,7 +457,13 @@ impl AppModel {
         };
         // Which side surfaces start open, as the prototype has them on each screen.
         let (sidebar, panel) = match scenario {
-            VisualQaScenario::ShellLearning | VisualQaScenario::ShellHome => (false, true),
+            VisualQaScenario::ShellLearning
+            | VisualQaScenario::ShellHome
+            | VisualQaScenario::CompanionTab
+            | VisualQaScenario::CompanionScope
+            | VisualQaScenario::CompanionStart
+            | VisualQaScenario::CompanionSearch
+            | VisualQaScenario::CompanionAway => (false, true),
             VisualQaScenario::ShellCollapsedPanel
             | VisualQaScenario::PipelinesTerminals
             | VisualQaScenario::PipelinesResources => (true, false),
@@ -424,6 +474,84 @@ impl AppModel {
         match scenario {
             VisualQaScenario::ShellOverview => self.select_view(AppView::Pulsations, cx),
             VisualQaScenario::ShellLearning => self.select_view(AppView::Learning, cx),
+            VisualQaScenario::CompanionTab
+            | VisualQaScenario::CompanionScope
+            | VisualQaScenario::CompanionStart
+            | VisualQaScenario::CompanionSearch
+            | VisualQaScenario::CompanionAway => {
+                crate::companion_demo::seed(self, 0, cx);
+                // The prototype shows the console folded under the conversation.
+                self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
+                self.select_view(AppView::Chat, cx);
+                match scenario {
+                    VisualQaScenario::CompanionScope => {
+                        self.companion.panel_tab = crate::companion_hub::CompanionPanelTab::Scope;
+                    }
+                    VisualQaScenario::CompanionStart => {
+                        self.companion.conversations.clear();
+                        self.companion.evidence.clear();
+                        self.companion.selected = None;
+                        self.chat.update(cx, |chat, _| {
+                            chat.conversations.clear();
+                            chat.elsewhere.clear();
+                            chat.messages_by_conversation.clear();
+                            chat.active_conversation = None;
+                        });
+                        self.companion.lay_out();
+                    }
+                    VisualQaScenario::CompanionSearch => {
+                        if let Some(input) = self.companion.search_input.clone() {
+                            input.update(cx, |input, cx| input.set_value("Ferro", cx));
+                        }
+                    }
+                    VisualQaScenario::CompanionAway => {
+                        crate::companion_demo::float(self, &[crate::companion_demo::FIRST], cx);
+                    }
+                    _ => {}
+                }
+            }
+            VisualQaScenario::CompanionFloat
+            | VisualQaScenario::CompanionBubbles
+            | VisualQaScenario::CompanionTwo
+            | VisualQaScenario::CompanionMinimized => {
+                use crate::companion_demo::{FIRST, SECOND, THIRD};
+                crate::companion_demo::seed(self, 0, cx);
+                self.select_view(AppView::Agents, cx);
+                implementation(self, cx);
+                match scenario {
+                    VisualQaScenario::CompanionFloat => {
+                        crate::companion_demo::float(self, &[FIRST], cx)
+                    }
+                    VisualQaScenario::CompanionTwo => {
+                        crate::companion_demo::float(self, &[FIRST, SECOND, THIRD], cx);
+                        crate::companion_demo::pull_out(self, SECOND);
+                    }
+                    _ => {
+                        crate::companion_demo::float(self, &[FIRST, SECOND, THIRD], cx);
+                        if scenario == VisualQaScenario::CompanionMinimized {
+                            self.companion_dock.collapsed = true;
+                        }
+                    }
+                }
+            }
+            VisualQaScenario::SettingsCompanion
+            | VisualQaScenario::SettingsMachine
+            | VisualQaScenario::SettingsRuntime
+            | VisualQaScenario::SettingsPermissions
+            | VisualQaScenario::SettingsShortcuts => {
+                use crate::settings::SettingsPage;
+                crate::companion_demo::seed(self, 0, cx);
+                crate::companion_demo::seed_settings(self, cx);
+                self.select_view(AppView::Agents, cx);
+                let page = match scenario {
+                    VisualQaScenario::SettingsCompanion => SettingsPage::Companion,
+                    VisualQaScenario::SettingsMachine => SettingsPage::Machine,
+                    VisualQaScenario::SettingsRuntime => SettingsPage::Runtime,
+                    VisualQaScenario::SettingsPermissions => SettingsPage::Permissions,
+                    _ => SettingsPage::Shortcuts,
+                };
+                self.open_settings(Some(page), cx);
+            }
             VisualQaScenario::ShellHome => self.select_view(AppView::Home, cx),
             VisualQaScenario::ShellCollapsedPanel => {
                 self.shell_motion.entered_from_home = true;

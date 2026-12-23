@@ -4,7 +4,9 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Context, Entity, Task};
-use ikore_core::companion_dock::{CompanionDockItem, CompanionDockLayout, CompanionDraft};
+use ikore_core::companion_dock::{
+    CompanionDockItem, CompanionDraft, CompanionFloatLayout, CompanionFrame,
+};
 use ikore_core::orchestration::decisions::{PendingDecision, PendingDecisionKind};
 
 use crate::app_model::{AppModel, AppView};
@@ -13,35 +15,35 @@ use crate::text_input::NativeTextInput;
 type DraftContext = (Option<String>, Option<String>, Option<u64>);
 
 struct ShutdownSnapshot {
-    project: String,
-    drafts: Vec<CompanionDraft>,
+    /// Each draft with the project it is saved under.
+    drafts: Vec<(String, CompanionDraft)>,
     layout_revision: u64,
     layout_dirty: bool,
-    layout: CompanionDockLayout,
+    layout: CompanionFloatLayout,
 }
 
 fn persist_shutdown_snapshot(
     core: &ikore_core::AppCore,
     snapshot: ShutdownSnapshot,
 ) -> Result<(), ikore_core::persistence_service::PersistenceServiceError> {
-    let stored = core.persistence().load_companion_dock(&snapshot.project)?;
-    for mut draft in snapshot.drafts {
-        if let Some(previous) = stored
+    let persistence = core.persistence();
+    for (project, mut draft) in snapshot.drafts {
+        if let Some(previous) = persistence
+            .load_companion_dock(&project)?
             .drafts
-            .iter()
+            .into_iter()
             .find(|previous| previous.topic_id == draft.topic_id)
         {
             draft.revision = draft.revision.max(previous.revision.saturating_add(1));
         }
-        core.persistence()
-            .save_companion_draft(&snapshot.project, &draft)?;
+        persistence.save_companion_draft(&project, &draft)?;
     }
     if snapshot.layout_dirty {
-        core.persistence().save_companion_dock(
-            &snapshot.project,
-            snapshot
-                .layout_revision
-                .max(stored.layout_revision.saturating_add(1)),
+        let stored = persistence
+            .load_companion_float()?
+            .map_or(0, |(revision, _)| revision);
+        persistence.save_companion_float(
+            snapshot.layout_revision.max(stored.saturating_add(1)),
             &snapshot.layout,
         )?;
     }
@@ -56,12 +58,77 @@ pub(crate) struct DockWindow {
     pub minimized: bool,
 }
 
+/// Bubbles the floating chat holds (`QC4`): the fifth sends the oldest one back to the tab.
+pub(crate) const MAX_BUBBLES: usize = 4;
+pub(crate) const FLOAT_WIDTH: u32 = 384;
+pub(crate) const FLOAT_HEIGHT: u32 = 520;
+pub(crate) const FLOAT_MIN: (u32, u32) = (320, 280);
+/// Below this width there is no room for a second window beside the first.
+pub(crate) const SECOND_WINDOW_FROM: f32 = 900.0;
+
+/// Where the main window rests until the developer moves it: the corner, above its button.
+pub(crate) fn resting_frame() -> CompanionFrame {
+    CompanionFrame {
+        right: 14,
+        bottom: 76,
+        width: FLOAT_WIDTH,
+        height: FLOAT_HEIGHT,
+    }
+}
+
+/// A frame kept inside a window of `viewport` pixels, its header always reachable.
+pub(crate) fn clamped(frame: CompanionFrame, viewport: (f32, f32)) -> CompanionFrame {
+    let width_cap = (viewport.0 - 24.0).max(FLOAT_MIN.0 as f32) as u32;
+    let height_cap = (viewport.1 - 96.0).max(FLOAT_MIN.1 as f32) as u32;
+    let width = frame.width.clamp(FLOAT_MIN.0, width_cap);
+    let height = frame.height.clamp(FLOAT_MIN.1, height_cap);
+    CompanionFrame {
+        right: frame
+            .right
+            .clamp(8, (viewport.0 - width as f32 - 8.0).max(8.0) as i32),
+        bottom: frame
+            .bottom
+            .clamp(30, (viewport.1 - height as f32 - 48.0).max(30.0) as i32),
+        width,
+        height,
+    }
+}
+
+/// What the pointer is doing to the floating chat.
+#[derive(Clone, Debug)]
+pub(crate) enum FloatDrag {
+    Move {
+        second: bool,
+        from: (f32, f32),
+        frame: CompanionFrame,
+    },
+    /// The top-left corner changes the size; the bottom-right one stays where it is.
+    Resize {
+        second: bool,
+        from: (f32, f32),
+        frame: CompanionFrame,
+    },
+    /// A bubble pulled out of its row.
+    Bubble {
+        key: String,
+        from: (f32, f32),
+        at: (f32, f32),
+    },
+}
+
 pub(crate) struct CompanionDockUi {
     pub project_id: Option<String>,
     pub open: bool,
-    pub history_open: bool,
-    pub history_search: String,
     pub windows: Vec<DockWindow>,
+    /// The bubble the window shows.
+    pub active: Option<String>,
+    /// The bubble the second window shows.
+    pub second: Option<String>,
+    /// Minimized into the corner button (`QC4`).
+    pub collapsed: bool,
+    pub frame: CompanionFrame,
+    pub second_frame: Option<CompanionFrame>,
+    pub drag: Option<FloatDrag>,
     pub pending: Vec<PendingDecision>,
     pub decisions_initialized: bool,
     pub error: Option<String>,
@@ -72,11 +139,12 @@ pub(crate) struct CompanionDockUi {
     draft_contents: HashMap<String, String>,
     draft_dirty: HashSet<String>,
     draft_context: HashMap<String, DraftContext>,
+    /// The project each draft is saved under, when it is not the open one.
+    draft_project: HashMap<String, String>,
     pub restored_drafts: HashMap<String, String>,
     pub forms: HashMap<String, Entity<NativeTextInput>>,
     pub confirming: Option<String>,
     pub action_busy: HashSet<String>,
-    pub history_input: Option<Entity<NativeTextInput>>,
     pub focus: Option<gpui::FocusHandle>,
     focus_owner: Option<gpui::FocusHandle>,
     focus_subscription: Option<gpui::Subscription>,
@@ -86,6 +154,8 @@ pub(crate) struct CompanionDockUi {
     pub(crate) pending_text: Option<String>,
     pub(crate) shutting_down: bool,
     loaded: bool,
+    /// The one layout of the app was read; a project switch keeps it.
+    float_loaded: bool,
     in_flight: bool,
     signature: u64,
     refreshed: Instant,
@@ -101,9 +171,13 @@ impl Default for CompanionDockUi {
         Self {
             project_id: None,
             open: false,
-            history_open: false,
-            history_search: String::new(),
             windows: Vec::new(),
+            active: None,
+            second: None,
+            collapsed: false,
+            frame: resting_frame(),
+            second_frame: None,
+            drag: None,
             pending: Vec::new(),
             decisions_initialized: false,
             error: None,
@@ -114,11 +188,11 @@ impl Default for CompanionDockUi {
             draft_contents: HashMap::new(),
             draft_dirty: HashSet::new(),
             draft_context: HashMap::new(),
+            draft_project: HashMap::new(),
             restored_drafts: HashMap::new(),
             forms: HashMap::new(),
             confirming: None,
             action_busy: HashSet::new(),
-            history_input: None,
             focus: None,
             focus_owner: None,
             focus_subscription: None,
@@ -127,6 +201,7 @@ impl Default for CompanionDockUi {
             pending_text: None,
             shutting_down: false,
             loaded: false,
+            float_loaded: false,
             in_flight: false,
             signature: 0,
             refreshed: Instant::now(),
@@ -136,16 +211,6 @@ impl Default for CompanionDockUi {
             write_generation: 0,
             save_tasks: HashMap::new(),
         }
-    }
-}
-
-pub(crate) fn window_capacity(width: f32) -> usize {
-    if width >= 1440.0 {
-        3
-    } else if width >= 960.0 {
-        2
-    } else {
-        1
     }
 }
 
@@ -172,20 +237,19 @@ fn save_draft_verified(
 
 fn save_layout_verified(
     persistence: &ikore_core::persistence_service::PersistenceService,
-    project: &str,
     revision: u64,
-    layout: &CompanionDockLayout,
+    layout: &CompanionFloatLayout,
 ) -> Result<(), String> {
     if persistence
-        .save_companion_dock(project, revision, layout)
+        .save_companion_float(revision, layout)
         .map_err(|error| error.to_string())?
     {
         return Ok(());
     }
     let stored = persistence
-        .load_companion_dock(project)
+        .load_companion_float()
         .map_err(|error| error.to_string())?;
-    if stored.layout_revision == revision && &stored.layout == layout {
+    if stored.is_some_and(|(saved, saved_layout)| saved == revision && &saved_layout == layout) {
         Ok(())
     } else {
         Err("The Companion layout changed on disk. Your current layout is preserved.".into())
@@ -198,41 +262,89 @@ impl CompanionDockUi {
         self.open = true;
         self.loaded = true;
         self.in_flight = true;
-        self.windows = (0..3)
+        self.windows = (0..MAX_BUBBLES)
             .map(|index| DockWindow {
                 key: format!("chat:benchmark-chat-{index}"),
                 conversation_id: Some(format!("benchmark-chat-{index}")),
                 decision_id: None,
-                minimized: false,
+                minimized: index > 1,
             })
             .collect();
+        self.active = Some("chat:benchmark-chat-0".into());
+        self.second = Some("chat:benchmark-chat-1".into());
     }
 
-    fn open_topic(
+    /// Whether the floating window is on screen, not closed and not minimized.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> bool {
+        self.open && !self.collapsed
+    }
+
+    /// Shows a topic in the floating chat: in its bubble if it has one, in a new one otherwise.
+    pub(crate) fn open_topic(
         &mut self,
         key: String,
         conversation_id: Option<String>,
         decision_id: Option<String>,
-    ) {
+    ) -> Vec<DockWindow> {
         self.open = true;
-        self.store_topic(DockWindow {
+        self.collapsed = false;
+        let key = self.store_topic(DockWindow {
             key,
             conversation_id,
             decision_id,
             minimized: false,
         });
+        if self.second.as_deref() != Some(key.as_str()) {
+            self.active = Some(key);
+        }
+        let returned = self.keep_room(&[]);
+        self.mark_hidden();
+        returned
     }
 
-    fn store_topic(&mut self, mut item: DockWindow) {
+    /// The fifth bubble sends the oldest one that does not wait for a reply back to the tab
+    /// (`QC4`). `replying` are conversations with an answer on the way.
+    pub(crate) fn keep_room(&mut self, replying: &[String]) -> Vec<DockWindow> {
+        let mut returned = Vec::new();
+        loop {
+            let bubbles = self
+                .windows
+                .iter()
+                .filter(|item| Some(&item.key) != self.second.as_ref())
+                .count();
+            if bubbles <= MAX_BUBBLES {
+                return returned;
+            }
+            let oldest = self.windows.iter().position(|item| {
+                Some(&item.key) != self.active.as_ref()
+                    && Some(&item.key) != self.second.as_ref()
+                    && !item
+                        .conversation_id
+                        .as_ref()
+                        .is_some_and(|id| replying.contains(id))
+            });
+            match oldest {
+                Some(index) => returned.push(self.windows.remove(index)),
+                None => return returned,
+            }
+        }
+    }
+
+    fn store_topic(&mut self, mut item: DockWindow) -> String {
         if let Some(index) = self
             .windows
             .iter()
             .position(|previous| previous.key == item.key)
         {
-            let previous = self.windows.remove(index);
-            item.conversation_id = item.conversation_id.or(previous.conversation_id);
-            item.decision_id = item.decision_id.or(previous.decision_id);
-            item.minimized &= previous.minimized;
+            // A bubble keeps its place in the row when it is shown again.
+            let previous = &mut self.windows[index];
+            previous.conversation_id = item.conversation_id.or(previous.conversation_id.take());
+            previous.decision_id = item.decision_id.or(previous.decision_id.take());
+            previous.minimized &= item.minimized;
+            let key = previous.key.clone();
+            self.merge_aliases(&key);
+            return key;
         }
         if let Some(conversation) = item.conversation_id.as_deref() {
             // A decision owns its card identity; a history link is only an alias
@@ -243,26 +355,82 @@ impl CompanionDockUi {
                         && previous.conversation_id.as_deref() == Some(conversation)
                 })
             {
-                let decision = self.windows.remove(index);
-                item.key = decision.key;
-                item.decision_id = decision.decision_id;
-                item.minimized &= decision.minimized;
+                self.windows[index].minimized &= item.minimized;
+                let key = self.windows[index].key.clone();
+                self.merge_aliases(&key);
+                return key;
             }
-            self.windows.retain(|previous| {
-                let alias = previous.decision_id.is_none()
-                    && previous.conversation_id.as_deref() == Some(conversation);
-                if alias {
-                    item.minimized &= previous.minimized;
-                }
-                !alias
-            });
+            let aliases = self
+                .windows
+                .iter()
+                .filter(|previous| {
+                    previous.decision_id.is_none()
+                        && previous.conversation_id.as_deref() == Some(conversation)
+                })
+                .map(|previous| (previous.key.clone(), previous.minimized))
+                .collect::<Vec<_>>();
+            for (alias, minimized) in aliases {
+                item.minimized &= minimized;
+                self.windows.retain(|previous| previous.key != alias);
+                self.rename(&alias, &item.key);
+            }
         }
+        let key = item.key.clone();
         self.windows.push(item);
+        key
     }
 
-    fn restore_layout(&mut self, layout: CompanionDockLayout) {
+    /// Plain aliases of the conversation of `key` become `key`.
+    fn merge_aliases(&mut self, key: &str) {
+        let Some(conversation) = self
+            .windows
+            .iter()
+            .find(|item| item.key == key)
+            .and_then(|item| item.conversation_id.clone())
+        else {
+            return;
+        };
+        let aliases = self
+            .windows
+            .iter()
+            .filter(|item| {
+                item.key != key
+                    && item.decision_id.is_none()
+                    && item.conversation_id.as_deref() == Some(conversation.as_str())
+            })
+            .map(|item| item.key.clone())
+            .collect::<Vec<_>>();
+        for alias in aliases {
+            self.windows.retain(|item| item.key != alias);
+            self.rename(&alias, key);
+        }
+    }
+
+    fn rename(&mut self, from: &str, to: &str) {
+        for shown in [&mut self.active, &mut self.second] {
+            if shown.as_deref() == Some(from) {
+                *shown = Some(to.to_owned());
+            }
+        }
+        if self.active.is_some() && self.active == self.second {
+            self.second = None;
+        }
+    }
+
+    /// A topic is minimized when no window shows it.
+    fn mark_hidden(&mut self) {
+        for item in &mut self.windows {
+            item.minimized = self.collapsed
+                || (Some(&item.key) != self.active.as_ref()
+                    && Some(&item.key) != self.second.as_ref());
+        }
+    }
+
+    fn restore_layout(&mut self, layout: CompanionFloatLayout) {
         self.open = layout.open;
         self.windows.clear();
+        self.active = None;
+        self.second = None;
         for item in layout.conversations {
             self.store_topic(DockWindow {
                 key: item.topic_id,
@@ -271,8 +439,29 @@ impl CompanionDockUi {
                 minimized: item.minimized,
             });
         }
+        let known = |dock: &Self, key: &Option<String>| {
+            key.clone().filter(|key| {
+                dock.windows
+                    .iter()
+                    .any(|item| &item.key == key && item.decision_id.is_none())
+            })
+        };
+        // A restored decision never opens by itself (`N242`).
+        self.active = known(self, &layout.active).or_else(|| {
+            self.windows
+                .iter()
+                .rev()
+                .find(|item| item.decision_id.is_none())
+                .map(|item| item.key.clone())
+        });
+        self.second = known(self, &layout.second).filter(|key| Some(key) != self.active.as_ref());
+        self.collapsed = layout.collapsed;
+        self.frame = layout.frame.unwrap_or_else(resting_frame);
+        self.second_frame = layout.second_frame;
         for item in &mut self.windows {
-            item.minimized |= item.decision_id.is_some();
+            item.minimized = item.decision_id.is_some()
+                || (Some(&item.key) != self.active.as_ref()
+                    && Some(&item.key) != self.second.as_ref());
         }
         if !self.windows.is_empty() && self.windows.iter().all(|item| item.decision_id.is_some()) {
             self.open = false;
@@ -298,32 +487,117 @@ impl CompanionDockUi {
             .is_some_and(|saved| saved != state_version)
     }
 
-    fn close(&mut self, key: &str) {
+    /// Takes a bubble out. Nothing is deleted and a reply goes on (`R106`).
+    pub(crate) fn close(&mut self, key: &str) {
+        let index = self.windows.iter().position(|item| item.key == key);
         self.windows.retain(|item| item.key != key);
+        if self.second.as_deref() == Some(key) {
+            self.second = None;
+        }
+        if self.active.as_deref() == Some(key) {
+            self.active = index.and_then(|index| {
+                self.windows
+                    .iter()
+                    .filter(|item| Some(&item.key) != self.second.as_ref())
+                    .nth(index.saturating_sub(1))
+                    .or_else(|| {
+                        self.windows
+                            .iter()
+                            .find(|item| Some(&item.key) != self.second.as_ref())
+                    })
+                    .map(|item| item.key.clone())
+            });
+        }
+        if self.active.is_none() {
+            self.active = self.second.take();
+        }
+        if self.windows.is_empty() {
+            self.open = false;
+        }
+        self.mark_hidden();
     }
-    fn minimize(&mut self, key: &str) {
+
+    /// Minimizes: the second window goes back to its bubble, the main one into the button.
+    pub(crate) fn minimize(&mut self, key: &str) {
+        if self.second.as_deref() == Some(key) {
+            self.second = None;
+        } else {
+            self.collapsed = true;
+        }
         if let Some(item) = self.windows.iter_mut().find(|item| item.key == key) {
             item.minimized = true;
         }
     }
+
+    /// Opens a bubble beside the first window (`QC4`). `false` when two are open already.
+    pub(crate) fn pull_out(&mut self, key: &str, frame: CompanionFrame) -> bool {
+        if self.second.is_some() && self.second.as_deref() != Some(key) {
+            return false;
+        }
+        if !self.windows.iter().any(|item| item.key == key) {
+            return false;
+        }
+        if self.active.as_deref() == Some(key) {
+            let other = self
+                .windows
+                .iter()
+                .rev()
+                .find(|item| item.key != key)
+                .map(|item| item.key.clone());
+            if other.is_none() {
+                return false;
+            }
+            self.active = other;
+        }
+        self.second = Some(key.to_owned());
+        self.second_frame = Some(frame);
+        self.open = true;
+        self.collapsed = false;
+        self.mark_hidden();
+        true
+    }
+
+    /// The second window goes back into the row of bubbles.
+    pub(crate) fn dock_second(&mut self) {
+        if let Some(key) = self.second.take() {
+            self.active = Some(key);
+        }
+        self.mark_hidden();
+    }
+
+    /// The windows on screen in a window `width` wide: the shown bubble, then the pulled one.
     pub fn visible_windows(&self, width: f32) -> Vec<DockWindow> {
-        if !self.open {
+        if !self.open || self.collapsed {
             return Vec::new();
         }
-        self.windows
-            .iter()
-            .rev()
-            .filter(|item| !item.minimized)
-            .take(window_capacity(width))
-            .cloned()
-            .collect()
+        // The first window shows the active bubble, or the newest one.
+        let main = self
+            .active
+            .as_ref()
+            .filter(|key| self.windows.iter().any(|item| &item.key == *key))
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .rev()
+                    .map(|item| &item.key)
+                    .find(|key| Some(*key) != self.second.as_ref())
+            });
+        [
+            main,
+            self.second.as_ref().filter(|_| width >= SECOND_WINDOW_FROM),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|key| self.windows.iter().find(|item| &item.key == key).cloned())
+        .collect()
     }
+
     fn take_pending(&mut self, pending: Vec<PendingDecision>) {
         self.decisions_initialized = true;
         self.pending = pending;
     }
-    fn layout(&self) -> CompanionDockLayout {
-        CompanionDockLayout {
+    fn layout(&self) -> CompanionFloatLayout {
+        CompanionFloatLayout {
             open: self.open,
             conversations: self
                 .windows
@@ -335,7 +609,20 @@ impl CompanionDockUi {
                     minimized: item.minimized,
                 })
                 .collect(),
+            active: self.active.clone(),
+            second: self.second.clone(),
+            collapsed: self.collapsed,
+            frame: (self.frame != resting_frame()).then_some(self.frame),
+            second_frame: self.second_frame,
         }
+    }
+
+    /// The unsent message of a conversation, as last written.
+    pub(crate) fn draft_text(&self, conversation: &str) -> Option<String> {
+        self.draft_contents
+            .get(&format!("chat:{conversation}"))
+            .filter(|text| !text.is_empty())
+            .cloned()
     }
 
     fn record_draft(&mut self, id: String, content: String) -> bool {
@@ -372,6 +659,14 @@ impl CompanionDockUi {
             .collect()
     }
 
+    /// The project a draft is saved under.
+    fn project_of_draft(&self, topic: &str) -> Option<&str> {
+        self.draft_project
+            .get(topic)
+            .or(self.project_id.as_ref())
+            .map(String::as_str)
+    }
+
     fn next_write_key(&mut self, kind: &str) -> String {
         self.write_generation = self.write_generation.saturating_add(1);
         format!("{kind}:{}", self.write_generation)
@@ -384,7 +679,7 @@ impl CompanionDockUi {
         revision: u64,
         result: Result<(), String>,
     ) {
-        if self.project_id.as_deref() != Some(project)
+        if self.project_of_draft(topic) != Some(project)
             || self.draft_revisions.get(topic) != Some(&revision)
         {
             return;
@@ -400,8 +695,8 @@ impl CompanionDockUi {
         }
     }
 
-    fn acknowledge_layout(&mut self, project: &str, revision: u64, result: Result<(), String>) {
-        if self.project_id.as_deref() != Some(project) || self.layout_revision != revision {
+    fn acknowledge_layout(&mut self, revision: u64, result: Result<(), String>) {
+        if self.layout_revision != revision {
             return;
         }
         match result {
@@ -426,19 +721,30 @@ impl AppModel {
             .as_ref()
             .map(ToString::to_string);
         if project != self.companion_dock.project_id {
+            // The floating chat follows the developer (`R106`); what belongs to the project
+            // that closed, its decisions and their forms, goes.
             self.persist_companion_immediately(cx);
-            let focus = self.companion_dock.focus.take();
-            let focus_subscription = self.companion_dock.focus_subscription.take();
-            self.companion_dock = CompanionDockUi {
-                project_id: project.clone(),
-                focus,
-                focus_subscription,
-                ..Default::default()
-            };
+            let dock = &mut self.companion_dock;
+            dock.project_id = project.clone();
+            dock.pending.clear();
+            dock.decisions_initialized = false;
+            dock.forms.clear();
+            dock.subscriptions.clear();
+            dock.confirming = None;
+            dock.action_busy.clear();
+            dock.loaded = false;
+            dock.in_flight = false;
+            dock.new_chat_pending = false;
+            dock.pending_text = None;
+            dock.error = None;
+            dock.task = None;
+            dock.decision_tasks.clear();
         }
         self.companion_dock
             .focus
             .get_or_insert_with(|| cx.focus_handle());
+        self.keep_companion_conversations(cx);
+        self.open_pending_companion_file(cx);
         let Some(project) = project else {
             return;
         };
@@ -474,16 +780,6 @@ impl AppModel {
             {
                 self.load_chat_conversation(id, cx);
             }
-        }
-        if self.companion_dock.history_input.is_none() {
-            let input = cx.new(|cx| NativeTextInput::new("Search conversations", cx));
-            self.companion_dock
-                .subscriptions
-                .push(cx.observe(&input, |model, input, cx| {
-                    model.companion_dock.history_search = input.read(cx).value().to_owned();
-                    cx.notify();
-                }));
-            self.companion_dock.history_input = Some(input);
         }
         let Some(core) = self.core.clone() else {
             return;
@@ -521,6 +817,7 @@ impl AppModel {
         }
         self.companion_dock.in_flight = true;
         let first = !self.companion_dock.loaded;
+        let float = !self.companion_dock.float_loaded;
         let runtime = core.runtime_handle().clone();
         self.companion_dock.task = Some(cx.spawn(async move |this, cx| {
             let query_project = project.clone();
@@ -528,7 +825,27 @@ impl AppModel {
                 .spawn_blocking(move || {
                     let pending = core.persistence().list_pending_decisions(&query_project)?;
                     let snapshot = if first {
-                        Some(core.persistence().load_companion_dock(&query_project)?)
+                        let persistence = core.persistence();
+                        let layout = if float {
+                            // The layout a project kept before the chat became one for the
+                            // app carries over once.
+                            Some(match persistence.load_companion_float()? {
+                                Some(stored) => stored,
+                                None => {
+                                    let project =
+                                        persistence.load_companion_dock(&query_project)?;
+                                    let layout = CompanionFloatLayout {
+                                        open: project.layout.open,
+                                        conversations: project.layout.conversations,
+                                        ..CompanionFloatLayout::default()
+                                    };
+                                    (project.layout_revision, layout)
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        Some((layout, persistence.load_companion_drafts()?))
                     } else {
                         None
                     };
@@ -546,19 +863,26 @@ impl AppModel {
                 model.companion_dock.refreshed = Instant::now();
                 match result {
                     Ok(Ok((pending, snapshot))) => {
-                        if let Some(snapshot) = snapshot {
-                            if !model.companion_dock.layout_dirty {
-                                model.companion_dock.layout_revision = snapshot.layout_revision;
-                                model.companion_dock.restore_layout(snapshot.layout);
-                            } else {
-                                model.companion_dock.layout_revision = model
-                                    .companion_dock
-                                    .layout_revision
-                                    .max(snapshot.layout_revision)
-                                    .saturating_add(1);
+                        if let Some((layout, drafts)) = snapshot {
+                            if let Some((revision, layout)) = layout {
+                                if !model.companion_dock.layout_dirty {
+                                    model.companion_dock.layout_revision = revision;
+                                    model.companion_dock.restore_layout(layout);
+                                } else {
+                                    model.companion_dock.layout_revision = model
+                                        .companion_dock
+                                        .layout_revision
+                                        .max(revision)
+                                        .saturating_add(1);
+                                }
+                                model.companion_dock.float_loaded = true;
                             }
-                            for draft in snapshot.drafts {
+                            for (owner, draft) in drafts {
                                 let key = draft.topic_id.clone();
+                                model
+                                    .companion_dock
+                                    .draft_project
+                                    .insert(key.clone(), owner);
                                 let dirty = model.companion_dock.draft_dirty.contains(&key);
                                 let local = model
                                     .companion_dock
@@ -633,10 +957,42 @@ impl AppModel {
         }));
     }
 
+    /// The corner button and its shortcut: minimize what floats, or bring the last conversation
+    /// back (`R108`).
     pub(crate) fn toggle_companion_dock(&mut self, cx: &mut Context<Self>) {
-        self.companion_dock.open = !self.companion_dock.open;
+        let dock = &mut self.companion_dock;
+        if dock.open && !dock.collapsed {
+            dock.collapsed = true;
+            dock.mark_hidden();
+        } else {
+            dock.open = true;
+            dock.collapsed = false;
+            dock.mark_hidden();
+            if dock.windows.is_empty()
+                && let Some(id) = self.latest_companion_conversation(cx)
+            {
+                self.open_companion_chat(id, cx);
+                return;
+            }
+        }
         self.persist_companion_layout(cx);
         cx.notify();
+    }
+
+    fn latest_companion_conversation(&self, cx: &gpui::App) -> Option<String> {
+        self.companion
+            .conversations
+            .iter()
+            .filter(|conversation| !conversation.archived)
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+            .map(|conversation| conversation.id.clone())
+            .or_else(|| {
+                self.chat
+                    .read(cx)
+                    .conversations
+                    .first()
+                    .map(|conversation| conversation.id.clone())
+            })
     }
     pub(crate) fn observe_companion_dock_focus(
         &mut self,
@@ -675,19 +1031,209 @@ impl AppModel {
             }));
     }
     pub(crate) fn open_companion_chat(&mut self, id: String, cx: &mut Context<Self>) {
-        self.companion_dock
+        let returned = self
+            .companion_dock
             .open_topic(format!("chat:{id}"), Some(id.clone()), None);
+        self.tell_returned(returned, cx);
+        self.keep_companion_conversations(cx);
         self.ensure_chat_composer(&id, cx);
-        self.select_chat_conversation(id, cx);
+        self.load_chat_conversation(id.clone(), cx);
+        self.mark_companion_seen(&id, cx);
         self.persist_companion_layout(cx);
         cx.notify();
     }
     pub(crate) fn open_companion_decision(&mut self, id: String, cx: &mut Context<Self>) {
-        self.companion_dock
+        let returned = self
+            .companion_dock
             .open_topic(format!("decision:{id}"), None, Some(id));
+        self.tell_returned(returned, cx);
         self.persist_companion_layout(cx);
         cx.notify();
     }
+    /// "Ask Companion" about a decision of the open project: its conversation and its card.
+    pub(crate) fn open_companion_decision_with(
+        &mut self,
+        id: String,
+        conversation: String,
+        cx: &mut Context<Self>,
+    ) {
+        let returned = self.companion_dock.open_topic(
+            format!("decision:{id}"),
+            Some(conversation.clone()),
+            Some(id),
+        );
+        self.tell_returned(returned, cx);
+        self.keep_companion_conversations(cx);
+        self.ensure_chat_composer(&conversation, cx);
+        self.load_chat_conversation(conversation, cx);
+        self.persist_companion_layout(cx);
+        cx.notify();
+    }
+    /// Says which conversation a fifth bubble sent back to the tab.
+    fn tell_returned(&mut self, returned: Vec<DockWindow>, cx: &mut Context<Self>) {
+        let Some(item) = returned.first() else {
+            return;
+        };
+        let title = item
+            .conversation_id
+            .as_ref()
+            .and_then(|id| self.companion_title(id, cx))
+            .unwrap_or_else(|| "A decision".into());
+        self.show_companion_notice(format!("\u{201c}{title}\u{201d} went back to the tab."), cx);
+    }
+    /// Opens a bubble beside the first window; a third window is refused (`R107`).
+    pub(crate) fn pull_companion_bubble(
+        &mut self,
+        key: String,
+        frame: CompanionFrame,
+        cx: &mut Context<Self>,
+    ) {
+        if self.companion_dock.pull_out(&key, frame) {
+            if let Some(id) = self
+                .companion_dock
+                .windows
+                .iter()
+                .find(|item| item.key == key)
+                .and_then(|item| item.conversation_id.clone())
+            {
+                self.ensure_chat_composer(&id, cx);
+                self.load_chat_conversation(id, cx);
+            }
+            self.persist_companion_layout(cx);
+        } else if self.companion_dock.second.is_some() {
+            self.show_companion_notice("Only two windows fit side by side.".into(), cx);
+        }
+        cx.notify();
+    }
+
+    /// A click on a bubble shows it.
+    pub(crate) fn show_companion_bubble(&mut self, key: String, cx: &mut Context<Self>) {
+        // The press that started a drag ends here when the pointer did not move.
+        self.companion_dock.drag = None;
+        let Some(item) = self
+            .companion_dock
+            .windows
+            .iter()
+            .find(|item| item.key == key)
+            .cloned()
+        else {
+            return;
+        };
+        self.companion_dock.active = Some(key);
+        self.companion_dock.mark_hidden();
+        if let Some(id) = item.conversation_id {
+            self.ensure_chat_composer(&id, cx);
+            self.load_chat_conversation(id.clone(), cx);
+            self.mark_companion_seen(&id, cx);
+        }
+        self.persist_companion_layout(cx);
+        cx.notify();
+    }
+
+    /// The pointer moved while a window or a bubble was held.
+    pub(crate) fn drag_companion_to(
+        &mut self,
+        at: (f32, f32),
+        viewport: (f32, f32),
+        held: Option<gpui::MouseButton>,
+        cx: &mut Context<Self>,
+    ) {
+        if held != Some(gpui::MouseButton::Left) {
+            self.drop_companion_drag(at, viewport, cx);
+            return;
+        }
+        match self.companion_dock.drag.clone() {
+            Some(FloatDrag::Move {
+                second,
+                from,
+                frame,
+            }) => {
+                let moved = clamped(
+                    CompanionFrame {
+                        right: frame.right - (at.0 - from.0) as i32,
+                        bottom: frame.bottom - (at.1 - from.1) as i32,
+                        ..frame
+                    },
+                    viewport,
+                );
+                self.place_companion_window(second, moved);
+            }
+            Some(FloatDrag::Resize {
+                second,
+                from,
+                frame,
+            }) => {
+                let grown = clamped(
+                    CompanionFrame {
+                        width: (frame.width as f32 - (at.0 - from.0)).max(0.0) as u32,
+                        height: (frame.height as f32 - (at.1 - from.1)).max(0.0) as u32,
+                        ..frame
+                    },
+                    viewport,
+                );
+                self.place_companion_window(second, grown);
+            }
+            Some(FloatDrag::Bubble { key, from, .. }) => {
+                self.companion_dock.drag = Some(FloatDrag::Bubble { key, from, at });
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn place_companion_window(&mut self, second: bool, frame: CompanionFrame) {
+        if second {
+            self.companion_dock.second_frame = Some(frame);
+        } else {
+            self.companion_dock.frame = frame;
+        }
+    }
+
+    pub(crate) fn drop_companion_drag(
+        &mut self,
+        at: (f32, f32),
+        viewport: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        match self.companion_dock.drag.take() {
+            Some(FloatDrag::Bubble { key, from, .. }) => {
+                // Out of the main window, a bubble becomes the second one; a click shows it.
+                let main = clamped(self.companion_dock.frame, viewport);
+                let left = viewport.0 - main.right as f32 - main.width as f32;
+                let top = viewport.1 - main.bottom as f32 - main.height as f32;
+                let inside = at.0 >= left
+                    && at.0 <= left + main.width as f32
+                    && at.1 >= top
+                    && at.1 <= top + main.height as f32;
+                if (at.0 - from.0).abs() + (at.1 - from.1).abs() > 6.0 && !inside {
+                    let frame = crate::companion_dock_view::frame_at(at, viewport);
+                    self.pull_companion_bubble(key, frame, cx);
+                }
+            }
+            Some(_) => self.persist_companion_layout(cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn dock_companion_second(&mut self, cx: &mut Context<Self>) {
+        self.companion_dock.dock_second();
+        self.persist_companion_layout(cx);
+        cx.notify();
+    }
+
+    /// Closing the whole window gives every conversation back to the history (`R106`).
+    pub(crate) fn close_companion_window(&mut self, cx: &mut Context<Self>) {
+        self.persist_companion_immediately(cx);
+        let dock = &mut self.companion_dock;
+        dock.windows
+            .retain(|item| Some(&item.key) == dock.second.as_ref());
+        dock.active = dock.second.take();
+        dock.open = !dock.windows.is_empty();
+        self.persist_companion_layout(cx);
+        cx.notify();
+    }
+
     pub(crate) fn close_companion_topic(
         &mut self,
         key: String,
@@ -703,18 +1249,24 @@ impl AppModel {
         self.persist_companion_layout(cx);
         cx.notify();
     }
+    /// "Open in tab" (`R109`): the conversation leaves the floating chat for the column.
     pub(crate) fn expand_companion_chat(&mut self, id: String, cx: &mut Context<Self>) {
-        let mut minimized = false;
-        for window in &mut self.companion_dock.windows {
-            if window.conversation_id.as_deref() == Some(id.as_str()) && !window.minimized {
-                window.minimized = true;
-                minimized = true;
+        let keys = self
+            .companion_dock
+            .windows
+            .iter()
+            .filter(|window| window.conversation_id.as_deref() == Some(id.as_str()))
+            .map(|window| window.key.clone())
+            .collect::<Vec<_>>();
+        if !keys.is_empty() {
+            self.persist_companion_immediately(cx);
+            self.start_companion_flight(&id, false, crate::companion_flight::INTO_TAB, cx);
+            for key in &keys {
+                self.companion_dock.close(key);
             }
-        }
-        if minimized {
             self.persist_companion_layout(cx);
         }
-        self.select_chat_conversation(id, cx);
+        self.show_companion_conversation(id, cx);
         self.select_view(AppView::Chat, cx);
     }
     fn persist_companion_layout(&mut self, cx: &mut Context<Self>) {
@@ -724,18 +1276,16 @@ impl AppModel {
                 self.companion_dock.layout_revision.saturating_add(1);
             return;
         }
-        let (Some(core), Some(project)) =
-            (self.core.clone(), self.companion_dock.project_id.clone())
-        else {
+        let Some(core) = self.core.clone() else {
             return;
         };
         self.companion_dock.layout_revision = self.companion_dock.layout_revision.saturating_add(1);
         let revision = self.companion_dock.layout_revision;
         let layout = self.companion_dock.layout();
-        let io_project = project.clone();
-        let job = core.runtime_handle().clone().spawn_blocking(move || {
-            save_layout_verified(core.persistence(), &io_project, revision, &layout)
-        });
+        let job = core
+            .runtime_handle()
+            .clone()
+            .spawn_blocking(move || save_layout_verified(core.persistence(), revision, &layout));
         let task_key = self.companion_dock.next_write_key("layout");
         let completion_key = task_key.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -744,12 +1294,8 @@ impl AppModel {
                 .map_err(|error| format!("Companion layout save interrupted: {error}"))
                 .and_then(|result| result);
             let _ = this.update(cx, |model, cx| {
-                model
-                    .companion_dock
-                    .acknowledge_layout(&project, revision, result);
-                if model.companion_dock.project_id.as_deref() == Some(project.as_str()) {
-                    model.companion_dock.write_tasks.remove(&completion_key);
-                }
+                model.companion_dock.acknowledge_layout(revision, result);
+                model.companion_dock.write_tasks.remove(&completion_key);
                 cx.notify();
             });
         });
@@ -763,10 +1309,23 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let key = format!("chat:{id}");
+        self.remember_draft_project(&key, &id, cx);
         self.companion_dock
             .draft_context
             .insert(key.clone(), (Some(id), None, None));
         self.companion_save_draft(key, content, cx);
+    }
+    fn remember_draft_project(&mut self, key: &str, conversation: &str, cx: &gpui::App) {
+        if let Some(project) = self
+            .chat
+            .read(cx)
+            .record(conversation)
+            .map(|record| record.project_id.clone())
+        {
+            self.companion_dock
+                .draft_project
+                .insert(key.to_owned(), project);
+        }
     }
     fn companion_save_draft(&mut self, id: String, content: String, cx: &mut Context<Self>) {
         if !self.companion_dock.record_draft(id.clone(), content) {
@@ -790,28 +1349,33 @@ impl AppModel {
         if self.companion_dock.shutting_down {
             return;
         }
-        let (Some(core), Some(project)) =
-            (self.core.clone(), self.companion_dock.project_id.clone())
-        else {
+        let Some(core) = self.core.clone() else {
             return;
         };
-        let drafts = self.companion_dock.dirty_drafts();
+        let drafts = self
+            .companion_dock
+            .dirty_drafts()
+            .into_iter()
+            .filter_map(|draft| {
+                let project = self.companion_dock.project_of_draft(&draft.topic_id)?;
+                Some((project.to_owned(), draft))
+            })
+            .collect::<Vec<_>>();
         if drafts.is_empty() {
             return;
         }
         let identities = drafts
             .iter()
-            .map(|draft| (draft.topic_id.clone(), draft.revision))
+            .map(|(project, draft)| (project.clone(), draft.topic_id.clone(), draft.revision))
             .collect::<Vec<_>>();
-        let io_project = project.clone();
         // Submit I/O now: resetting this project's UI may discard the acknowledgement,
         // but must never discard a final project-switch write before it starts.
         let job = core.runtime_handle().clone().spawn_blocking(move || {
             drafts
                 .into_iter()
-                .map(|draft| {
-                    let result = save_draft_verified(core.persistence(), &io_project, &draft);
-                    (draft.topic_id, draft.revision, result)
+                .map(|(project, draft)| {
+                    let result = save_draft_verified(core.persistence(), &project, &draft);
+                    (project, draft.topic_id, draft.revision, result)
                 })
                 .collect::<Vec<_>>()
         });
@@ -822,8 +1386,9 @@ impl AppModel {
                 Ok(acknowledgements) => acknowledgements,
                 Err(error) => identities
                     .into_iter()
-                    .map(|(id, revision)| {
+                    .map(|(project, id, revision)| {
                         (
+                            project,
                             id,
                             revision,
                             Err(format!("Companion draft save interrupted: {error}")),
@@ -832,14 +1397,12 @@ impl AppModel {
                     .collect(),
             };
             let _ = this.update(cx, |model, cx| {
-                for (id, revision, result) in acknowledgements {
+                for (project, id, revision, result) in acknowledgements {
                     model
                         .companion_dock
                         .acknowledge_draft(&project, &id, revision, result);
                 }
-                if model.companion_dock.project_id.as_deref() == Some(project.as_str()) {
-                    model.companion_dock.write_tasks.remove(&completion_key);
-                }
+                model.companion_dock.write_tasks.remove(&completion_key);
                 cx.notify();
             });
         });
@@ -867,6 +1430,7 @@ impl AppModel {
                 if content.is_empty() && !self.companion_dock.draft_contents.contains_key(&key) {
                     continue;
                 }
+                self.remember_draft_project(&key, &id, cx);
                 self.companion_dock
                     .draft_context
                     .insert(key.clone(), (Some(id), None, None));
@@ -892,9 +1456,17 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) -> Option<ShutdownSnapshot> {
         self.stage_companion_inputs(cx);
+        let drafts = self
+            .companion_dock
+            .dirty_drafts()
+            .into_iter()
+            .filter_map(|draft| {
+                let project = self.companion_dock.project_of_draft(&draft.topic_id)?;
+                Some((project.to_owned(), draft))
+            })
+            .collect();
         Some(ShutdownSnapshot {
-            project: self.companion_dock.project_id.clone()?,
-            drafts: self.companion_dock.dirty_drafts(),
+            drafts,
             layout_revision: self.companion_dock.layout_revision,
             layout_dirty: self.companion_dock.layout_dirty,
             layout: self.companion_dock.layout(),
@@ -1101,6 +1673,10 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let created = conversation.clone();
+        if !self.companion_dock.new_chat_pending {
+            self.companion_tab_created(created, cx);
+            return;
+        }
         // Written for this conversation only: a creation that failed takes it away too.
         let text = self.companion_dock.pending_text.take();
         if self.companion_dock.accept_created_chat(conversation) {
@@ -1311,6 +1887,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_decision_that_arrives_opens_nothing() {
+        let mut dock = CompanionDockUi::default();
+        dock.take_pending(vec![decision_fixture()]);
+        assert_eq!(dock.pending.len(), 1);
+        assert!(!dock.open && dock.windows.is_empty() && dock.active.is_none());
+    }
+
+    #[test]
     fn opening_an_empty_form_does_not_schedule_a_draft_write() {
         let mut dock = CompanionDockUi::default();
         assert!(!dock.record_draft("answer:decision:question".into(), String::new()));
@@ -1463,43 +2047,46 @@ mod tests {
         });
         visual.simulate_resize(size(px(960.0), px(640.0)));
         visual.run_until_parked();
-        assert!(visual.debug_bounds("companion-dock-history").is_none());
         assert!(visual.debug_bounds("dock-topic-chat:dock-c").is_none());
-        let launcher = visual.debug_bounds("companion-dock").unwrap();
+        let launcher = visual.debug_bounds("dock-launcher").unwrap();
+        // The pointer goes down on it and leaves: it takes the focus and opens nothing.
         visual.simulate_mouse_down(
             launcher.center(),
             gpui::MouseButton::Left,
             gpui::Modifiers::default(),
         );
         visual.simulate_mouse_up(
-            launcher.center(),
+            gpui::point(px(2.0), px(2.0)),
             gpui::MouseButton::Left,
             gpui::Modifiers::default(),
         );
         visual.run_until_parked();
-        assert!(visual.debug_bounds("companion-dock-history").is_some());
+        assert!(!model.read_with(visual, |model, _| model.companion_dock.open));
         visual.simulate_keystrokes("space");
         visual.run_until_parked();
         assert!(
-            visual.debug_bounds("companion-dock-history").is_some(),
-            "A keyboard press activates on release, not twice on down and up"
+            !model.read_with(visual, |model, _| model.companion_dock.open),
+            "A keyboard press activates on release, not on the way down"
         );
         visual.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("space").unwrap(),
         });
         visual.run_until_parked();
-        assert!(
-            visual.debug_bounds("companion-dock-history").is_none(),
-            "The focused launcher must be keyboard-operable"
-        );
-        model.read_with(visual, |model, cx| {
-            assert!(!model.companion_dock.open);
-            assert_eq!(model.chat.read(cx).conversations.len(), 259);
+        model.read_with(visual, |model, _| {
+            assert!(
+                model.companion_dock.open,
+                "The focused launcher must be keyboard-operable"
+            );
+            assert_eq!(
+                model.companion_dock.windows.len(),
+                1,
+                "only the last conversation floats"
+            );
         });
     }
 
     #[gpui::test]
-    fn native_dock_windows_fit_small_and_large_viewports(cx: &mut TestAppContext) {
+    fn one_floating_window_fits_small_and_large_viewports(cx: &mut TestAppContext) {
         let (model, visual) = cx.add_window_view(|_, cx| dock_fixture(cx));
         for (width, height) in [(960.0, 640.0), (1440.0, 900.0), (800.0, 640.0)] {
             visual.simulate_resize(size(px(width), px(height)));
@@ -1507,29 +2094,30 @@ mod tests {
             let windows = model.read_with(visual, |model, _| {
                 model.companion_dock.visible_windows(width)
             });
-            assert_eq!(windows.len(), window_capacity(width));
-            for window in windows {
-                let selector = match window.key.as_str() {
-                    "chat:dock-a" => "dock-topic-chat:dock-a",
-                    "chat:dock-b" => "dock-topic-chat:dock-b",
-                    "chat:dock-c" => "dock-topic-chat:dock-c",
-                    _ => panic!("unexpected fixture topic"),
-                };
-                let bounds = visual.debug_bounds(selector).unwrap();
-                assert!(
-                    bounds.left() >= px(0.0) && bounds.right() <= px(width),
-                    "{bounds:?}"
-                );
-                assert!(
-                    bounds.top() >= px(0.0) && bounds.bottom() <= px(height),
-                    "{bounds:?}"
-                );
-            }
+            assert_eq!(
+                windows.len(),
+                1,
+                "a second window only when a bubble is pulled out"
+            );
+            let bounds = visual.debug_bounds("dock-topic-chat:dock-c").unwrap();
+            assert!(
+                bounds.left() >= px(0.0) && bounds.right() <= px(width),
+                "{bounds:?}"
+            );
+            assert!(
+                bounds.top() >= px(0.0) && bounds.bottom() <= px(height),
+                "{bounds:?}"
+            );
+            assert!(
+                visual
+                    .debug_bounds("companion-bubble:chat:dock-a")
+                    .is_some()
+            );
         }
     }
 
     #[gpui::test]
-    fn the_full_chat_owns_its_composer_geometry_and_expand_minimizes_its_topic(
+    fn a_floating_conversation_keeps_its_composer_until_it_opens_in_the_tab(
         cx: &mut TestAppContext,
     ) {
         let (model, visual) = cx.add_window_view(|_, cx| {
@@ -1584,23 +2172,15 @@ mod tests {
             );
         });
         visual.run_until_parked();
-        assert!(visual.debug_bounds("dock-topic-chat:dock-c").is_some());
-        assert_dock_element_absent(&model, visual, "dock-composer-dock-c");
-        assert!(visual.debug_bounds("dock-continue-dock-c").is_some());
-        let composer = visual.debug_bounds("chat-composer").unwrap();
-        let input = visual
-            .debug_bounds("native-input:Message to Companion")
-            .unwrap();
-        assert!(input.left() >= composer.left() && input.right() <= composer.right());
-        assert!(input.top() >= composer.top() && input.bottom() <= composer.bottom());
-        assert!(
-            input.size.height >= px(48.0),
-            "the full composer must retain both lines: {input:?}"
-        );
+        // While it floats, the tab says where it went and holds no composer of its own (`QC6`).
+        assert!(visual.debug_bounds("companion-away").is_some());
+        assert!(visual.debug_bounds("chat-composer").is_none());
+        assert!(visual.debug_bounds("dock-composer-dock-c").is_some());
         model.update(visual, |model, cx| {
             model.select_chat_conversation("dock-b".into(), cx);
         });
         visual.run_until_parked();
+        assert!(visual.debug_bounds("chat-composer").is_some());
         assert!(
             visual.debug_bounds("dock-composer-dock-c").is_some(),
             "another full Chat conversation can coexist with this dock input"
@@ -1616,18 +2196,22 @@ mod tests {
                 "First line\nSecond line · 2026-11-07"
             );
             assert!(
-                model
-                    .companion_dock
-                    .windows
-                    .iter()
-                    .find(|window| window.key == "chat:dock-c")
-                    .unwrap()
-                    .minimized
+                !model.floating("dock-c"),
+                "a conversation in the tab leaves the floating chat"
             );
         });
         visual.run_until_parked();
         assert_dock_element_absent(&model, visual, "dock-topic-chat:dock-c");
-        assert!(visual.debug_bounds("chat-composer").is_some());
+        let composer = visual.debug_bounds("chat-composer").unwrap();
+        let input = visual
+            .debug_bounds("native-input:Message to Companion")
+            .unwrap();
+        assert!(input.left() >= composer.left() && input.right() <= composer.right());
+        assert!(input.top() >= composer.top() && input.bottom() <= composer.bottom());
+        assert!(
+            input.size.height >= px(48.0),
+            "the full composer must retain both lines: {input:?}"
+        );
     }
 
     #[gpui::test]
@@ -1675,24 +2259,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn history_reopens_only_minimized_or_overflow_topics(cx: &mut TestAppContext) {
-        let (_, visual) = cx.add_window_view(|_, cx| {
+    fn the_corner_bar_brings_the_minimized_chat_back(cx: &mut TestAppContext) {
+        let (model, visual) = cx.add_window_view(|_, cx| {
             let mut model = dock_fixture(cx);
-            model.companion_dock.minimize("chat:dock-a");
-            model.companion_dock.history_open = true;
+            model.companion_dock.minimize("chat:dock-c");
             model
         });
         visual.simulate_resize(size(px(1440.0), px(900.0)));
         visual.run_until_parked();
-        assert!(visual.debug_bounds("dock-restore-chat:dock-a").is_some());
-        assert!(visual.debug_bounds("dock-topic-chat:dock-b").is_some());
-        assert!(visual.debug_bounds("dock-topic-chat:dock-c").is_some());
-        assert!(visual.debug_bounds("dock-restore-chat:dock-b").is_none());
-        assert!(visual.debug_bounds("dock-restore-chat:dock-c").is_none());
-        visual.simulate_resize(size(px(800.0), px(640.0)));
+        assert_dock_element_absent(&model, visual, "dock-topic-chat:dock-c");
+        let bar = visual.debug_bounds("dock-launcher").unwrap();
+        assert!(bar.size.width >= px(240.0), "{bar:?}");
+        visual.simulate_click(bar.center(), gpui::Modifiers::default());
         visual.run_until_parked();
-        assert!(visual.debug_bounds("dock-restore-chat:dock-b").is_some());
-        assert!(visual.debug_bounds("dock-restore-chat:dock-c").is_none());
+        assert!(visual.debug_bounds("dock-topic-chat:dock-c").is_some());
+        assert!(
+            visual
+                .debug_bounds("companion-bubble:chat:dock-a")
+                .is_some()
+        );
     }
 
     #[gpui::test]
@@ -1818,9 +2403,10 @@ mod tests {
             );
             dock.restored_drafts
                 .insert("shared".into(), "Unsent message".into());
-            dock.restore_layout(CompanionDockLayout {
+            dock.restore_layout(CompanionFloatLayout {
                 open: true,
                 conversations,
+                ..Default::default()
             });
             assert_eq!(dock.windows.len(), 2);
             let topic = dock
@@ -1893,13 +2479,8 @@ mod tests {
                 AppView::Home,
                 "Ctrl+Enter must not execute the primary flow behind the dock"
             );
-            let decision = decision_fixture();
-            model.companion_dock.open_topic(
-                format!("decision:{}", decision.id),
-                None,
-                Some(decision.id.clone()),
-            );
-            model.companion_dock.pending.push(decision);
+            // It waits in the counter and the cards; the chat never opens by itself (`N242`).
+            model.companion_dock.pending.push(decision_fixture());
             cx.notify();
         });
         visual.run_until_parked();
@@ -1926,8 +2507,7 @@ mod tests {
         let mut failures = Vec::new();
         for focus_button in [true, false] {
             let (model, visual) = cx.add_window_view(|_, cx| {
-                let mut model = dock_fixture(cx);
-                model.companion_dock.history_open = true;
+                let model = dock_fixture(cx);
                 model
                     .chat_composer_for("dock-c")
                     .unwrap()
@@ -1940,7 +2520,7 @@ mod tests {
             visual.simulate_resize(size(px(1440.0), px(900.0)));
             visual.run_until_parked();
             if focus_button {
-                let button = visual.debug_bounds("dock-history-dock-c").unwrap();
+                let button = visual.debug_bounds("companion-bubble:chat:dock-c").unwrap();
                 visual.simulate_click(button.center(), gpui::Modifiers::default());
             } else {
                 let input = model.read_with(visual, |model, _| {
@@ -1963,7 +2543,7 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("ctrl-shift-c").unwrap(),
             });
             visual.run_until_parked();
-            assert!(!model.read_with(visual, |model, _| model.companion_dock.open));
+            assert!(!model.read_with(visual, |model, _| model.companion_dock.shown()));
             let closed = visual.update(|window, cx| (window.focused(cx), window.context_stack()));
             visual.simulate_keystrokes("ctrl-shift-c");
             visual.simulate_event(gpui::KeyUpEvent {
@@ -1971,7 +2551,7 @@ mod tests {
             });
             visual.run_until_parked();
             let reopened = visual.update(|window, cx| (window.focused(cx), window.context_stack()));
-            if !model.read_with(visual, |model, _| model.companion_dock.open)
+            if !model.read_with(visual, |model, _| model.companion_dock.shown())
                 || !closed.1.iter().any(|context| context.contains("Shell"))
             {
                 failures.push(format!("must reopen without an intervening click and keep a mounted focus path; button={focus_button}, before={before:?}, closed={closed:?}, reopened={reopened:?}"));
@@ -2019,7 +2599,9 @@ mod tests {
             });
             visual.run_until_parked();
             assert_eq!(
-                model.read_with(visual, |model, _| model.companion_dock.open),
+                model.read_with(visual, |model, _| {
+                    model.companion_dock.open && !model.companion_dock.collapsed
+                }),
                 expected_open
             );
             visual.update(|window, _| {
@@ -2057,14 +2639,14 @@ mod tests {
             visual.simulate_click(button.center(), gpui::Modifiers::default());
             visual.run_until_parked();
             let hidden = visual.update(|window, cx| (window.focused(cx), window.context_stack()));
-            assert!(model.read_with(visual, |model, _| model.companion_dock.open));
+            assert!(!model.read_with(visual, |model, _| model.companion_dock.shown()));
             visual.simulate_keystrokes("ctrl-shift-c");
             visual.simulate_event(gpui::KeyUpEvent {
                 keystroke: gpui::Keystroke::parse("ctrl-shift-c").unwrap(),
             });
             visual.run_until_parked();
-            if model.read_with(visual, |model, _| model.companion_dock.open) {
-                failures.push(format!("shortcut must close after hiding focused topic; minimize={minimize}, focus={hidden:?}"));
+            if !model.read_with(visual, |model, _| model.companion_dock.shown()) {
+                failures.push(format!("shortcut must bring the chat back after hiding it; minimize={minimize}, focus={hidden:?}"));
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -2200,7 +2782,8 @@ mod tests {
                     } else {
                         "dock-cancel-dock-c"
                     })
-                    .is_some()
+                    .is_some(),
+                "the control that replaced the clicked one; ask_companion={ask_companion}"
             );
             if inactive {
                 visual.update(|window, _| {
@@ -2227,7 +2810,8 @@ mod tests {
                 keystroke: gpui::Keystroke::parse("ctrl-shift-c").unwrap(),
             });
             visual.run_until_parked();
-            if model.read_with(visual, |model, _| model.companion_dock.open) {
+            // It minimizes what floats: the shortcut answered.
+            if model.read_with(visual, |model, _| model.companion_dock.shown()) {
                 failures.push(format!("shortcut must work after replacing a focused control; ask={ask_companion}, inactive={inactive}, before={before:?}, replaced={replaced:?}"));
             }
         }
@@ -2443,13 +3027,6 @@ mod tests {
     }
 
     #[test]
-    fn dock_capacity_tracks_available_width() {
-        assert_eq!(window_capacity(800.0), 1);
-        assert_eq!(window_capacity(960.0), 2);
-        assert_eq!(window_capacity(1440.0), 3);
-    }
-
-    #[test]
     fn closed_and_minimized_topics_keep_identity_and_draft_binding() {
         let mut dock = CompanionDockUi::default();
         dock.open_topic("chat:a".into(), Some("a".into()), None);
@@ -2459,35 +3036,6 @@ mod tests {
         assert!(dock.windows.is_empty());
         dock.open_topic("chat:a".into(), Some("a".into()), None);
         assert_eq!(dock.windows[0].conversation_id.as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn overflow_does_not_remove_other_topics() {
-        let mut dock = CompanionDockUi::default();
-        for id in ["a", "b", "c", "d"] {
-            dock.open_topic(id.into(), Some(id.into()), None);
-        }
-        assert_eq!(dock.visible_windows(960.0).len(), 2);
-        assert_eq!(dock.windows.len(), 4);
-        dock.minimize("d");
-        assert_eq!(dock.visible_windows(960.0).len(), 2);
-    }
-
-    #[test]
-    fn reopening_an_overflow_topic_makes_it_visible() {
-        let mut dock = CompanionDockUi::default();
-        for id in ["a", "b", "c", "d"] {
-            dock.open_topic(id.into(), Some(id.into()), None);
-        }
-        assert!(
-            !dock
-                .visible_windows(960.0)
-                .iter()
-                .any(|window| window.key == "a")
-        );
-        dock.open_topic("a".into(), Some("a".into()), None);
-        assert_eq!(dock.visible_windows(960.0)[0].key, "a");
-        assert_eq!(dock.windows.len(), 4);
     }
 
     #[test]
@@ -2556,12 +3104,12 @@ mod tests {
         dock.acknowledge_draft("project-a", "chat:a", 1, Ok(()));
         assert!(dock.draft_dirty.contains("chat:a"));
         assert_eq!(dock.dirty_drafts()[0].content, "");
-        dock.acknowledge_layout("project-a", 2, Ok(()));
+        dock.acknowledge_layout(2, Ok(()));
         assert!(dock.layout_dirty);
-        dock.acknowledge_layout("project-a", 3, Err("layout unavailable".into()));
+        dock.acknowledge_layout(3, Err("layout unavailable".into()));
         assert!(dock.layout_dirty);
         assert!(dock.persistence_error.is_some());
-        dock.acknowledge_layout("project-a", 3, Ok(()));
+        dock.acknowledge_layout(3, Ok(()));
         assert!(!dock.layout_dirty);
         assert!(dock.persistence_error.is_some(), "an unsaved draft remains");
         dock.acknowledge_draft("project-a", "chat:a", 2, Ok(()));
@@ -2601,16 +3149,14 @@ mod tests {
         draft.revision = 1;
         draft.content = "late old content".into();
         assert!(save_draft_verified(&persistence, &project, &draft).is_err());
-        let layout = CompanionDockLayout {
+        let layout = CompanionFloatLayout {
             open: true,
             conversations: Vec::new(),
+            ..Default::default()
         };
-        assert!(save_layout_verified(&persistence, &project, 1, &layout).is_ok());
-        assert!(save_layout_verified(&persistence, &project, 1, &layout).is_ok());
-        assert!(
-            save_layout_verified(&persistence, &project, 1, &CompanionDockLayout::default())
-                .is_err()
-        );
+        assert!(save_layout_verified(&persistence, 1, &layout).is_ok());
+        assert!(save_layout_verified(&persistence, 1, &layout).is_ok());
+        assert!(save_layout_verified(&persistence, 1, &CompanionFloatLayout::default()).is_err());
         assert_eq!(
             persistence.load_companion_dock(&project).unwrap().drafts[0].content,
             ""

@@ -6,14 +6,13 @@ use std::sync::Arc;
 use gpui::SharedString;
 use ikore_core::AppCore;
 use ikore_core::chat_service::{
-    CancelChatTurnRequest, ChatCommandError, ChatConversation, ChatConversationMatch,
-    ChatEventDetail, ChatEventEnvelope, ChatEventKind, ChatExecutionTargetRequest, ChatMessage,
-    ChatToolCall, ChatTransportKind, ConversationMark, ConversationMarks,
-    CreateChatConversationRequest, DeleteChatConversationRequest, ForkChatConversationRequest,
-    GetChatConversationRequest, GetChatConversationResponse, GetChatTurnSnapshotRequest,
-    GetChatTurnSnapshotResponse, ListChatConversationsRequest, MarkChatConversationRequest,
-    SearchChatConversationsRequest, SendChatMessageRequest, SendChatMessageResponse,
-    UpdateChatConversationTargetRequest,
+    CancelChatTurnRequest, ChatCommandError, ChatConversation, ChatEventDetail, ChatEventEnvelope,
+    ChatEventKind, ChatExecutionTargetRequest, ChatMessage, ChatToolCall, ChatTransportKind,
+    ConversationMark, ConversationMarks, CreateChatConversationRequest,
+    DeleteChatConversationRequest, ForkChatConversationRequest, GetChatConversationRequest,
+    GetChatConversationResponse, GetChatTurnSnapshotRequest, GetChatTurnSnapshotResponse,
+    ListChatConversationsRequest, MarkChatConversationRequest, SendChatMessageRequest,
+    SendChatMessageResponse, UpdateChatConversationTargetRequest,
 };
 use ikore_core::llm::ProviderConnection;
 use ikore_core::terminals::{
@@ -82,14 +81,6 @@ pub(crate) trait ChatBackend: Send + Sync {
         _through_message_id: String,
     ) -> ChatFuture<GetChatConversationResponse> {
         Box::pin(async { Err(UiCommandError::worker("Branching is not available here.")) })
-    }
-    /// The project's conversations whose title or messages hold `query`.
-    fn search_conversations(
-        &self,
-        _project_id: String,
-        _query: String,
-    ) -> ChatFuture<Vec<ChatConversationMatch>> {
-        Box::pin(async { Ok(Vec::new()) })
     }
     /// The project's pinned and archived conversations.
     fn conversation_marks(&self, _project_id: String) -> ChatFuture<ConversationMarks> {
@@ -258,16 +249,24 @@ impl ChatBackend for CoreChatBackend {
         Box::pin(async move {
             runtime
                 .spawn_blocking(move || {
-                    let workspace_root = core.workspace_root().map_err(UiCommandError::from)?;
+                    // A conversation reads its own project, which need not be the one open.
+                    let open = core.workspace_root().ok();
+                    let (root, current) = core
+                        .persistence()
+                        .companion_turn_place(&conversation_id, open.as_deref())
+                        .map_err(|error| {
+                            UiCommandError::from_chat_parts("chat_persistence", error.to_string())
+                        })?;
                     let chat = core.chat();
                     let started = chat
-                        .start_turn(
+                        .start_turn_in(
                             SendChatMessageRequest {
                                 conversation_id: conversation_id.clone(),
                                 content,
                                 expected_target,
                             },
-                            &workspace_root,
+                            &root,
+                            current.as_deref(),
                         )
                         .map_err(UiCommandError::from)?;
                     let snapshot = chat
@@ -375,18 +374,6 @@ impl ChatBackend for CoreChatBackend {
                     conversation_id,
                     through_message_id,
                 })
-                .map_err(UiCommandError::from)
-        })
-    }
-
-    fn search_conversations(
-        &self,
-        project_id: String,
-        query: String,
-    ) -> ChatFuture<Vec<ChatConversationMatch>> {
-        self.blocking("search", move |core| {
-            core.chat()
-                .search_conversations(SearchChatConversationsRequest { project_id, query })
                 .map_err(UiCommandError::from)
         })
     }
@@ -596,24 +583,17 @@ pub struct ChatModel {
     creating: bool,
     /// The project's pinned and archived conversations (PD11).
     pub(crate) marks: ConversationMarks,
-    /// The archived conversations are listed under the others.
-    pub(crate) show_archived: bool,
-    /// The conversations the list's search found, while it shows them.
-    pub(crate) conversation_search: Option<ConversationSearch>,
     /// Messages written while their conversation was replying. They leave in order, one per
     /// turn, when it is free again. In memory only: a restart drops them.
     queues: HashMap<String, Vec<String>>,
+    /// Conversations of other projects the Companion shows, in the tab or floating (4E).
+    pub(crate) elsewhere: HashMap<String, ChatConversation>,
+    /// Conversations kept loaded through a project switch, because the Companion shows them.
+    pub(crate) kept: HashSet<String>,
 }
 
 /// Messages a conversation keeps waiting while it replies.
 pub(crate) const MAX_QUEUED_MESSAGES: usize = 8;
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ConversationSearch {
-    pub(crate) query: String,
-    pub(crate) matches: Vec<ChatConversationMatch>,
-    pub(crate) searching: bool,
-}
 
 impl ChatModel {
     pub(crate) fn classify_sequence(
@@ -639,12 +619,30 @@ impl ChatModel {
             self.project_id = Some(project_id.into());
             self.connections.clear();
             self.cli_availability.clear();
-            self.conversations.clear();
-            self.messages_by_conversation.clear();
-            self.tool_calls_by_conversation.clear();
-            self.conversation_states.clear();
-            self.last_sequences.clear();
-            self.acknowledged_disclosures.clear();
+            // What the Companion shows stays readable while its project is closed.
+            let kept = self.kept.clone();
+            for conversation in self.conversations.drain(..) {
+                if kept.contains(&conversation.id) {
+                    self.elsewhere.insert(conversation.id.clone(), conversation);
+                }
+            }
+            self.messages_by_conversation
+                .retain(|id, _| kept.contains(id));
+            self.tool_calls_by_conversation
+                .retain(|id, _| kept.contains(id));
+            self.conversation_states.retain(|id, _| kept.contains(id));
+            // The task that would finish a change of target goes with the project.
+            for state in self.conversation_states.values_mut() {
+                state.operations.remove(&ChatOperation::Retarget);
+            }
+            self.acknowledged_disclosures.retain(|id| kept.contains(id));
+            let sequences = self
+                .messages_by_conversation
+                .values()
+                .flatten()
+                .filter_map(|message| message.generation_id.clone())
+                .collect::<HashSet<_>>();
+            self.last_sequences.retain(|id, _| sequences.contains(id));
             self.active_conversation = restored_conversation_id.map(Into::into);
             self.selected_connection_id = None;
             self.selected_transport = ChatTransportKind::Api;
@@ -659,9 +657,7 @@ impl ChatModel {
             self.pending_delete_conversation_id = None;
             self.creating = false;
             self.marks = ConversationMarks::default();
-            self.show_archived = false;
-            self.conversation_search = None;
-            self.queues.clear();
+            self.queues.retain(|id, _| kept.contains(id));
         }
         self.project_loading = true;
         self.project_error = None;
@@ -701,6 +697,8 @@ impl ChatModel {
             }
         }
         self.conversations = conversations;
+        self.elsewhere
+            .retain(|id, _| !self.conversations.iter().any(|c| &c.id == id));
         let selected_connection_id = self
             .eligible_connections()
             .next()
@@ -777,21 +775,23 @@ impl ChatModel {
         }
     }
 
-    pub(crate) fn active_conversation_record(&self) -> Option<&ChatConversation> {
-        let active = self.active_conversation.as_ref()?;
+    /// The conversation by id, of the open project or one the Companion shows.
+    pub(crate) fn record(&self, conversation_id: &str) -> Option<&ChatConversation> {
         self.conversations
             .iter()
-            .find(|conversation| conversation.id == active.as_ref())
+            .find(|conversation| conversation.id == conversation_id)
+            .or_else(|| self.elsewhere.get(conversation_id))
+    }
+
+    pub(crate) fn active_conversation_record(&self) -> Option<&ChatConversation> {
+        self.record(self.active_conversation.as_ref()?)
     }
 
     pub(crate) fn conversation_target(
         &self,
         conversation_id: &str,
     ) -> Option<ChatExecutionTargetRequest> {
-        let conversation = self
-            .conversations
-            .iter()
-            .find(|conversation| conversation.id == conversation_id)?;
+        let conversation = self.record(conversation_id)?;
         match conversation.transport {
             ChatTransportKind::Api => Some(ChatExecutionTargetRequest::Api {
                 connection_id: conversation.connection_id.clone()?,
@@ -865,9 +865,9 @@ impl ChatModel {
 
     pub(crate) fn composer_available_for(&self, conversation_id: &str) -> bool {
         self.project_id.is_some()
-            && self.conversations.iter().any(|conversation| {
-                conversation.id == conversation_id && conversation.connection_available
-            })
+            && self
+                .record(conversation_id)
+                .is_some_and(|conversation| conversation.connection_available)
             && !(self.active_conversation.as_ref().map(AsRef::as_ref) == Some(conversation_id)
                 && self.target_change_pending)
     }
@@ -975,6 +975,21 @@ impl ChatModel {
         Some(generation)
     }
 
+    /// Whether work started under `project_id` still has where to land: that project is open,
+    /// or the Companion keeps the conversation through the switch.
+    fn still_holds(&self, project_id: &str, conversation_id: &str) -> bool {
+        self.project_id.as_ref().map(AsRef::as_ref) == Some(project_id)
+            || self.kept.contains(conversation_id)
+    }
+
+    /// Whether a message of the conversation is still leaving.
+    #[cfg(test)]
+    pub(crate) fn send_in_flight(&self, conversation_id: &str) -> bool {
+        self.conversation_states
+            .get(conversation_id)
+            .is_some_and(|state| state.operations.contains_key(&ChatOperation::Send))
+    }
+
     pub(crate) fn finish_operation(
         &mut self,
         project_id: &str,
@@ -982,7 +997,7 @@ impl ChatModel {
         operation: ChatOperation,
         generation: u64,
     ) -> bool {
-        if self.project_id.as_ref().map(AsRef::as_ref) != Some(project_id) {
+        if !self.still_holds(project_id, conversation_id) {
             return false;
         }
         let Some(state) = self.conversation_states.get_mut(conversation_id) else {
@@ -1004,33 +1019,9 @@ impl ChatModel {
         self.recompute_streaming();
     }
 
-    pub(crate) fn active_tool_calls(&self) -> &[ChatToolCall] {
-        self.active_conversation
-            .as_ref()
-            .and_then(|id| self.tool_calls_by_conversation.get(id.as_ref()))
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn disclosure_required(&self) -> bool {
-        self.active_conversation_record().is_some() && self.active_messages().is_empty()
-    }
-
-    pub(crate) fn disclosure_accepted(&self) -> bool {
-        self.active_conversation
-            .as_ref()
-            .is_none_or(|id| self.disclosure_accepted_for(id))
-    }
-
     pub(crate) fn disclosure_accepted_for(&self, conversation_id: &str) -> bool {
         !self.messages_for(conversation_id).is_empty()
             || self.acknowledged_disclosures.contains(conversation_id)
-    }
-
-    pub(crate) fn acknowledge_disclosure(&mut self) {
-        if let Some(id) = self.active_conversation.clone() {
-            self.acknowledge_disclosure_for(&id);
-        }
     }
 
     pub(crate) fn acknowledge_disclosure_for(&mut self, conversation_id: &str) {
@@ -1049,11 +1040,7 @@ impl ChatModel {
     }
 
     pub(crate) fn select_conversation_locally(&mut self, conversation_id: &str) -> bool {
-        if !self
-            .conversations
-            .iter()
-            .any(|conversation| conversation.id == conversation_id)
-        {
+        if self.record(conversation_id).is_none() {
             return false;
         }
         // A choice that waits for a reply follows its conversation: it leaves
@@ -1085,9 +1072,10 @@ impl ChatModel {
         conversation_id: &str,
         snapshot: GetChatConversationResponse,
     ) -> bool {
-        if self.project_id.as_ref().map(AsRef::as_ref) != Some(project_id)
+        if !self.still_holds(project_id, conversation_id)
             || snapshot.conversation.id != conversation_id
-            || snapshot.conversation.project_id != project_id
+            || (snapshot.conversation.project_id != project_id
+                && !self.kept.contains(conversation_id))
         {
             return false;
         }
@@ -1276,6 +1264,8 @@ impl ChatModel {
     pub(crate) fn apply_deleted(&mut self, conversation_id: &str) -> Option<String> {
         self.conversations
             .retain(|conversation| conversation.id != conversation_id);
+        self.elsewhere.remove(conversation_id);
+        self.kept.remove(conversation_id);
         self.messages_by_conversation.remove(conversation_id);
         self.tool_calls_by_conversation.remove(conversation_id);
         self.conversation_states.remove(conversation_id);
@@ -1284,11 +1274,6 @@ impl ChatModel {
         self.queues.remove(conversation_id);
         self.marks.pinned.retain(|id| id != conversation_id);
         self.marks.archived.retain(|id| id != conversation_id);
-        if let Some(search) = self.conversation_search.as_mut() {
-            search
-                .matches
-                .retain(|found| found.conversation_id != conversation_id);
-        }
         self.pending_delete_conversation_id = None;
         if self.active_conversation.as_ref().map(AsRef::as_ref) == Some(conversation_id) {
             // The choice that waited for this conversation's reply goes with it.
@@ -1303,13 +1288,16 @@ impl ChatModel {
     }
 
     pub(crate) fn store_conversation_snapshot(&mut self, snapshot: GetChatConversationResponse) {
-        if self.project_id.as_ref().map(AsRef::as_ref)
-            != Some(snapshot.conversation.project_id.as_str())
-        {
+        let here = self.project_id.as_ref().map(AsRef::as_ref)
+            == Some(snapshot.conversation.project_id.as_str());
+        let conversation_id = snapshot.conversation.id.clone();
+        if !here && !self.kept.contains(&conversation_id) {
             return;
         }
-        let conversation_id = snapshot.conversation.id.clone();
-        if let Some(existing) = self
+        if !here {
+            self.elsewhere
+                .insert(conversation_id.clone(), snapshot.conversation);
+        } else if let Some(existing) = self
             .conversations
             .iter_mut()
             .find(|conversation| conversation.id == conversation_id)
@@ -1371,8 +1359,9 @@ impl ChatModel {
         snapshot: GetChatConversationResponse,
     ) -> bool {
         if snapshot.conversation.id != conversation_id
-            || self.project_id.as_ref().map(AsRef::as_ref)
+            || (self.project_id.as_ref().map(AsRef::as_ref)
                 != Some(snapshot.conversation.project_id.as_str())
+                && !self.kept.contains(conversation_id))
             || !snapshot
                 .messages
                 .iter()
@@ -1463,7 +1452,7 @@ impl ChatModel {
         conversation_id: &str,
         snapshot: GetChatTurnSnapshotResponse,
     ) -> bool {
-        if self.project_id.as_ref().map(AsRef::as_ref) != Some(project_id)
+        if !self.still_holds(project_id, conversation_id)
             || snapshot.message.conversation_id != conversation_id
             || snapshot.message.generation_id.as_deref() != Some(generation_id)
         {
@@ -2076,7 +2065,6 @@ mod tests {
         send_barriers: Mutex<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
         failed_sends: Mutex<HashSet<String>>,
         forked: Mutex<Vec<(String, String)>>,
-        searched: Mutex<Vec<(String, String)>>,
         marks: Mutex<ConversationMarks>,
     }
 
@@ -2231,25 +2219,6 @@ mod tests {
             })
         }
 
-        fn search_conversations(
-            &self,
-            project_id: String,
-            query: String,
-        ) -> ChatFuture<Vec<ChatConversationMatch>> {
-            self.searched
-                .lock()
-                .unwrap()
-                .push((project_id, query.clone()));
-            Box::pin(async move {
-                Ok(vec![ChatConversationMatch {
-                    conversation_id: "conversation-1".into(),
-                    title: "History".into(),
-                    excerpt: Some(format!("…about {query}…")),
-                    updated_at: "now".into(),
-                }])
-            })
-        }
-
         fn conversation_marks(&self, _: String) -> ChatFuture<ConversationMarks> {
             let marks = self.marks.lock().unwrap().clone();
             Box::pin(async move { Ok(marks) })
@@ -2296,6 +2265,74 @@ mod tests {
             model.ensure_chat_composer("conversation-1", cx);
         });
         model
+    }
+
+    /// What was written comes back after another project was open, whether its field was kept
+    /// or made again.
+    #[gpui::test]
+    fn a_project_switch_keeps_what_was_written(cx: &mut TestAppContext) {
+        let backend = Arc::new(RecordingChatBackend::default());
+        let model = queue_fixture(backend, cx);
+        model.update(cx, |model, cx| {
+            let input = model.chat_composer_for("conversation-1").unwrap();
+            input.update(cx, |input, cx| input.set_value("half a question", cx));
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            model.hydrate_chat_project("project-2".into(), None, cx);
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            assert!(model.chat_composer_for("conversation-1").is_none());
+            assert_eq!(
+                model.companion_dock.draft_text("conversation-1").as_deref(),
+                Some("half a question")
+            );
+            model.hydrate_chat_project("project-1".into(), Some("conversation-1".into()), cx);
+            let input = model.ensure_chat_composer("conversation-1", cx);
+            assert_eq!(input.read(cx).value(), "half a question");
+        });
+    }
+
+    /// A conversation the Companion shows keeps its field and finishes what it started while
+    /// another project opens.
+    #[gpui::test]
+    fn a_shown_conversation_finishes_its_send_after_a_project_switch(cx: &mut TestAppContext) {
+        let backend = Arc::new(RecordingChatBackend::default());
+        let (release, barrier) = tokio::sync::oneshot::channel();
+        backend
+            .send_barriers
+            .lock()
+            .unwrap()
+            .insert("conversation-1".into(), barrier);
+        let model = queue_fixture(backend, cx);
+        let field = model.update(cx, |model, cx| {
+            model.chat.update(cx, |chat, _| {
+                chat.kept.insert("conversation-1".into());
+            });
+            assert!(model.send_chat_message_to("conversation-1".into(), "first".into(), cx));
+            model.hydrate_chat_project("project-2".into(), None, cx);
+            model
+                .chat_composer_for("conversation-1")
+                .unwrap()
+                .entity_id()
+        });
+        cx.run_until_parked();
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        model.read_with(cx, |model, cx| {
+            assert_eq!(
+                model
+                    .chat_composer_for("conversation-1")
+                    .unwrap()
+                    .entity_id(),
+                field
+            );
+            assert!(
+                !model.chat.read(cx).send_in_flight("conversation-1"),
+                "the send finished"
+            );
+        });
     }
 
     #[gpui::test]
@@ -2414,7 +2451,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn branching_searching_and_marking_go_through_the_store(cx: &mut TestAppContext) {
+    fn branching_and_marking_go_through_the_store(cx: &mut TestAppContext) {
         let backend = Arc::new(RecordingChatBackend::default());
         let model = queue_fixture(backend.clone(), cx);
         model.update(cx, |model, cx| {
@@ -2425,27 +2462,11 @@ mod tests {
                 true,
                 cx,
             );
-            model
-                .chat_search_input
-                .update(cx, |input, cx| input.set_value("  auth  ", cx));
-            model.search_chat_conversations(cx);
-            assert!(
-                model
-                    .chat
-                    .read(cx)
-                    .conversation_search
-                    .as_ref()
-                    .is_some_and(|search| search.searching)
-            );
         });
         cx.run_until_parked();
         assert_eq!(
             *backend.forked.lock().unwrap(),
             [("conversation-1".to_string(), "message-1".to_string())]
-        );
-        assert_eq!(
-            *backend.searched.lock().unwrap(),
-            [("project-1".to_string(), "auth".to_string())]
         );
         model.update(cx, |model, cx| {
             let chat = model.chat.read(cx);
@@ -2456,13 +2477,6 @@ mod tests {
             );
             assert_eq!(chat.conversations[0].id, "branch-1");
             assert!(chat.marks.has(ConversationMark::Pinned, "conversation-1"));
-            let search = chat.conversation_search.as_ref().unwrap();
-            assert!(!search.searching);
-            assert_eq!(search.matches[0].excerpt.as_deref(), Some("…about auth…"));
-            // An empty field closes the search.
-            model.clear_chat_search(cx);
-            assert!(model.chat.read(cx).conversation_search.is_none());
-            assert!(model.chat_search_input.read(cx).value().is_empty());
             // A conversation that goes away leaves the marks.
             model.chat.update(cx, |chat, _| {
                 chat.apply_deleted("conversation-1");

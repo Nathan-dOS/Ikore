@@ -73,6 +73,14 @@ pub(crate) fn context_rail(
         },
     );
 
+    // The Companion tab has its own panel: the conversation and the scope.
+    if model.active_view() == AppView::Chat {
+        return Some(frame(
+            model,
+            crate::companion_panel::panel(model, toggle, cx),
+        ));
+    }
+
     let shown = crate::pipelines_v4::run_panel::shown_run(model, cx);
     let body = match model.work_panel.tab {
         WorkPanelTab::Execution => match &shown {
@@ -102,46 +110,58 @@ pub(crate) fn context_rail(
         None => (None, Some(toggle)),
     };
 
-    Some(
+    Some(frame(
+        model,
         div()
-            .flex_shrink_0()
+            .flex_1()
             .min_h_0()
-            .w(CONTEXT_RAIL_WIDTH + px(12.0))
-            .pl(px(4.0))
-            .pr(px(8.0))
-            .pb(px(8.0))
             .flex()
-            .child(
-                div()
-                    .id("context-rail")
-                    .debug_selector(|| "context-rail".into())
-                    .when_some(model.work_panel.focus_handle(), |rail, focus| {
-                        rail.track_focus(focus)
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::surface())
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .children(head)
-                    .child(crate::work_panel::tab_strip(model, tabs_toggle, cx))
-                    .child(body)
-                    // The Companion button sits on this strip, and covers nothing.
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .h(px(COMPANION_STRIP))
-                            .border_t_1()
-                            .border_color(theme::border()),
-                    ),
-            )
+            .flex_col()
+            .children(head)
+            .child(crate::work_panel::tab_strip(model, tabs_toggle, cx))
+            .child(body)
             .into_any_element(),
-    )
+    ))
+}
+
+/// The panel's own frame, with the strip the Companion button rests on.
+fn frame(model: &AppModel, content: AnyElement) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .min_h_0()
+        .w(CONTEXT_RAIL_WIDTH + px(12.0))
+        .pl(px(4.0))
+        .pr(px(8.0))
+        .pb(px(8.0))
+        .flex()
+        .child(
+            div()
+                .id("context-rail")
+                .debug_selector(|| "context-rail".into())
+                .when_some(model.work_panel.focus_handle(), |rail, focus| {
+                    rail.track_focus(focus)
+                })
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::surface())
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(content)
+                // The Companion button sits on this strip, and covers nothing.
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(COMPANION_STRIP))
+                        .border_t_1()
+                        .border_color(theme::border()),
+                ),
+        )
+        .into_any_element()
 }
 
 /// What the panel says about the project when no run is on screen.
