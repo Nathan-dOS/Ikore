@@ -4,7 +4,7 @@
 //! tabs, `Files`, `Search`, and transient `Diff`, plus a single `"Hide panel"` button in the
 //! panel header. When collapsed or on narrow viewports (`N211`), returns `None` so the centre
 //! view takes 100% of the width and the top breadcrumb line exposes `"Show panel"`.
-//! Home never renders it: Home *is* the work overview unfolded.
+//! Home, the Companion and Pulsations have panels of their own in the same frame.
 
 use gpui::{
     AnyElement, App, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
@@ -19,14 +19,6 @@ use crate::sizing::{CONTEXT_RAIL_AUTO_COLLAPSE_BELOW, CONTEXT_RAIL_WIDTH};
 use crate::theme;
 use crate::widgets::{badge, icon, pipeline_stepper, small_icon_button};
 use crate::work_panel::WorkPanelTab;
-
-/// How much room a card has: the rail's compact column or Home's wide cards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Density {
-    Compact,
-    #[allow(dead_code)]
-    Hero,
-}
 
 /// `(collapsed, forced)`: the panel is hidden when the developer collapsed it or when the
 /// window is too narrow for the centre column to keep its minimum width alongside the sidebar.
@@ -43,15 +35,12 @@ pub(crate) fn effective_collapsed(model: &AppModel, window: &Window, cx: &App) -
 /// The foot of the panel, where the Companion button rests.
 pub(crate) const COMPANION_STRIP: f32 = 44.0;
 
-/// The single right panel, or `None` on Home and whenever collapsed (`N211`: zero 48px strip).
+/// The single right panel, or `None` whenever collapsed (`N211`: zero 48px strip).
 pub(crate) fn context_rail(
     model: &AppModel,
     window: &Window,
     cx: &mut Context<AppModel>,
 ) -> Option<AnyElement> {
-    if model.active_view() == AppView::Home {
-        return None;
-    }
     let (collapsed, _forced) = effective_collapsed(model, window, cx);
     if collapsed {
         return None;
@@ -78,6 +67,13 @@ pub(crate) fn context_rail(
         return Some(frame(
             model,
             crate::companion_panel::panel(model, toggle, cx),
+        ));
+    }
+
+    if model.active_view() == AppView::Home {
+        return Some(frame(
+            model,
+            crate::home_v4::panel::panel(model, toggle, cx),
         ));
     }
 
@@ -269,11 +265,7 @@ fn pipeline_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
 }
 
 /// One line per kind of decision the runtime is parked on. Only non-zero rows render.
-pub(crate) fn waiting_rows(
-    model: &AppModel,
-    density: Density,
-    cx: &mut Context<AppModel>,
-) -> Vec<AnyElement> {
+fn waiting_rows(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
     let (hitl, failures, active_id) = {
         let pulsations = model.pulsations.read(cx);
         (
@@ -297,17 +289,13 @@ pub(crate) fn waiting_rows(
         }
         None => FlowTarget::View(AppView::Pulsations),
     };
-    let prefix = match density {
-        Density::Compact => "rail-waiting-",
-        Density::Hero => "home-waiting-",
-    };
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut push =
         |id: &'static str, count: usize, label: &'static str, color, target: WaitingTarget| {
             if count == 0 {
                 return;
             }
-            let id = SharedString::from(format!("{prefix}{id}"));
+            let id = SharedString::from(format!("rail-waiting-{id}"));
             let selector = id.clone();
             let row = div()
                 .id(id)
@@ -331,13 +319,7 @@ pub(crate) fn waiting_rows(
                     }
                 }))
                 .child(badge(count, theme::surface_raised(), color))
-                .child(
-                    div()
-                        .text_color(theme::text())
-                        .when(density == Density::Compact, |label| label.text_xs())
-                        .when(density == Density::Hero, |label| label.text_sm())
-                        .child(label),
-                );
+                .child(div().text_color(theme::text()).text_xs().child(label));
             rows.push(row.into_any_element());
         };
     push(
@@ -410,7 +392,7 @@ enum WaitingTarget {
 }
 
 fn waiting_card(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
-    let rows = waiting_rows(model, Density::Compact, cx);
+    let rows = waiting_rows(model, cx);
     let card = card("rail-card-waiting", "Waits for you");
     if rows.is_empty() {
         card.child(

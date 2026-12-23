@@ -177,8 +177,7 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
     let dock = &model.companion_dock;
     let width = f32::from(window.viewport_size().width);
     let height = f32::from(window.viewport_size().height);
-    let panel_open = model.active_view() != AppView::Home
-        && !crate::context_rail::effective_collapsed(model, window, cx).0;
+    let panel_open = !crate::context_rail::effective_collapsed(model, window, cx).0;
     let inset = if panel_open {
         px(2.0)
     } else {

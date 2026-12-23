@@ -3748,6 +3748,8 @@ pub(crate) mod tests {
                 w.project_id = Some("proj-ng".into());
                 w.root_path = Some("/tmp/ng".into());
             });
+            // The Home has no menu of branches (`R78`).
+            m.select_view(crate::AppView::Vault, cx);
             m
         });
         model.update(visual, |m, cx| m.refresh_sky_overview(cx));

@@ -821,12 +821,11 @@ impl AppModel {
             panel: cx.focus_handle(),
             owned: false,
             _lost: cx.on_focus_lost(window, |model, window, cx| {
-                let home = model.active_view() == AppView::Home;
                 let (collapsed, _) = crate::context_rail::effective_collapsed(model, window, cx);
                 let Some(focus) = model.work_panel.focus.as_mut() else {
                     return;
                 };
-                if std::mem::take(&mut focus.owned) && !home {
+                if std::mem::take(&mut focus.owned) {
                     if collapsed {
                         model.shell_focus.focus(window);
                     } else {
@@ -919,7 +918,7 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Opens the panel on `tab`. Home has no panel, so the shortcut goes to Workspace first;
+    /// Opens the panel on `tab`. The panel of the Home has other tabs, so it goes to Workspace first;
     /// a window too narrow for the panel says so instead.
     /// The panel and the projects do not fit side by side in a small window: what the developer
     /// asked for last stays. False when the window is too narrow for the panel alone.

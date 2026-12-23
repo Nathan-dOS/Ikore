@@ -15,6 +15,8 @@ fn screen(
     let (model, visual) = cx.add_window_view(|_, cx| {
         let mut model = crate::layout_tests::fixture(cx);
         model.needs_you.seed(list);
+        // The Home has the queue itself, and no card over it (`home_v4_tests.rs`).
+        model.select_view(AppView::Vault, cx);
         model
     });
     visual.simulate_resize(size(px(1440.0), px(900.0)));

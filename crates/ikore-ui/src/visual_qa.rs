@@ -93,6 +93,24 @@ pub(crate) enum VisualQaScenario {
     PulsesProject,
     /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core: no demonstration.
     PipelinesProject,
+    // 4D5a: the Home, from the queue to the week.
+    HomeQueue,
+    HomeQuestion,
+    HomeLoop,
+    HomeConfirm,
+    HomeRule,
+    HomePulse,
+    HomeSince,
+    HomeWeek,
+    HomeSystem,
+    HomeFilter,
+    HomeSearch,
+    HomeResolved,
+    HomeCalm,
+    HomeLarge,
+    HomeWide,
+    /// The Home of the real core, with a project of `IKORE_VISUAL_QA_WORKSPACE`.
+    HomeProject,
 }
 
 impl VisualQaScenario {
@@ -166,6 +184,22 @@ impl VisualQaScenario {
             "4d2-empty" => Some(Self::PulsesEmpty),
             "4d2-project" => Some(Self::PulsesProject),
             "demo-4d2" => Some(Self::PulsesWeek),
+            "4d5a-queue" | "demo-4d5a" => Some(Self::HomeQueue),
+            "4d5a-question" => Some(Self::HomeQuestion),
+            "4d5a-loop" => Some(Self::HomeLoop),
+            "4d5a-confirm" => Some(Self::HomeConfirm),
+            "4d5a-rule" => Some(Self::HomeRule),
+            "4d5a-pulse" => Some(Self::HomePulse),
+            "4d5a-since" => Some(Self::HomeSince),
+            "4d5a-week" => Some(Self::HomeWeek),
+            "4d5a-system" => Some(Self::HomeSystem),
+            "4d5a-filter" => Some(Self::HomeFilter),
+            "4d5a-search" => Some(Self::HomeSearch),
+            "4d5a-resolved" => Some(Self::HomeResolved),
+            "4d5a-calm" => Some(Self::HomeCalm),
+            "4d5a-large" => Some(Self::HomeLarge),
+            "4d5a-wide" => Some(Self::HomeWide),
+            "4d5a-project" => Some(Self::HomeProject),
             _ => None,
         }
     }
@@ -237,6 +271,22 @@ impl VisualQaScenario {
             Self::PulsesLarge => "4d2-large",
             Self::PulsesEmpty => "4d2-empty",
             Self::PulsesProject => "4d2-project",
+            Self::HomeQueue => "4d5a-queue",
+            Self::HomeQuestion => "4d5a-question",
+            Self::HomeLoop => "4d5a-loop",
+            Self::HomeConfirm => "4d5a-confirm",
+            Self::HomeRule => "4d5a-rule",
+            Self::HomePulse => "4d5a-pulse",
+            Self::HomeSince => "4d5a-since",
+            Self::HomeWeek => "4d5a-week",
+            Self::HomeSystem => "4d5a-system",
+            Self::HomeFilter => "4d5a-filter",
+            Self::HomeSearch => "4d5a-search",
+            Self::HomeResolved => "4d5a-resolved",
+            Self::HomeCalm => "4d5a-calm",
+            Self::HomeLarge => "4d5a-large",
+            Self::HomeWide => "4d5a-wide",
+            Self::HomeProject => "4d5a-project",
         }
     }
 }
@@ -404,7 +454,9 @@ impl AppModel {
             qa.applied = true;
             let real = matches!(
                 scenario,
-                VisualQaScenario::PipelinesProject | VisualQaScenario::PulsesProject
+                VisualQaScenario::PipelinesProject
+                    | VisualQaScenario::PulsesProject
+                    | VisualQaScenario::HomeProject
             );
             if !real {
                 let core = self.detach_core();
@@ -427,7 +479,14 @@ impl AppModel {
                 if let Ok(path) = std::env::var("IKORE_VISUAL_QA_WORKSPACE") {
                     self.open_selected_workspace(path, cx);
                 }
-                self.select_view(AppView::Agents, cx);
+                self.select_view(
+                    if scenario == VisualQaScenario::HomeProject {
+                        AppView::Home
+                    } else {
+                        AppView::Agents
+                    },
+                    cx,
+                );
             } else {
                 seed_offline_shell_fixture(self, cx);
                 self.show_visual_qa_scenario(scenario, window, cx);
@@ -457,8 +516,18 @@ impl AppModel {
             .is_some_and(|qa| qa.settled_frames == 1)
         {
             self.show_pulsations_scenario(scenario, cx);
+            self.show_home_scenario(scenario, window, cx);
         }
-        if scenario == VisualQaScenario::PulsesProject {
+        if scenario == VisualQaScenario::HomeProject {
+            if !self.home_v4.loaded || self.open_project_id(cx).is_none() {
+                window.request_animation_frame();
+                return;
+            }
+            if self.active_view() != AppView::Home {
+                self.select_view(AppView::Home, cx);
+            }
+            self.home_v4.arrived = None;
+        } else if scenario == VisualQaScenario::PulsesProject {
             if self.pulsations_v4.read.is_none() {
                 if self.open_project_id(cx).is_some() && self.active_view() != AppView::Pulsations {
                     self.select_view(AppView::Pulsations, cx);
@@ -515,6 +584,108 @@ impl AppModel {
                 );
             }
         }
+    }
+
+    /// Goes to the place of a `4D5a` scenario, once the page was drawn.
+    fn show_home_scenario(
+        &mut self,
+        scenario: VisualQaScenario,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::home_v4::{Picked, Tab};
+        use crate::needs_you::demo::{LOOP, QUESTION, SMALL};
+        let open = |model: &mut Self, id: &str, cx: &mut Context<Self>| {
+            model.light_need(id, cx);
+            model.home_v4.turned = None;
+        };
+        let bottom = |model: &mut Self| {
+            let down = model.home_v4.scroll.max_offset().height;
+            model
+                .home_v4
+                .scroll
+                .set_offset(gpui::point(gpui::px(0.0), -down));
+        };
+        match scenario {
+            VisualQaScenario::HomeQuestion => open(self, QUESTION, cx),
+            VisualQaScenario::HomeLoop => open(self, LOOP, cx),
+            VisualQaScenario::HomeConfirm => {
+                open(self, LOOP, cx);
+                let stop = self
+                    .needs_you
+                    .item(LOOP)
+                    .map(crate::needs_you::words::choices)
+                    .and_then(|choices| {
+                        choices.into_iter().find(|choice| choice.confirm.is_some())
+                    });
+                if let Some(stop) = stop {
+                    self.choose_need(LOOP, stop, window, cx);
+                }
+            }
+            VisualQaScenario::HomeRule => open(self, "observed:demo", cx),
+            VisualQaScenario::HomePulse => {
+                let run = crate::pulsations_v4::demo::WAITING;
+                let project = demo::PROJECT.to_owned();
+                let area = self.home_v4.bounds.get();
+                self.home_v4.hover = Some(crate::home_v4::Hover {
+                    project: project.clone(),
+                    run: run.into(),
+                    at: area.origin + gpui::point(gpui::px(560.0), gpui::px(520.0)),
+                });
+                self.pick_on_home(
+                    Some(Picked::Run {
+                        project,
+                        run: run.into(),
+                    }),
+                    cx,
+                );
+            }
+            VisualQaScenario::HomeSince => {
+                bottom(self);
+                let line = self
+                    .home_v4
+                    .lines
+                    .iter()
+                    .find(|line| line.id.starts_with("files:"))
+                    .map(|line| line.id.clone());
+                self.pick_on_home(line.map(Picked::Line), cx);
+            }
+            VisualQaScenario::HomeWeek => {
+                bottom(self);
+                self.show_home_chart(Some(crate::home_v4::Chart::Runs), cx);
+            }
+            VisualQaScenario::HomeSystem => self.home_v4.tab = Tab::System,
+            VisualQaScenario::HomeFilter => {
+                self.filter_home(Some("proj-store".into()), cx);
+                self.home_v4.filtered = None;
+            }
+            VisualQaScenario::HomeSearch => {
+                if let Some(input) = self.home_v4.search.clone() {
+                    input.update(cx, |input, cx| input.set_value("Tordo", cx));
+                }
+                self.home_v4.query = "Tordo".into();
+                self.home_v4.search_open = true;
+            }
+            VisualQaScenario::HomeResolved => {
+                for id in [SMALL, "quota:demo"] {
+                    self.light_need(id, cx);
+                    self.answer_first_for_benchmark(cx);
+                }
+                self.home_v4.leaving.clear();
+                self.home_v4.show_resolved = true;
+            }
+            VisualQaScenario::HomeCalm => {
+                // Every one was answered, so its run went on or ended.
+                while self.needs_you.count() > 0 {
+                    self.answer_first_for_benchmark(cx);
+                    let next = self.needs_you.waiting().next().map(|item| item.id.clone());
+                    self.needs_you.lit = next;
+                }
+                self.home_v4.leaving.clear();
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Goes to the place of a `4D2` scenario, with nothing still on its way.
@@ -627,7 +798,22 @@ impl AppModel {
         };
         // Which side surfaces start open, as the prototype has them on each screen.
         let (sidebar, panel) = match scenario {
+            VisualQaScenario::HomeWide => (false, false),
             VisualQaScenario::ShellLearning
+            | VisualQaScenario::HomeQueue
+            | VisualQaScenario::HomeQuestion
+            | VisualQaScenario::HomeLoop
+            | VisualQaScenario::HomeConfirm
+            | VisualQaScenario::HomeRule
+            | VisualQaScenario::HomePulse
+            | VisualQaScenario::HomeSince
+            | VisualQaScenario::HomeWeek
+            | VisualQaScenario::HomeSystem
+            | VisualQaScenario::HomeFilter
+            | VisualQaScenario::HomeSearch
+            | VisualQaScenario::HomeResolved
+            | VisualQaScenario::HomeCalm
+            | VisualQaScenario::HomeLarge
             | VisualQaScenario::ShellHome
             | VisualQaScenario::CompanionTab
             | VisualQaScenario::CompanionScope
@@ -722,7 +908,11 @@ impl AppModel {
                 };
                 self.open_settings(Some(page), cx);
             }
-            VisualQaScenario::ShellHome => self.select_view(AppView::Home, cx),
+            VisualQaScenario::ShellHome => {
+                self.seed_home_demo(false, cx);
+                self.home_v4.arrived = None;
+                self.select_view(AppView::Home, cx);
+            }
             VisualQaScenario::ShellCollapsedPanel => {
                 self.shell_motion.entered_from_home = true;
                 self.select_view(AppView::Pulsations, cx);
@@ -782,7 +972,33 @@ impl AppModel {
                 self.toggle_notification_history(window, cx);
             }
             VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
-            VisualQaScenario::PipelinesProject | VisualQaScenario::PulsesProject => {}
+            VisualQaScenario::PipelinesProject
+            | VisualQaScenario::PulsesProject
+            | VisualQaScenario::HomeProject => {}
+            VisualQaScenario::HomeQueue
+            | VisualQaScenario::HomeQuestion
+            | VisualQaScenario::HomeLoop
+            | VisualQaScenario::HomeConfirm
+            | VisualQaScenario::HomeRule
+            | VisualQaScenario::HomePulse
+            | VisualQaScenario::HomeSince
+            | VisualQaScenario::HomeWeek
+            | VisualQaScenario::HomeSystem
+            | VisualQaScenario::HomeFilter
+            | VisualQaScenario::HomeSearch
+            | VisualQaScenario::HomeResolved
+            | VisualQaScenario::HomeCalm
+            | VisualQaScenario::HomeLarge
+            | VisualQaScenario::HomeWide => {
+                self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
+                self.seed_home_demo(scenario == VisualQaScenario::HomeLarge, cx);
+                // The demonstration opens as the app does; a capture is of what stays.
+                let demo = std::env::var_os("IKORE_VISUAL_QA_READY_FILE").is_none();
+                if !demo {
+                    self.home_v4.arrived = None;
+                }
+                self.select_view(AppView::Home, cx);
+            }
             VisualQaScenario::PulsesWeek
             | VisualQaScenario::PulsesDay
             | VisualQaScenario::PulsesHover

@@ -47,7 +47,8 @@ Remove-Item Env:IKORE_VISUAL_QA_READY_FILE, Env:IKORE_VISUAL_QA_EXIT_AFTER_MS -E
 if ([string]::IsNullOrWhiteSpace($Workspace)) {
     $env:IKORE_VISUAL_QA_SCENARIO = $Scenario
 } else {
-    $env:IKORE_VISUAL_QA_SCENARIO = '4b-project'
+    # The screen the folder opens on: Pipelines, or the one of a `*-project` scenario.
+    $env:IKORE_VISUAL_QA_SCENARIO = if ($Scenario -like '*-project') { $Scenario } else { '4b-project' }
     $env:IKORE_VISUAL_QA_WORKSPACE = (Resolve-Path -LiteralPath $Workspace).Path
 }
 

@@ -307,6 +307,30 @@ impl AppModel {
                 }))
                 .collect();
         }
+        if id == "home-filter" {
+            let current = self.home_v4.filter.as_deref();
+            return std::iter::once(Choice::new("", "All projects", current.is_none()))
+                .chain(self.home_v4.projects.iter().map(|project| {
+                    let waits = self
+                        .needs_you
+                        .waiting()
+                        .filter(|item| item.project_id == project.id)
+                        .count();
+                    let running = project.now()[0];
+                    let mut label = project.name.clone();
+                    if running > 0 {
+                        label.push_str(&format!(" · {running} running"));
+                    }
+                    if waits > 0 {
+                        label.push_str(&format!(
+                            " · {waits} {}",
+                            if waits == 1 { "waits" } else { "wait" }
+                        ));
+                    }
+                    Choice::new(&project.id, &label, current == Some(project.id.as_str()))
+                }))
+                .collect();
+        }
         if id == "pulsations-branch" {
             let current = self.pulsations_v4.filter.branch.as_deref();
             let own = self.active_branch_name(cx);
@@ -842,6 +866,10 @@ impl AppModel {
         if id == "companion-project-filter" {
             let project = (!value.is_empty()).then(|| value.to_owned());
             self.set_companion_project(project, cx);
+            return;
+        }
+        if id == "home-filter" {
+            self.filter_home((!value.is_empty()).then(|| value.to_owned()), cx);
             return;
         }
         if id == "pulsations-branch" {

@@ -1054,7 +1054,13 @@ impl AppModel {
     }
 
     fn finish_review(&mut self, id: &str, receipt: String, cx: &mut Context<Self>) {
+        let project = self
+            .review_of(id)
+            .map(|review| review.item.project_id.clone())
+            .unwrap_or_default();
         self.needs_you.drop_answered(id);
+        self.note_resolved(&project, receipt.clone());
+        self.derive_home();
         self.note_need_answered(id, cx);
         if let Some(review) = self.review_of(id) {
             // The window is not at hand here: the next frame takes the page away.

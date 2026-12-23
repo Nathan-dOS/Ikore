@@ -358,8 +358,7 @@ impl AppModel {
                 (true, format!("Zoomed from Home to {}", view.short_label()))
             }
             UiCommand::BackToHome => {
-                self.shell_motion.start_home_zoom_out();
-                self.select_view(AppView::Home, cx);
+                self.back_to_home(cx);
                 (true, "Returned to Home".into())
             }
             UiCommand::OpenCommandPalette => {
@@ -417,6 +416,14 @@ impl AppModel {
             UiCommand::ToggleAgentDock => {
                 self.toggle_agent_dock(AppModel::shell_body_height(window), cx);
                 (true, "Toggled agent terminal dock".into())
+            }
+            UiCommand::NextNeedsYou if self.home_has_the_queue() => {
+                self.show_home_queue(true, cx);
+                (true, "Opened the next of the queue".into())
+            }
+            UiCommand::ToggleNeedsYou if self.home_has_the_queue() => {
+                self.show_home_queue(false, cx);
+                (true, "Went to what needs you".into())
             }
             UiCommand::NextNeedsYou => {
                 let jumped = self.jump_to_next_needs_you(window, cx);
@@ -507,8 +514,7 @@ impl AppModel {
                 (true, format!("Zoomed from Home to {}", view.short_label()))
             }
             UiCommand::BackToHome => {
-                self.shell_motion.start_home_zoom_out();
-                self.select_view(AppView::Home, cx);
+                self.back_to_home(cx);
                 (true, "Returned to Home".into())
             }
             UiCommand::ToggleTheme => {

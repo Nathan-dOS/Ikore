@@ -31,6 +31,9 @@ enum BenchmarkScenario {
     /// `Pulsations` with 16 pipelines and about 600 runs (`4D2`): the pointer with its cascade,
     /// the time, the map and the replay.
     PulsationsScale,
+    /// The Home with 12 projects and their waits (`4D5a`): the arrival, the pointer over the
+    /// pulses, answers one after the other, the filter and the charts.
+    HomeScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -45,6 +48,7 @@ impl BenchmarkScenario {
             "review-large-diff" => Some(Self::ReviewLargeDiff),
             "companion-scale" => Some(Self::CompanionScale),
             "pulsations-scale" => Some(Self::PulsationsScale),
+            "home-scale" => Some(Self::HomeScale),
             _ => None,
         }
     }
@@ -60,6 +64,7 @@ impl BenchmarkScenario {
             Self::ReviewLargeDiff => "review-large-diff",
             Self::CompanionScale => "companion-scale",
             Self::PulsationsScale => "pulsations-scale",
+            Self::HomeScale => "home-scale",
         }
     }
 
@@ -75,6 +80,7 @@ impl BenchmarkScenario {
                 | Self::ReviewLargeDiff
                 | Self::CompanionScale
                 | Self::PulsationsScale
+                | Self::HomeScale
         )
     }
 }
@@ -214,6 +220,11 @@ impl FrameLatencyProbe {
     /// The workload drives the `Pulsations` screen (`4D2`).
     pub(crate) fn drives_pulsations(&self) -> bool {
         self.scenario == BenchmarkScenario::PulsationsScale
+    }
+
+    /// The workload drives the Home (`4D5a`).
+    pub(crate) fn drives_home(&self) -> bool {
+        self.scenario == BenchmarkScenario::HomeScale
     }
 
     pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {

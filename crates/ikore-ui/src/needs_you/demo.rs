@@ -728,3 +728,119 @@ pub(crate) fn every_component() -> ComponentTreeV1 {
     });
     tree
 }
+
+/// The queue of the Home (`4D5a`): what waits in the runs its pulses show, with two cards of the
+/// architecture among them (`I97`).
+pub(crate) fn home_items() -> Vec<NeedsYouItem> {
+    let mut known = items();
+    let mut take = |id: &str| {
+        let index = known.iter().position(|item| item.id == id)?;
+        Some(known.remove(index))
+    };
+    let small = take(SMALL).map(|item| NeedsYouItem {
+        agent: Some("Bruma".into()),
+        since: Some(ago(35)),
+        run: Some(run(
+            crate::pulsations_v4::demo::WAITING,
+            "implementation",
+            "Implementation",
+            42,
+            "main",
+        )),
+        ..item
+    });
+    let question = take(QUESTION).map(|item| {
+        let mut item = NeedsYouItem {
+            project_id: DOCS.0.into(),
+            project_name: DOCS.1.into(),
+            agent: Some("Junco".into()),
+            since: Some(ago(120)),
+            run: Some(run(
+                "exec-docs-18",
+                "create-feature",
+                "Create feature",
+                18,
+                "main",
+            )),
+            ..item
+        };
+        if let Need::Question { checkpoint, .. } = &mut item.need {
+            checkpoint.question = Some(CheckpointQuestion {
+                prompt: "Do the archived notes come up in the search?".into(),
+                options: [
+                    ("Yes, with a filter to show or hide them", true),
+                    ("No, only the notes in use", false),
+                ]
+                .map(|(label, recommended)| QuestionChoice {
+                    label: label.into(),
+                    recommended,
+                })
+                .to_vec(),
+            });
+        }
+        item
+    });
+    let broken = take(LOOP).map(|item| NeedsYouItem {
+        since: Some(ago(27)),
+        ..item
+    });
+    let mut cards = architecture_items();
+    let mut card = |id: &str| {
+        let index = cards.iter().position(|item| item.id == id)?;
+        Some(cards.remove(index))
+    };
+    [
+        take(BIG),
+        question,
+        card("architecture:manual"),
+        small,
+        card("observed:demo"),
+        broken,
+        take("quota:demo"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// A short question of one project of the large demonstration.
+pub(crate) fn small_question(
+    project: (&str, &str),
+    (agent, asks): (&str, &str),
+    index: usize,
+) -> NeedsYouItem {
+    let mut asked = checkpoint(
+        &format!("large-{index}"),
+        &format!("large-run-{index}"),
+        CheckpointKind::Question,
+        0,
+        tree(TreeProvenance::Host, "A question", Vec::new()),
+    );
+    asked.question = Some(CheckpointQuestion {
+        prompt: asks.into(),
+        options: [("Yes", true), ("No", false)]
+            .map(|(label, recommended)| QuestionChoice {
+                label: label.into(),
+                recommended,
+            })
+            .to_vec(),
+    });
+    item(
+        &format!("checkpoint:large-{index}"),
+        project,
+        Some(agent),
+        12 + index as i64,
+        Some(run(
+            &format!("large-run-{index}"),
+            "implementation",
+            "Implementation",
+            20 + index as u64,
+            "main",
+        )),
+        Need::Question {
+            checkpoint: asked,
+            position: 0,
+            total: 1,
+        },
+    )
+}

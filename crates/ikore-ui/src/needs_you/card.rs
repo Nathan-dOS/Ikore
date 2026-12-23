@@ -192,7 +192,7 @@ pub(crate) fn overlay(
     )
 }
 
-fn on_key(
+pub(crate) fn on_key(
     model: &mut AppModel,
     event: &KeyDownEvent,
     window: &mut Window,
@@ -204,6 +204,11 @@ fn on_key(
     }
     let key = stroke.key.as_str();
     if key == "escape" {
+        // On the Home there is no card to close: with nothing asked, the key is the screen's.
+        let asks = model.needs_you.asking.is_some() || model.needs_you.draft.is_some();
+        if !model.needs_you.open && !asks {
+            return;
+        }
         model.needs_you_escape(cx);
         cx.stop_propagation();
         return;
@@ -249,6 +254,8 @@ fn on_key(
 }
 
 const RECEIPT_WIDTH: f32 = 250.0;
+/// The suggestions of a question are read as text, however wide their place is.
+const OPTIONS: f32 = 660.0;
 
 fn header(state: &NeedsYouState, count: usize) -> Div {
     crate::sheet::head(match count {
@@ -284,7 +291,7 @@ fn header(state: &NeedsYouState, count: usize) -> Div {
 }
 
 /// A project that cannot be read keeps what it had, and says so.
-fn unread(model: &AppModel) -> Option<Div> {
+pub(crate) fn unread(model: &AppModel) -> Option<Div> {
     let unread = &model.needs_you.unread;
     let names: Vec<&str> = model
         .projects_sidebar
@@ -424,21 +431,19 @@ fn entry(
         })
         .when(!lit, |row| row.child(answers(model, item, false, true, cx)));
     if state.is_fresh(&id) && !lit && !crate::motion::reduced_motion() {
-        return row
-            .with_animation(
-                SharedString::from(format!("need-fresh:{id}")),
-                gpui::Animation::new(super::FRESH).with_easing(crate::motion::ease_out_cubic),
-                |row, part| {
-                    row.bg(theme::mix(
-                        theme::needs(),
-                        theme::surface_raised(),
-                        0.18 * (1.0 - part),
-                    ))
-                },
-            )
-            .into_any_element();
+        return fresh(row, &id, theme::surface_raised());
     }
     row.into_any_element()
+}
+
+/// Something new is lit for a moment, on the card and on the Home (`R71`).
+pub(crate) fn fresh(row: gpui::Stateful<Div>, id: &str, ground: gpui::Rgba) -> AnyElement {
+    row.with_animation(
+        SharedString::from(format!("need-fresh:{id}")),
+        gpui::Animation::new(super::FRESH).with_easing(crate::motion::ease_out_cubic),
+        move |row, part| row.bg(theme::mix(theme::needs(), ground, 0.18 * (1.0 - part))),
+    )
+    .into_any_element()
 }
 
 /// The entry as a shortcut inside a Companion conversation (`N129`): the same answers, the same
@@ -574,7 +579,12 @@ fn quiet_facts(item: &NeedsYouItem) -> Option<Div> {
 }
 
 /// What is needed to decide, then the answers.
-fn open_part(model: &AppModel, item: &NeedsYouItem, width: f32, cx: &mut Context<AppModel>) -> Div {
+pub(crate) fn open_part(
+    model: &AppModel,
+    item: &NeedsYouItem,
+    width: f32,
+    cx: &mut Context<AppModel>,
+) -> Div {
     let held = words::held_text(&item.held);
     let summary = words::summary(item);
     div()
@@ -641,9 +651,12 @@ fn detail(
     cx: &mut Context<AppModel>,
 ) -> Option<AnyElement> {
     match &item.need {
-        Need::Review { size, .. } if !size.files.is_empty() => {
-            Some(small_diff(size).pt(px(9.0)).into_any_element())
-        }
+        Need::Review { size, .. } if !size.files.is_empty() => Some(
+            small_diff(size)
+                .pt(px(9.0))
+                .max_w(px(width))
+                .into_any_element(),
+        ),
         // No file changed: the agent's own words are what there is to read.
         Need::Review { checkpoint, .. } => {
             let style = tree_style(model, &item.id, width);
@@ -866,6 +879,7 @@ fn answers(
                 recommended,
                 recommended,
             )
+            .max_w(px(OPTIONS))
             .on_click(cx.listener(move |model, _, window, cx| {
                 cx.stop_propagation();
                 model.choose_need(&id, choice.clone(), window, cx);
@@ -886,7 +900,7 @@ fn answers(
                 )
                 .child(div().flex_1())
                 .when(ask, |line| {
-                    line.child(ask_companion(item, lit && count < 3, cx))
+                    line.child(ask_companion(item, lit && (count < 3 || !state.open), cx))
                 }),
         )
         .into_any_element()

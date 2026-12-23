@@ -219,6 +219,16 @@ impl PulsationsV4 {
         }
     }
 
+    /// Another screen sent the developer to this run, and it is not there yet.
+    pub(crate) fn is_going_into(&self, run: &str) -> bool {
+        let wanted = self.wanted.as_ref().is_some_and(|(id, _)| id == run);
+        wanted
+            || self
+                .steps
+                .iter()
+                .any(|step| matches!(step, Go::Enter(id) if id == run))
+    }
+
     /// Whether the pointer may start something: nothing is on the way.
     pub(crate) fn settled(&self) -> bool {
         self.turn.is_none() && self.steps.is_empty() && self.opening.is_none()
@@ -878,6 +888,7 @@ impl AppModel {
     /// A run was entered: its definition is read, and a pulsation is the one the panels of the
     /// app are about.
     pub(crate) fn entered_run(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.mark_seen_on_home(id);
         let own = self
             .pulsations
             .read(cx)

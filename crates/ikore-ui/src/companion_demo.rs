@@ -403,7 +403,7 @@ fn ferro_wait() -> NeedsYouItem {
     }
 }
 
-fn claude_found() -> CliAvailability {
+pub(crate) fn claude_found() -> CliAvailability {
     CliAvailability {
         backend: CliBackend::Claude,
         state: CliAvailabilityState::Available,

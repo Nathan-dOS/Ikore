@@ -211,6 +211,15 @@ impl NeedsYouState {
         }
     }
 
+    /// The Home is gone: a question that was not answered is not asked any more, and what was
+    /// written is kept.
+    pub(crate) fn rest(&mut self, cx: &gpui::App) {
+        if !self.open {
+            self.asking = None;
+            self.put_draft_away(cx);
+        }
+    }
+
     /// Answered from the review page.
     pub(crate) fn drop_answered(&mut self, id: &str) {
         self.generation += 1;
@@ -222,8 +231,23 @@ impl NeedsYouState {
         }
     }
 
-    fn step(&self, forward: bool) -> Option<String> {
-        let ids: Vec<&str> = self.waiting().map(|item| item.id.as_str()).collect();
+    /// The developer saw this wait for quota, and lets it go on.
+    pub(crate) fn accept_quota(&mut self, id: &str) {
+        self.quota_seen.insert(id.to_owned());
+    }
+
+    /// The keyboard goes to the queue at the next frame.
+    pub(crate) fn hold_the_keyboard(&mut self) {
+        self.take_focus = Some(TakeFocus::Card);
+    }
+
+    /// The one before or after the open one, among the ones `shown`.
+    fn step(&self, forward: bool, shown: impl Fn(&NeedsYouItem) -> bool) -> Option<String> {
+        let ids: Vec<&str> = self
+            .waiting()
+            .filter(|item| shown(item))
+            .map(|item| item.id.as_str())
+            .collect();
         let at = self
             .lit
             .as_deref()
@@ -426,6 +450,9 @@ impl AppModel {
             state.lit = first;
         }
         self.review_follows_the_list(cx);
+        if self.active_view() == AppView::Home {
+            self.derive_home();
+        }
         self.tell_events(&events, &mut heard, cx);
         self.finished_pulsations(&mut heard);
         self.play_for(heard);
@@ -551,7 +578,7 @@ impl AppModel {
     pub(crate) fn open_needs_you(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         let state = &mut self.needs_you;
         if state.open {
-            state.lit = id.or_else(|| state.step(true));
+            state.lit = id.or_else(|| state.step(true, |_| true));
             state.asking = None;
             state.put_draft_away(cx);
         } else {
@@ -614,7 +641,13 @@ impl AppModel {
         if self.needs_you.asking.is_some() || self.needs_you.draft.is_some() {
             return;
         }
-        self.needs_you.lit = self.needs_you.step(forward);
+        // The Home may show one project only.
+        let home = (self.active_view() == AppView::Home && !self.needs_you.open)
+            .then(|| self.home_v4.filter.clone())
+            .flatten();
+        self.needs_you.lit = self.needs_you.step(forward, |item| {
+            home.as_deref().is_none_or(|only| only == item.project_id)
+        });
         self.scroll_to_lit();
         cx.notify();
     }
@@ -797,10 +830,21 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         match choice.act {
+            Act::Review | Act::Open
+                if self.active_view() == AppView::Home && !self.needs_you.open =>
+            {
+                let id = id.to_owned();
+                let go = if choice.act == Act::Review {
+                    crate::home_v4::trip::Go::Review(id.clone())
+                } else {
+                    crate::home_v4::trip::Go::Need(id.clone())
+                };
+                self.go_from_home(go, &crate::home_v4::queue_key(&id), window, cx);
+            }
             Act::Review => self.open_need_review(id, cx),
             Act::Open => self.go_to_need(id, window, cx),
             Act::LetItWait => {
-                self.needs_you.quota_seen.insert(id.to_owned());
+                self.needs_you.accept_quota(id);
                 self.keep_quota_seen();
                 self.settle_need(id, &choice, cx);
             }
@@ -818,9 +862,14 @@ impl AppModel {
     }
 
     /// The thing was answered here: it leaves at once, and the next one is lit.
-    fn settle_need(&mut self, id: &str, choice: &Choice, cx: &mut Context<Self>) {
+    pub(crate) fn settle_need(&mut self, id: &str, choice: &Choice, cx: &mut Context<Self>) {
+        // On the Home it is seen leaving, and it stays written under the queue (`R71`).
+        let told = self
+            .needs_you
+            .item(id)
+            .map(|item| (item.project_id.clone(), receipt(item, choice)));
         let state = &mut self.needs_you;
-        let text = state.item(id).map(|item| receipt(item, choice));
+        let text = told.as_ref().map(|(_, text)| text.clone());
         // The next question of the same batch takes the place of this one, under the same id.
         let goes_on = self.core.is_some()
             && matches!(
@@ -839,6 +888,11 @@ impl AppModel {
             cx.notify();
             return;
         }
+        self.leave_the_queue(id);
+        if let Some(item) = self.needs_you.item(id).cloned() {
+            crate::home_v4::demo::answered(self, &item, &choice.act, cx);
+        }
+        let state = &mut self.needs_you;
         let next = {
             let ids: Vec<&str> = state.waiting().map(|item| item.id.as_str()).collect();
             let after = state
@@ -872,9 +926,13 @@ impl AppModel {
         if let Some(text) = text {
             self.show_receipt(text, cx);
         }
+        if let Some((project, text)) = told {
+            self.note_resolved(&project, text);
+        }
         if answered {
             self.note_need_answered(id, cx);
         }
+        self.derive_home();
         self.scroll_to_lit();
         cx.notify();
     }
@@ -949,16 +1007,16 @@ impl AppModel {
         }
         // The way there is part of the visit: it does not end it.
         self.visit_opening = Some(Instant::now());
-        self.go_to_run_or_feature(&item, window, cx);
+        self.go_to_run_or_feature(&item, Some(window), cx);
         if here || self.workspace_backend.is_none() {
             self.visit_opening = None;
         }
     }
 
-    fn go_to_run_or_feature(
+    pub(crate) fn go_to_run_or_feature(
         &mut self,
         item: &NeedsYouItem,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let feature = match &item.need {
@@ -976,7 +1034,7 @@ impl AppModel {
                     &item.project_id,
                     SessionKind::Feature,
                     feature,
-                    Some(window),
+                    window,
                     cx,
                 );
             }
@@ -988,13 +1046,7 @@ impl AppModel {
             } else {
                 SessionKind::Pulsation
             };
-            self.open_sidebar_session(
-                &item.project_id,
-                kind,
-                run.execution_id.clone(),
-                Some(window),
-                cx,
-            );
+            self.open_sidebar_session(&item.project_id, kind, run.execution_id.clone(), window, cx);
         }
     }
 
@@ -1038,6 +1090,7 @@ impl AppModel {
     /// Gives the keyboard to what asked for it, once it is on screen.
     fn settle_needs_you_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_lit(window);
+        let on_home = self.active_view() == AppView::Home;
         let state = &mut self.needs_you;
         let Some(wanted) = state.take_focus.take() else {
             return;
@@ -1051,10 +1104,10 @@ impl AppModel {
             }
             return;
         }
-        if !state.open {
+        if !state.open && !on_home {
             return;
         }
-        if state.return_focus.is_none() && !state.focus.contains_focused(window, cx) {
+        if state.open && state.return_focus.is_none() && !state.focus.contains_focused(window, cx) {
             state.return_focus = window
                 .focused(cx)
                 .or_else(|| Some(self.shell_focus.clone()));

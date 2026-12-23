@@ -432,8 +432,7 @@ pub(crate) fn dock(
     let dragging = model.agent_dock.drag.is_some();
     // In the bottom padding of `shell-center`, which `agent_dock_inset` sizes: the sash (or
     // the strip's top gap) and the dock, 8 px above the status bar.
-    let alone = model.active_view() == AppView::Home
-        || crate::context_rail::effective_collapsed(model, window, cx).0;
+    let alone = crate::context_rail::effective_collapsed(model, window, cx).0;
     Some(
         div()
             .id("agent-dock-area")
