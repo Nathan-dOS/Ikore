@@ -424,3 +424,31 @@ fn the_minimized_bar_leaves_the_zoom_of_the_canvas_in_reach(cx: &mut TestAppCont
         "{bar:?} covers {zoom:?}"
     );
 }
+
+/// A bubble pulled out into a smaller window of its own shows the end of its conversation.
+#[gpui::test]
+fn a_window_pulled_out_opens_at_the_end(cx: &mut TestAppContext) {
+    use crate::companion_demo::{FIRST, SECOND, float, pull_out};
+    let (model, visual) = demo_tab(cx, |_, _| {});
+    model.update(visual, |model, cx| {
+        model.select_view(AppView::Agents, cx);
+        float(model, &[FIRST, SECOND], cx);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    model.update(visual, |model, cx| {
+        pull_out(model, FIRST);
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let field = visual
+        .debug_bounds("dock-composer-companion-ferro")
+        .expect("the field of the window");
+    let shortcut = visual
+        .debug_bounds("companion-shortcut:quota:ferro")
+        .expect("the shortcut");
+    assert!(
+        shortcut.bottom() <= field.top(),
+        "the end {shortcut:?} is below the field {field:?}"
+    );
+}

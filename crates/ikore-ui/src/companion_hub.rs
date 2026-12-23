@@ -669,7 +669,11 @@ impl AppModel {
             .iter()
             .filter_map(|window| {
                 let id = window.conversation_id.clone()?;
-                let end = self.companion_end(&id, cx)?;
+                let mut end = self.companion_end(&id, cx)?;
+                // A window of another size: pulled out of the row, or back into it.
+                if self.companion_dock.second.as_deref() == Some(window.key.as_str()) {
+                    end.push_str("|second");
+                }
                 Some((id, end))
             })
             .collect();
