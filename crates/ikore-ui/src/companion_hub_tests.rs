@@ -329,6 +329,15 @@ fn a_shortcut_asks_for_the_same_confirmation_as_the_card(cx: &mut TestAppContext
         assert_eq!(asking.item, "quota:ferro");
         assert!(asking.choice.confirm.is_some());
     });
+    // The question is under the card: the column goes to it.
+    let scroll = visual.debug_bounds("chat-messages-scroll").unwrap();
+    let card = visual
+        .debug_bounds("companion-shortcut:quota:ferro")
+        .unwrap();
+    assert!(
+        card.bottom() <= scroll.bottom(),
+        "the question {card:?} is below {scroll:?}"
+    );
 }
 
 /// The history of a run links to what was asked about it, and the link opens it (`N134`,

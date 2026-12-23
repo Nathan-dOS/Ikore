@@ -630,13 +630,30 @@ impl AppModel {
         }
     }
 
-    /// A conversation opens at its newest message and stays there as messages arrive.
+    /// The last thing at the end of a conversation: its newest message and, under it, the
+    /// question a shortcut is asking.
+    fn companion_end(&self, id: &str, cx: &gpui::App) -> Option<String> {
+        let message = self.chat.read(cx).messages_for(id).last()?.id.clone();
+        let asking = self.needs_you.asking.as_ref().filter(|asking| {
+            self.companion.summary(id).is_some_and(|summary| {
+                summary
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.need_id.as_deref() == Some(&asking.item))
+            })
+        });
+        Some(match asking {
+            Some(asking) => format!("{message}?{}", asking.item),
+            None => message,
+        })
+    }
+
+    /// A conversation opens at its newest message and stays there as messages arrive, and a
+    /// question asked in it is brought into view.
     fn follow_companion_replies(&mut self, tab: bool, cx: &gpui::App) {
-        let chat = self.chat.read(cx);
-        let last = |id: &str| chat.messages_for(id).last().map(|m| m.id.clone());
         if tab
             && let Some(id) = self.companion.selected.clone()
-            && let Some(last) = last(&id)
+            && let Some(last) = self.companion_end(&id, cx)
         {
             let now = Some((id, last));
             if self.companion.followed != now {
@@ -646,14 +663,18 @@ impl AppModel {
                 }
             }
         }
-        for window in &self.companion_dock.windows {
-            let Some(id) = &window.conversation_id else {
-                continue;
-            };
-            let Some(last) = last(id) else {
-                continue;
-            };
-            let (scroll, followed) = self.companion.float_scrolls.entry(id.clone()).or_default();
+        let ends: Vec<(String, String)> = self
+            .companion_dock
+            .windows
+            .iter()
+            .filter_map(|window| {
+                let id = window.conversation_id.clone()?;
+                let end = self.companion_end(&id, cx)?;
+                Some((id, end))
+            })
+            .collect();
+        for (id, last) in ends {
+            let (scroll, followed) = self.companion.float_scrolls.entry(id).or_default();
             if *followed != last {
                 *followed = last;
                 scroll.scroll_to_bottom();

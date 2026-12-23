@@ -32,7 +32,7 @@ A clean-context, read-only review of the diff returned 9 findings. All were conf
 | Cleanup fields of one project were saved on another. | The page forgets them when the project changes. |
 | An armed confirmation survived reopening Settings. | It is reset. |
 
-Using the app and reading the captures found more, all fixed: the window-wide focus layer took the focus of the screen under the Companion; the stop button disappeared while the next message was typed; the reading column did not grow with its text; a box of colour fringed the cards with a coloured edge; the line under the field broke its last mark alone; with the panel closed, the minimized bar covered the zoom of the canvas (`the_minimized_bar_leaves_the_zoom_of_the_canvas_in_reach`); the floating window did not follow the sheet (`F28-C4-4B-4e`).
+Using the app and reading the captures found more, all fixed: the window-wide focus layer took the focus of the screen under the Companion; the stop button disappeared while the next message was typed; the reading column did not grow with its text; a box of colour fringed the cards with a coloured edge; the line under the field broke its last mark alone; with the panel closed, the minimized bar covered the zoom of the canvas (`the_minimized_bar_leaves_the_zoom_of_the_canvas_in_reach`); the confirmation of a shortcut opened below the field, out of view (now the column goes to it, checked by `a_shortcut_asks_for_the_same_confirmation_as_the_card`); the floating window did not follow the sheet (`F28-C4-4B-4e`).
 
 ## Evidence
 
