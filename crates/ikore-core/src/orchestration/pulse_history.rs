@@ -246,7 +246,8 @@ fn read_pipeline_runs(
     let mut statement = db.prepare(
         "SELECT e.id, e.rowid, e.pipeline_id, json_extract(e.definition_json, '$.name') AS name,
                 e.branch, e.status, e.trigger_kind, e.origin, e.input_text, e.error,
-                e.created_at, e.finished_at,
+                e.created_at, COALESCE(e.finished_at,
+                  CASE WHEN e.status = 'interrupted' THEN e.updated_at END) AS finished_at,
                 EXISTS(SELECT 1 FROM pipeline_checkpoints c
                         WHERE c.execution_id = e.id AND c.state = 'pending')
                   AND COALESCE(json_extract(e.definition_json, '$.silent'), 0) = 0 AS needs_you,
@@ -265,7 +266,8 @@ fn read_pipeline_runs(
            LEFT JOIN pipeline_node_runs n ON n.id = l.parent_node_run_id
            LEFT JOIN pipeline_calls c ON c.id = l.parent_node_run_id AND l.kind = 'call'
            LEFT JOIN pipeline_trigger_outbox o ON o.id = e.trigger_key
-          WHERE e.project_id = ?1 AND (e.finished_at IS NULL OR e.finished_at >= ?2)
+          WHERE e.project_id = ?1 AND (e.finished_at >= ?2 OR (e.finished_at IS NULL
+                AND (e.status <> 'interrupted' OR e.updated_at >= ?2)))
           ORDER BY e.created_at DESC, e.rowid DESC LIMIT ?3",
     )?;
     let rows = statement
@@ -282,7 +284,13 @@ fn read_pipeline_runs(
             let from_pulsation: Option<String> = row
                 .get::<_, Option<String>>("from_pulsation")?
                 .or(row.get("payload_pulsation")?);
-            let origin = if let Some(run_id) = parent {
+            let trigger_kind: String = row.get("trigger_kind")?;
+            // One the developer ran again keeps where its message came from, but its cause is the
+            // developer, today: it begins a pulse of its own.
+            let again = trigger_kind == "rerun";
+            let origin = if again {
+                None
+            } else if let Some(run_id) = parent {
                 let link: String = row.get("link_kind")?;
                 let source: String = row.get("source_pipeline_id")?;
                 let answered =
@@ -324,7 +332,7 @@ fn read_pipeline_runs(
                     row.get("needs_you")?,
                     row.get("waits_for_quota")?,
                 ),
-                trigger_kind: row.get("trigger_kind")?,
+                trigger_kind,
                 background: row.get::<_, String>("origin")? == "background",
                 title: row
                     .get::<_, Option<String>>("input_text")?
@@ -469,6 +477,10 @@ fn read_nodes(
         let started: Option<String> = row.get("started_at")?;
         let finished: Option<String> = row.get("finished_at")?;
         agent.error = error.as_deref().and_then(first_line);
+        // What a new run took from an older one was done there, not here.
+        if status == "reused" {
+            continue;
+        }
         let Some(start_ms) = started.as_deref().and_then(ms) else {
             continue;
         };
@@ -687,7 +699,7 @@ fn read_tokens(db: &Connection, project_id: &str, runs: &mut Runs) -> Result<(),
         "SELECT n.execution_id, n.agent_id, SUM(u.total_tokens)
            FROM token_usage_records u
            JOIN pipeline_node_runs n ON n.terminal_run_id = u.source_id
-          WHERE u.source_kind = 'terminal_run' AND u.project_id = ?1
+          WHERE u.source_kind = 'terminal_run' AND u.project_id = ?1 AND n.status <> 'reused'
           GROUP BY 1, 2
          UNION ALL
          SELECT t.pulsation_id,

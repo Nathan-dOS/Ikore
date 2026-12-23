@@ -18,7 +18,7 @@ use super::map::MapHit;
 use super::nav::SEARCH_ROWS;
 use super::pen::Pen;
 use super::replay::{self, BAR_HEIGHT, Speed};
-use super::timeline::{Preset, clock, clock_seconds, when};
+use super::timeline::{Preset, between, clock, clock_seconds, when};
 use super::{Hover, Level, PulseView, sheet};
 use crate::app_model::AppModel;
 use crate::icons::Icon;
@@ -266,6 +266,19 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .justify_center()
         .gap(px(12.0))
         .child(crate::widgets::empty_panel(Icon::Activity, title, text))
+        .when(
+            state.error.is_none() && state.read.is_some() && !model.pulses_loading(),
+            |panel| {
+                panel.child(small_btn(
+                    "pulsations-start",
+                    "Start from tasks",
+                    ButtonVariant::Primary,
+                    true,
+                    cx,
+                    |model, _, cx| model.forge_action(crate::forge::ForgeAction::OpenBacklog, cx),
+                ))
+            },
+        )
         .when_some(state.error.clone(), |panel, error| {
             panel
                 .child(
@@ -931,11 +944,7 @@ fn time_box(model: &AppModel, window: &Window, cx: &mut Context<AppModel>) -> An
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.0))
                 .text_color(theme::text_subtle())
-                .child(format!(
-                    "{} – {}",
-                    when(goal.from as Ms, now),
-                    when(goal.to as Ms, now)
-                )),
+                .child(between(goal.from as Ms, goal.to as Ms, now)),
         )
         .child(info_tip(
             "pulsations-time",
@@ -1365,8 +1374,12 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
                 .iter()
                 .map(|run| pulses.runs[*run].agents().count())
                 .sum();
+            let agents = match agents {
+                1 => "1 agent".to_owned(),
+                many => format!("{many} agents"),
+            };
             lines.push((
-                format!("{agents} agents · {}", tokens(pulses.tokens_of(pulse))),
+                format!("{agents} · {}", tokens(pulses.tokens_of(pulse))),
                 muted,
             ));
             for run in pulse.runs.iter().map(|run| &pulses.runs[*run]) {
@@ -1717,9 +1730,13 @@ pub(crate) fn branch_filter(model: &AppModel, cx: &mut Context<AppModel>) -> Any
                 .child(chosen.unwrap_or_else(|| "Every branch".into())),
         )
         .child(icon(Icon::ChevronDown, px(11.0), ink))
-        .on_click(cx.listener(move |model, _, window, cx| {
-            model.open_select("pulsations-branch", bounds.get(), window, cx);
-        }))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if !crate::select_menu::released_key(event) {
+                    model.open_select("pulsations-branch", bounds.get(), window, cx);
+                }
+            }),
+        )
         .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
                 model.open_select("pulsations-branch", keyed.get(), window, cx);

@@ -408,3 +408,37 @@ fn the_window_leaves_old_runs_out_and_says_when_there_are_more() {
             .is_empty()
     );
 }
+
+/// A run the app left in the middle did not go on until now, and one the developer runs again is
+/// a cause of its own, whatever its message came from.
+#[test]
+fn an_interrupted_run_ended_and_a_rerun_begins_a_pulse_of_its_own() {
+    let fixture = Fixture::new();
+    fixture.run("parent", "build", "completed", 1, Some(4));
+    fixture.turn("parent", "first", 1, "completed", Some(1), Some(4));
+    for id in ["child", "again"] {
+        fixture.run(id, "review", "completed", 5, Some(8));
+        fixture.sql(
+            "INSERT INTO pipeline_execution_links(execution_id, parent_execution_id,
+                 parent_node_run_id, kind, source_pipeline_id, hop_count, created_at)
+             VALUES(?1, 'parent', 'parent-first-1', 'emit', 'build', 1, ?2)",
+            params![id, at(4)],
+        );
+    }
+    fixture.sql(
+        "UPDATE pipeline_executions SET trigger_kind = 'rerun' WHERE id = 'again'",
+        [],
+    );
+    fixture.turn("again", "first", 1, "reused", Some(1), Some(4));
+    fixture.run("left", "build", "interrupted", 10, None);
+    fixture.sql(
+        "UPDATE pipeline_executions SET updated_at = ?1 WHERE id = 'left'",
+        [at(12)],
+    );
+    let runs = fixture.history();
+    let run = |id: &str| runs.iter().find(|run| run.id == id).unwrap();
+    assert_eq!(run("child").origin.as_ref().unwrap().run_id, "parent");
+    assert_eq!(run("again").origin, None);
+    assert!(run("again").agents.is_empty(), "done in another run");
+    assert_eq!(run("left").end_ms, Some(minute(12)));
+}

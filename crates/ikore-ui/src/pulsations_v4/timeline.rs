@@ -322,6 +322,15 @@ pub(crate) fn when(at: Ms, now: Ms) -> String {
     }
 }
 
+/// A stretch of time, with the day of each end when they are not the same.
+pub(crate) fn between(from: Ms, to: Ms, now: Ms) -> String {
+    if day_start(from) == day_start(to) {
+        return format!("{} – {}", when(from, now), clock(to));
+    }
+    let day = |at| format!("{} {}", day_name(at, now), clock(at));
+    format!("{} – {}", day(from), day(to))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
     pub(crate) at: Ms,

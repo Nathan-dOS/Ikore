@@ -168,7 +168,8 @@ pub(crate) struct PulsationsV4 {
     pub(crate) pulses: Rc<Pulses>,
     /// What was read, kept to join it again when the pipelines change.
     pub(crate) read: Option<PulseHistory>,
-    lanes_of_read: Vec<Lane>,
+    /// The pipelines the runs were joined with, to know when they change.
+    joined_with: Vec<Lane>,
     pub(crate) project_id: Option<String>,
     load_task: Option<Task<()>>,
     load_again: bool,
@@ -189,6 +190,8 @@ pub(crate) struct PulsationsV4 {
     saved: Option<(timeline::Span, Option<String>)>,
     /// A run asked for from another screen, before it was read.
     pub(crate) wanted: Option<(String, Instant)>,
+    /// The tab it opens on, when it is not the one of the section.
+    pub(crate) wanted_tab: Option<SheetTab>,
     /// Where on the window the developer clicked to come here.
     pub(crate) came_from: Option<gpui::Point<Pixels>>,
     /// The chip that flies from there to the pulse.
@@ -208,6 +211,8 @@ pub(crate) struct PulsationsV4 {
     pub(crate) inside_camera: Camera,
     /// The stage the cameras were placed for.
     fitted: Point2,
+    /// The developer moved a camera: it stays where it was left.
+    by_hand: bool,
 
     pub(crate) hidden: HashSet<String>,
     pub(crate) filter: Filter,
@@ -220,6 +225,10 @@ pub(crate) struct PulsationsV4 {
     pub(crate) hover: Option<Hover>,
     hover_pulse: Option<(usize, Instant)>,
     pub(crate) pointer: Point2,
+    /// The pointer is over the stage.
+    over: bool,
+    /// What is drawn did not move under the pointer since `hover` was read.
+    still: bool,
     /// The pulse just closed, and since when it is lit.
     recent: Option<(String, Instant)>,
     pub(crate) drag: Option<Drag>,
@@ -229,7 +238,7 @@ pub(crate) struct PulsationsV4 {
     pub(crate) bar_pointer: Option<f32>,
     pub(crate) bar_held: bool,
     pub(crate) comets: Vec<Comet>,
-    story: Option<(String, usize, Rc<Vec<Moment>>)>,
+    story: Option<(String, Rc<Pulses>, Rc<Vec<Moment>>)>,
 
     pub(crate) folded: Rc<HashSet<String>>,
     pub(crate) trace_scroll: f32,
@@ -260,7 +269,7 @@ impl Default for PulsationsV4 {
         Self {
             pulses: Rc::default(),
             read: None,
-            lanes_of_read: Vec::new(),
+            joined_with: Vec::new(),
             project_id: None,
             load_task: None,
             load_again: false,
@@ -274,6 +283,7 @@ impl Default for PulsationsV4 {
             opening: None,
             saved: None,
             wanted: None,
+            wanted_tab: None,
             came_from: None,
             chip: None,
             time: TimeCamera::at(Preset::Week.span(now)),
@@ -287,6 +297,7 @@ impl Default for PulsationsV4 {
             file_task: None,
             inside_camera: Camera::default(),
             fitted: [0.0, 0.0],
+            by_hand: false,
             hidden: HashSet::new(),
             filter: Filter::default(),
             grid_branch: None,
@@ -297,6 +308,8 @@ impl Default for PulsationsV4 {
             hover: None,
             hover_pulse: None,
             pointer: [0.0, 0.0],
+            over: false,
+            still: true,
             recent: None,
             drag: None,
             agent: None,
@@ -385,15 +398,14 @@ impl PulsationsV4 {
             return Rc::default();
         };
         let root = &self.pulses.runs[pulse.root].data.id;
-        let version = Rc::as_ptr(&self.pulses) as usize;
         if let Some((known, seen, story)) = &self.story
             && known == root
-            && *seen == version
+            && Rc::ptr_eq(seen, &self.pulses)
         {
             return story.clone();
         }
         let story = Rc::new(self.pulses.pulse_story(pulse));
-        self.story = Some((root.clone(), version, story.clone()));
+        self.story = Some((root.clone(), self.pulses.clone(), story.clone()));
         story
     }
 

@@ -9,6 +9,7 @@ historical check applies to the source and environment identified in that report
 | Topic | Public reference |
 |---|---|
 | Feature 28 Sublayer 4E | [The Companion over every project, the floating chat, Settings, the reserve and latency](f28-4e-validation-2026-12-23.md) |
+| Feature 28 Sublayer 4D2 | [Pulsations as lanes, map, trace, replay and grid, the review of 4E and latency](f28-4d2-validation-2026-12-23.md) |
 | Feature 28 Sublayer 4C | [What needs you, the review by line, sounds, `ComponentTreeV1` and latency](f28-4c-validation-2026-12-22.md) |
 | Feature 28 Sublayers 4A and 4B, finish | [Review, corrections, visual finish and latency of the shell and the Pipelines screen](f28-4a-4b-finish-2026-12-22.md) |
 | Feature 28 Sublayer 4B | [Unified Pipelines screen, N303 thumbnails, Instructions editor + Skills Chest, F28-Q56/Q58, Visual QA, and ADR-039 scale validation](f28-4b-validation-2026-12-21.md) |

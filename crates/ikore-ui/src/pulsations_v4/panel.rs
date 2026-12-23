@@ -324,6 +324,24 @@ fn action(
 
 // ------------------------------------------------------------------ what waits
 
+/// Its place in the queue of the project and what it waits for.
+fn queue_words(model: &AppModel, run: &str, cx: &gpui::App) -> Option<String> {
+    let known = model.pulsations.read(cx);
+    let queue = &known.coordination.as_ref()?.queue;
+    let place = queue.iter().position(|place| place.pulsation_id == run)?;
+    let why = match queue[place].blocking_reason.as_deref() {
+        Some("waiting_for_base") => "waits for the base before it",
+        Some("waiting_for_user") => "waits for you",
+        Some("needs_review" | "legacy_owner_selection") => "waits for the review of the base",
+        Some("publishing") => "waits for the publications to be checked",
+        _ => "waits for its turn",
+    };
+    Some(match place {
+        0 => format!("First in the queue, {why}"),
+        place => format!("{} before it in the queue, {why}", place),
+    })
+}
+
 /// Who waits for the developer in a run, and since when.
 pub(crate) fn waiting_words(run: &Run, now: Ms) -> Option<String> {
     use ikore_core::persistence_service::WaitFor;
@@ -448,11 +466,19 @@ fn next_step(
 fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     let state = &model.pulsations_v4;
     let pulses = &state.pulses;
-    if pulses.runs.is_empty() {
-        return None;
-    }
     let now = state.now();
-    let project = model.open_project_name(cx).unwrap_or_default();
+    model.open_project_id(cx)?;
+    let project = model.open_project_name(cx);
+    let project = project.unwrap_or_else(|| "this project".into());
+    if pulses.runs.is_empty() {
+        // The stage says it and offers how to begin.
+        let nothing = meta("No run in the last 30 days");
+        let title = format!("What ran in {project}");
+        return state
+            .read
+            .is_some()
+            .then(|| head(project, None, title, vec![nothing], Vec::new()));
+    }
     let branch = state
         .filter
         .branch
@@ -526,7 +552,7 @@ fn all(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                 id: format!("pulse-now:{root}"),
                 mark: Some(mark(format!("pulse-now-{root}"), pulse.state)),
                 title: pulses.pulse_label(pulse),
-                about: about.map(|(_, text)| text),
+                about: queue_words(model, &root, cx).or(about.map(|(_, text)| text)),
                 end: Some(took(duration(now - pulse.start))),
                 selected: false,
             },
@@ -990,7 +1016,10 @@ fn run_line(model: &AppModel, index: usize, now: Ms, cx: &mut Context<AppModel>)
                 .and_then(|agent| from.agent(agent))
                 .map(|agent| agent.name.clone());
             match (origin.kind, who) {
-                (RunLinkKind::Consultation, Some(who)) => format!("a question of {who}"),
+                (RunLinkKind::Consultation, Some(who)) => match run.answers() {
+                    Some(asked) => format!("{who} asked {asked}"),
+                    None => format!("a question of {who}"),
+                },
                 (RunLinkKind::Call, Some(who)) => {
                     format!("called by {who}, and answered")
                 }
@@ -1053,6 +1082,7 @@ fn run_tab(model: &AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
     about.extend(run.data.branch.clone().map(meta));
     about.push(meta(length_words(run.data.start_ms, run.data.end_ms, now)));
     about.push(meta(tokens(run.tokens())));
+    about.extend(queue_words(model, &run.data.id, cx).map(meta));
     // ADR-036 M3: what it did is signed.
     let signed = model
         .pulsations

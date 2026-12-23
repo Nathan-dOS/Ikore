@@ -1271,9 +1271,13 @@ fn companion_scope_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElem
             px(11.0),
             theme::text_muted(),
         ))
-        .on_click(cx.listener(move |model, _, window, cx| {
-            model.open_select("companion-project-filter", bounds.get(), window, cx);
-        }))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if !crate::select_menu::released_key(event) {
+                    model.open_select("companion-project-filter", bounds.get(), window, cx);
+                }
+            }),
+        )
         .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
                 model.open_select("companion-project-filter", key_bounds.get(), window, cx);

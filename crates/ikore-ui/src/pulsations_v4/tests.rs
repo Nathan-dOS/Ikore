@@ -621,7 +621,71 @@ fn a_question_to_an_agent_is_not_a_column_of_the_grid() {
     let sent = asked
         .iter()
         .find(|moment| moment.kind == MomentKind::LinkFired);
-    assert_eq!(sent.unwrap().text, "The question went to Build #1");
+    assert_eq!(sent.unwrap().text, "The question went to Tester");
+}
+
+/// An agent that gives its place back while it waits for an answer goes on with the same round:
+/// only work that comes back to it is another one (`N72`, `N213`).
+#[test]
+fn a_turn_that_waited_for_an_answer_goes_on_with_its_round() {
+    let asked = agent(
+        "writer",
+        vec![
+            turn(0, Some(5), TurnEnd::Done),
+            turn(9, Some(12), TurnEnd::Done),
+            turn(20, Some(24), TurnEnd::Done),
+        ],
+        // The answer arrived, and the agent waited one more minute for a place.
+        vec![wait(5, Some(8), WaitFor::Call)],
+    );
+    assert_eq!(rounds(&asked, at(6)), 1);
+    assert_eq!(rounds(&asked, at(10)), 1);
+    assert_eq!(rounds(&asked, at(30)), 2, "the work came back to it");
+    let pulses = join(vec![run("root", "build", 0, Some(24), vec![asked])]);
+    let told: Vec<String> = pulses.story(0).into_iter().map(|told| told.text).collect();
+    assert_eq!(
+        told,
+        [
+            "Started by you",
+            "Writer asked and freed its place",
+            "The answer reached Writer",
+            "Writer finished (round 1 of 2)",
+            "Writer finished (round 2 of 2)",
+            "The run finished",
+        ]
+    );
+}
+
+/// A pause, a queue or a wait no agent shows is what the host said, from when it was asked; the
+/// past stays what the agents did.
+#[test]
+fn what_the_host_says_is_the_present_and_not_the_past() {
+    let between = |status| {
+        let mut run = run(
+            "root",
+            "build",
+            0,
+            None,
+            vec![agent(
+                "writer",
+                vec![turn(0, Some(8), TurnEnd::Done)],
+                vec![],
+            )],
+        );
+        run.status = status;
+        join(vec![run]).read_at(at(30))
+    };
+    for (status, state) in [
+        (SessionStatus::Queued, State::Queued),
+        (SessionStatus::WaitingQuota, State::WaitingQuota),
+        (SessionStatus::NeedsYou, State::NeedsYou),
+        (SessionStatus::Running, State::Running),
+    ] {
+        let pulses = between(status);
+        assert_eq!(pulses.runs[0].state_at(at(31)), state, "{status:?}");
+        assert_eq!(pulses.runs[0].state_at(at(4)), State::Running);
+        assert_eq!(pulses.runs[0].state_at(at(20)), State::Running);
+    }
 }
 
 // ------------------------------------------------------------------ the trace, the time, the filter

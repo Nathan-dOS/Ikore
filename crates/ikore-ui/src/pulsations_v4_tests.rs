@@ -25,11 +25,11 @@ impl Render for Screen {
     }
 }
 
-fn open<'a>(
-    cx: &'a mut TestAppContext,
+fn open(
+    cx: &mut TestAppContext,
     width: f32,
     height: f32,
-) -> (Entity<AppModel>, &'a mut VisualTestContext) {
+) -> (Entity<AppModel>, &mut VisualTestContext) {
     let (screen, visual) = cx.add_window_view(|_, cx| {
         let model = cx.new(AppModel::new_for_test);
         model.update(cx, |model, cx| {
@@ -549,4 +549,219 @@ fn a_new_reading_of_the_history_moves_nothing(cx: &mut TestAppContext) {
     });
     rest(&model, visual);
     assert_eq!(place(&model, visual), before);
+}
+
+/// A camera the developer moved stays where it was left while runs go on (the review of 4D2).
+#[gpui::test]
+fn a_new_reading_leaves_the_map_where_the_developer_put_it(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    let root = model.read_with(visual, |model, _| model.pulsations_v4.root_of(WAITING));
+    go(&model, visual, Level::Pulse(root.unwrap()));
+    let camera = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        model.read_with(visual, |model, _| model.pulsations_v4.map_camera)
+    };
+    let first = camera(&model, visual);
+    let stage = visual.debug_bounds("pulsations-stage").unwrap();
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: stage.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(200.0))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    let moved = camera(&model, visual);
+    assert_ne!(moved, first);
+    model.update(visual, |model, cx| {
+        let mut history = model.pulsations_v4.read.clone().unwrap();
+        history.runs[0].title = Some("Another title".into());
+        model.take_pulse_history(history, cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(camera(&model, visual), moved);
+}
+
+/// What was under the pointer is somewhere else when the time moves: the tip does not stay on it.
+#[gpui::test]
+fn the_tip_leaves_when_the_time_moves_under_a_still_pointer(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    let at = model.read_with(visual, |model, _| {
+        let state = &model.pulsations_v4;
+        let run = state
+            .pulses
+            .runs
+            .iter()
+            .find(|run| run.data.pipeline_id == "implementation")
+            .unwrap();
+        let place = state.lanes_layout().pulse_box(run, state.now()).unwrap();
+        let origin = state.bounds.get().origin;
+        origin + point(px(place.x + place.w * 0.5), px(place.y + place.h * 0.7))
+    });
+    visual.simulate_mouse_move(at, None, Modifiers::default());
+    visual.run_until_parked();
+    assert!(model.read_with(visual, |model, _| model.pulsations_v4.hover.is_some()));
+    click(visual, "pulsations-hour");
+    visual.simulate_mouse_move(at, None, Modifiers::default());
+    model.update(visual, |model, cx| {
+        model.pulsations_v4.hover = Some(crate::pulsations_v4::Hover::Run(0));
+        model.fly_to_preset(Some(crate::pulsations_v4::timeline::Preset::Week), cx);
+        model.zoom_time(0.2, Some(900.0), cx);
+    });
+    visual.run_until_parked();
+    rest(&model, visual);
+    let (hover, there) = model.read_with(visual, |model, _| {
+        let state = &model.pulsations_v4;
+        (state.hover.clone(), model.pulse_hit(state.pointer))
+    });
+    assert_eq!(
+        hover, there,
+        "the tip is about what is under the pointer now"
+    );
+}
+
+/// The key that chooses in a list goes up after the list gave the focus back: it must not open
+/// it again.
+#[gpui::test]
+fn choosing_a_branch_with_enter_closes_the_list(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        model.sky.reset_for_project(Some("pulse-project".into()));
+        model.sky.branch_switcher.inventory = Some(ikore_core::sky_ui::SkyBranchInventoryView {
+            current_branch: "main".into(),
+            local_branches: vec!["main".into()],
+            remote_branches: Vec::new(),
+            offers_new_branch: true,
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let opened = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        model.read_with(visual, |model, _| model.choice_menu.is_some())
+    };
+    click(visual, "pulsations-branch");
+    assert!(opened(&model, visual));
+    visual.simulate_keystrokes("down");
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+    visual.run_until_parked();
+    assert!(!opened(&model, visual), "the list closed and stays closed");
+    model.read_with(visual, |model, _| {
+        assert!(model.pulsations_v4.filter.branch.is_some());
+    });
+}
+
+/// A real project, with no demonstration under it.
+fn real<'a>(cx: &'a mut TestAppContext) -> (Entity<AppModel>, &'a mut VisualTestContext) {
+    let (screen, visual) = cx.add_window_view(|_, cx| Screen(cx.new(crate::layout_tests::fixture)));
+    let model = screen.read_with(visual, |screen, _| screen.0.clone());
+    visual.simulate_resize(size(px(1440.0), px(900.0)));
+    (model, visual)
+}
+
+/// `Ctrl+Enter` decides a checkpoint only with its review in front, not from the lanes.
+#[gpui::test]
+fn the_primary_step_decides_only_what_is_in_front(cx: &mut TestAppContext) {
+    use ikore_core::persistence_service::{HitlCheckpoint, PulsationStatus};
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = real(cx);
+    model.update(visual, |model, cx| {
+        model.pulsations.update(cx, |state, _| {
+            state.pulsations[0].status = PulsationStatus::Checkpoint;
+            state.hitl_checkpoints = vec![HitlCheckpoint {
+                pulsation_id: state.pulsations[0].id.clone(),
+                checkpoint_id: "checkpoint".into(),
+                state_version: 1,
+            }];
+            state.detail_section = crate::pulsations::PulsationDetailSection::Review;
+        });
+        model.select_view(AppView::Pulsations, cx);
+    });
+    visual.run_until_parked();
+    let step = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        model.read_with(visual, |model, cx| crate::flow::next_steps(model, cx)[0].id)
+    };
+    assert_eq!(level(&model, visual), Level::Lanes);
+    assert_eq!(step(&model, visual), "flow-review-now");
+    model.update(visual, |model, cx| {
+        model.open_active_run_for_test(cx);
+        model.select_sheet_tab(SheetTab::Review, cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(step(&model, visual), "flow-hitl-approve");
+    model.update(visual, |model, cx| {
+        model.select_sheet_tab(SheetTab::History, cx)
+    });
+    visual.run_until_parked();
+    assert_ne!(step(&model, visual), "flow-hitl-approve");
+}
+
+/// What the core leaves out stays out, except what is in the queue or was asked for.
+#[gpui::test]
+fn only_what_the_screen_still_needs_is_added_to_the_history(cx: &mut TestAppContext) {
+    use ikore_core::persistence_service::PulsationStatus;
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = real(cx);
+    let old = "2026-01-01T00:00:00Z";
+    model.update(visual, |model, cx| {
+        model.pulsations.update(cx, |state, _| {
+            for (pulsation, status) in state
+                .pulsations
+                .iter_mut()
+                .zip([PulsationStatus::Idle, PulsationStatus::Done])
+            {
+                pulsation.status = status;
+                pulsation.created_at = old.into();
+                pulsation.updated_at = old.into();
+            }
+        });
+        model.select_view(AppView::Pulsations, cx);
+        model.join_pulses(cx);
+        assert!(model.pulsations_v4.pulses.runs.is_empty());
+        // One that is asked for opens, however old it is.
+        let id = model.pulsations.read(cx).pulsations[1].id.clone();
+        model.want_run_in_pulsations(&id);
+        cx.notify();
+    });
+    rest(&model, visual);
+    let ended = model.read_with(visual, |model, cx| {
+        model.pulsations.read(cx).pulsations[1].id.clone()
+    });
+    assert_eq!(level(&model, visual), Level::Inside(ended));
+}
+
+/// Another project starts with its own history, and the search field stays on the line.
+#[gpui::test]
+fn another_project_never_shows_what_ran_in_the_last_one(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        model.pulsations_v4.demo = false;
+        model.workspace.update(cx, |workspace, _| {
+            workspace.project_id = Some("another".into());
+        });
+        assert!(!model.pulsations_v4.pulses.runs.is_empty());
+        model.own_pulses(cx);
+        let state = &model.pulsations_v4;
+        assert!(state.pulses.runs.is_empty() && state.read.is_none());
+        assert_eq!(state.project_id.as_deref(), Some("another"));
+        assert!(state.search.is_some());
+    });
+}
+
+/// A project where nothing ran says so and offers how to begin.
+#[gpui::test]
+fn a_project_without_runs_offers_the_tasks(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        model.take_pulse_history(Default::default(), cx);
+    });
+    rest(&model, visual);
+    click(visual, "pulsations-start");
+    assert_eq!(
+        model.read_with(visual, |model, _| model.active_view()),
+        AppView::Forge
+    );
 }

@@ -2,7 +2,7 @@
 //! keyboard do. Everything here only looks: the decisions still belong to the panels the app
 //! already has.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use ikore_core::persistence_service::{
 };
 
 use super::grid::{self, GridHit};
-use super::history::{DAY, Lane, Ms, Pulses, order_lanes};
+use super::history::{DAY, Lane, MINUTE, Ms, Pulses, order_lanes};
 use super::inside::Drawing;
 use super::map::{GAP, Map, MapHit, MapTile};
 use super::stage::{APPROACH, Go, Move, Turn};
@@ -37,6 +37,8 @@ const STALE_AFTER: Duration = Duration::from_secs(15);
 /// The soft beat of what is alive, and the slow tick that moves `now` when nothing is.
 const BEAT_TICK: Duration = Duration::from_millis(50);
 const QUIET_TICK: Duration = Duration::from_secs(5);
+/// A pulsation younger than this may not have been read yet.
+const JUST_CREATED: Ms = 2 * MINUTE;
 /// A run asked for longer ago than this is no longer where the developer is going.
 const WANTED_FOR: Duration = Duration::from_secs(2);
 const DRAG_THRESHOLD: f32 = 4.0;
@@ -123,10 +125,11 @@ impl PulsationsV4 {
             }
         }
         history.runs.sort_by_key(|run| run.start_ms);
-        self.lanes_of_read.clone_from(&lanes);
-        self.pulses = Rc::new(Pulses::new(history, lanes));
+        self.joined_with.clone_from(&lanes);
+        self.pulses = Rc::new(Pulses::new(history, lanes).read_at(self.now()));
         self.hover = None;
         self.hover_pulse = None;
+        self.still = false;
         let gone = |id: &String| self.pulses.run_by_id(id).is_none();
         let lost = match &self.level {
             Level::Inside(id) | Level::Pulse(id) => gone(id),
@@ -225,6 +228,10 @@ impl PulsationsV4 {
         self.hover = None;
         self.hover_pulse = None;
         self.drag = None;
+        self.still = false;
+        // The bar of the level that leaves has nobody over it any more.
+        self.bar_pointer = None;
+        self.bar_held = false;
         self.comets.clear();
         // A screen that was never painted has nowhere to come from.
         if self.size()[0] > 1.0 {
@@ -410,6 +417,7 @@ impl PulsationsV4 {
     pub(crate) fn fit(&mut self) {
         let size = self.size();
         self.fitted = size;
+        self.by_hand = false;
         if size[0] <= 1.0 {
             return;
         }
@@ -474,27 +482,44 @@ impl AppModel {
         self.core.clone().filter(|_| !self.pulsations_v4.demo)
     }
 
+    /// Another project is open: what was on screen is not its own.
+    pub(crate) fn own_pulses(&mut self, cx: &mut Context<Self>) {
+        let project = self.open_project_id(cx);
+        let state = &mut self.pulsations_v4;
+        if state.project_id == project || state.demo {
+            return;
+        }
+        *state = PulsationsV4 {
+            project_id: project,
+            pulse_view: state.pulse_view,
+            bounds: state.bounds.clone(),
+            bar_bounds: state.bar_bounds.clone(),
+            branch_anchor: state.branch_anchor.clone(),
+            wanted: state.wanted.take(),
+            wanted_tab: state.wanted_tab.take(),
+            came_from: state.came_from.take(),
+            tick_scheduled: state.tick_scheduled,
+            ..Default::default()
+        };
+        // What was typed was about the other project; the field stays.
+        self.ensure_pulse_search(cx);
+    }
+
+    /// The review of a pulsation is what the developer has in front.
+    pub(crate) fn reads_the_review(&self, cx: &gpui::App) -> bool {
+        self.pulsations_v4.sheet_tab == SheetTab::Review && self.inside_implementation(cx)
+    }
+
     /// Reads what ran again, off the interface thread. A refresh asked for while one runs is
     /// done once, after it.
     pub(crate) fn refresh_pulse_history(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.read_ui_preference(PulseView::PREFERENCE)
-            && self.pulsations_v4.loaded_at.is_none()
+        if self.pulsations_v4.loaded_at.is_none()
+            && let Some(view) = self.read_ui_preference(PulseView::PREFERENCE)
         {
             self.pulsations_v4.pulse_view = PulseView::from_id(&view);
         }
+        self.own_pulses(cx);
         let project = self.open_project_id(cx);
-        if self.pulsations_v4.project_id != project && !self.pulsations_v4.demo {
-            // Another project: what was on screen is not its own.
-            self.pulsations_v4 = PulsationsV4 {
-                project_id: project.clone(),
-                pulse_view: self.pulsations_v4.pulse_view,
-                bounds: self.pulsations_v4.bounds.clone(),
-                bar_bounds: self.pulsations_v4.bar_bounds.clone(),
-                branch_anchor: self.pulsations_v4.branch_anchor.clone(),
-                wanted: self.pulsations_v4.wanted.take(),
-                ..Default::default()
-            };
-        }
         let (Some(core), Some(project_id)) = (self.pulsations_core(), project) else {
             self.join_pulses(cx);
             return;
@@ -539,15 +564,27 @@ impl AppModel {
 
     pub(crate) fn take_pulse_history(&mut self, history: PulseHistory, cx: &mut Context<Self>) {
         // The same runs are the same drawing: nothing under the pointer changes for them.
-        if self.pulsations_v4.read.as_ref() == Some(&history) {
+        if self.pulsations_v4.read.as_ref() == Some(&history) && !self.pipelines_moved() {
             return;
         }
         self.pulsations_v4.read = Some(history);
         self.join_pulses(cx);
     }
 
-    /// Joins the runs with the pipelines the project has now, in the order of their links.
-    pub(crate) fn join_pulses(&mut self, cx: &mut Context<Self>) {
+    /// A pipeline changed its name, its agents, its place or its connections since the runs were
+    /// joined with it.
+    fn pipelines_moved(&self) -> bool {
+        let map = &self.pulsations_v4.map;
+        let rects = self.pipelines_v4.tile_rects();
+        self.pulse_lanes() != self.pulsations_v4.joined_with
+            || rects.len() != map.tiles.len()
+            || map.tiles.iter().any(|tile| {
+                rects.get(&tile.id).map(|rect| snug_tile(*rect, GAP)) != Some(tile.rect)
+            })
+    }
+
+    /// The pipelines of the project as lanes, in the order of their connections.
+    fn pulse_lanes(&self) -> Vec<Lane> {
         let tiles = &self.pipelines_v4.tiles;
         let mut lanes: Vec<Lane> = tiles
             .iter()
@@ -572,22 +609,53 @@ impl AppModel {
             .map(|arrow| (arrow.from_pipeline_id.clone(), arrow.to_pipeline_id.clone()))
             .collect();
         order_lanes(&mut lanes, &links);
-        let now = self.pulsations_v4.now();
-        let extra = if self.pulsations_v4.demo {
-            Vec::new()
-        } else {
-            self.pulsations
-                .read(cx)
-                .pulsations
-                .iter()
-                .map(|pulsation| known_run(pulsation, now))
-                .collect()
-        };
+        lanes
+    }
+
+    /// Joins the runs with the pipelines the project has now.
+    pub(crate) fn join_pulses(&mut self, cx: &mut Context<Self>) {
+        let lanes = self.pulse_lanes();
+        let extra = self.runs_not_read(cx);
+        let had = self.pulsations_v4.map.tiles.len();
         self.pulsations_v4.join(lanes, extra);
         self.place_pulse_map();
         self.pulsations_v4.place(Instant::now());
-        self.pulsations_v4.fit();
+        // A camera the developer moved stays, unless what it looks at is another map.
+        if !self.pulsations_v4.by_hand || had != self.pulsations_v4.map.tiles.len() {
+            self.pulsations_v4.fit();
+        }
         cx.notify();
+    }
+
+    /// The pulsations the history does not have and the screen still needs: those in the queue,
+    /// one that was just created and the one the developer asked for.
+    fn runs_not_read(&self, cx: &gpui::App) -> Vec<RunHistory> {
+        let state = &self.pulsations_v4;
+        if state.demo {
+            return Vec::new();
+        }
+        let now = state.now();
+        let known = self.pulsations.read(cx);
+        let queue = known.coordination.iter().flat_map(|seen| &seen.queue);
+        let queue: HashMap<&str, u64> = queue
+            .map(|place| (place.pulsation_id.as_str(), place.sequence))
+            .collect();
+        let asked = state.wanted.as_ref().map(|(id, _)| id);
+        let at = match &state.level {
+            Level::Pulse(id) | Level::Inside(id) => Some(id),
+            Level::Lanes | Level::Grid(_) => None,
+        };
+        let runs = known.pulsations.iter().filter_map(|pulsation| {
+            let mut run = known_run(pulsation, now);
+            let id = Some(&run.id);
+            let place = queue.get(run.id.as_str());
+            let new = run.end_ms.is_none()
+                && pulsation.status != PulsationStatus::Idle
+                && now - run.start_ms < JUST_CREATED;
+            run.number = place.copied().unwrap_or_default();
+            (place.is_some() || new || id == asked || id == at).then_some(run)
+        });
+        runs.collect()
     }
 
     /// The map keeps the places the `Pipelines` screen gives (`N182`), with the connections the
@@ -664,7 +732,17 @@ impl AppModel {
             self.refresh_pipelines_v4(cx);
         }
         self.refresh_pulse_history(cx);
+        if self.pulsations_v4.read.is_some() && self.pipelines_moved() {
+            self.join_pulses(cx);
+        }
         self.pulsations_v4.seen_section = self.pulsations.read(cx).detail_section;
+    }
+
+    /// A pulsation chosen where the base is reviewed: that question is on the tab of the report,
+    /// and it stays in front.
+    pub(crate) fn choose_run_to_resume(&mut self, id: String, cx: &mut Context<Self>) {
+        self.pulsations_v4.wanted_tab = Some(SheetTab::Report);
+        self.select_pulsation(id, cx);
     }
 
     /// Another screen, the sidebar or a notice asked for a run.
@@ -685,18 +763,37 @@ impl AppModel {
         if let Some((id, asked)) = self.pulsations_v4.wanted.take()
             && asked.elapsed() < WANTED_FOR + Duration::from_secs(8)
         {
-            let known = self.pulsations_v4.pulses.run_by_id(&id);
+            let mut known = self.pulsations_v4.pulses.run_by_id(&id);
+            let listed = |id: &str, model: &Self, cx: &gpui::App| {
+                let all = &model.pulsations.read(cx).pulsations;
+                all.iter().any(|pulsation| pulsation.id == id)
+            };
+            if known.is_none() && listed(&id, self, cx) {
+                // One older than what was read: it still opens, with what the app knows of it.
+                self.pulsations_v4.wanted = Some((id.clone(), asked));
+                self.join_pulses(cx);
+                self.pulsations_v4.wanted = None;
+                known = self.pulsations_v4.pulses.run_by_id(&id);
+            }
             let from = self.pulsations_v4.came_from.take_if(|_| known.is_some());
             if let (Some(run), Some(from)) = (known, from) {
                 self.fly_chip(run, from, at);
             } else if known.is_some() {
                 let section = self.pulsations.read(cx).detail_section;
-                self.pulsations_v4.sheet_tab = tab_of(section);
+                let tab = self.pulsations_v4.wanted_tab.take();
+                self.pulsations_v4.sheet_tab = tab.unwrap_or_else(|| tab_of(section));
                 self.pulsations_v4.seen_section = section;
                 self.go_in_pulsations(Level::Inside(id), cx);
             } else if self.pulsations_v4.load_task.is_some() || asked.elapsed() < WANTED_FOR {
                 // Its history is still being read, or its project is still opening.
                 self.pulsations_v4.wanted = Some((id, asked));
+            } else if self.pulsations_v4.read.is_some() {
+                self.pulsations_v4.wanted_tab = None;
+                self.push_header_notice(
+                    crate::session::HeaderNoticeKind::Notice,
+                    "That run is older than what Pulsations shows.",
+                    cx,
+                );
             }
         }
         if let Some(chip) = self
@@ -722,6 +819,23 @@ impl AppModel {
             state.fit();
         }
         let more = state.advance(at) || state.chip.is_some();
+        // The time went on under a still pointer: what was there is somewhere else now.
+        if state.drag.is_none() && state.opening.is_none() {
+            if state.time.moving() {
+                state.still = false;
+                if matches!(state.hover, Some(Hover::Run(_))) {
+                    state.hover = None;
+                    state.hover_pulse = None;
+                }
+            } else if !state.still && state.settled() {
+                state.still = true;
+                if state.over {
+                    let hover = self.pulse_hit(self.pulsations_v4.pointer);
+                    self.take_hover(hover, cx);
+                }
+            }
+        }
+        let state = &mut self.pulsations_v4;
         if more || !state.settled() {
             window.request_animation_frame();
         } else {
@@ -826,6 +940,7 @@ impl AppModel {
         if state.level == Level::Inside(id.to_owned()) {
             let size = state.size();
             if size[0] > 1.0
+                && !state.by_hand
                 && let Some(drawing) = state.drawings.get(id)
             {
                 state.inside_camera = drawing.camera(size[0], state.open_height());
@@ -1240,7 +1355,12 @@ impl AppModel {
     pub(crate) fn point_at_pulses(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let at = self.pulse_point(position);
         self.pulsations_v4.pointer = at;
+        self.pulsations_v4.over = true;
         let hover = self.pulse_hit(at);
+        self.take_hover(hover, cx);
+    }
+
+    fn take_hover(&mut self, hover: Option<Hover>, cx: &mut Context<Self>) {
         if hover == self.pulsations_v4.hover {
             // The tip follows the pointer.
             if hover.is_some() {
@@ -1262,6 +1382,7 @@ impl AppModel {
 
     pub(crate) fn leave_pulses(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.pulsations_v4;
+        state.over = false;
         if state.drag.is_none() && state.hover.take().is_some() {
             state.hover_pulse = None;
             cx.notify();
@@ -1350,6 +1471,7 @@ impl AppModel {
                         y: camera.y + at[1] - start[1],
                         k: camera.k,
                     };
+                    state.by_hand = true;
                     if matches!(state.level, Level::Inside(_)) {
                         state.inside_camera = held;
                     } else {
@@ -1536,6 +1658,7 @@ impl AppModel {
                 let factor = (down * 0.0018).exp();
                 let factor = (camera.k * factor).clamp(0.25, 2.4) / camera.k;
                 *camera = camera.zoomed_at(factor, at);
+                state.by_hand = true;
             }
             Level::Grid(_) => {}
         }
@@ -1607,8 +1730,10 @@ impl AppModel {
             bounds: self.pulsations_v4.bounds.clone(),
             bar_bounds: self.pulsations_v4.bar_bounds.clone(),
             branch_anchor: self.pulsations_v4.branch_anchor.clone(),
+            tick_scheduled: self.pulsations_v4.tick_scheduled,
             ..Default::default()
         };
+        self.ensure_pulse_search(cx);
         let now = self.pulsations_v4.now();
         self.take_pulse_history(super::demo::history(now, large), cx);
     }
@@ -1658,11 +1783,12 @@ impl AppModel {
     /// Inside the run of the active pulsation, on the section the model is at, with nothing
     /// still on its way.
     pub(crate) fn open_active_run_for_test(&mut self, cx: &mut Context<Self>) {
-        self.join_pulses(cx);
         let Some(id) = self.pulsations.read(cx).active_id() else {
             return;
         };
         let section = self.pulsations.read(cx).detail_section;
+        self.pulsations_v4.wanted = Some((id.clone(), Instant::now()));
+        self.join_pulses(cx);
         let state = &mut self.pulsations_v4;
         state.seen_section = section;
         state.sheet_tab = match tab_of(section) {

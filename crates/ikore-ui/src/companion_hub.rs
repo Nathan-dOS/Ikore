@@ -18,7 +18,7 @@ use ikore_core::companion_reach::{
     MessageMatch, ReachProject,
 };
 use ikore_core::orchestration::decisions::PendingDecisionKind;
-use ikore_core::persistence_service::{Need, NeedsYouItem};
+use ikore_core::persistence_service::{Need, NeedsYouItem, SessionKind};
 
 use crate::app_model::{AppModel, AppView};
 use crate::text_input::NativeTextInput;
@@ -1055,11 +1055,7 @@ impl AppModel {
             // The place says `Pulsations`, and that screen has every run, also the old ones the
             // list of projects no longer shows.
             EvidenceKind::Pulsation => {
-                if !here && !self.switch_to_project(&project, cx) {
-                    return;
-                }
-                self.want_run_in_pulsations(&subject);
-                self.select_view(AppView::Pulsations, cx);
+                self.open_sidebar_session(&project, SessionKind::Pulsation, subject, None, cx);
             }
             EvidenceKind::Logs => {
                 if !here && !self.switch_to_project(&project, cx) {

@@ -772,7 +772,7 @@ fn coordination_panel(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElemen
                 let id=p.id.clone();
                 div().id(gpui::SharedString::from(format!("resume:{}",p.id))).mt_2().p_2().rounded_md()
                     .bg(if active.as_deref()==Some(p.id.as_str()) {theme::accent_soft()} else {theme::surface_raised()})
-                    .cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.select_pulsation(id.clone(),cx)))
+                    .cursor_pointer().on_click(cx.listener(move |m,_,_,cx| m.choose_run_to_resume(id.clone(),cx)))
                     .child(format!("Resume: {} · {}",p.feature_name,stage_label(p.stage)))
             }))
             .children(snapshot.publications.into_iter().map(|p| {

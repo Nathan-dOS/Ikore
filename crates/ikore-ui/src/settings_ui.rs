@@ -341,9 +341,13 @@ pub(crate) fn select(
             control
                 .cursor_pointer()
                 .hover(|style| style.border_color(theme::accent()))
-                .on_click(cx.listener(move |model, _, window, cx| {
-                    model.open_select(&id, bounds.get(), window, cx);
-                }))
+                .on_click(
+                    cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                        if !crate::select_menu::released_key(event) {
+                            model.open_select(&id, bounds.get(), window, cx);
+                        }
+                    }),
+                )
                 .on_key_down(
                     cx.listener(move |model, event: &gpui::KeyDownEvent, window, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {

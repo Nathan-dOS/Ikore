@@ -9352,8 +9352,11 @@ impl AppModel {
             }
             AppView::Logs => self.refresh_logs(cx),
             AppView::Home => self.refresh_home_stats(true, cx),
+            AppView::Pulsations => self.open_pulsations_screen(cx),
             _ => {}
         }
+        // What the last project ran is not this one's, whatever screen is open.
+        self.own_pulses(cx);
         if active_view != AppView::Agents {
             self.refresh_agents_quiet(cx);
         }

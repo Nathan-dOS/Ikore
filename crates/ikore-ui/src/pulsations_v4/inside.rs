@@ -4,7 +4,7 @@
 
 use ikore_contracts::pipeline_file::{LinkKind, PipelineFileV1};
 
-use super::history::{Ms, Run, State, agent_at, duration, first_start, last_end};
+use super::history::{Ms, Run, State, agent_at, duration, first_start, last_end, rounds};
 use super::lanes::ink_of;
 use super::map::letters;
 use super::pen::{Align, Ink, Pen};
@@ -298,7 +298,7 @@ pub(crate) fn paint(pen: &mut Pen<'_>, drawing: &Drawing, camera: Camera, look: 
                         .any(|wait| wait.wait == WaitFor::Call && wait.start_ms <= look.at)
                 }),
                 Tie::Return => agent.is_some_and(|agent| {
-                    agent.turns.len() > 1 && agent_at(agent, look.at) != State::Idle
+                    rounds(agent, look.at) > 1 && agent_at(agent, look.at) != State::Idle
                 }),
                 Tie::Forward => agent.is_some_and(|agent| {
                     last_end(agent).is_some_and(|end| end <= look.at)
@@ -444,12 +444,8 @@ pub(crate) fn paint_block(
             let left = rect.x + side + square + 5.0;
             let small = letters(11.0 * k).max(10.0);
             let mut room = rect.right() - side - left;
-            // A second turn is the news of a block: it goes on the right (`N220`).
-            let turns = agent.map_or(0, |agent| {
-                let began =
-                    |turn: &&ikore_core::persistence_service::AgentTurn| turn.start_ms <= look.at;
-                agent.turns.iter().filter(began).count()
-            });
+            // A second round is the news of a block: it goes on the right (`N220`).
+            let turns = agent.map_or(0, |agent| rounds(agent, look.at));
             if turns > 1 {
                 let ink = Ink::new(small, theme::needs()).strong();
                 let at = [rect.right() - side, first];

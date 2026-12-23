@@ -180,7 +180,12 @@ impl PulsationsV4 {
 
     /// Something is alive on screen, so it needs a soft tick without a frame for each beat.
     pub(crate) fn beats(&self) -> bool {
-        self.pulses.live()
+        let mut open = self
+            .pulses
+            .runs
+            .iter()
+            .filter(|run| run.data.end_ms.is_none());
+        open.any(|run| run.state().live())
     }
 
     pub(crate) fn lanes_layout(&self) -> lanes::Layout {

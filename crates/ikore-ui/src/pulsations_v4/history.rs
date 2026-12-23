@@ -120,6 +120,8 @@ pub(crate) struct Run {
     pub(crate) order: usize,
     /// When the pulse goes up, and to what: one step for each agent that began (`R22`).
     steps: Vec<(Ms, u32)>,
+    /// When the host was asked: from here on its word counts.
+    read_ms: Ms,
 }
 
 /// Everything one trigger caused (`N203`): a run and, in a chain, those it started.
@@ -217,6 +219,11 @@ impl Run {
         format!("{} #{}", self.data.pipeline_name, self.data.number)
     }
 
+    /// The agent a question went to: the only one its run has.
+    pub(crate) fn answers(&self) -> Option<&str> {
+        self.agents().next().map(|agent| agent.name.as_str())
+    }
+
     pub(crate) fn end_or(&self, now: Ms) -> Ms {
         self.data.end_ms.unwrap_or(now).max(self.data.start_ms)
     }
@@ -254,6 +261,11 @@ impl Run {
         if self.data.end_ms.is_some_and(|end| t >= end) {
             return State::of_status(self.data.status);
         }
+        // A pause, a queue or a wait that no agent shows: only the host knows it, and only now.
+        let told = self.state();
+        if self.data.end_ms.is_none() && t >= self.read_ms && told != State::Running {
+            return told;
+        }
         let began = |agent: &&AgentHistory| first_start(agent).is_some_and(|first| first <= t);
         if !self.data.agents.iter().any(|agent| began(&agent)) {
             return State::Queued;
@@ -288,6 +300,26 @@ impl Run {
             _ => "an event",
         }
     }
+}
+
+/// How many rounds of an agent began until a moment. A turn that goes on after an answer or the
+/// quota is the same round: the agent only gave its place back while it waited (`N72`).
+pub(crate) fn rounds(agent: &AgentHistory, until: Ms) -> usize {
+    let goes_on = |index: usize| {
+        let Some(before) = index.checked_sub(1).map(|before| &agent.turns[before]) else {
+            return false;
+        };
+        let left = before.end_ms.unwrap_or(before.start_ms);
+        let back = agent.turns[index].start_ms;
+        agent.waits.iter().any(|wait| {
+            wait.wait != WaitFor::Review
+                && (left - TOGETHER..=back).contains(&wait.start_ms)
+                && wait.end_ms.is_none_or(|end| end <= back + TOGETHER)
+        })
+    };
+    (0..agent.turns.len())
+        .filter(|index| agent.turns[*index].start_ms <= until && !goes_on(*index))
+        .count()
 }
 
 fn steps_of(run: &RunHistory) -> Vec<(Ms, u32)> {
@@ -344,6 +376,7 @@ impl Pulses {
                 children: Vec::new(),
                 pulse: 0,
                 order: 0,
+                read_ms: Ms::MAX,
             });
         }
         let index: HashMap<String, usize> = runs
@@ -373,6 +406,14 @@ impl Pulses {
         };
         found.join();
         found
+    }
+
+    /// When the host was asked for these runs.
+    pub(crate) fn read_at(mut self, now: Ms) -> Self {
+        for run in &mut self.runs {
+            run.read_ms = now;
+        }
+        self
     }
 
     fn join(&mut self) {
@@ -461,11 +502,6 @@ impl Pulses {
 
     pub(crate) fn start(&self) -> Option<Ms> {
         self.runs.iter().map(|run| run.data.start_ms).min()
-    }
-
-    /// Something still runs or waits, so the screen moves by itself.
-    pub(crate) fn live(&self) -> bool {
-        self.runs.iter().any(|run| run.data.end_ms.is_none())
     }
 
     /// Every connection seen between two lanes, once.
@@ -668,7 +704,8 @@ impl Pulses {
         for agent in &data.agents {
             let name = &agent.name;
             let turns = agent.turns.len();
-            for (round, turn) in agent.turns.iter().enumerate() {
+            let whole = rounds(agent, Ms::MAX);
+            for (index, turn) in agent.turns.iter().enumerate() {
                 let Some(end) = turn.end_ms else {
                     push(
                         turn.start_ms,
@@ -681,9 +718,16 @@ impl Pulses {
                     );
                     continue;
                 };
-                let last = round + 1 == turns;
-                let ordinal = if turns > 1 {
-                    format!(" (round {} of {turns})", round + 1)
+                // It gave its place back to wait: the line of the wait tells it.
+                let paused = agent.waits.iter().any(|wait| {
+                    wait.wait != WaitFor::Review && (wait.start_ms - end).abs() <= TOGETHER
+                });
+                if paused {
+                    continue;
+                }
+                let last = index + 1 == turns;
+                let ordinal = if whole > 1 {
+                    format!(" (round {} of {whole})", rounds(agent, turn.start_ms))
                 } else {
                     String::new()
                 };
@@ -804,10 +848,13 @@ impl Pulses {
             let Some(origin) = &other.data.origin else {
                 continue;
             };
-            let kind = match origin.kind {
-                RunLinkKind::Consultation => "The question went to",
-                RunLinkKind::Call => "It called",
-                RunLinkKind::Emit => "It started",
+            let text = match (origin.kind, other.answers()) {
+                (RunLinkKind::Consultation, Some(who)) => format!("The question went to {who}"),
+                (RunLinkKind::Consultation, None) => {
+                    format!("The question went to {}", other.label())
+                }
+                (RunLinkKind::Call, _) => format!("It called {}", other.label()),
+                (RunLinkKind::Emit, _) => format!("It started {}", other.label()),
             };
             story.push(Moment {
                 at: origin.fired_ms,
@@ -815,7 +862,7 @@ impl Pulses {
                 kind: MomentKind::LinkFired,
                 agent: origin.agent_id.clone(),
                 other: Some(*child),
-                text: format!("{kind} {}", other.label()),
+                text,
             });
         }
         story.sort_by_key(|moment| moment.at);
@@ -1109,7 +1156,7 @@ impl Pulses {
         match self.runs[run].agent(agent) {
             Some(found) if first_start(found).is_some() => Cell::Ran {
                 state: agent_at(found, now),
-                turns: found.turns.len(),
+                turns: rounds(found, Ms::MAX),
             },
             _ => Cell::NotReached,
         }

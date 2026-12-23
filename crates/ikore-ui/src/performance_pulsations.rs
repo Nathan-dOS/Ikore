@@ -24,7 +24,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
     }
     let at = Instant::now();
     let state = &mut model.pulsations_v4;
-    let start = frame % ACT == 0;
+    let start = frame.is_multiple_of(ACT);
     match (frame / ACT) % 8 {
         // The sweep that opens the lanes, while the probe warms up.
         0 => {}
@@ -32,7 +32,7 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
         1 => {
             let count = state.pulses.runs.len();
             let run = (frame as usize * 37) % count.max(1);
-            if frame % 6 == 0 {
+            if frame.is_multiple_of(6) {
                 state.point_for_benchmark(Hover::Run(run), at);
             }
         }
@@ -40,8 +40,8 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
         2 => {
             if start {
                 model.fly_to_preset(Some(Preset::Day), cx);
-            } else if frame % 3 == 0 {
-                model.zoom_time(if frame % 2 == 0 { 0.97 } else { 1.02 }, None, cx);
+            } else if frame.is_multiple_of(3) {
+                model.zoom_time(if frame.is_multiple_of(2) { 0.97 } else { 1.02 }, None, cx);
             }
         }
         // A long pulse turns into the map.
