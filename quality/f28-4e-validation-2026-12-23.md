@@ -36,13 +36,13 @@ Using the app by mouse and keyboard and reading the captures found more, all fix
 
 ## Evidence
 
-- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`, `target/test-tier/20261223-095526-full.json`): 4,144 tests, 4,143 passed, 34 skipped, 4 flaky that passed on the second try. The one failure was a test written during the run that did not load the demonstration; fixed, and every interface test then passed (779, 2 skipped). A core test for the reserve was added after the run and passes. Later, the quota attachment gained the time it goes on (`I50`); the interface tests passed again (779), and the CI of the pull request runs everything.
+- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`, `target/test-tier/20261223-095526-full.json`): 4,144 tests, 4,143 passed, 34 skipped, 4 flaky that passed on the second try. The one failure was a test written during the run that did not load the demonstration; fixed, and every interface test then passed (2 skipped). A core test for the reserve was added after the run and passes. Later, the quota attachment gained the time it goes on (`I50`); the interface tests passed again (781 at the last commit), and the CI of the pull request runs everything.
 - **Flaky under load**: the four (`a_silent_cli_expires_normally_…`, `companion_cli_uses_existing_cli_auth_…`, `gemini_above_the_validated_ceiling_…`, `a_cli_that_fails_validation_…`) passed together under `--profile strict`. In a first strict run the Gemini one failed once; alone it passed three times in a row. None touches what changed.
 - **Gates**: formatting, crate boundaries, Clippy with `-D warnings`, doctests, `scripts/tests/latency-verdict-tests.ps1`.
 - **Read-only proof**: `no_tool_changes_the_database_or_a_file` compares every table and file before and after each tool.
 - **Journey 7 of `N170`**: `the_companion_says_what_an_agent_is_doing_and_links_where_it_read_it` runs a turn with the test CLI, which calls `inspect_run` and answers with the link.
 - **Protected backend tests**: the eight files stay as they were.
-- **Visual QA**: 112 captures: 14 scenarios, dark and light, normal and reduced motion, 1440x900 and 1280x800, from the release binary at `0ed4f08`, in `target/visual-qa/4E/final/`. The one change after them (the corner above the canvas zoom) was checked at 1280x800 in `target/visual-qa/4E/zoom/`.
+- **Visual QA**: 112 captures: 14 scenarios, dark and light, normal and reduced motion, 1440x900 and 1280x800, from the release binary at `0ed4f08`, in `target/visual-qa/4E/final/`. The three changes after them (the corner above the canvas zoom, a shortcut's question brought into view, a pulled-out window opened at its end) were checked on the app by hand and by tests.
 
 ## Latency (`ADR-039`)
 
