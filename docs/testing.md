@@ -182,6 +182,10 @@ causes on 2026-12-02, open for a product decision:
   `cli_executor` test failed after its retries, but 5 were `FLAKY`, and 4 of
   those hit the 10 s version check or `cli_timeout` on the first try. If it
   returns, check the Defender load before touching the limit.
+  `Elapsed(())` can also come from the test's own wait for a run to finish,
+  which is not a product limit. It was 5 s and ran out on CI on 2026-12-23
+  (`official_adapters_capture_and_resume_the_exact_native_session`), so
+  `STATUS_WAIT` in `cli_executor.rs` is now 30 s.
 - **Not yet investigated.** `ikore-terminal`
   `quota::meter_tests::run_boundaries_attribute_the_change_and_flag_overlaps`
   was `FLAKY` once in the same idle run (assertion at `meter_tests.rs:556`). Its

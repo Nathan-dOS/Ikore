@@ -296,12 +296,16 @@ async fn explicit_short_cli_ceiling_is_not_extended_by_progress() {
     assert_eq!(error.code(), "cli_timeout");
 }
 
+/// Only bounds a hang: the wait ends as soon as the status arrives. A loaded CI runner can take
+/// more than 5 s to start a freshly copied executable and finish its run.
+const STATUS_WAIT: Duration = Duration::from_secs(30);
+
 async fn wait_for_status(
     harness: &Harness,
     run_id: &str,
     expected: TerminalRunStatus,
 ) -> ikore_core::terminals::TerminalRunStatus {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(STATUS_WAIT, async {
         loop {
             let status = harness
                 .terminals
