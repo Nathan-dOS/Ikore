@@ -768,13 +768,28 @@ fn banner(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
         Level::Pulse(_) if state.pulse_view == PulseView::Trace => {
             let pulse = &state.pulses.pulses[state.pulse()?];
             let spent = state.pulses.where_time_went(pulse, now);
-            // The two that took the longest; the panel has the rest, side by side.
-            let words =
-                |part: &super::history::Spent| format!("{} {}", part.label, duration(part.time));
+            // The two that took the longest, each with its part of the pulse when there is room for
+            // it. The panel has the rest, side by side.
+            let wide = state.size()[0] >= 940.0;
+            let whole = (pulse.end.unwrap_or(now) - pulse.start).max(1);
+            let words = |part: &super::history::Spent| {
+                let took = duration(part.time);
+                if wide {
+                    let share = part.time * 100 / whole;
+                    format!("{} {took} ({share}%)", part.label)
+                } else {
+                    format!("{} {took}", part.label)
+                }
+            };
             let most = spent.iter().take(2).map(words).collect::<Vec<_>>();
+            let (title, between) = if wide {
+                ("Where the time went:", " · ")
+            } else {
+                ("Longest:", ", then ")
+            };
             line = line
-                .child(quiet("Longest:".into()).flex_shrink_0())
-                .child(div().min_w_0().truncate().child(most.join(", then ")));
+                .child(quiet(title.into()).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(most.join(between)));
         }
         _ => return None,
     }

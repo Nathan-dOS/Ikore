@@ -139,13 +139,13 @@ pub(crate) fn brief_error_panel(error: &str) -> AnyElement {
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(13.0))
                 .text_color(theme::text_muted())
                 .child(SharedString::from(error.to_owned())),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(13.0))
                 .child("The complete documents in the next tabs are unaffected and remain the basis of your decision."),
         )
         .into_any_element()
@@ -174,12 +174,11 @@ fn card(selector: &'static str) -> gpui::Div {
         .min_w(px(CARD_MIN_WIDTH))
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
+        .gap(px(8.0))
+        .pt(px(12.0))
+        // A hairline, as every sheet of the app: no box inside the tabs.
+        .border_t_1()
         .border_color(theme::border())
-        .bg(theme::surface())
 }
 
 #[derive(Clone, Copy)]
@@ -218,8 +217,13 @@ fn card_header(
         .items_center()
         .gap_2()
         .min_w_0()
-        .child(icon(glyph, px(16.0), ink))
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .child(icon(glyph, px(14.0), ink))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
         .when_some(count, |header, count| {
             header.child(
                 div()
@@ -274,7 +278,7 @@ fn agent_text(text: &str) -> AnyElement {
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(13.0))
                 .text_color(theme::text_muted())
                 .child(SharedString::from(text.to_owned())),
         )
@@ -330,12 +334,7 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::accent_soft())
-        .bg(theme::surface())
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
@@ -356,7 +355,7 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
         )
         .child(
             div()
-                .text_xl()
+                .text_size(px(15.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(headline),
         )
@@ -376,7 +375,11 @@ fn decision_card(brief: &ReviewBrief) -> AnyElement {
                             .child(objective_label)
                             .child(provenance(Provenance::Agent)),
                     )
-                    .child(div().text_sm().child(SharedString::from(objective))),
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .child(SharedString::from(objective)),
+                    ),
             )
         })
         .child(
@@ -448,7 +451,7 @@ fn revision_card(diff: &RevisionDiff) -> AnyElement {
                     .flex()
                     .items_start()
                     .gap_2()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .child(icon(Icon::TriangleAlert, px(16.0), theme::warning()))
                     .child(div().flex_1().min_w_0().child(
                         "The previous revision is unavailable, so nothing is compared. \
@@ -461,7 +464,7 @@ fn revision_card(diff: &RevisionDiff) -> AnyElement {
         return card
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child("Nothing in this brief changed since the previous revision."),
             )
@@ -501,7 +504,7 @@ fn revision_feedback(feedback: &str) -> AnyElement {
         .children(feedback.trim().lines().map(|line| {
             div()
                 .min_w_0()
-                .text_sm()
+                .text_size(px(13.0))
                 .child(SharedString::from(line.to_owned()))
         }))
         .into_any_element()
@@ -525,7 +528,7 @@ fn change_row(index: usize, change: &BriefChange) -> AnyElement {
             .flex()
             .items_start()
             .gap_2()
-            .text_sm()
+            .text_size(px(13.0))
             .child(
                 div()
                     .flex_shrink_0()
@@ -671,7 +674,7 @@ fn judgement_card(
         return card
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child("Nothing here needs a decision the host cannot make."),
             )
@@ -846,7 +849,7 @@ fn judgement_item(
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(13.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(SharedString::from(item.text.clone())),
                 )
@@ -905,7 +908,7 @@ fn verified_card(lines: &[String]) -> AnyElement {
             div()
                 .flex()
                 .gap_2()
-                .text_sm()
+                .text_size(px(13.0))
                 .text_color(theme::text_muted())
                 .child(
                     div()
@@ -996,12 +999,10 @@ fn criteria_card(brief: &SpecificationVisual) -> AnyElement {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
+        .gap(px(8.0))
+        .pt(px(12.0))
+        .border_t_1()
         .border_color(theme::border())
-        .bg(theme::surface())
         .child(card_header(
             Icon::Target,
             theme::text_muted(),
@@ -1034,7 +1035,7 @@ fn criteria_card(brief: &SpecificationVisual) -> AnyElement {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_sm()
+                                .text_size(px(13.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(SharedString::from(task.title.clone())),
                         ),
@@ -1074,7 +1075,7 @@ fn criterion_row(criterion: &BriefCriterion) -> AnyElement {
             div()
                 .w(px(56.0))
                 .flex_shrink_0()
-                .text_sm()
+                .text_size(px(13.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(SharedString::from(criterion.criterion_id.clone())),
         )
@@ -1082,7 +1083,7 @@ fn criterion_row(criterion: &BriefCriterion) -> AnyElement {
             div()
                 .flex_1()
                 .min_w(px(200.0))
-                .text_sm()
+                .text_size(px(13.0))
                 .child(SharedString::from(criterion.description.clone())),
         )
         .child(
@@ -1267,7 +1268,7 @@ fn units_card(units: &[BriefUnit]) -> AnyElement {
         return card
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(13.0))
                     .text_color(theme::text_muted())
                     .child("No work units were proposed; Code runs as one unit."),
             )
@@ -1336,7 +1337,7 @@ fn unit_node(unit: &BriefUnit) -> AnyElement {
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(13.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(SharedString::from(unit.key.clone())),
                 ),

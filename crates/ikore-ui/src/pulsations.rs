@@ -937,9 +937,6 @@ pub struct PulsationsModel {
     pub error: Option<String>,
     pub(crate) validation_error: Option<(&'static str, String)>,
     pub notice: Option<String>,
-    /// Expands the Review section's diff surface to full width, hiding the pulsation list. Formerly
-    /// a Workspace concept (`diff_expanded`); moved here with the HITL surface.
-    pub diff_expanded: bool,
     /// Receipt currently inspected in the composed-stage panel.
     pub(crate) expanded_validation_receipt: Option<String>,
     /// Layers the developer opened in the Layers panel (ADR-035 M2).

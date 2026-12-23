@@ -1482,9 +1482,6 @@ impl AppModel {
         self.navigation.update(cx, |navigation, _| {
             navigation.active = view;
         });
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.diff_expanded = false;
-        });
         self.confirm_workspace_overwrite = None;
         self.confirm_hitl_reject = false;
         self.confirm_stage_reject = false;
@@ -2082,16 +2079,6 @@ impl AppModel {
             self.schedule_session_persistence(cx);
             cx.notify();
         }
-    }
-
-    /// Expands/collapses the Review section's diff surface in Pulsations (hides the pulsation list
-    /// for full-width reading). Formerly a Workspace concept; moved alongside the HITL surface — see
-    /// the UI flow plan Part 1.2.
-    pub fn toggle_pulsation_diff(&mut self, cx: &mut Context<Self>) {
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.diff_expanded = !pulsations.diff_expanded;
-        });
-        cx.notify();
     }
 
     pub fn resolve_workspace_conflict_by_reload(
@@ -3280,7 +3267,6 @@ impl AppModel {
                         if result.is_ok() {
                             pulsations.awaiting_failure =
                                 pulsations.awaiting_failure.saturating_sub(1);
-                            pulsations.diff_expanded = false;
                         }
                     }
                 });
@@ -3413,7 +3399,6 @@ impl AppModel {
                         if result.is_ok() {
                             pulsations.awaiting_failure =
                                 pulsations.awaiting_failure.saturating_sub(1);
-                            pulsations.diff_expanded = false;
                         }
                     }
                 });
@@ -3456,9 +3441,6 @@ impl AppModel {
         self.refresh_pulsation_usage(cx);
         self.sync_preparation_inputs(cx);
         self.sync_stage_feedback_scope(cx);
-        self.pulsations.update(cx, |pulsations, _| {
-            pulsations.diff_expanded = false;
-        });
         self.refresh_pulsation_artifacts(pulsation_id.clone(), cx);
         self.refresh_backend_override(pulsation_id.clone(), cx);
         self.refresh_cleanup_preview(pulsation_id, cx);
@@ -4267,6 +4249,19 @@ impl AppModel {
         self.confirm_hitl_reject = false;
         self.confirm_stage_reject = false;
         self.confirm_failure_abort = false;
+        if self.pulsations_v4.demo {
+            // There is no host behind the demonstration: only an approval shows something.
+            if decision == HitlDecision::Approve {
+                self.approve_in_demo(crate::pulsations_v4::demo::WAITING, cx);
+            } else {
+                self.pulsations.update(cx, |pulsations, _| {
+                    pulsations.hitl.error =
+                        Some("The demonstration has no agent to send this to.".into());
+                });
+                cx.notify();
+            }
+            return;
+        }
         let request = self
             .pulsations
             .update(cx, |pulsations, _| pulsations.hitl.begin(decision));
@@ -4329,7 +4324,6 @@ impl AppModel {
                             if result.is_ok() {
                                 pulsations.awaiting_hitl =
                                     pulsations.awaiting_hitl.saturating_sub(1);
-                                pulsations.diff_expanded = false;
                             }
                         }
                     });
@@ -11267,9 +11261,6 @@ mod tests {
     fn hydrates_persisted_layout_and_resets_transient_state(cx: &mut TestAppContext) {
         let model = cx.new(AppModel::new_for_test);
         model.update(cx, |model, cx| {
-            model.pulsations.update(cx, |pulsations, _| {
-                pulsations.diff_expanded = true;
-            });
             model.work_panel.tab = crate::work_panel::WorkPanelTab::Files;
             model.apply_restored_session(
                 RestoredSession {
@@ -11309,7 +11300,6 @@ mod tests {
             assert_eq!(model.navigation.read(cx).active, AppView::Vault);
             assert!(model.navigation.read(cx).context_rail_collapsed);
             assert!(!model.workspace.read(cx).context_drawer_open);
-            assert!(!model.pulsations.read(cx).diff_expanded);
             assert_eq!(
                 model.work_panel.tab,
                 crate::work_panel::WorkPanelTab::Execution

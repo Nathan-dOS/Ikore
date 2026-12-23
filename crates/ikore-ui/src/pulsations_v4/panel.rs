@@ -1343,6 +1343,7 @@ impl AppModel {
         if super::demo::approve(&mut history, run, now) {
             state.replay.follow();
             self.take_pulse_history(history, cx);
+            super::demo_review::decided(self, cx);
         }
     }
 }

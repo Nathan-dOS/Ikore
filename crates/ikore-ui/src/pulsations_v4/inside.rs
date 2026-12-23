@@ -468,11 +468,14 @@ pub(crate) fn paint_block(
                     .replace(" h", "h")
                     .replace(" min", "m")
                     .replace(" s", "s");
-                said = if wide.is_none_or(|room| pen.measure(&whole, ink) <= room) {
-                    whole
-                } else {
-                    format!("{said} · {short}")
-                };
+                let fits = |text: &str| wide.is_none_or(|room| pen.measure(text, ink) <= room);
+                let brief = format!("{said} · {short}");
+                // Without room for the time, the state is what counts.
+                if fits(&whole) {
+                    said = whole;
+                } else if fits(&brief) {
+                    said = brief;
+                }
             }
             let color = match state {
                 State::Idle => theme::text_subtle(),
