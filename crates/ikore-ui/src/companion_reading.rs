@@ -188,7 +188,6 @@ fn attachment_card(
                             EvidenceKind::Pulsation,
                             project.clone(),
                             subject.clone(),
-                            window,
                             cx,
                         );
                     }
@@ -281,8 +280,8 @@ pub(crate) fn evidence_chip(
         })
         .focus_visible(|style| style.border_color(theme::accent()))
         .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
-        .on_click(cx.listener(move |model, _, window, cx| {
-            model.open_companion_evidence(kind, project.clone(), subject.clone(), window, cx);
+        .on_click(cx.listener(move |model, _, _, cx| {
+            model.open_companion_evidence(kind, project.clone(), subject.clone(), cx);
         }))
         .child(icon(evidence_icon(kind), px(12.0), theme::text_muted()))
         .child(

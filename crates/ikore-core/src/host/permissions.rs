@@ -94,7 +94,6 @@ pub enum PermissionGrantActor {
     Agent { agent_id: String },
 }
 
-/// Suggested override extracted from a refused tool call.
 /// One local permission as Settings lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionOverrideRow {
@@ -104,6 +103,7 @@ pub struct PermissionOverrideRow {
     pub value: String,
 }
 
+/// Suggested override extracted from a refused tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuggestedPermissionOverride {
     pub kind: PermissionOverrideKind,

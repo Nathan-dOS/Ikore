@@ -2058,6 +2058,7 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingChatBackend {
+        created: Mutex<Vec<(String, ChatExecutionTargetRequest)>>,
         sent: Mutex<Vec<(String, String)>>,
         sent_targets: Mutex<Vec<Option<ChatExecutionTargetRequest>>>,
         cancelled: Mutex<Vec<String>>,
@@ -2085,9 +2086,13 @@ mod tests {
 
         fn create_conversation(
             &self,
-            _: String,
-            _: ChatExecutionTargetRequest,
+            project: String,
+            target: ChatExecutionTargetRequest,
         ) -> ChatFuture<GetChatConversationResponse> {
+            self.created
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((project, target));
             Self::unavailable()
         }
 
@@ -2265,6 +2270,27 @@ mod tests {
             model.ensure_chat_composer("conversation-1", cx);
         });
         model
+    }
+
+    /// The three questions of the start page are answered by the model the developer chose for
+    /// the Companion, not by the one the panel is on (`N136`).
+    #[gpui::test]
+    fn a_question_of_the_moment_goes_to_the_companions_own_model(cx: &mut TestAppContext) {
+        let backend = Arc::new(RecordingChatBackend::default());
+        let model = queue_fixture(backend.clone(), cx);
+        let own = ChatExecutionTargetRequest::Cli {
+            backend: CliBackend::Gemini,
+            model: Some("own-model".into()),
+            model_profile: None,
+        };
+        model.update(cx, |model, cx| {
+            assert_ne!(model.chat.read(cx).panel_target().as_ref(), Some(&own));
+            model.companion.settings.model = Some(own.clone());
+            model.ask_question_of_the_moment("What is running now?".into(), cx);
+        });
+        cx.run_until_parked();
+        let created = backend.created.lock().unwrap();
+        assert_eq!(created.as_slice(), [("project-1".to_owned(), own)]);
     }
 
     /// What was written comes back after another project was open, whether its field was kept

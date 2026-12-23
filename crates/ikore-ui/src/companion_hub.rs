@@ -18,7 +18,6 @@ use ikore_core::companion_reach::{
     MessageMatch, ReachProject,
 };
 use ikore_core::orchestration::decisions::PendingDecisionKind;
-use ikore_core::persistence_service::SessionKind;
 use ikore_core::persistence_service::{Need, NeedsYouItem};
 
 use crate::app_model::{AppModel, AppView};
@@ -261,7 +260,6 @@ pub(crate) struct CompanionHub {
     task: Option<Task<()>>,
     search_task: Option<Task<()>>,
     notice_task: Option<Task<()>>,
-    act_tasks: Vec<Task<()>>,
     subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -301,7 +299,6 @@ impl Default for CompanionHub {
             task: None,
             search_task: None,
             notice_task: None,
-            act_tasks: Vec::new(),
             subscriptions: Vec::new(),
         }
     }
@@ -795,8 +792,7 @@ impl AppModel {
                 model.refresh_companion(cx);
             });
         });
-        self.companion.act_tasks.retain(|_| true);
-        self.companion.act_tasks.push(task);
+        task.detach();
     }
 
     pub(crate) fn set_companion_filter(
@@ -1034,7 +1030,6 @@ impl AppModel {
         kind: EvidenceKind,
         project: String,
         subject: String,
-        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         if self.active_view() == AppView::Chat
@@ -1049,13 +1044,6 @@ impl AppModel {
             );
             self.open_companion_chat(id, cx);
         }
-        let run = self
-            .projects_sidebar
-            .projects
-            .iter()
-            .flat_map(|entry| &entry.sessions)
-            .find(|session| session.id == subject)
-            .map(|session| session.kind);
         let here = self
             .workspace
             .read(cx)
@@ -1064,13 +1052,15 @@ impl AppModel {
             .map(AsRef::as_ref)
             == Some(project.as_str());
         match kind {
-            EvidenceKind::Pulsation => self.open_sidebar_session(
-                &project,
-                run.unwrap_or(SessionKind::Pipeline),
-                subject,
-                Some(window),
-                cx,
-            ),
+            // The place says `Pulsations`, and that screen has every run, also the old ones the
+            // list of projects no longer shows.
+            EvidenceKind::Pulsation => {
+                if !here && !self.switch_to_project(&project, cx) {
+                    return;
+                }
+                self.want_run_in_pulsations(&subject);
+                self.select_view(AppView::Pulsations, cx);
+            }
             EvidenceKind::Logs => {
                 if !here && !self.switch_to_project(&project, cx) {
                     return;
@@ -1251,7 +1241,7 @@ impl AppModel {
                 cx.notify();
             });
         });
-        self.companion.act_tasks.push(task);
+        task.detach();
         true
     }
 
@@ -1316,7 +1306,7 @@ impl AppModel {
                 cx.notify();
             });
         });
-        self.companion.act_tasks.push(task);
+        task.detach();
     }
 
     fn save_companion_choices(&mut self, settings: CompanionSettings, cx: &mut Context<Self>) {
@@ -1410,7 +1400,11 @@ impl AppModel {
     /// Starts a conversation with one of those questions and sends it.
     pub(crate) fn ask_question_of_the_moment(&mut self, question: String, cx: &mut Context<Self>) {
         self.companion.pending_question = Some(question);
-        self.create_chat_conversation(cx);
+        // The Companion's own model answers, whatever the panel is on (`N136`).
+        match self.companion.settings.model.clone() {
+            Some(target) => self.create_chat_conversation_on(target, cx),
+            None => self.create_chat_conversation(cx),
+        }
     }
 
     /// The tab's new conversation arrived: it is shown, with its question of the moment.

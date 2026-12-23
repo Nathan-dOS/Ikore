@@ -5212,22 +5212,28 @@ impl AppModel {
     }
 
     pub(crate) fn create_chat_conversation(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.read(cx);
+        if let Some(target) = chat
+            .panel_target()
+            .filter(|_| chat.new_conversation_target_available())
+        {
+            self.create_chat_conversation_on(target, cx);
+        }
+    }
+
+    /// A new conversation of the open project, answered by `target`.
+    pub(crate) fn create_chat_conversation_on(
+        &mut self,
+        target: ikore_core::chat_service::ChatExecutionTargetRequest,
+        cx: &mut Context<Self>,
+    ) {
         let Some(backend) = self.chat_backend.clone() else {
             return;
         };
-        let (project_id, target) = {
-            let chat = self.chat.read(cx);
-            let Some(project_id) = chat.project_id.as_ref().map(ToString::to_string) else {
-                return;
-            };
-            let Some(target) = chat.panel_target() else {
-                return;
-            };
-            (project_id, target)
-        };
-        if !self.chat.read(cx).new_conversation_target_available() {
+        let project = self.chat.read(cx).project_id.as_ref();
+        let Some(project_id) = project.map(ToString::to_string) else {
             return;
-        }
+        };
         if !self.chat.update(cx, |chat, _| chat.begin_busy()) {
             return;
         }

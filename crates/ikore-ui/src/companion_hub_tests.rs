@@ -452,3 +452,24 @@ fn a_window_pulled_out_opens_at_the_end(cx: &mut TestAppContext) {
         "the end {shortcut:?} is below the field {field:?}"
     );
 }
+
+/// The place a reply cites opens the run in `Pulsations`, also when the list of projects no
+/// longer shows it, and the conversation comes along.
+#[gpui::test]
+fn a_cited_run_opens_in_pulsations_however_old_it_is(cx: &mut TestAppContext) {
+    let (model, visual) = demo_tab(cx, |_, _| {});
+    model.update(visual, |model, cx| {
+        let project = model.open_project_id(cx).unwrap();
+        let listed = model.projects_sidebar.projects.iter();
+        assert!(
+            listed
+                .flat_map(|entry| &entry.sessions)
+                .all(|session| session.id != "an-old-run")
+        );
+        model.open_companion_evidence(EvidenceKind::Pulsation, project, "an-old-run".into(), cx);
+        assert_eq!(model.active_view(), AppView::Pulsations);
+        let wanted = model.pulsations_v4.wanted.as_ref();
+        assert_eq!(wanted.map(|(run, _)| run.as_str()), Some("an-old-run"));
+        assert!(model.companion_dock.open, "the conversation comes along");
+    });
+}
