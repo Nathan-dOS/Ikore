@@ -63,7 +63,7 @@ impl Lines {
         path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
     }
 
-    fn polyline(&mut self, points: &[Point2], closed: bool, width: f32, color: Rgba) {
+    pub(crate) fn polyline(&mut self, points: &[Point2], closed: bool, width: f32, color: Rgba) {
         let Some((first, rest)) = points.split_first() else {
             return;
         };
@@ -77,7 +77,7 @@ impl Lines {
         }
     }
 
-    fn polygon(&mut self, points: &[Point2], color: Rgba) {
+    pub(crate) fn polygon(&mut self, points: &[Point2], color: Rgba) {
         let Some((first, rest)) = points.split_first() else {
             return;
         };

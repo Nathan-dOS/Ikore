@@ -229,8 +229,9 @@ pub(crate) fn next_steps(model: &AppModel, cx: &App) -> Vec<NextStep> {
                     .any(|c| c.pulsation_id == p.id)
         });
         if let Some(active) = checkpoint {
-            let already_reviewing = model.active_view() == AppView::Pulsations
-                && pulsations.detail_section == PulsationDetailSection::Review;
+            // Only what the developer has in front may be decided by the primary step.
+            let already_reviewing =
+                model.active_view() == AppView::Pulsations && model.reads_the_review(cx);
             Some(if already_reviewing {
                 vec![
                     NextStep {

@@ -910,11 +910,6 @@ pub enum PulsationDetailSection {
 #[derive(Default)]
 pub struct PulsationsModel {
     pub(crate) usage: crate::usage::UsageState,
-    /// User choices survive view navigation and runtime polling for this project.
-    pub(crate) group_expansion: std::collections::HashMap<&'static str, bool>,
-    /// Status groups the developer asked to see in full; the rest render their newest
-    /// `GROUP_RENDER_LIMIT` pulsations (plus the selected one).
-    pub(crate) groups_showing_all: std::collections::HashSet<&'static str>,
     pub detail_section: PulsationDetailSection,
     pub brownfield_coverage: Option<BrownfieldCoverageMetrics>,
     pub details: Vec<PulsationCoordinationSnapshot>,
@@ -967,18 +962,6 @@ pub struct PulsationsModel {
 }
 
 impl PulsationsModel {
-    pub(crate) fn group_expanded(&self, status: PulsationStatus) -> bool {
-        self.group_expansion
-            .get(status_group_id(status))
-            .copied()
-            .unwrap_or(status == PulsationStatus::Running)
-    }
-
-    pub(crate) fn toggle_group(&mut self, status: PulsationStatus) {
-        self.group_expansion
-            .insert(status_group_id(status), !self.group_expanded(status));
-    }
-
     pub(crate) fn detail(&self) -> Option<&PulsationCoordinationSnapshot> {
         let active = self.active()?;
         self.details.iter().find(|d| d.pulsation_id == active.id)
@@ -1218,26 +1201,6 @@ impl PulsationsModel {
     }
 }
 
-pub(crate) const STATUS_GROUPS: [PulsationStatus; 6] = [
-    PulsationStatus::Running,
-    PulsationStatus::Checkpoint,
-    PulsationStatus::Planning,
-    PulsationStatus::Idle,
-    PulsationStatus::Failed,
-    PulsationStatus::Done,
-];
-
-pub(crate) fn status_group_id(status: PulsationStatus) -> &'static str {
-    match status {
-        PulsationStatus::Running => "running",
-        PulsationStatus::Checkpoint => "checkpoint",
-        PulsationStatus::Planning => "planning",
-        PulsationStatus::Idle => "idle",
-        PulsationStatus::Failed => "failed",
-        PulsationStatus::Done => "done",
-    }
-}
-
 pub(crate) const PIPELINE_STAGES: [PulsationStage; 6] = [
     PulsationStage::Intake,
     PulsationStage::Specification,
@@ -1342,14 +1305,8 @@ mod tests {
     }
 
     #[test]
-    fn newest_first_preserves_selection_and_group_choices_across_transitions() {
+    fn newest_first_preserves_selection_across_transitions() {
         let mut model = PulsationsModel::default();
-        assert!(model.group_expanded(PulsationStatus::Running));
-        for status in STATUS_GROUPS.into_iter().skip(1) {
-            assert!(!model.group_expanded(status));
-        }
-        model.toggle_group(PulsationStatus::Running);
-        model.toggle_group(PulsationStatus::Failed);
         let mut old = pulsation("old", PulsationStatus::Done);
         old.created_at = "2026-09-01T00:00:00Z".into();
         let mut newest = pulsation("new", PulsationStatus::Running);
@@ -1385,8 +1342,6 @@ mod tests {
         changed.pulsations[1].status = PulsationStatus::Failed;
         model.apply_snapshot("project-1".into(), changed, None);
         assert_eq!(model.active_id().as_deref(), Some("old"));
-        assert!(!model.group_expanded(PulsationStatus::Running));
-        assert!(model.group_expanded(PulsationStatus::Failed));
         assert_eq!(model.pulsations[0].status, PulsationStatus::Failed);
     }
 

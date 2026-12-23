@@ -138,125 +138,6 @@ impl Render for ModelHarness {
 }
 
 #[gpui::test]
-fn a_long_status_group_renders_its_newest_cards_until_the_rest_is_requested(
-    cx: &mut TestAppContext,
-) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    model.update(visual, |model, cx| {
-        model.pulsations.update(cx, |state, _| {
-            state.pulsations = (0..40)
-                .map(|index| Pulsation {
-                    id: format!("failed-{index}"),
-                    project_id: "layout-project".into(),
-                    feature_name: format!("Attempt {index}"),
-                    stage: PulsationStage::Code,
-                    status: PulsationStatus::Failed,
-                    terminal_reason: None,
-                    created_at: "now".into(),
-                    updated_at: "now".into(),
-                })
-                .collect();
-            state.select("failed-35");
-            state.toggle_group(PulsationStatus::Failed);
-        });
-    });
-    select(&model, visual, AppView::Pulsations);
-    assert!(visual.debug_bounds("pulsation-title:failed-0").is_some());
-    assert!(visual.debug_bounds("pulsation-title:failed-24").is_some());
-    // The selected pulsation stays in the list even past the limit.
-    assert!(visual.debug_bounds("pulsation-title:failed-35").is_some());
-    assert!(visual.debug_bounds("pulsation-title:failed-30").is_none());
-    // The row sits below the fold of the scrolling list, so drive its effect directly.
-    assert!(visual.debug_bounds("pulsation-group-more-failed").is_some());
-    model.update(visual, |model, cx| {
-        model.pulsations.update(cx, |state, _| {
-            state.groups_showing_all.insert("failed");
-        });
-        cx.notify();
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("pulsation-title:failed-30").is_some());
-    // No absence check for the "more" row: `assert_absent` renders a second window, and the
-    // Pulsations split re-measures forever across two widths (harness note in the UI docs).
-}
-
-#[gpui::test]
-fn pulsation_groups_keep_user_choices_when_leaving_and_returning(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    select(&model, visual, AppView::Pulsations);
-    assert!(model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Running)
-    }));
-    assert!(!model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Planning)
-    }));
-    click(visual, "pulsation-group-running");
-    click(visual, "pulsation-group-planning");
-    let before_width = visual
-        .debug_bounds("pulsations-columns-left")
-        .unwrap()
-        .size
-        .width;
-    let sash = visual
-        .debug_bounds("pulsations-columns-sash")
-        .unwrap()
-        .center();
-    visual.simulate_mouse_down(sash, gpui::MouseButton::Left, Modifiers::default());
-    visual.simulate_mouse_move(
-        sash + gpui::point(px(60.0), px(0.0)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    visual.simulate_mouse_up(
-        sash + gpui::point(px(60.0), px(0.0)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    visual.run_until_parked();
-    let resized_width = visual
-        .debug_bounds("pulsations-columns-left")
-        .unwrap()
-        .size
-        .width;
-    assert!(resized_width > before_width);
-    select(&model, visual, AppView::Workspace);
-    select(&model, visual, AppView::Pulsations);
-    assert_eq!(
-        visual
-            .debug_bounds("pulsations-columns-left")
-            .unwrap()
-            .size
-            .width,
-        resized_width
-    );
-    assert!(!model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Running)
-    }));
-    assert!(model.read_with(visual, |m, cx| {
-        m.pulsations
-            .read(cx)
-            .group_expanded(PulsationStatus::Planning)
-    }));
-    assert!(
-        visual
-            .debug_bounds("pulsation-group-running")
-            .unwrap()
-            .top()
-            < visual
-                .debug_bounds("pulsation-group-planning")
-                .unwrap()
-                .top()
-    );
-}
-
-#[gpui::test]
 fn review_clipboard_uses_a_sanitized_derivative_of_the_candidate(cx: &mut TestAppContext) {
     use ikore_core::persistence_service::{HitlCheckpoint, HitlReviewDocument};
     let secret = "sk-proj-syntheticabcdefghijklmnop";
@@ -1419,6 +1300,7 @@ fn failed_with_leftovers_window(
             });
         });
         m.select_view(AppView::Pulsations, cx);
+        m.open_active_run_for_test(cx);
     });
     visual.simulate_resize(size(px(window.0), px(window.1)));
     visual.run_until_parked();
@@ -1428,7 +1310,7 @@ fn failed_with_leftovers_window(
 #[gpui::test]
 fn leftover_files_card_shows_only_for_failed_pulsations(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    model.update(visual, |m, cx| m.select_view(AppView::Pulsations, cx));
+    select(&model, visual, AppView::Pulsations);
     visual.run_until_parked();
     assert!(
         visual.debug_bounds("pulsation-cleanup").is_none(),
@@ -1463,6 +1345,7 @@ fn report_window(
             state.report.notice = notice;
         });
         m.select_view(AppView::Pulsations, cx);
+        m.open_active_run_for_test(cx);
     });
     visual.simulate_resize(size(px(window.0), px(window.1)));
     visual.run_until_parked();
@@ -1550,6 +1433,9 @@ fn the_report_card_waits_for_the_integrator(cx: &mut TestAppContext) {
 #[gpui::test]
 fn removing_leftover_files_takes_two_clicks_and_never_moves_the_button(cx: &mut TestAppContext) {
     let (model, visual) = failed_with_leftovers_window(cx, (1280.0, 820.0));
+    // The tabs share the stage with the drawing of the run; the reader makes them taller.
+    model.update(visual, |m, cx| m.toggle_sheet_size(cx));
+    visual.run_until_parked();
     let before = visual.debug_bounds("pulsation-cleanup-remove").unwrap();
     click(visual, "pulsation-cleanup-remove");
     model.update(visual, |m, cx| {
@@ -1821,7 +1707,14 @@ fn assert_readable(
 }
 
 fn select(model: &Entity<AppModel>, visual: &mut VisualTestContext, view: AppView) {
-    model.update(visual, |model, cx| model.select_view(view, cx));
+    model.update(visual, |model, cx| {
+        model.select_view(view, cx);
+        // The sections of a pulsation are inside its run (`N190`, `N204`): the tests about them
+        // start there. The lanes have their own tests in `pulsations_v4_tests.rs`.
+        if view == AppView::Pulsations {
+            model.open_active_run_for_test(cx);
+        }
+    });
     visual.run_until_parked();
 }
 
@@ -3172,7 +3065,8 @@ fn forge_headings_carry_their_explanation_in_an_info_tip(cx: &mut TestAppContext
 fn context_rail_is_absent_on_home_and_present_on_workbench_views(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
-    for view in [AppView::Pulsations, AppView::Agents, AppView::Chat] {
+    // `Pulsations` has a panel of its own (`N204`), measured in `pulsations_v4_tests.rs`.
+    for view in [AppView::Workspace, AppView::Agents, AppView::Chat] {
         select(&model, visual, view);
         let rail = visual.debug_bounds("context-rail").unwrap();
         let center = visual.debug_bounds("shell-center").unwrap();
@@ -3226,8 +3120,8 @@ fn context_rail_auto_collapses_at_the_minimum_width(cx: &mut TestAppContext) {
     click(visual, "topline-show-panel");
     assert!(!model.read_with(visual, |m, cx| m.context_rail_collapsed(cx)));
     // The centre column keeps every split above its minimum width.
-    let columns = visual.debug_bounds("pulsations-columns").unwrap();
-    assert!(columns.size.width >= px(640.0), "{columns:?}");
+    let stage = visual.debug_bounds("pulsations-stage").unwrap();
+    assert!(stage.size.width >= px(640.0), "{stage:?}");
 
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     visual.run_until_parked();
@@ -5915,8 +5809,6 @@ fn all_three_navigation_lists_keep_long_titles_on_one_line(cx: &mut TestAppConte
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     forge_feature_fixture(&model, visual, &[FeatureState::Incubating]);
     model.update(visual, |m, cx| {
-        m.pulsations
-            .update(cx, |p, _| p.toggle_group(PulsationStatus::Planning));
         m.chat.update(cx, |chat, _| {
             chat.project_id = Some("layout-project".into());
             chat.conversations = vec![ChatConversation {
@@ -5941,7 +5833,6 @@ fn all_three_navigation_lists_keep_long_titles_on_one_line(cx: &mut TestAppConte
     for (view, selector) in [
         (AppView::Chat, "chat-title:title-chat"),
         (AppView::Forge, "feature-title:feature-0"),
-        (AppView::Pulsations, "pulsation-title:pulse-a"),
     ] {
         select(&model, visual, view);
         // Chat navigation starts hydration; this geometry fixture has no backend.
@@ -6339,14 +6230,22 @@ fn controls_size_to_content_instead_of_the_panel(cx: &mut TestAppContext) {
 
         // Pulsations: a Forge button placed in a column keeps its label width.
         select(&model, visual, AppView::Pulsations);
-        let list = visual.debug_bounds("pulsations-columns-left").unwrap();
-        let compose = visual.debug_bounds("compose-task-batch").unwrap();
-        assert!(
-            compose.size.width < list.size.width * 0.95,
-            "compose button stretched to {:?} of {:?}",
-            compose.size.width,
-            list.size.width
-        );
+        model.update(visual, |m, cx| {
+            m.pulsations_v4.panel_tab = crate::pulsations_v4::PanelTab::All;
+            cx.notify();
+        });
+        visual.run_until_parked();
+        // The panel leaves a narrow window (`N211`), and the Forge has the button too.
+        if width > 1080.0 {
+            let panel = visual.debug_bounds("pulse-panel").unwrap();
+            let compose = visual.debug_bounds("compose-task-batch").unwrap();
+            assert!(
+                compose.size.width < panel.size.width * 0.95,
+                "compose button stretched to {:?} of {:?}",
+                compose.size.width,
+                panel.size.width
+            );
+        }
     }
 }
 
@@ -9758,14 +9657,6 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
             .collect(),
     });
     with_attestation(&model, visual, status);
-    model.update(visual, |m, cx| {
-        m.pulsations.update(cx, |state, _| {
-            if !state.group_expanded(PulsationStatus::Done) {
-                state.toggle_group(PulsationStatus::Done);
-            }
-        });
-        cx.notify();
-    });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Pulsations);
@@ -9801,8 +9692,8 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
             "the record comes before the report"
         );
         assert!(
-            visual.debug_bounds("pulsation-attested").is_some(),
-            "the list marks the attested pulsation"
+            width < 1080.0 || visual.debug_bounds("pulsation-attested").is_some(),
+            "the panel marks the attested pulsation"
         );
     }
     let pulse = model.read_with(visual, |m, cx| {
@@ -9811,7 +9702,8 @@ fn the_attestation_card_shows_a_signed_record_and_what_changed_since(cx: &mut Te
     // The agent dock's strip takes the bottom of the window (ADR-040 M3); hidden, the trailer
     // is in view without scrolling, as this test expects.
     model.update(visual, |m, cx| {
-        m.set_agent_dock_mode(crate::agent_dock::DockMode::Hidden, cx)
+        m.set_agent_dock_mode(crate::agent_dock::DockMode::Hidden, cx);
+        m.toggle_sheet_size(cx);
     });
     visual.simulate_resize(size(px(1440.0), px(1000.0)));
     visual.run_until_parked();

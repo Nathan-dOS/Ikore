@@ -1461,3 +1461,13 @@ Run `cargo nextest run --locked --workspace -E 'test(companion) or test(settings
 - **Visual QA (`4E`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4E` takes `4e-tab`, `4e-scope`, `4e-start`, `4e-search`, `4e-away`, `4e-float`, `4e-bubbles`, `4e-two`, `4e-minimized`, `4e-settings-companion`, `4e-settings-machine`, `4e-settings-runtime`, `4e-settings-permissions` and `4e-settings-shortcuts`. `scripts/open-visual-demo.ps1 -Scenario demo-4e` opens the demonstration to use by hand.
 - Evidence record: [Feature 28 Sublayer 4E validation](../quality/f28-4e-validation-2026-12-23.md).
 
+## Feature 28 Layer 4D2 `Pulsations`
+
+Run `cargo nextest run --locked --workspace -E 'test(pulsations_v4) or test(pulse_history) or test(n72_a_typed)' --retries 0` for focused 4D2 regressions.
+
+- **Reading (`pulse_history_tests`)**: On a real database: when each agent worked and what it waited for, a question between agents as a run that comes back, a pulsation rebuilt from its transitions, what a pulsation starts, and the limit of the window. `n72_a_typed_consultation_releases_the_only_slot_without_advancing_the_graph` reads the same history after a consultation of two agents played by the test CLI (`F28-Q74`).
+- **The model (`pulsations_v4::tests`)**: Any moment rebuilt the same way, rounds that do not raise the pulse, what the window of time draws, the counted pattern of the grid, the search, and a way back for every way in.
+- **The screen (`pulsations_v4_tests`)**: Going in and out by pointer and keys, one clock for the map, the trace, the history and the panel, a replay that starts no run, a branch filter that leaves the checkout alone, long names in small windows, and a new reading that moves nothing. The model rests with `settle()`; without it a test reads a flight.
+- **`ADR-039` 4D2 benchmark (`pulsations-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario pulsations-scale -EnforceThresholds -Samples 320` on a release build: 16 pipelines and about 650 runs, in acts of 30 frames (the opening sweep, a lit chain, the time, the pulses that turn into the map, the replay on the map, the trace, the inside of a run and the grid). At least 280 samples pass through every act.
+- **Visual QA (`4D2`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D2` takes `4d2-week`, `4d2-day`, `4d2-hover`, `4d2-filter`, `4d2-search`, `4d2-map`, `4d2-replay`, `4d2-live`, `4d2-trace`, `4d2-inside`, `4d2-review`, `4d2-report`, `4d2-grid`, `4d2-large` and `4d2-empty`. `4d2-project` with `-Workspace <folder>` opens a real folder with the real core. `scripts/open-visual-demo.ps1 -Scenario demo-4d2` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4D2 validation](../quality/f28-4d2-validation-2026-12-23.md).

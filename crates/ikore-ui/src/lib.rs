@@ -75,6 +75,7 @@ mod performance_agent_dock;
 mod performance_agents_canvas;
 mod performance_companion;
 mod performance_pipelines_v4;
+mod performance_pulsations;
 mod performance_review;
 mod performance_shell;
 mod pipeline_status;
@@ -87,6 +88,9 @@ mod pipelines_v4_focus_tests;
 mod pipelines_v4_tests;
 mod projects_sidebar;
 mod pulsations;
+mod pulsations_v4;
+#[cfg(test)]
+mod pulsations_v4_tests;
 mod pulsations_view;
 mod quota_bar;
 mod resolution;

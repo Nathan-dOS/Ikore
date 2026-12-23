@@ -387,6 +387,30 @@ card and wherever a run publishes one. It has eight components, no action, no
 address and no markup: an unknown component is refused by the contract before
 the interface sees it, and a tree an agent wrote always says so.
 
+## What ran, as pulses
+
+`Pulsations` shows everything one trigger caused as one pulse. The core reads it
+in [pulse_history](../crates/ikore-core/src/orchestration/pulse_history.rs): the
+runs of the pipelines and the pulsations of a project in a window of time, with
+the turns, the waits, the summaries and the tokens of each agent, and which run
+started which. It is a handful of read-only queries, whatever the number of runs,
+over records that already exist; nothing is written for the screen.
+
+The interface keeps one model of that history
+([history](../crates/ikore-ui/src/pulsations_v4/history.rs)) and asks it about a
+moment: who worked, what waited, how high the pulse was. The lanes, the map, the
+trace, the inside of a run, its history and the right panel are drawings of the
+same answer at the same clock, so they cannot disagree. The replay only moves
+that clock: it starts no agent and calls no model. A question of one agent to
+another is a run of its own, drawn in purple, and takes no place in the height of
+the pulse that asked.
+
+The map keeps the cells of `Pipelines`. The branch filter dims the other branches
+and never touches the checkout. What repeats in the last runs of a pipeline is
+counted, not asked of a model. The review, the preparation, the artifacts and the
+report of a pulsation are the panels the app already had, under the drawing of
+its run.
+
 ## The Companion across projects
 
 The Companion tab lists the conversations of every project and reads them all,

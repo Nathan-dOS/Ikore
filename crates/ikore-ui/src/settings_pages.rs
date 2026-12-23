@@ -463,6 +463,27 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
             "Next question of the open Companion conversation",
             true,
         ),
+        shortcut(NAV, "/", "Find a run in Pulsations", false),
+        shortcut(
+            NAV,
+            "space",
+            "Play or pause the replay of a pulsation",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "left",
+            "Pulsation before, or earlier on the lanes of Pulsations",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "right",
+            "Next pulsation, or later on the lanes of Pulsations",
+            false,
+        ),
+        shortcut(NAV, "+", "Bring the time closer in Pulsations", false),
+        shortcut(NAV, "-", "Take the time further away in Pulsations", false),
         shortcut(NAV, "tab", "Next control; its tooltip opens under it", true),
         shortcut(NAV, "shift-tab", "Previous control", true),
         shortcut(

@@ -28,6 +28,9 @@ enum BenchmarkScenario {
     ReviewLargeDiff,
     /// The Companion with 118 conversations of 12 projects and three replies on the way (`4E`).
     CompanionScale,
+    /// `Pulsations` with 16 pipelines and about 600 runs (`4D2`): the pointer with its cascade,
+    /// the time, the map and the replay.
+    PulsationsScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -41,6 +44,7 @@ impl BenchmarkScenario {
             "pipelines-v4-scale" => Some(Self::PipelinesV4Scale),
             "review-large-diff" => Some(Self::ReviewLargeDiff),
             "companion-scale" => Some(Self::CompanionScale),
+            "pulsations-scale" => Some(Self::PulsationsScale),
             _ => None,
         }
     }
@@ -55,6 +59,7 @@ impl BenchmarkScenario {
             Self::PipelinesV4Scale => "pipelines-v4-scale",
             Self::ReviewLargeDiff => "review-large-diff",
             Self::CompanionScale => "companion-scale",
+            Self::PulsationsScale => "pulsations-scale",
         }
     }
 
@@ -69,6 +74,7 @@ impl BenchmarkScenario {
                 | Self::PipelinesV4Scale
                 | Self::ReviewLargeDiff
                 | Self::CompanionScale
+                | Self::PulsationsScale
         )
     }
 }
@@ -203,6 +209,11 @@ impl FrameLatencyProbe {
     /// The workload drives the Companion tab and its floating windows (`4E`).
     pub(crate) fn drives_companion(&self) -> bool {
         self.scenario == BenchmarkScenario::CompanionScale
+    }
+
+    /// The workload drives the `Pulsations` screen (`4D2`).
+    pub(crate) fn drives_pulsations(&self) -> bool {
+        self.scenario == BenchmarkScenario::PulsationsScale
     }
 
     pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {

@@ -239,6 +239,18 @@ pub(crate) fn tile_rect(cell: (usize, usize), drag: Point2) -> Rect {
     )
 }
 
+/// The same cell with other gaps: the map of `Pulsations` keeps the places and shows them
+/// closer.
+pub(crate) fn snug_tile(tile: Rect, gap: Point2) -> Rect {
+    let (column, row) = nearest_cell(tile);
+    Rect::new(
+        column as f32 * (tile.w + gap[0]),
+        row as f32 * (tile.h + gap[1]),
+        tile.w,
+        tile.h,
+    )
+}
+
 /// The grid cell a dropped tile snaps to (`R3`).
 pub(crate) fn nearest_cell(tile: Rect) -> (usize, usize) {
     let cell = |value: f32, step: f32| (value / step).round().max(0.0) as usize;

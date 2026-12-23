@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::logs_view::logs_panel;
 use crate::motion;
 use crate::native_editor::register_editor_keybindings;
-use crate::pulsations_view::pulsations_panel;
+use crate::pulsations_v4::view::pulsations_screen;
 #[cfg(test)]
 use crate::session::HeaderNoticeKind;
 use crate::settings::SettingsPage;
@@ -320,6 +320,10 @@ impl AppModel {
             self.zoom_out_pipelines_v4(cx);
             return true;
         }
+        // 2c. Out of a run, of a pulse or of a grid in Pulsations, one level at a time (`N204`).
+        if self.active_view() == AppView::Pulsations && self.pulsations_escape(cx) {
+            return true;
+        }
         // 3. Home reverse zoom (`N238`)
         if self.shell_motion.entered_from_home && self.active_view() != AppView::Home {
             self.dispatch_ui_command(UiCommand::BackToHome, "shell-escape", window, cx);
@@ -480,6 +484,13 @@ impl Render for AppModel {
                     return;
                 }
                 let now = Instant::now();
+                if model.active_view() == AppView::Pulsations
+                    && !model.shell_motion.is_g_chord_active(now)
+                    && model.pulsations_key(event, window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if model.shell_motion.is_g_chord_active(now) {
                     if let Some(target) = model.shell_motion.consume_g_chord(key, now) {
                         model.dispatch_ui_command(
@@ -811,7 +822,14 @@ fn top_breadcrumb_line(
     let is_git_repo = model.sky.is_git_repo();
     let sub_item = active_sub_item_label(model, active, cx);
     let companion = active == AppView::Chat;
+    let pulsations = active == AppView::Pulsations;
     let has_sub_item = sub_item.is_some();
+    // The pulse a run belongs to, on the way back from inside it.
+    let outer_place = pulsations
+        .then(|| crate::pulsations_v4::view::place_words(model))
+        .into_iter()
+        .flatten()
+        .find_map(|(words, target)| Some((words, target?)));
     // Too narrow even with the projects closed.
     let forced_collapsed =
         window.viewport_size().width < crate::sizing::CONTEXT_RAIL_AUTO_COLLAPSE_BELOW;
@@ -940,8 +958,12 @@ fn top_breadcrumb_line(
                             ),
                     )
                 })
+                .when(pulsations && branch_info.is_some(), |row| {
+                    row.child(separator())
+                        .child(crate::pulsations_v4::view::branch_filter(model, cx))
+                })
                 .when_some(
-                    branch_info.filter(|_| !companion),
+                    branch_info.clone().filter(|_| !companion && !pulsations),
                     |row, (branch_name, readonly)| {
                         let branch_ink = if readonly {
                             theme::accent()
@@ -1061,8 +1083,35 @@ fn top_breadcrumb_line(
                                     model.zoom_out_pipelines_v4(cx);
                                 }))
                         })
+                        .when(has_sub_item && pulsations, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(|model, _, _, cx| {
+                                    model.go_in_pulsations(crate::pulsations_v4::Level::Lanes, cx);
+                                }))
+                        })
                         .child(active.short_label()),
                 )
+                .children(outer_place.map(|(words, target)| {
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(separator())
+                        .child(
+                            div()
+                                .id("topline-pulse")
+                                .debug_selector(|| "topline-pulse".into())
+                                .text_color(theme::text_muted())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme::text()))
+                                .on_click(cx.listener(move |model, _, _, cx| {
+                                    model.go_in_pulsations(target.clone(), cx);
+                                }))
+                                .child(words),
+                        )
+                }))
                 .when_some(sub_item, |row, item| {
                     row.child(separator()).child(
                         div()
@@ -1086,7 +1135,10 @@ fn top_breadcrumb_line(
                     right.child(crate::pipelines_v4::canvas_view::topline_tabs(model, cx))
                 })
                 .when(companion, |right| right.child(companion_search(model, cx)))
-                .when(!companion, |right| {
+                .when(pulsations, |right| {
+                    right.child(crate::pulsations_v4::view::search(model, cx))
+                })
+                .when(!companion && !pulsations, |right| {
                     right.child(crate::widgets::small_icon_button(
                         "topline-search",
                         Icon::Search,
@@ -1219,9 +1271,13 @@ fn companion_scope_chip(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElem
             px(11.0),
             theme::text_muted(),
         ))
-        .on_click(cx.listener(move |model, _, window, cx| {
-            model.open_select("companion-project-filter", bounds.get(), window, cx);
-        }))
+        .on_click(
+            cx.listener(move |model, event: &gpui::ClickEvent, window, cx| {
+                if !crate::select_menu::released_key(event) {
+                    model.open_select("companion-project-filter", bounds.get(), window, cx);
+                }
+            }),
+        )
         .on_key_down(cx.listener(move |model, event: &KeyDownEvent, window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
                 model.open_select("companion-project-filter", key_bounds.get(), window, cx);
@@ -1277,13 +1333,9 @@ fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App) -> Option<
         AppView::Chat => model
             .companion_tab_conversation(cx)
             .and_then(|id| model.companion_title(&id, cx)),
-        AppView::Pulsations => model.pulsations.read(cx).active().map(|p| {
-            if p.feature_name.trim().is_empty() {
-                p.id.clone()
-            } else {
-                p.feature_name.clone()
-            }
-        }),
+        AppView::Pulsations => crate::pulsations_v4::view::place_words(model)
+            .last()
+            .map(|(words, _)| words.clone()),
         AppView::Agents => {
             if model.pipelines_v4.has_v4_workspace() {
                 match model.pipelines_v4.active_tab {
@@ -1997,7 +2049,7 @@ fn content_panel(
         AppView::Home | AppView::Settings => crate::home_view::home_panel(model, window, cx),
         AppView::Forge => crate::forge_view::forge_panel(model, cx),
         AppView::Workspace => workspace_content_panel(model, cx).into_any_element(),
-        AppView::Pulsations => pulsations_panel(model, cx),
+        AppView::Pulsations => pulsations_screen(model, window, cx),
         AppView::Vault => vault_panel(model, cx),
         AppView::Chat => chat_panel(model, cx),
         AppView::Notes => crate::notes_view::notes_panel(model, cx),

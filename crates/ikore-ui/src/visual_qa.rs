@@ -73,6 +73,24 @@ pub(crate) enum VisualQaScenario {
     SettingsRuntime,
     SettingsPermissions,
     SettingsShortcuts,
+    // 4D2: Pulsations, from the week of every pipeline to the inside of one run.
+    PulsesWeek,
+    PulsesDay,
+    PulsesHover,
+    PulsesFilter,
+    PulsesSearch,
+    PulsesMap,
+    PulsesReplay,
+    PulsesLive,
+    PulsesTrace,
+    PulsesInside,
+    PulsesReview,
+    PulsesReport,
+    PulsesGrid,
+    PulsesLarge,
+    PulsesEmpty,
+    /// A project of `IKORE_VISUAL_QA_WORKSPACE` on the Pulsations screen.
+    PulsesProject,
     /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core: no demonstration.
     PipelinesProject,
 }
@@ -131,6 +149,23 @@ impl VisualQaScenario {
             "4e-settings-permissions" => Some(Self::SettingsPermissions),
             "4e-settings-shortcuts" => Some(Self::SettingsShortcuts),
             "demo-4e" => Some(Self::CompanionTab),
+            "4d2-week" => Some(Self::PulsesWeek),
+            "4d2-day" => Some(Self::PulsesDay),
+            "4d2-hover" => Some(Self::PulsesHover),
+            "4d2-filter" => Some(Self::PulsesFilter),
+            "4d2-search" => Some(Self::PulsesSearch),
+            "4d2-map" => Some(Self::PulsesMap),
+            "4d2-replay" => Some(Self::PulsesReplay),
+            "4d2-live" => Some(Self::PulsesLive),
+            "4d2-trace" => Some(Self::PulsesTrace),
+            "4d2-inside" => Some(Self::PulsesInside),
+            "4d2-review" => Some(Self::PulsesReview),
+            "4d2-report" => Some(Self::PulsesReport),
+            "4d2-grid" => Some(Self::PulsesGrid),
+            "4d2-large" => Some(Self::PulsesLarge),
+            "4d2-empty" => Some(Self::PulsesEmpty),
+            "4d2-project" => Some(Self::PulsesProject),
+            "demo-4d2" => Some(Self::PulsesWeek),
             _ => None,
         }
     }
@@ -186,6 +221,22 @@ impl VisualQaScenario {
             Self::SettingsRuntime => "4e-settings-runtime",
             Self::SettingsPermissions => "4e-settings-permissions",
             Self::SettingsShortcuts => "4e-settings-shortcuts",
+            Self::PulsesWeek => "4d2-week",
+            Self::PulsesDay => "4d2-day",
+            Self::PulsesHover => "4d2-hover",
+            Self::PulsesFilter => "4d2-filter",
+            Self::PulsesSearch => "4d2-search",
+            Self::PulsesMap => "4d2-map",
+            Self::PulsesReplay => "4d2-replay",
+            Self::PulsesLive => "4d2-live",
+            Self::PulsesTrace => "4d2-trace",
+            Self::PulsesInside => "4d2-inside",
+            Self::PulsesReview => "4d2-review",
+            Self::PulsesReport => "4d2-report",
+            Self::PulsesGrid => "4d2-grid",
+            Self::PulsesLarge => "4d2-large",
+            Self::PulsesEmpty => "4d2-empty",
+            Self::PulsesProject => "4d2-project",
         }
     }
 }
@@ -351,7 +402,10 @@ impl AppModel {
             let theme_override = qa.theme_override;
             let rm_override = qa.reduced_motion_override;
             qa.applied = true;
-            let real = scenario == VisualQaScenario::PipelinesProject;
+            let real = matches!(
+                scenario,
+                VisualQaScenario::PipelinesProject | VisualQaScenario::PulsesProject
+            );
             if !real {
                 let core = self.detach_core();
                 if let Some(qa) = self.visual_qa.as_mut() {
@@ -396,7 +450,24 @@ impl AppModel {
                 self.zoom_pipelines_canvas(0.8, None, cx);
             }
         }
-        if scenario == VisualQaScenario::PipelinesProject {
+        // The places on this screen depend on its size, known after the first frame.
+        if self
+            .visual_qa
+            .as_ref()
+            .is_some_and(|qa| qa.settled_frames == 1)
+        {
+            self.show_pulsations_scenario(scenario, cx);
+        }
+        if scenario == VisualQaScenario::PulsesProject {
+            if self.pulsations_v4.read.is_none() {
+                if self.open_project_id(cx).is_some() && self.active_view() != AppView::Pulsations {
+                    self.select_view(AppView::Pulsations, cx);
+                }
+                window.request_animation_frame();
+                return;
+            }
+            self.projects_sidebar.open = true;
+        } else if scenario == VisualQaScenario::PipelinesProject {
             let loading = self.pipelines_v4.tiles.is_empty()
                 || self.pipelines_v4.load_task.is_some()
                 || self.canvas.busy;
@@ -443,6 +514,105 @@ impl AppModel {
                     serde_json::to_vec_pretty(&payload).unwrap_or_default(),
                 );
             }
+        }
+    }
+
+    /// Goes to the place of a `4D2` scenario, with nothing still on its way.
+    fn show_pulsations_scenario(&mut self, scenario: VisualQaScenario, cx: &mut Context<Self>) {
+        use crate::pulsations_v4::demo::{LIVE, WAITING};
+        use crate::pulsations_v4::history::{MINUTE, State};
+        use crate::pulsations_v4::timeline::Preset;
+        use crate::pulsations_v4::{Hover, Level, PulseView, SheetTab};
+        // The longest chain of the week: what a pulse is about.
+        let pulses = self.pulsations_v4.pulses.clone();
+        let longest = pulses
+            .pulses
+            .iter()
+            .rev()
+            .filter(|pulse| pulse.end.is_some())
+            .max_by_key(|pulse| pulse.runs.len())
+            .map(|pulse| pulse.root);
+        let id = |run: usize| pulses.runs[run].data.id.clone();
+        let inside = |model: &mut Self, run: String, tab: SheetTab, cx: &mut Context<Self>| {
+            model.pulsations_v4.sheet_tab = tab;
+            model.go_in_pulsations(Level::Inside(run), cx);
+        };
+        match scenario {
+            VisualQaScenario::PulsesDay => self.fly_to_preset(Some(Preset::Day), cx),
+            VisualQaScenario::PulsesHover => {
+                self.fly_to_preset(Some(Preset::Day), cx);
+                self.pulsations_v4.settle();
+                // The longest chain the day shows, with the pointer on where it began.
+                let state = &mut self.pulsations_v4;
+                let (now, seen) = (state.now(), state.time.goal());
+                let chain = pulses
+                    .pulses
+                    .iter()
+                    .filter(|pulse| pulse.end.is_some() && pulse.start as f64 > seen.from)
+                    .max_by_key(|pulse| pulse.runs.len())
+                    .map(|pulse| pulse.root);
+                if let Some(run) = chain {
+                    let past = std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_secs(2))
+                        .unwrap_or_else(std::time::Instant::now);
+                    state.point_for_benchmark(Hover::Run(run), past);
+                    if let Some(place) = state.lanes_layout().pulse_box(&pulses.runs[run], now) {
+                        state.pointer = [place.x + place.w * 0.5, place.y + place.h * 0.6];
+                    }
+                }
+                return;
+            }
+            VisualQaScenario::PulsesFilter => {
+                self.set_pulse_branch(Some("feat/canvas-zoom".into()), cx);
+                self.pulsations_v4.filter.states.push(State::Failed);
+            }
+            VisualQaScenario::PulsesSearch => {
+                let input = self.ensure_pulse_search(cx);
+                input.update(cx, |input, cx| input.set_value("Quartzo", cx));
+                self.pulsations_v4.filter.query = "Quartzo".into();
+                self.pulsations_v4.settle();
+                self.pulsations_v4.search_open = true;
+                return;
+            }
+            VisualQaScenario::PulsesMap | VisualQaScenario::PulsesReplay => {
+                if let Some(run) = longest {
+                    self.go_in_pulsations(Level::Pulse(id(run)), cx);
+                    self.pulsations_v4.settle();
+                    if scenario == VisualQaScenario::PulsesReplay {
+                        let pulse = &pulses.pulses[pulses.runs[run].pulse];
+                        let length = pulse.end.unwrap_or(pulse.start) - pulse.start;
+                        self.seek_replay(pulse.start + length * 11 / 20 + MINUTE, cx);
+                    }
+                }
+            }
+            VisualQaScenario::PulsesLive => {
+                let root = self.pulsations_v4.root_of(WAITING);
+                self.go_in_pulsations(Level::Pulse(root.unwrap_or_default()), cx);
+            }
+            VisualQaScenario::PulsesTrace => {
+                self.pulsations_v4.pulse_view = PulseView::Trace;
+                if let Some(run) = longest {
+                    self.go_in_pulsations(Level::Pulse(id(run)), cx);
+                }
+            }
+            VisualQaScenario::PulsesInside => inside(self, LIVE.into(), SheetTab::History, cx),
+            VisualQaScenario::PulsesReview => inside(self, WAITING.into(), SheetTab::Review, cx),
+            VisualQaScenario::PulsesReport => {
+                if let Some(run) = longest {
+                    inside(self, id(run), SheetTab::Report, cx);
+                }
+            }
+            VisualQaScenario::PulsesGrid => {
+                self.go_in_pulsations(Level::Grid(IMPLEMENTATION.into()), cx);
+            }
+            VisualQaScenario::PulsesWeek
+            | VisualQaScenario::PulsesLarge
+            | VisualQaScenario::PulsesEmpty => {}
+            _ => return,
+        }
+        if let Some(run) = self.pulsations_v4.settle() {
+            self.entered_run(&run, cx);
+            self.pulsations_v4.settle();
         }
     }
 
@@ -612,7 +782,30 @@ impl AppModel {
                 self.toggle_notification_history(window, cx);
             }
             VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
-            VisualQaScenario::PipelinesProject => {}
+            VisualQaScenario::PipelinesProject | VisualQaScenario::PulsesProject => {}
+            VisualQaScenario::PulsesWeek
+            | VisualQaScenario::PulsesDay
+            | VisualQaScenario::PulsesHover
+            | VisualQaScenario::PulsesFilter
+            | VisualQaScenario::PulsesSearch
+            | VisualQaScenario::PulsesMap
+            | VisualQaScenario::PulsesReplay
+            | VisualQaScenario::PulsesLive
+            | VisualQaScenario::PulsesTrace
+            | VisualQaScenario::PulsesInside
+            | VisualQaScenario::PulsesReview
+            | VisualQaScenario::PulsesReport
+            | VisualQaScenario::PulsesGrid
+            | VisualQaScenario::PulsesLarge
+            | VisualQaScenario::PulsesEmpty => {
+                // The console stays folded, as the prototype has it.
+                self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
+                self.seed_pulsations_demo(scenario == VisualQaScenario::PulsesLarge, cx);
+                if scenario == VisualQaScenario::PulsesEmpty {
+                    self.take_pulse_history(Default::default(), cx);
+                }
+                self.select_view(AppView::Pulsations, cx);
+            }
             VisualQaScenario::PipelinesInside | VisualQaScenario::PipelinesFar => {
                 self.select_view(AppView::Agents, cx);
                 implementation(self, cx);

@@ -476,7 +476,7 @@ fn stopping_a_run_asks_first_on_the_resources_tab_and_from_the_panel(
     model.update(visual, |m, cx| {
         m.select_pipelines_tab(PipelinesTab::Canvas, cx);
         assert!(m.pipelines_v4.resource_view_guard.is_none());
-        m.select_view(AppView::Pulsations, cx);
+        m.select_view(AppView::Workspace, cx);
     });
     visual.run_until_parked();
     let stop = visual.debug_bounds("panel-run-stop").unwrap();

@@ -202,6 +202,8 @@ impl AppModel {
                 .any(|pulsation| pulsation.id == run_id)
         {
             self.select_pulsation(run_id.to_owned(), cx);
+            // Another tab of this screen is not a trip to Pulsations.
+            self.pulsations_v4.wanted = None;
         }
         self.sync_viewing_execution(cx);
         self.refresh_pipelines_v4(cx);
@@ -367,6 +369,11 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if view == AppView::Pulsations
+            && let Some(run) = self.pipelines_v4.shown_execution(pipeline_id)
+        {
+            self.arrive_in_pulsations(&run, window.mouse_position());
+        }
         if pipeline_id == IMPLEMENTATION
             && let Some(run) = self.pipelines_v4.shown_execution(pipeline_id)
             && self

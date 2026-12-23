@@ -1359,6 +1359,7 @@ impl AppModel {
                     (state.cli_active_units, state.cli_cap) = units;
                 }
                 model.follow_pipelines_v4(runs_moved, cx);
+                model.follow_pulse_history(runs_moved, cx);
                 if changed {
                     cx.notify();
                 }

@@ -117,6 +117,12 @@ impl SelectMenu {
     }
 }
 
+/// Whether a click is only the release of a key. The key already opened the list on its way
+/// down, or chose in it and gave the focus back: its release must not open the list again.
+pub(crate) fn released_key(event: &gpui::ClickEvent) -> bool {
+    matches!(event, gpui::ClickEvent::Keyboard(_))
+}
+
 const SEARCH_HEIGHT: f32 = 42.0;
 const LIST_PADDING: f32 = 6.0;
 
@@ -411,8 +417,10 @@ fn control_options(
         )
         .when(enabled, |d| {
             d.cursor_pointer()
-                .on_click(cx.listener(move |m, _, window, cx| {
-                    m.open_select(&id, bounds.get(), window, cx);
+                .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                    if !released_key(event) {
+                        m.open_select(&id, bounds.get(), window, cx);
+                    }
                 }))
                 .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                     if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -571,8 +579,10 @@ pub(crate) fn field_control(
                     control
                         .cursor_pointer()
                         .hover(|style| style.border_color(theme::accent()))
-                        .on_click(cx.listener(move |m, _, window, cx| {
-                            m.open_select(&id, bounds.get(), window, cx);
+                        .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                            if !released_key(event) {
+                                m.open_select(&id, bounds.get(), window, cx);
+                            }
                         }))
                         .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                             if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -634,8 +644,10 @@ pub(crate) fn compact_control(
     ))
     .when(enabled, |control| {
         control
-            .on_click(cx.listener(move |m, _, window, cx| {
-                m.open_select(&id, bounds.get(), window, cx);
+            .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                if !released_key(event) {
+                    m.open_select(&id, bounds.get(), window, cx);
+                }
             }))
             .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {
@@ -690,8 +702,10 @@ pub(crate) fn quiet_control(
             control
                 .cursor_pointer()
                 .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
-                .on_click(cx.listener(move |m, _, window, cx| {
-                    m.open_select(&id, bounds.get(), window, cx);
+                .on_click(cx.listener(move |m, event: &gpui::ClickEvent, window, cx| {
+                    if !released_key(event) {
+                        m.open_select(&id, bounds.get(), window, cx);
+                    }
                 }))
                 .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, window, cx| {
                     if matches!(e.keystroke.key.as_str(), "enter" | "space" | "down") {

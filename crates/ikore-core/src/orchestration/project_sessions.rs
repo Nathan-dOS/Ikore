@@ -140,7 +140,11 @@ fn pulsation_status(status: &str, waits_for_quota: bool, reason: Option<&str>) -
     }
 }
 
-fn pipeline_status(status: &str, needs_you: bool, waits_for_quota: bool) -> SessionStatus {
+pub(super) fn pipeline_status(
+    status: &str,
+    needs_you: bool,
+    waits_for_quota: bool,
+) -> SessionStatus {
     match status {
         "queued" | "running" | "paused" if needs_you => SessionStatus::NeedsYou,
         "queued" | "running" | "paused" if waits_for_quota => SessionStatus::WaitingQuota,
