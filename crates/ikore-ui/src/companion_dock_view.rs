@@ -221,6 +221,10 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
         }
     }
 
+    // Without the panel the corner is the canvas's: it rests above the zoom controls there.
+    let over_zoom = !panel_open
+        && model.active_view() == AppView::Agents
+        && model.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas;
     // What the app just did, and what could not be saved, above the corner button.
     let mut corner = div()
         .debug_selector(|| "companion-dock".into())
@@ -229,7 +233,7 @@ pub(crate) fn dock(model: &AppModel, window: &Window, cx: &mut Context<AppModel>
         .bottom(if panel_open {
             px(35.0 + (crate::context_rail::COMPANION_STRIP - LAUNCHER_HEIGHT) / 2.0) + inset
         } else {
-            px(38.0) + inset
+            px(if over_zoom { 86.0 } else { 38.0 }) + inset
         })
         .max_w(px((width - 24.0).max(100.0)))
         .flex()

@@ -388,3 +388,30 @@ fn the_provider_notice_is_read_once_for_every_conversation(cx: &mut TestAppConte
     visual.run_until_parked();
     assert!(model.read_with(visual, |model, _| model.companion.settings.disclosed));
 }
+
+/// Without the right panel the minimized bar rests above the canvas's zoom controls.
+#[gpui::test]
+fn the_minimized_bar_leaves_the_zoom_of_the_canvas_in_reach(cx: &mut TestAppContext) {
+    let (model, visual) = demo_tab(cx, |_, _| {});
+    visual.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    model.update(visual, |model, cx| {
+        model.seed_pipelines_demo(false, cx);
+        model.select_view(AppView::Agents, cx);
+        model.set_context_rail_collapsed(true, cx);
+        model.open_pipeline_in_v4(
+            crate::pipelines_v4::IMPLEMENTATION.into(),
+            Some(crate::pipelines_v4::demo::RUN.into()),
+            cx,
+        );
+        crate::companion_demo::float(model, &[crate::companion_demo::FIRST], cx);
+        model.companion_dock.collapsed = true;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let bar = visual.debug_bounds("dock-launcher").expect("the bar");
+    let zoom = visual.debug_bounds("pipelines-zoom-box").expect("the zoom");
+    assert!(
+        bar.bottom() <= zoom.top() || bar.left() >= zoom.right(),
+        "{bar:?} covers {zoom:?}"
+    );
+}

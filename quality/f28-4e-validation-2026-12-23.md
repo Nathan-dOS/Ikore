@@ -32,7 +32,7 @@ A clean-context, read-only review of the diff returned 9 findings. All were conf
 | Cleanup fields of one project were saved on another. | The page forgets them when the project changes. |
 | An armed confirmation survived reopening Settings. | It is reset. |
 
-Using the app and reading the captures found more, all fixed: the window-wide focus layer took the focus of the screen under the Companion; the stop button disappeared while the next message was typed; the reading column did not grow with its text; a box of colour fringed the cards with a coloured edge; the line under the field broke its last mark alone; the floating window did not follow the sheet (`F28-C4-4B-4e`).
+Using the app and reading the captures found more, all fixed: the window-wide focus layer took the focus of the screen under the Companion; the stop button disappeared while the next message was typed; the reading column did not grow with its text; a box of colour fringed the cards with a coloured edge; the line under the field broke its last mark alone; with the panel closed, the minimized bar covered the zoom of the canvas (`the_minimized_bar_leaves_the_zoom_of_the_canvas_in_reach`); the floating window did not follow the sheet (`F28-C4-4B-4e`).
 
 ## Evidence
 
@@ -42,11 +42,22 @@ Using the app and reading the captures found more, all fixed: the window-wide fo
 - **Read-only proof**: `no_tool_changes_the_database_or_a_file` compares every table and file before and after each tool.
 - **Journey 7 of `N170`**: `the_companion_says_what_an_agent_is_doing_and_links_where_it_read_it` runs a turn with the test CLI, which calls `inspect_run` and answers with the link.
 - **Protected backend tests**: the eight files stay as they were.
-- **Visual QA**: CAPTURES_PLACEHOLDER
+- **Visual QA**: 112 captures: 14 scenarios, dark and light, normal and reduced motion, 1440x900 and 1280x800, from the release binary at `0ed4f08`, in `target/visual-qa/4E/final/`. The one change after them (the corner above the canvas zoom) was checked at 1280x800 in `target/visual-qa/4E/zoom/`.
 
 ## Latency (`ADR-039`)
 
-LATENCY_PLACEHOLDER
+Release binary at `0ed4f08`, `1440x900`, 120 Hz display, 120 measured frames after 40 of warm-up, two runs each, no build or test running, `benchmark-ui-latency.ps1 -EnforceThresholds`; reports in `target/stage6/4e/`. The table has the worst value of the two runs, in milliseconds.
+
+| Scenario | P50 | P95 | P99 | Maximum |
+|---|---|---|---|---|
+| `idle` | 8.36 | 9.09 | 10.28 | 10.92 |
+| `companion-scale` (12 projects, 118 conversations) | 8.35 | 9.06 | 9.40 | 9.54 |
+| `dock-three-streams` | 8.34 | 9.00 | 9.39 | 9.40 |
+| `shell-single-page` | 8.39 | 10.15 | 11.38 | 11.44 |
+| `pipelines-v4-scale` | 8.34 | 9.94 | 12.82 | 15.05 |
+| `review-large-diff` | 9.04 | 11.72 | 14.02 | 15.50 |
+
+Every run passed: no frame took more than 16.67 ms, and the widest margin over idle (`P95` 9.09) is 2.63 ms.
 
 ## Changes to existing tests
 
