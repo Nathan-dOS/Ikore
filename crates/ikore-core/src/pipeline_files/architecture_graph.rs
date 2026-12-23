@@ -3,9 +3,11 @@
 //!
 //! The graph is the import graph the brownfield resolution keeps (`ADR-009`): only Rust,
 //! TypeScript and TSX have one, so a part written in another language says its dependencies were
-//! not measured, never a guess. Parts are the packages the workspace's manifests declare; Regions
-//! are Sky's. Every fact a decision cites is counted here again, the same way for the Teodolito
-//! and for the rule engine.
+//! not measured, never a guess. A file depends on what it names: the module it imports,
+//! re-exports or declares, or the one it writes in a full path. A call the resolution followed
+//! through a facade is not a dependency on what stands behind it (`F28-Q130`). Parts are the
+//! packages the workspace's manifests declare; Regions are Sky's. Every fact a decision cites is
+//! counted here again, the same way for the Teodolito and for the rule engine.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -252,19 +254,14 @@ impl ProjectGraph {
             });
         }
         parts.sort_by(|left, right| left.name.cmp(&right.name));
-        let edges: BTreeSet<(String, String)> = db
-            .prepare(
-                "SELECT source_path, destination_path FROM brownfield_edges
-                  WHERE project_id=?1 AND resolution='resolved' AND destination_path IS NOT NULL",
-            )?
-            .query_map([project_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|(from, to)| (from.replace('\\', "/"), to.replace('\\', "/")))
-            .filter(|(from, to)| from != to && files.contains_key(from) && files.contains_key(to))
-            .collect();
+        let edges: BTreeSet<(String, String)> =
+            super::brownfield_resolution::named_file_edges(db, project_id, root, MAX_MANIFESTS)?
+                .into_iter()
+                .map(|(from, to)| (from.replace('\\', "/"), to.replace('\\', "/")))
+                .filter(|(from, to)| {
+                    from != to && files.contains_key(from) && files.contains_key(to)
+                })
+                .collect();
         let resolution: Option<String> = db
             .query_row(
                 "SELECT state FROM brownfield_resolution_state WHERE project_id=?1",
