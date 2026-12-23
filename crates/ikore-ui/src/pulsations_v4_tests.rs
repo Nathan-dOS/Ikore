@@ -37,6 +37,7 @@ fn open(
                 workspace.project_id = Some("pulse-project".into());
                 workspace.root_path = Some("C:/fixture/ikore".into());
             });
+            model.pulsations_v4.fixed_now = Some(afternoon());
             model.seed_pulsations_demo(false, cx);
             model.select_view(AppView::Pulsations, cx);
         });
@@ -46,6 +47,16 @@ fn open(
     visual.simulate_resize(size(px(width), px(height)));
     rest(&model, visual);
     (model, visual)
+}
+
+/// Half past two of today, where the test runs: the week of the demonstration follows the hour, and
+/// what is under a point of the screen must not.
+fn afternoon() -> crate::pulsations_v4::history::Ms {
+    use chrono::TimeZone as _;
+    let today = chrono::Local::now().date_naive();
+    let time = today.and_hms_opt(14, 30, 0).unwrap();
+    let time = chrono::Local.from_local_datetime(&time).earliest();
+    time.unwrap().timestamp_millis()
 }
 
 /// Nothing is on its way any more, and the screen was drawn after that.
@@ -587,15 +598,15 @@ fn the_tip_leaves_when_the_time_moves_under_a_still_pointer(cx: &mut TestAppCont
     let (model, visual) = open(cx, 1440.0, 900.0);
     let at = model.read_with(visual, |model, _| {
         let state = &model.pulsations_v4;
-        let run = state
-            .pulses
-            .runs
-            .iter()
-            .find(|run| run.data.pipeline_id == "implementation")
-            .unwrap();
-        let place = state.lanes_layout().pulse_box(run, state.now()).unwrap();
-        let origin = state.bounds.get().origin;
-        origin + point(px(place.x + place.w * 0.5), px(place.y + place.h * 0.7))
+        let (layout, now) = (state.lanes_layout(), state.now());
+        // The first pulse the week shows.
+        let seen = state.pulses.runs.iter().find_map(|run| {
+            let place = layout.pulse_box(run, now)?;
+            let at = [place.x + place.w * 0.5, place.y + place.h * 0.7];
+            model.pulse_hit(at).map(|_| at)
+        });
+        let [x, y] = seen.unwrap();
+        state.bounds.get().origin + point(px(x), px(y))
     });
     visual.simulate_mouse_move(at, None, Modifiers::default());
     visual.run_until_parked();

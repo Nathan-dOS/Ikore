@@ -1731,6 +1731,7 @@ impl AppModel {
             bar_bounds: self.pulsations_v4.bar_bounds.clone(),
             branch_anchor: self.pulsations_v4.branch_anchor.clone(),
             tick_scheduled: self.pulsations_v4.tick_scheduled,
+            fixed_now: self.pulsations_v4.fixed_now,
             ..Default::default()
         };
         self.ensure_pulse_search(cx);
