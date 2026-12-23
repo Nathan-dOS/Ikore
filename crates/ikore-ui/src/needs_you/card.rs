@@ -248,6 +248,8 @@ fn on_key(
     }
 }
 
+const RECEIPT_WIDTH: f32 = 250.0;
+
 fn header(state: &NeedsYouState, count: usize) -> Div {
     crate::sheet::head(match count {
         0 => "Nothing needs you".to_owned(),
@@ -258,8 +260,12 @@ fn header(state: &NeedsYouState, count: usize) -> Div {
     .when_some(state.receipt.clone(), |header, receipt| {
         header.child(
             div()
+                .id("needs-receipt")
                 .debug_selector(|| "needs-receipt".into())
+                // The count stays whole; the receipt is cut and says the rest under the pointer.
+                .max_w(px(RECEIPT_WIDTH))
                 .min_w_0()
+                .tooltip(text_tooltip(receipt.clone()))
                 .flex()
                 .items_center()
                 .gap(px(5.0))

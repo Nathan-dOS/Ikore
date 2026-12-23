@@ -178,6 +178,11 @@ fn counts_are_written_in_the_right_number() {
             runs: runs.to_vec(),
         })
     };
+    let lines = |lines| words::count(lines, "line", "lines");
+    assert_eq!(
+        [lines(1), lines(200), lines(4_812), lines(1_000_000)],
+        ["1 line", "200 lines", "4,812 lines", "1,000,000 lines"]
+    );
     assert_eq!(held(0, &[]), None);
     assert_eq!(held(1, &[]).as_deref(), Some("holds 1 file"));
     assert_eq!(

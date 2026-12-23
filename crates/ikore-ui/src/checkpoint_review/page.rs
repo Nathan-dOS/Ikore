@@ -702,8 +702,9 @@ fn message(mark: Icon, color: Rgba, title: &'static str, detail: SharedString) -
 fn guard(file: &FileDiff, lines: Option<usize>, cx: &mut Context<AppModel>) -> AnyElement {
     let detail = match lines {
         Some(lines) => format!(
-            "{} changed {lines} lines. It opens when you ask, so the rest of the review stays quick.",
-            file.path.rsplit('/').next().unwrap_or(&file.path)
+            "{} changed {}. It opens when you ask, so the rest of the review stays quick.",
+            file.path.rsplit('/').next().unwrap_or(&file.path),
+            words::count(lines, "line", "lines")
         ),
         None => format!(
             "{} is too large for a line by line comparison. It opens as one block that left and one that came.",
