@@ -1447,3 +1447,17 @@ Run `cargo nextest run --locked --workspace -E 'test(needs_you) or test(checkpoi
 - **`ADR-039` 4C benchmark (`review-large-diff`)**: Run `scripts/benchmark-ui-latency.ps1 -BinaryPath target/release/ikore.exe -Scenario review-large-diff -OutputPath <abs-path>/ui-latency-4c-review.json` (a file of 4,000 changed lines with two authors, 60 files beside it, 20 entries in the list, scrolled on every frame while the card opens and closes) alongside `-Scenario idle`.
 - **Visual QA (`4C`)**: `scripts/capture-ui-visual.ps1` takes `4c-needs`, `4c-needs-question`, `4c-needs-loop`, `4c-needs-confirm`, `4c-needs-write`, `4c-needs-architecture`, `4c-needs-empty`, `4c-review`, `4c-review-note`, `4c-review-large`, `4c-review-text`, `4c-review-closed`, `4c-components` and `4c-sounds`. `scripts/open-visual-demo.ps1 -Scenario demo-4c` opens the same demonstration to use by hand.
 - Evidence record: [Feature 28 Sublayer 4C validation](../quality/f28-4c-validation-2026-12-22.md).
+
+## Feature 28 Layer 4E Companion across projects and the Settings of `S13`
+
+Run `cargo nextest run --locked --workspace -E 'test(companion) or test(settings_host) or test(shortcut)' --retries 0` for focused 4E regressions.
+
+- **Scope and tools (`companion_reach`)**: The five layers on two projects (renamed agent, ambiguous name, excluded project), and the six read-only tools: no write to the database or the workspace, `not_recorded` for a step nobody kept, secrets removed from diffs, no credential and no other conversation.
+- **Journey 7 (`cli_executor`)**: A CLI turn reads the run it was asked about through the fake CLI, answers, and keeps the link to what it read. No real model is called.
+- **The tab and the floating chat (`companion_hub_tests`, `companion_dock`, `layout_tests`)**: Groups and filters, the bubble rules, a composer in one surface only, a decision that opens nothing, the shortcut with the same confirmation, and the provider notice read once.
+- **Settings (`settings_host_tests`)**: The pages read and write the preferences of a real core in a temporary folder.
+- **`ADR-039` 4E benchmark (`companion-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario companion-scale -EnforceThresholds` on a release build: 118 conversations of 12 projects, the tab and two floating windows with replies on the way. The script measures `idle` first.
+- **Latency rule**: P99 up to 16.67 ms and P95 at most 4 ms above the idle app of the same session (`scripts/lib/latency-verdict.ps1`, tested by `scripts/tests/latency-verdict-tests.ps1`).
+- **Visual QA (`4E`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4E` takes `4e-tab`, `4e-scope`, `4e-start`, `4e-search`, `4e-away`, `4e-float`, `4e-bubbles`, `4e-two`, `4e-minimized`, `4e-settings-companion`, `4e-settings-machine`, `4e-settings-runtime`, `4e-settings-permissions` and `4e-settings-shortcuts`. `scripts/open-visual-demo.ps1 -Scenario demo-4e` opens the demonstration to use by hand.
+- Evidence record: [Feature 28 Sublayer 4E validation](../quality/f28-4e-validation-2026-12-23.md).
+

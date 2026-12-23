@@ -89,6 +89,13 @@ pub(crate) fn attachment_state(model: &AppModel, attachment: &Attachment) -> Str
     let now = match waiting_for(model, attachment) {
         Some(item) => {
             let mut parts = vec![crate::needs_you::words::title(item)];
+            // When it goes on by itself (`I50`).
+            if let Need::Quota(quota) = &item.need
+                && !quota.gave_up
+                && let Some(time) = quota.until.as_deref().and_then(crate::time::clock_label)
+            {
+                parts.push(format!("back at {time}"));
+            }
             if item.held.files > 0 {
                 parts.push(format!(
                     "holds {}",
