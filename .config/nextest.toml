@@ -5,8 +5,21 @@
 # limit does not apply. Doctests are not run by nextest; run
 # `cargo test --locked --workspace --doc` (scripts/test-tier.ps1 does).
 
+experimental = ["setup-scripts"]
+
 [store]
 dir = "target/nextest"
+
+# Each run gets its own TEMP and removes it when it ends, so a test that cannot
+# delete its folder (an open database) leaves nothing behind. Every profile
+# inherits this rule. See docs/testing.md, "Temporary files".
+[scripts.setup.test-temp]
+command = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/nextest-temp.ps1"
+
+[[profile.default.scripts]]
+platform = "cfg(windows)"
+filter = "all()"
+setup = "test-temp"
 
 # Tests that drive whole pulsations through the CLI fixture binaries, real
 # cargo or git subprocesses. They are the "large" tests: 10-80 s each, and

@@ -108,11 +108,11 @@ fn snapshot(files: &[(&str, &str)]) -> SnapshotPreparation {
 }
 
 struct Fixture {
-    directory: tempfile::TempDir,
     database: TestDatabase,
     repository: TerminalRepository,
     host: ChangingHost,
     project: String,
+    directory: tempfile::TempDir,
 }
 
 impl Fixture {

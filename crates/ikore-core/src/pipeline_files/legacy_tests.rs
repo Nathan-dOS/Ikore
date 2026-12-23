@@ -12,10 +12,10 @@ use crate::persistence_service::CreateProjectRequest;
 use crate::pipeline_files::registry::ActivationState;
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     root: std::path::PathBuf,
     service: PersistenceService,
     project: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {

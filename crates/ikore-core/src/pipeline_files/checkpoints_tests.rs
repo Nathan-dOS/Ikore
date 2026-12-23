@@ -73,10 +73,10 @@ impl crate::llm::CredentialStore for NullCreds {
 }
 
 struct Fixture {
-    dir: tempfile::TempDir,
     clock: Arc<TestClock>,
     service: PersistenceService,
     project: String,
+    dir: tempfile::TempDir,
 }
 
 fn open(dir: &std::path::Path, clock: Arc<TestClock>) -> PersistenceService {

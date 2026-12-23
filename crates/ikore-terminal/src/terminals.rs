@@ -5190,10 +5190,10 @@ struct CliDiscoveryCache {
 
 #[derive(Debug)]
 pub struct SafeCliWorkspace {
-    directory: tempfile::TempDir,
     manifest_hash: String,
     /// Path and original digest of every file (ADR-037 M3).
     manifest: Vec<ikore_contracts::external_changes::ManifestEntry>,
+    directory: tempfile::TempDir,
 }
 
 #[derive(Debug)]

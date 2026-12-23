@@ -505,12 +505,12 @@ mod tests {
     }
 
     struct Fixture {
-        _data: tempfile::TempDir,
-        _workspace: tempfile::TempDir,
         persistence: PersistenceService,
         project: String,
         notes: Arc<NoteScribeRuntime>,
         events: Arc<AppEventBus>,
+        _data: tempfile::TempDir,
+        _workspace: tempfile::TempDir,
     }
 
     impl Fixture {

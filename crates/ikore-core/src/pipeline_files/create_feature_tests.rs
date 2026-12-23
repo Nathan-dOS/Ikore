@@ -90,7 +90,6 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 struct Project {
-    _dir: tempfile::TempDir,
     root: PathBuf,
     data: PathBuf,
     clock: Arc<TestClock>,
@@ -98,6 +97,7 @@ struct Project {
     id: String,
     billing: String,
     billing_task: String,
+    _dir: tempfile::TempDir,
 }
 
 /// A project with code, its principles, and an approved feature "Billing" with one task.

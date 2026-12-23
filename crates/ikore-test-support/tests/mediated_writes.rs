@@ -13,11 +13,11 @@ use std::{
 };
 
 struct Project {
-    dir: tempfile::TempDir,
     root: PathBuf,
     db: PersistenceService,
     id: String,
     name: String,
+    dir: tempfile::TempDir,
 }
 fn project() -> Project {
     let dir = tempfile::tempdir().expect("temp");

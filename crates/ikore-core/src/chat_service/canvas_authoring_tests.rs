@@ -204,12 +204,12 @@ fn canvas_authoring_schema_exposes_only_the_four_scoped_tools() {
 }
 
 struct CanvasApiFixture {
-    _directory: tempfile::TempDir,
     persistence: PersistenceService,
     service: Arc<ChatService>,
     drawings: CompanionDrawingsService,
     conversation: String,
     request: CanvasAuthoringRequestV1,
+    _directory: tempfile::TempDir,
 }
 
 impl CanvasApiFixture {

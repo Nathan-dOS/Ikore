@@ -84,10 +84,10 @@ input:
 }
 
 struct Fixture {
-    dir: tempfile::TempDir,
     clock: Arc<TestClock>,
     service: PersistenceService,
     project: String,
+    dir: tempfile::TempDir,
 }
 
 /// 2027-03-01 (a Monday), at `hh:mm` São Paulo time (UTC-3).

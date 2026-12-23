@@ -32,9 +32,9 @@ const VALID_TREE: &str = r#"{"schemaVersion": 1, "provenance": "agent_written", 
 const TAMPERED_TREE: &str = r#"{"schemaVersion": 1, "provenance": "agent_written", "root": [{"kind": "metric", "label": "Return rounds", "value": "0"}, {"kind": "metric", "label": "Return rounds", "value": "7"}]}"#;
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     service: PersistenceService,
     project: String,
+    _dir: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {

@@ -10,11 +10,11 @@ use crate::terminals::CliBackend;
 use rusqlite::params;
 
 struct Fixture {
-    _directory: tempfile::TempDir,
     persistence: PersistenceService,
     drawings: CompanionDrawingsService,
     store: CanvasAuthoringStore,
     project: String,
+    _directory: tempfile::TempDir,
 }
 
 impl Fixture {

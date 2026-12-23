@@ -2123,10 +2123,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     struct Fixture {
-        _root: tempfile::TempDir,
         service: PersistenceService,
         account: String,
         execution: String,
+        _root: tempfile::TempDir,
     }
 
     fn h(text: &str) -> Handle {

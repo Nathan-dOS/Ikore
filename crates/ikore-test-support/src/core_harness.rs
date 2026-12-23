@@ -60,9 +60,9 @@ impl DatabaseVersion {
 }
 
 pub struct IsolatedTestEnvironment {
-    _root: TempDir,
     data_dir: PathBuf,
     workspace_dir: PathBuf,
+    _root: TempDir,
 }
 
 impl IsolatedTestEnvironment {
