@@ -307,6 +307,28 @@ impl AppModel {
                 }))
                 .collect();
         }
+        if id == "pulsations-branch" {
+            let current = self.pulsations_v4.filter.branch.as_deref();
+            let own = self.active_branch_name(cx);
+            return std::iter::once(Choice::new("", "Every branch", current.is_none()))
+                .chain(
+                    self.pulsations_v4
+                        .pulses
+                        .branches()
+                        .iter()
+                        .map(|(branch, count)| {
+                            let mut label = match count {
+                                1 => format!("{branch} · 1 pulsation"),
+                                many => format!("{branch} · {many} pulsations"),
+                            };
+                            if own.as_ref() == Some(branch) {
+                                label.push_str(" · yours");
+                            }
+                            Choice::new(branch, &label, current == Some(branch.as_str()))
+                        }),
+                )
+                .collect();
+        }
         if (id.starts_with("host-") || id.starts_with("companion-"))
             && let Some(choices) = self.host_choices(id, cx)
         {
@@ -820,6 +842,10 @@ impl AppModel {
         if id == "companion-project-filter" {
             let project = (!value.is_empty()).then(|| value.to_owned());
             self.set_companion_project(project, cx);
+            return;
+        }
+        if id == "pulsations-branch" {
+            self.set_pulse_branch((!value.is_empty()).then(|| value.to_owned()), cx);
             return;
         }
         if id.starts_with("host-") || matches!(id, "companion-model" | "companion-reserve") {

@@ -315,7 +315,7 @@ pub(crate) fn tab_strip(
 }
 
 /// A tab of text with the accent line under the one in front.
-fn tab_frame(selector: String, selected: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn tab_frame(selector: String, selected: bool) -> gpui::Stateful<gpui::Div> {
     let debug = selector.clone();
     div()
         .id(SharedString::from(selector))
@@ -366,7 +366,7 @@ fn text_tab(tab: WorkPanelTab, active: WorkPanelTab, cx: &mut Context<AppModel>)
         .into_any_element()
 }
 
-fn icon_tab(
+pub(crate) fn icon_tab(
     tab: WorkPanelTab,
     glyph: Icon,
     active: WorkPanelTab,

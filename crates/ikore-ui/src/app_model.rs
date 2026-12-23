@@ -343,7 +343,6 @@ pub struct AppModel {
     pub workspace: Entity<WorkspaceEditorModel>,
     pub pulsations: Entity<PulsationsModel>,
     pub(crate) agents_split: Entity<crate::split_pane::SplitPaneState>,
-    pub(crate) pulsations_split: Entity<crate::split_pane::SplitPaneState>,
     pub(crate) workspace_tree_split: Entity<crate::split_pane::SplitPaneState>,
     pub(crate) workspace_context_split: Entity<crate::split_pane::SplitPaneState>,
     /// Feature list against the section body, shared by every Forge section.
@@ -607,6 +606,8 @@ pub struct AppModel {
     pub(crate) visual_qa: Option<crate::visual_qa::VisualQaSession>,
     /// Unified v4 `Pipelines` screen state (`4B`: Canvas, Terminals, Resources, Prompt Editor, Skills Chest).
     pub(crate) pipelines_v4: crate::pipelines_v4::PipelinesV4State,
+    /// The `Pulsations` screen (`4D2`): what ran, on its lanes and in its replay.
+    pub(crate) pulsations_v4: crate::pulsations_v4::PulsationsV4,
     /// What waits for the developer in every project, and the card that answers it (`N163`).
     pub(crate) needs_you: crate::needs_you::NeedsYouState,
     /// The review of a checkpoint, over the screen (`N48`).
@@ -866,8 +867,6 @@ impl AppModel {
                 crate::agents_canvas::SYNTHESIS_MIN_WIDTH,
             )
         });
-        let pulsations_split =
-            cx.new(|_| crate::split_pane::SplitPaneState::new(292.0, 220.0, 480.0, 420.0));
         let workspace_tree_split =
             cx.new(|_| crate::split_pane::SplitPaneState::new(220.0, 160.0, 400.0, 480.0));
         let workspace_context_split =
@@ -893,7 +892,6 @@ impl AppModel {
                 cx.notify();
             }),
             cx.observe(&agents_split, |_, _, cx| cx.notify()),
-            cx.observe(&pulsations_split, |_, _, cx| cx.notify()),
             cx.observe(&workspace_tree_split, |_, _, cx| cx.notify()),
             cx.observe(&workspace_context_split, |_, _, cx| cx.notify()),
             cx.observe(&forge_feature_split, |_, _, cx| cx.notify()),
@@ -1004,7 +1002,6 @@ impl AppModel {
             workspace,
             pulsations: cx.new(|_| PulsationsModel::default()),
             agents_split,
-            pulsations_split,
             workspace_tree_split,
             workspace_context_split,
             forge_feature_split,
@@ -1197,6 +1194,7 @@ impl AppModel {
             command_history: Vec::new(),
             visual_qa: None,
             pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
+            pulsations_v4: crate::pulsations_v4::PulsationsV4::default(),
             needs_you: crate::needs_you::NeedsYouState::new(cx),
             checkpoint_review: None,
             visit: None,
@@ -1359,7 +1357,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_companion);
-            let updates = if companion {
+            let pulsations = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_pulsations);
+            let updates = if pulsations {
+                crate::performance_pulsations::apply(self, frame, cx)
+            } else if companion {
                 crate::performance_companion::apply(self, frame, cx)
             } else if review {
                 crate::performance_review::apply(self, frame, cx)
@@ -1512,6 +1516,7 @@ impl AppModel {
         }
         match view {
             AppView::Pulsations => {
+                self.open_pulsations_screen(cx);
                 self.refresh_pulsation_usage(cx);
                 self.refresh_hitl_documents(cx);
                 self.refresh_failure_detail(cx);
@@ -1556,7 +1561,12 @@ impl AppModel {
     /// detail on screen, or `None` when the user is on another view (`G8`).
     pub(crate) fn active_viewing_execution_id(&self, cx: &gpui::App) -> Option<String> {
         match self.active_view {
-            AppView::Pulsations => self.pulsations.read(cx).active_id(),
+            AppView::Pulsations => {
+                let state = &self.pulsations_v4;
+                state
+                    .run()
+                    .map(|run| state.pulses.runs[run].data.id.clone())
+            }
             AppView::Agents => {
                 if let crate::pipelines_v4::PipelinesZoom::InsidePipeline {
                     execution_id: Some(id),
@@ -3429,6 +3439,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         let pulsation_id = pulsation_id.into();
+        self.want_run_in_pulsations(&pulsation_id);
         let selected = self
             .pulsations
             .update(cx, |pulsations, _| pulsations.select(&pulsation_id));
@@ -12806,8 +12817,17 @@ mod tests {
         });
         assert_eq!(
             viewing_calls.lock().unwrap().last().cloned().flatten(),
+            None,
+            "the lanes show every run, and none in detail"
+        );
+        model.update(cx, |model, cx| {
+            model.open_active_run_for_test(cx);
+            model.sync_viewing_execution(cx);
+        });
+        assert_eq!(
+            viewing_calls.lock().unwrap().last().cloned().flatten(),
             Some(pulse_id),
-            "entering Pulsations must mark the active pulsation as viewed"
+            "a pulsation opened inside must be marked as viewed"
         );
 
         // Leaving Pulsations must clear viewing priority immediately (G8).

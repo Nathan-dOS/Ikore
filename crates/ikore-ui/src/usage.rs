@@ -1292,6 +1292,7 @@ mod tests {
                 });
                 state.usage.apply(generation, Ok(pulse_fixture_summary()));
             });
+            model.open_active_run_for_test(cx);
             model
         });
         visual.simulate_resize(gpui::size(px(960.0), px(640.0)));

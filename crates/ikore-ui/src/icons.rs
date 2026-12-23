@@ -192,11 +192,17 @@ pub(crate) enum Icon {
     ParallelMaybe,
     /// Grid / overview layout toggle.
     Grid,
+    /// The moment before in the replay of a pulsation.
+    StepBack,
+    /// The next moment in the replay of a pulsation.
+    StepForward,
+    /// The trace of a pulsation: rows further in, one under the other.
+    Trace,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 91] = [
+    pub(crate) const ALL: [Self; 94] = [
         Self::House,
         Self::Plus,
         Self::Hammer,
@@ -288,6 +294,9 @@ impl Icon {
         Self::Parallel,
         Self::ParallelMaybe,
         Self::Grid,
+        Self::StepBack,
+        Self::StepForward,
+        Self::Trace,
     ];
 
     /// Asset path served by `IkoreAssets`; `icons/<lucide-name>.svg`.
@@ -384,6 +393,9 @@ impl Icon {
             Self::Parallel => "icons/parallel.svg",
             Self::ParallelMaybe => "icons/parallel-maybe.svg",
             Self::Grid => "icons/grid.svg",
+            Self::StepBack => "icons/step-back.svg",
+            Self::StepForward => "icons/step-forward.svg",
+            Self::Trace => "icons/trace.svg",
         }
     }
 }
