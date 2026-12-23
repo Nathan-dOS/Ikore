@@ -845,9 +845,29 @@ impl AgentsBackend for CoreAgentsBackend {
         Box::pin(async move {
             runtime
                 .spawn_blocking(move || {
-                    core.persistence()
-                        .published_change(&project_id, &artifact_id)
-                        .map(|change| change.as_ref().map(crate::run_changes::file_change_diff))
+                    let persistence = core.persistence();
+                    let Some(change) = persistence.published_change(&project_id, &artifact_id)?
+                    else {
+                        return Ok(None);
+                    };
+                    // Without its authors the change is still worth reading.
+                    let authors = crate::run_changes::replaced(&change)
+                        .ok()
+                        .and_then(|before| {
+                            persistence
+                                .publication_authors(
+                                    &artifact_id,
+                                    &change.relative_path,
+                                    before,
+                                    &change.after,
+                                )
+                                .ok()
+                        })
+                        .flatten();
+                    Ok(Some(crate::run_changes::file_change_diff(
+                        &change,
+                        authors.as_deref(),
+                    )))
                 })
                 .await
                 .map_err(|error| UiCommandError::worker(format!("diff worker aborted: {error}")))?

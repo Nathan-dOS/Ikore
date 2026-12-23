@@ -24,6 +24,8 @@ enum BenchmarkScenario {
     /// Feature 28 Sublayer 4B (`ADR-039`): unified Pipelines screen at scale
     /// (15 pipelines / ~120 blocks, thumbnails, overlay arrows, zoom flights).
     PipelinesV4Scale,
+    /// A large review and the quick card, over the `Pipelines` screen (`4C`, `OV11`).
+    ReviewLargeDiff,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -35,6 +37,7 @@ impl BenchmarkScenario {
             "agents-canvas-physics" => Some(Self::AgentsCanvas),
             "shell-single-page" => Some(Self::ShellSinglePage),
             "pipelines-v4-scale" => Some(Self::PipelinesV4Scale),
+            "review-large-diff" => Some(Self::ReviewLargeDiff),
             _ => None,
         }
     }
@@ -47,6 +50,7 @@ impl BenchmarkScenario {
             Self::AgentsCanvas => "agents-canvas-physics",
             Self::ShellSinglePage => "shell-single-page",
             Self::PipelinesV4Scale => "pipelines-v4-scale",
+            Self::ReviewLargeDiff => "review-large-diff",
         }
     }
 
@@ -59,6 +63,7 @@ impl BenchmarkScenario {
                 | Self::AgentsCanvas
                 | Self::ShellSinglePage
                 | Self::PipelinesV4Scale
+                | Self::ReviewLargeDiff
         )
     }
 }
@@ -73,6 +78,8 @@ pub(crate) struct FrameLatencyProbe {
     scenario: BenchmarkScenario,
     fixture_frames: u64,
     fixture_updates: u64,
+    /// The core of the app, put aside by a scenario it would answer with real data.
+    core: Option<std::sync::Arc<ikore_core::AppCore>>,
 }
 
 impl FrameLatencyProbe {
@@ -105,6 +112,7 @@ impl FrameLatencyProbe {
             scenario,
             fixture_frames: 0,
             fixture_updates: 0,
+            core: None,
         })
     }
 
@@ -182,6 +190,10 @@ impl FrameLatencyProbe {
     }
 
     /// The workload drives the v4 Pipelines screen at 15 pipelines / 120 blocks (`4B`).
+    pub(crate) fn drives_review(&self) -> bool {
+        self.scenario == BenchmarkScenario::ReviewLargeDiff
+    }
+
     pub(crate) fn drives_pipelines_v4_scale(&self) -> bool {
         self.scenario == BenchmarkScenario::PipelinesV4Scale
     }
@@ -193,6 +205,10 @@ impl FrameLatencyProbe {
         let frame = self.fixture_frames;
         self.fixture_frames = self.fixture_frames.saturating_add(1);
         Some(frame)
+    }
+
+    pub(crate) fn keep_core(&mut self, core: Option<std::sync::Arc<ikore_core::AppCore>>) {
+        self.core = core;
     }
 
     pub(crate) fn record_fixture_updates(&mut self, updates: usize) {

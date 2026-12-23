@@ -269,6 +269,14 @@ impl AppModel {
             self.toggle_quota_popover(window, cx);
             return true;
         }
+        if self.needs_you.open {
+            self.needs_you_escape(cx);
+            return true;
+        }
+        if self.checkpoint_review.is_some() {
+            self.review_escape(window, cx);
+            return true;
+        }
         if self.forge.new_open {
             self.forge.new_open = false;
             cx.notify();
@@ -295,6 +303,10 @@ impl AppModel {
         if self.resolution.read(cx).expanded.is_some() {
             self.resolution.update(cx, |r, _| r.expanded = None);
             cx.notify();
+            return true;
+        }
+        // 2a. The end of a visit: back to the very place it began (`N163`).
+        if self.end_visit(cx) {
             return true;
         }
         // 2b. Zoom out of zoomed-in pipeline/drawing back to Pipelines overview (`N175`)
@@ -383,6 +395,11 @@ impl Render for AppModel {
                 .focus(window);
         }
 
+        let review_page = crate::checkpoint_review::page::page(self, window, cx);
+        let screen_hidden = self
+            .checkpoint_review
+            .as_ref()
+            .is_some_and(|review| review.hides_the_screen());
         let sidebar_el = crate::projects_sidebar::projects_sidebar(self, window, cx);
         let right_panel_el = crate::context_rail::context_rail(self, window, cx);
         let right_panel_open = right_panel_el.is_some();
@@ -571,13 +588,21 @@ impl Render for AppModel {
                 model.dispatch_ui_command(UiCommand::NextNeedsYou, "shortcut", window, cx);
             }))
             .on_action(cx.listener(|model, _: &PreviousSection, _, cx| {
-                model.cycle_current_section(-1, cx);
+                if !model.covers_the_screen() {
+                    model.cycle_current_section(-1, cx);
+                }
             }))
             .on_action(cx.listener(|model, _: &NextSection, _, cx| {
-                model.cycle_current_section(1, cx);
+                if !model.covers_the_screen() {
+                    model.cycle_current_section(1, cx);
+                }
             }))
             .on_action(cx.listener(|model, _: &RunPrimaryFlowStep, window, cx| {
-                if model.settings_modal.open || model.command_palette.open {
+                // What lies over the screen has its own answers: the ones under it stay put.
+                if model.settings_modal.open
+                    || model.command_palette.open
+                    || model.covers_the_screen()
+                {
                     return;
                 }
                 if model.active_view() == AppView::Canvas && model.canvas.editing_label.is_some() {
@@ -648,66 +673,93 @@ impl Render for AppModel {
                     ))
                     .when_some(sidebar_el, |body, sidebar| body.child(sidebar))
                     .child(
+                        // The screen and its panel; a review lies over both and moves neither.
                         div()
-                            .id("shell-center")
-                            .debug_selector(|| "shell-center".into())
+                            .id("shell-stage")
                             .relative()
                             .flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .pb(px(8.0).max(self.agent_dock_inset()))
-                            .when(!right_panel_open, |center| center.pr_2())
-                            .child(
-                                // Keep `#shell-frame` a flex row (not a column) so inner reading
-                                // columns (`chat_view::centred`) keep exact width measurement in
-                                // GPUI/Taffy; the top breadcrumb line sits in its top padding,
-                                // mirroring how the bottom agent dock sits in `#shell-center`.
+                            .child(crate::checkpoint_review::covered::covered(
                                 div()
-                                    .id("shell-frame")
-                                    .debug_selector(|| "shell-frame".into())
+                                    .id("shell-center")
+                                    .debug_selector(|| "shell-center".into())
                                     .relative()
                                     .flex()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .pt(topline_height)
-                                    .rounded_lg()
-                                    .border_1()
-                                    .border_color(theme::border())
-                                    .bg(theme::surface())
-                                    .overflow_hidden()
-                                    .opacity(transition_opacity)
+                                    .pb(px(8.0).max(self.agent_dock_inset()))
+                                    .when(!right_panel_open, |center| center.pr_2())
                                     .child(
+                                        // Keep `#shell-frame` a flex row (not a column) so inner reading
+                                        // columns (`chat_view::centred`) keep exact width measurement in
+                                        // GPUI/Taffy; the top breadcrumb line sits in its top padding,
+                                        // mirroring how the bottom agent dock sits in `#shell-center`.
                                         div()
+                                            .id("shell-frame")
+                                            .debug_selector(|| "shell-frame".into())
                                             .relative()
                                             .flex()
                                             .flex_1()
                                             .min_w_0()
                                             .min_h_0()
-                                            .when(transition_offset_y.abs() > 0.05, |wrap| {
-                                                wrap.top(px(transition_offset_y))
-                                            })
-                                            .child(content_panel(self, active, window, cx)),
+                                            .pt(topline_height)
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(theme::border())
+                                            .bg(theme::surface())
+                                            .overflow_hidden()
+                                            .opacity(transition_opacity)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .min_h_0()
+                                                    .when(
+                                                        transition_offset_y.abs() > 0.05,
+                                                        |wrap| wrap.top(px(transition_offset_y)),
+                                                    )
+                                                    .child(content_panel(self, active, window, cx)),
+                                            )
+                                            .child(top_breadcrumb_line(
+                                                self,
+                                                active,
+                                                right_panel_open,
+                                                panel_reveal_progress,
+                                                topline_height,
+                                                window,
+                                                cx,
+                                            )),
                                     )
-                                    .child(top_breadcrumb_line(
-                                        self,
-                                        active,
-                                        right_panel_open,
-                                        panel_reveal_progress,
-                                        topline_height,
-                                        window,
-                                        cx,
-                                    )),
-                            )
-                            .children(agent_dock),
-                    )
-                    .when_some(right_panel_el, |body, rail| body.child(rail)),
+                                    .children(agent_dock),
+                                screen_hidden,
+                            ))
+                            .when_some(right_panel_el, |body, rail| {
+                                body.child(crate::checkpoint_review::covered::covered(
+                                    rail,
+                                    screen_hidden,
+                                ))
+                            })
+                            .children(review_page.map(|page| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right(px(8.0))
+                                    .bottom(px(8.0))
+                                    .child(page)
+                            })),
+                    ),
             )
             .child(status_bar(self, badges, cx))
             .child(self.notification_overlay(window, cx))
             .child(crate::companion_dock_view::dock(self, window, cx))
             .children(crate::quota_bar::popover(self, window, cx))
+            .children(crate::needs_you::card::overlay(self, window, cx))
             .when_some(self.choice_menu.clone(), |d, menu| {
                 d.child(gpui::deferred(menu).with_priority(20))
             })
@@ -721,6 +773,7 @@ impl Render for AppModel {
             .children(self.settings_modal_overlay(window, cx))
             .children(crate::sky_view::branch_switcher_overlay(self, window, cx))
             .children(self.safety_surface(cx))
+            .children(crate::visual_qa::component_gallery(self, cx))
     }
 }
 
@@ -817,6 +870,42 @@ fn top_breadcrumb_line(
                         )
                     },
                 )
+                .children(model.visit.as_ref().map(|visit| {
+                    div()
+                        .id("topline-visit-back")
+                        .debug_selector(|| "topline-visit-back".into())
+                        .flex_shrink_0()
+                        .pl(px(6.0))
+                        .pr(px(10.0))
+                        .py(px(3.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme::mix(theme::needs(), theme::border(), 0.45))
+                        .bg(theme::needs_soft())
+                        .text_size(px(12.5))
+                        .text_color(theme::needs())
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(theme::needs()))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .tooltip(crate::widgets::text_tooltip(
+                            "You came from what needs you. This goes back to the same place.",
+                        ))
+                        .on_click(cx.listener(|model, _, _, cx| {
+                            model.end_visit(cx);
+                        }))
+                        .child(crate::widgets::icon(
+                            Icon::ChevronLeft,
+                            px(12.0),
+                            theme::needs(),
+                        ))
+                        .child(if visit.to_project.is_empty() {
+                            format!("Back to {}", visit.from.view.short_label())
+                        } else {
+                            format!("Back to {}", visit.from.project_name)
+                        })
+                }))
                 .child(
                     div()
                         .id("topline-project")
@@ -1152,45 +1241,8 @@ fn header(
                 .items_center()
                 .justify_end()
                 .gap_1()
-                .when(needs_you > 0, |right| {
-                    right.child(
-                        div()
-                            .id("header-needs-you")
-                            .debug_selector(|| "header-needs-you".into())
-                            .tab_index(0)
-                            .flex_shrink_0()
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(theme::RADIUS_BTN))
-                            .border_1()
-                            .border_color(theme::mix(theme::needs(), theme::border(), 0.55))
-                            .bg(theme::needs_soft())
-                            .text_size(px(13.0))
-                            .text_color(theme::needs())
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(theme::needs()))
-                            .focus_visible(|s| s.border_color(theme::accent()))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .tooltip(crate::widgets::text_tooltip(
-                                "Go to the next one that waits for you",
-                            ))
-                            .on_click(cx.listener(|model, _, window, cx| {
-                                model.dispatch_ui_command(
-                                    UiCommand::NextNeedsYou,
-                                    "header-needs-you",
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(crate::widgets::state_mark(
-                                "header-needs-you-mark",
-                                crate::widgets::StateMark::NeedsYou,
-                                px(14.0),
-                            ))
-                            .child(needs_you_text(needs_you)),
-                    )
+                .when(needs_you > 0 || model.needs_you.open, |right| {
+                    right.child(crate::needs_you::card::counter(model, needs_you, cx))
                 })
                 .child(crate::widgets::icon_button(
                     "header-palette",

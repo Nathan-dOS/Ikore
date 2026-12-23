@@ -398,7 +398,8 @@ impl AppModel {
         let (done, opacity) = self.notifications.clock.advance(
             current.as_ref().map(|n| n.id),
             delta,
-            blocked || self.notifications.history_open,
+            // It comes up in the place of the card, and waits for it to close.
+            blocked || self.notifications.history_open || self.needs_you.open,
             area.contains(&window.mouse_position()) || focused,
             reduced,
         );

@@ -32,6 +32,8 @@ const REVISION_MARKER: &str = "developer_edit:";
 const MAX_EDITED_FILE_BYTES: usize = 1024 * 1024;
 const AUTHOR_AGENT: &str = "agent";
 const AUTHOR_DEVELOPER: &str = "developer";
+/// Where the texts of the agent stay once the developer changed them.
+const AGENT_TEXTS: &str = "agent-text";
 
 /// One file of a paused stage's candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +233,19 @@ impl PersistenceService {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            // The agent's own text is kept beside the developer's: it tells their lines apart
+            // in the diff (`N122`).
+            let was_agents = manifest.iter().any(|entry| {
+                entry["path"].as_str() == Some(path.as_str())
+                    && entry["author"].as_str().unwrap_or(AUTHOR_AGENT) == AUTHOR_AGENT
+            });
+            if author == AUTHOR_DEVELOPER && was_agents && target.is_file() {
+                let kept = root.join(AGENT_TEXTS).join(native(path.as_str()));
+                if let Some(parent) = kept.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(&target, &kept)?;
+            }
             std::fs::write(&target, content)?;
             let producer = manifest
                 .iter()
@@ -252,6 +267,59 @@ impl PersistenceService {
             serde_json::to_string_pretty(&manifest).map_err(runtime)?,
         )?;
         Ok(())
+    }
+
+    /// Who wrote each line of a file a stage published: the agent of the stage, except the lines
+    /// the developer changed in "Edit and approve" (`N122`, `I42`). `None` when the change is too
+    /// large to tell.
+    pub fn publication_authors(
+        &self,
+        artifact_id: &str,
+        relative_path: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<Option<Vec<crate::mediated_writes::Author>>, PersistenceServiceError> {
+        use crate::mediated_writes::Author;
+        use ikore_contracts::line_diff::line_authors;
+        let row: Option<(Option<String>, Option<String>)> = self
+            .connection()?
+            .query_row(
+                "SELECT j.kind, (SELECT e.id FROM stage_executions e WHERE e.job_id=j.id
+                                        ORDER BY e.rowid DESC LIMIT 1)
+                   FROM artifacts a JOIN jobs j ON j.id=a.producer_job_id WHERE a.id=?1",
+                [artifact_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (kind, execution) = row.unwrap_or_default();
+        let stage = kind
+            .as_deref()
+            .and_then(|kind| kind.rsplit("::").next())
+            .unwrap_or("agent");
+        let agent = Author::Agent {
+            name: stage.to_owned(),
+            id: stage.to_ascii_lowercase(),
+            version: String::new(),
+        };
+        let untouched = vec![Author::Before; before.split_inclusive('\n').count()];
+        let kept = match execution {
+            Some(execution) => {
+                let path =
+                    RelPath::new(relative_path.to_owned()).map_err(|e| composition_invalid(&e))?;
+                std::fs::read_to_string(
+                    self.stage_candidate_root(&execution)?
+                        .join(AGENT_TEXTS)
+                        .join(native(path.as_str())),
+                )
+                .ok()
+            }
+            None => None,
+        };
+        Ok(match kept {
+            Some(text) => line_authors(before, &text, &untouched, agent)
+                .and_then(|authors| line_authors(&text, after, &authors, Author::Developer)),
+            None => line_authors(before, after, &untouched, agent),
+        })
     }
 
     /// Keeps the text of an edit that cannot be used any more as plain files the developer can
@@ -527,5 +595,37 @@ mod tests {
             [("src/a.rs", "agent"), ("src/b.rs", "developer")]
         );
         assert_eq!(files[0].content, "// src/a.rs\n");
+    }
+
+    /// The developer changes one line of what the agent wrote: only that one is theirs, also
+    /// after a second edit of the same file.
+    #[test]
+    fn the_agents_text_is_kept_to_tell_the_developers_lines_apart() {
+        let (_dir, service) = service();
+        let execution = uuid::Uuid::new_v4().to_string();
+        let path = RelPath::new("src/a.rs").expect("relative path");
+        let mirror = |text: &str, yours: bool| {
+            let edits = if yours {
+                BTreeMap::from([("src/a.rs".to_owned(), text.to_owned())])
+            } else {
+                BTreeMap::new()
+            };
+            service
+                .mirror_staged_outputs(&execution, &[(path.clone(), text.to_owned())], &edits)
+                .expect("mirror the candidate");
+        };
+        mirror("one\ntwo\n", false);
+        mirror("one\nmine\n", true);
+        mirror("one\nmine again\n", true);
+        let kept = service
+            .stage_candidate_root(&execution)
+            .expect("candidate folder")
+            .join(AGENT_TEXTS)
+            .join("src")
+            .join("a.rs");
+        assert_eq!(
+            std::fs::read_to_string(kept).expect("the agent's text"),
+            "one\ntwo\n"
+        );
     }
 }

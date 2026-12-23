@@ -20,6 +20,7 @@ pub mod prompt_inventory;
 pub mod pulsation_benchmark;
 mod pulsation_fixture;
 pub mod sky_bench;
+pub mod waiting_checkpoint;
 
 pub use controlled_gateway::ControlledLlmGateway;
 pub use core_harness::{

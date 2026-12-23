@@ -240,6 +240,106 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                 )],
             ),
         )
+        .section("Sounds", sounds_section(model, hl, cx))
+}
+
+/// The three sounds of the app (`N116`): one switch for all, the volume, and each by itself.
+fn sounds_section(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) -> AnyElement {
+    use ikore_core::app_sounds::{AppSound, SoundVolume};
+    let sounds = model.needs_you.sounds;
+    let volume = crate::widgets::segment_track(div()).children(SoundVolume::ALL.map(|level| {
+        let id = match level {
+            SoundVolume::Low => "settings-sounds-low",
+            SoundVolume::Medium => "settings-sounds-medium",
+            SoundVolume::High => "settings-sounds-high",
+        };
+        crate::widgets::segment(
+            div().id(id).debug_selector(move || id.into()),
+            sounds.volume == level,
+        )
+        .on_click(cx.listener(move |model, _, _, cx| {
+            let mut sounds = model.needs_you.sounds;
+            sounds.volume = level;
+            model.set_sound_settings(sounds, cx);
+            // The volume is heard as it is chosen.
+            model.play_app_sound(AppSound::Checkpoint);
+        }))
+        .child(level.label())
+    }));
+    let each = AppSound::ALL.map(|sound| {
+        let (id, listen, title, info) = match sound {
+            AppSound::Checkpoint => (
+                "settings-sound-checkpoint",
+                "settings-sound-checkpoint-listen",
+                "Something needs you",
+                "A checkpoint, a question or a failure appeared in any project.",
+            ),
+            AppSound::Finished => (
+                "settings-sound-finished",
+                "settings-sound-finished-listen",
+                "A run finished",
+                "The last agent of a pipeline delivered.",
+            ),
+            AppSound::Handoff => (
+                "settings-sound-handoff",
+                "settings-sound-handoff-listen",
+                "A pipeline passed something on",
+                "One pipeline started another, or answered it.",
+            ),
+        };
+        row_with(
+            id,
+            title.into(),
+            Some(info.into()),
+            None,
+            false,
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(crate::widgets::small_icon_button(
+                    listen,
+                    crate::icons::Icon::Play,
+                    "Listen",
+                    true,
+                    cx,
+                    move |model, _, _| model.play_app_sound(sound),
+                ))
+                .child(switch(
+                    id,
+                    sounds.plays(sound),
+                    sounds.enabled,
+                    cx,
+                    move |model, cx| {
+                        let mut sounds = model.needs_you.sounds;
+                        sounds.set(sound, !sounds.plays(sound));
+                        model.set_sound_settings(sounds, cx);
+                    },
+                )),
+        )
+    });
+    let mut rows = vec![row(
+        "sounds",
+        hl,
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .when(sounds.enabled, |control| control.child(volume))
+            .child(switch(
+                "settings-sounds",
+                sounds.enabled,
+                true,
+                cx,
+                |model, cx| {
+                    let mut sounds = model.needs_you.sounds;
+                    sounds.enabled = !sounds.enabled;
+                    model.set_sound_settings(sounds, cx);
+                },
+            )),
+    )];
+    rows.extend(each);
+    section("Sounds", None, rows)
 }
 
 // ---------------------------------------------------------------------------------------------

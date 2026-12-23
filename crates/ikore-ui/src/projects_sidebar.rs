@@ -1390,6 +1390,10 @@ impl AppModel {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_opening_visit() {
+            self.forget_visit();
+            self.leave_checkpoint_review(cx);
+        }
         let open_project = self
             .workspace
             .read(cx)

@@ -573,7 +573,7 @@ pub struct AppModel {
     chat_target_task: Option<Task<()>>,
     chat_resync_tasks: HashMap<String, Task<()>>,
     session_task: Option<Task<()>>,
-    performance_probe: Option<crate::performance::FrameLatencyProbe>,
+    pub(crate) performance_probe: Option<crate::performance::FrameLatencyProbe>,
     pub(crate) confirm_workspace_overwrite: Option<String>,
     pub(crate) confirm_hitl_reject: bool,
     pub(crate) confirm_stage_reject: bool,
@@ -606,6 +606,17 @@ pub struct AppModel {
     pub(crate) visual_qa: Option<crate::visual_qa::VisualQaSession>,
     /// Unified v4 `Pipelines` screen state (`4B`: Canvas, Terminals, Resources, Prompt Editor, Skills Chest).
     pub(crate) pipelines_v4: crate::pipelines_v4::PipelinesV4State,
+    /// What waits for the developer in every project, and the card that answers it (`N163`).
+    pub(crate) needs_you: crate::needs_you::NeedsYouState,
+    /// The review of a checkpoint, over the screen (`N48`).
+    pub(crate) checkpoint_review: Option<crate::checkpoint_review::CheckpointReview>,
+    /// The place a visit comes back to, and the one it is coming back to now (`N163`).
+    pub(crate) visit: Option<crate::checkpoint_review::visit::Visit>,
+    pub(crate) visit_landing: Option<crate::checkpoint_review::visit::Place>,
+    /// The visit is on its way there: what it opens does not end it.
+    pub(crate) visit_opening: Option<std::time::Instant>,
+    /// A decision to show once its project is open.
+    pub(crate) visit_decision: Option<ikore_core::orchestration::decisions::PendingDecision>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1186,6 +1197,12 @@ impl AppModel {
             command_history: Vec::new(),
             visual_qa: None,
             pipelines_v4: crate::pipelines_v4::PipelinesV4State::new(cx),
+            needs_you: crate::needs_you::NeedsYouState::new(cx),
+            checkpoint_review: None,
+            visit: None,
+            visit_landing: None,
+            visit_opening: None,
+            visit_decision: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1334,7 +1351,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_pipelines_v4_scale);
-            let updates = if pipelines_v4_scale {
+            let review = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_review);
+            let updates = if review {
+                crate::performance_review::apply(self, frame, cx)
+            } else if pipelines_v4_scale {
                 crate::performance_pipelines_v4::apply(self, frame, cx)
             } else if shell_single_page {
                 crate::performance_shell::apply(self, frame, cx)
@@ -9042,6 +9065,7 @@ impl AppModel {
                         model.poll_file_queue(cx);
                     }
                     model.refresh_projects_sidebar(cx);
+                    model.refresh_needs_you(cx);
                     // A queued message whose conversation came free without an event (an error
                     // the developer cleared, a target that was applied) leaves on the poll.
                     model.flush_chat_queue(cx);
@@ -9245,6 +9269,7 @@ impl AppModel {
         // What the last project had open goes away before a run of this one is opened.
         self.reset_pipelines_v4_for_project_switch(cx);
         self.apply_pending_sidebar_session(&restored.project_id, cx);
+        self.arrive_at_visit(&restored.project_id, cx);
         let active_view = self.active_view;
         self.needs_resync = false;
         self.session_dirty = false;

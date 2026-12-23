@@ -358,9 +358,11 @@ fn canvas_dialog(model: &AppModel) -> bool {
 }
 
 /// Without the right panel the button rests on the canvas, where the dialogs have their own
-/// buttons: it leaves until the dialog closes.
+/// buttons: it leaves until the dialog closes. A review covers the panel too, and has its own way
+/// to the Companion.
 pub(crate) fn gives_way_to_dialog(model: &AppModel, panel_open: bool) -> bool {
-    canvas_dialog(model) && !panel_open && !model.companion_dock.open
+    !model.companion_dock.open
+        && (model.checkpoint_review.is_some() || canvas_dialog(model) && !panel_open)
 }
 
 const LAUNCHER_HEIGHT: f32 = 30.0;
