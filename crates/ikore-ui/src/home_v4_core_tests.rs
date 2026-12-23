@@ -187,6 +187,8 @@ fn the_app_opens_on_the_home_with_every_project_and_goes_to_any_of_them(cx: &mut
         );
         assert_eq!(model.home_v4.projects.len(), 2);
     });
-    // The window of a test closes without waiting for a last write.
-    model.update(visual, |model, _| drop(model.detach_core()));
+    // A closing app waits for its last write, and a test cannot: the window closes before.
+    drop(model);
+    visual.update(|window, _| window.remove_window());
+    visual.run_until_parked();
 }
