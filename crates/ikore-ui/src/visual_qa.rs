@@ -157,7 +157,7 @@ pub(crate) struct VisualQaSession {
     ready_written: bool,
     started_at: Instant,
     /// The core the app started with, put aside: a scenario reads and writes nothing.
-    core: Option<std::sync::Arc<ikore_core::AppCore>>,
+    pub(crate) core: Option<std::sync::Arc<ikore_core::AppCore>>,
 }
 
 impl VisualQaSession {

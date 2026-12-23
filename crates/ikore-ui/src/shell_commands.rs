@@ -937,10 +937,11 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // The card answers it over the screen, from any project (`N163`).
-        if self.needs_you.open || self.needs_you.count() > 0 {
+        // The card answers it over the screen, from any project (`N163`). Once the list was read,
+        // it is also what says that nothing waits: the key never starts something else.
+        if self.needs_you.open || self.needs_you.loaded || self.needs_you.count() > 0 {
             self.open_needs_you(None, cx);
-            return true;
+            return self.needs_you.count() > 0;
         }
         let (hitl_id, failure_id) = {
             let pulsations = self.pulsations.read(cx);

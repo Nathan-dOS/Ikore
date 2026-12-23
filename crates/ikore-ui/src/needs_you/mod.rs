@@ -517,7 +517,9 @@ impl AppModel {
     pub(crate) fn play_app_sound(&mut self, sound: AppSound) {
         #[cfg(test)]
         self.needs_you.played.push(sound);
-        if let Some(core) = &self.core {
+        // The demonstration puts the core aside, and its sounds can still be heard.
+        let aside = self.visual_qa.as_ref().and_then(|demo| demo.core.as_ref());
+        if let Some(core) = self.core.as_ref().or(aside) {
             core.voice()
                 .play_app_sound(sound, self.needs_you.sounds.volume);
         }

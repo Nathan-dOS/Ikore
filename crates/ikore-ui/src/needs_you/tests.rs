@@ -707,3 +707,19 @@ fn a_decision_of_another_project_is_visited(cx: &mut TestAppContext) {
         assert!(m.visit.is_none());
     });
 }
+
+/// With nothing waiting, `Ctrl+J` says so: it used to run the next step of the project, which in
+/// a new one opens the dialog of a new feature.
+#[gpui::test]
+fn the_key_says_that_nothing_waits_and_starts_nothing(cx: &mut TestAppContext) {
+    let (model, visual) = screen(cx, Vec::new());
+    let view = model.read_with(visual, |m, _| m.active_view());
+    press(visual, "ctrl-j");
+    assert!(visual.debug_bounds("needs-nothing").is_some());
+    model.read_with(visual, |m, _| {
+        assert!(m.needs_you.open && !m.forge.new_open);
+        assert_eq!(m.active_view(), view);
+    });
+    press(visual, "escape");
+    assert!(!model.read_with(visual, |m, _| m.needs_you.open));
+}
