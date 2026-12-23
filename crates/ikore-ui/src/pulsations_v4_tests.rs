@@ -591,43 +591,42 @@ fn a_new_reading_leaves_the_map_where_the_developer_put_it(cx: &mut TestAppConte
     assert_eq!(camera(&model, visual), moved);
 }
 
-/// What was under the pointer is somewhere else when the time moves: the tip does not stay on it.
+/// What was under the pointer is somewhere else when the time moves: the tip does not stay on it,
+/// whether the time flies there or jumps, with reduced motion.
 #[gpui::test]
 fn the_tip_leaves_when_the_time_moves_under_a_still_pointer(cx: &mut TestAppContext) {
     let _motion = MotionTestGuard::new();
     let (model, visual) = open(cx, 1440.0, 900.0);
-    let at = model.read_with(visual, |model, _| {
-        let state = &model.pulsations_v4;
-        let (layout, now) = (state.lanes_layout(), state.now());
-        // The first pulse the week shows.
-        let seen = state.pulses.runs.iter().find_map(|run| {
-            let place = layout.pulse_box(run, now)?;
-            let at = [place.x + place.w * 0.5, place.y + place.h * 0.7];
-            model.pulse_hit(at).map(|_| at)
+    for reduced in [false, true] {
+        crate::motion::set_app_reduced_motion(reduced);
+        click(visual, "pulsations-week");
+        rest(&model, visual);
+        let (run, at) = model.read_with(visual, |model, _| {
+            let state = &model.pulsations_v4;
+            let (layout, now) = (state.lanes_layout(), state.now());
+            // The first pulse the week shows, days ago: the last hour has nothing there.
+            let seen = state.pulses.runs.iter().find_map(|run| {
+                let place = layout.pulse_box(run, now)?;
+                let at = [place.x + place.w * 0.5, place.y + place.h * 0.7];
+                model.pulse_hit(at).map(|hit| (hit, at))
+            });
+            let (run, [x, y]) = seen.unwrap();
+            (run, state.bounds.get().origin + point(px(x), px(y)))
         });
-        let [x, y] = seen.unwrap();
-        state.bounds.get().origin + point(px(x), px(y))
-    });
-    visual.simulate_mouse_move(at, None, Modifiers::default());
-    visual.run_until_parked();
-    assert!(model.read_with(visual, |model, _| model.pulsations_v4.hover.is_some()));
-    click(visual, "pulsations-hour");
-    visual.simulate_mouse_move(at, None, Modifiers::default());
-    model.update(visual, |model, cx| {
-        model.pulsations_v4.hover = Some(crate::pulsations_v4::Hover::Run(0));
-        model.fly_to_preset(Some(crate::pulsations_v4::timeline::Preset::Week), cx);
-        model.zoom_time(0.2, Some(900.0), cx);
-    });
-    visual.run_until_parked();
-    rest(&model, visual);
-    let (hover, there) = model.read_with(visual, |model, _| {
-        let state = &model.pulsations_v4;
-        (state.hover.clone(), model.pulse_hit(state.pointer))
-    });
-    assert_eq!(
-        hover, there,
-        "the tip is about what is under the pointer now"
-    );
+        visual.simulate_mouse_move(at, None, Modifiers::default());
+        visual.run_until_parked();
+        let hover = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+            model.read_with(visual, |model, _| model.pulsations_v4.hover.clone())
+        };
+        assert_eq!(hover(&model, visual), Some(run));
+        // A key, not the pointer, takes the time to the last hour.
+        model.update(visual, |model, cx| {
+            model.fly_to_preset(Some(crate::pulsations_v4::timeline::Preset::Hour), cx);
+        });
+        visual.run_until_parked();
+        rest(&model, visual);
+        assert_eq!(hover(&model, visual), None, "reduced motion: {reduced}");
+    }
 }
 
 /// The key that chooses in a list goes up after the list gave the focus back: it must not open

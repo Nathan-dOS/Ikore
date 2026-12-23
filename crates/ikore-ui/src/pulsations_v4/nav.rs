@@ -438,6 +438,8 @@ impl PulsationsV4 {
         if let Hover::Run(run) = &hover {
             self.hover_pulse = Some((self.pulses.runs[*run].pulse, at));
             self.pointer = [self.size()[0] * 0.5, self.size()[1] * 0.4];
+            self.drawn = self.time.span;
+            self.still = true;
         }
         self.hover = Some(hover);
     }
@@ -821,13 +823,15 @@ impl AppModel {
         let more = state.advance(at) || state.chip.is_some();
         // The time went on under a still pointer: what was there is somewhere else now.
         if state.drag.is_none() && state.opening.is_none() {
-            if state.time.moving() {
+            // With reduced motion it jumps, so what counts is that another stretch is on screen.
+            if std::mem::replace(&mut state.drawn, state.time.span) != state.time.span {
                 state.still = false;
                 if matches!(state.hover, Some(Hover::Run(_))) {
                     state.hover = None;
                     state.hover_pulse = None;
                 }
-            } else if !state.still && state.settled() {
+            }
+            if !state.time.moving() && !state.still && state.settled() {
                 state.still = true;
                 if state.over {
                     let hover = self.pulse_hit(self.pulsations_v4.pointer);

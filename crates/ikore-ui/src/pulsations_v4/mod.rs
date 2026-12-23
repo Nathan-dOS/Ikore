@@ -229,6 +229,8 @@ pub(crate) struct PulsationsV4 {
     over: bool,
     /// What is drawn did not move under the pointer since `hover` was read.
     still: bool,
+    /// The stretch of time on screen when it was last looked at.
+    drawn: timeline::Span,
     /// The pulse just closed, and since when it is lit.
     recent: Option<(String, Instant)>,
     pub(crate) drag: Option<Drag>,
@@ -310,6 +312,7 @@ impl Default for PulsationsV4 {
             pointer: [0.0, 0.0],
             over: false,
             still: true,
+            drawn: Preset::Week.span(now),
             recent: None,
             drag: None,
             agent: None,
