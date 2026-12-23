@@ -48,7 +48,7 @@ pub(crate) enum Tie {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Drawing {
     pub(crate) blocks: Vec<Block>,
-    pub(crate) ties: Vec<(usize, usize, Tie, Option<String>)>,
+    pub(crate) ties: Vec<(usize, usize, Tie)>,
     pub(crate) size: Point2,
 }
 
@@ -117,12 +117,12 @@ impl Drawing {
                     LinkKind::Forward => Tie::Forward,
                     LinkKind::ReviewerReturnsToAuthor => Tie::Return,
                 };
-                ties.push((from, to, tie, link.artifact.clone()));
+                ties.push((from, to, tie));
             }
             for agent in &file.agents {
                 for asked in &agent.permissions.consult_agents {
                     if let (Some(from), Some(to)) = (at(agent.id.as_str()), at(asked.as_str())) {
-                        ties.push((from, to, Tie::Question, None));
+                        ties.push((from, to, Tie::Question));
                     }
                 }
             }
@@ -145,7 +145,7 @@ impl Drawing {
                 })
                 .max();
             if let Some((_, before)) = before {
-                guessed.push((before, index, Tie::Forward, None));
+                guessed.push((before, index, Tie::Forward));
             }
         }
         ties.extend(guessed);
@@ -163,7 +163,7 @@ impl Drawing {
         let count = self.blocks.len();
         let mut depth = vec![0_usize; count];
         for _ in 0..count {
-            for (from, to, tie, _) in &self.ties {
+            for (from, to, tie) in &self.ties {
                 if *tie == Tie::Forward && depth[*to] <= depth[*from] && depth[*from] + 1 < count {
                     depth[*to] = depth[*from] + 1;
                 }
@@ -286,8 +286,9 @@ pub(crate) fn paint(pen: &mut Pen<'_>, drawing: &Drawing, camera: Camera, look: 
         paint_grid(pen.window, bounds, camera);
     }
     pen.layer(area, |pen| {
-        for (from, to, tie, label) in &drawing.ties {
-            let (a, b) = (&drawing.blocks[*from], &drawing.blocks[*to]);
+        // What each one handed on is in its tip: between two blocks there is no room for a name.
+        for (from, to, tie) in &drawing.ties {
+            let a = &drawing.blocks[*from];
             let agent = look.run.agent(&a.id);
             let lit = match tie {
                 Tie::Question => agent.is_some_and(|agent| {
@@ -315,22 +316,6 @@ pub(crate) fn paint(pen: &mut Pen<'_>, drawing: &Drawing, camera: Camera, look: 
             let dash = (*tie != Tie::Forward).then_some([4.0, 3.0]);
             pen.curve(curve, if lit { 1.6 } else { 1.1 }, color, dash);
             pen.head(curve[3], curve_direction(&curve, 1.0), 7.5, color);
-            let near = look
-                .hover
-                .is_some_and(|hover| hover == a.id || hover == b.id);
-            // The name of a link shows with the pointer on one of its ends (`F28-C4-4B-4`).
-            let label = label.as_deref().filter(|_| near && *tie == Tie::Forward);
-            if let Some(label) = label {
-                let ink = Ink::new(10.5, theme::text()).mono();
-                let middle = crate::pipelines_v4::world::curve_point(&curve, 0.5);
-                pen.write(
-                    label,
-                    [middle[0], middle[1] - 7.0],
-                    ink,
-                    Align::Centre,
-                    None,
-                );
-            }
             for comet in look.comets {
                 let passes = matches!(
                     &comet.course,
