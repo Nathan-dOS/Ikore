@@ -549,7 +549,10 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
             ButtonVariant::Ghost,
             project,
             cx,
-            |model, _, cx| model.forge_action(crate::forge::ForgeAction::New(false), cx),
+            |model, window, cx| {
+                model.forge_action(crate::forge::ForgeAction::New(false), cx);
+                model.write_last_draft(window, cx);
+            },
         ))
         .child(button(
             "forge-new-feature",

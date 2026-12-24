@@ -740,7 +740,13 @@ fn draw(
         pen.write(
             &spot.name,
             [spot.place.x + 11.0, y],
-            Ink::new(12.5, theme::text()).strong().mono(),
+            // The names of the parts of a project are long: they shrink before they are cut.
+            Ink::new(
+                if spot.name.len() > 13 { 11.0 } else { 12.5 },
+                theme::text(),
+            )
+            .strong()
+            .mono(),
             Align::Left,
             Some(spot.place.w - 20.0),
         );
@@ -1424,6 +1430,11 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
         .text_size(px(12.5))
         .text_color(theme::text_muted())
         .child("Review")
+        .child(info_tip(
+            "forge-until",
+            "On that day the Home shows the exception again: turn it into a rule, extend it or fix \
+             it.",
+        ))
         .children(all.into_iter().enumerate().map(|(index, (until, words))| {
             let on = rupture.until == until;
             let date = date_of(model, &until);
@@ -1478,11 +1489,6 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
             )
             .h(px(26.0)),
         )
-        .child(info_tip(
-            "forge-until",
-            "On that day the Home shows the exception again: turn it into a rule, extend it or fix \
-             it.",
-        ))
 }
 
 /// What this feature waits for is the likeliest thing to end an exception.

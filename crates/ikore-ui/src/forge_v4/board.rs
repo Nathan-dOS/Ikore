@@ -359,7 +359,7 @@ pub(crate) fn step_dots(done: &[bool; 6], at: usize) -> Div {
         .items_center()
         .gap(px(3.0))
         .children(done.iter().enumerate().map(|(index, done)| {
-            div().w(px(12.0)).h(px(3.5)).rounded_full().bg(if *done {
+            div().flex_1().h(px(4.0)).rounded_full().bg(if *done {
                 theme::accent()
             } else if index == at {
                 theme::mix(theme::accent(), theme::border_strong(), 0.45)
@@ -492,22 +492,24 @@ fn card_view(
                     card.ice
                         .filter(|_| !creating)
                         .map(|ice| mono(format!("ICE {}", ice_words(ice)))),
-                ),
+                )
+                .children(card.creating.as_ref().filter(|_| creating).map(|creating| {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme::text_muted())
+                        .child(if creating.stopped {
+                            "Stopped"
+                        } else {
+                            steps::NAMES[creating.step]
+                        })
+                })),
         )
-        .children(card.creating.as_ref().filter(|_| creating).map(|creating| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .text_size(px(11.5))
-                .text_color(theme::text_muted())
-                .child(step_dots(&creating.done, creating.step))
-                .child(div().min_w_0().truncate().child(if creating.stopped {
-                    "Stopped".to_owned()
-                } else {
-                    steps::NAMES[creating.step].to_owned()
-                }))
-        }))
+        .children(
+            card.creating
+                .as_ref()
+                .filter(|_| creating)
+                .map(|creating| step_dots(&creating.done, creating.step)),
+        )
         .when(!creating && card.total > 0, |body| {
             body.child(
                 div()

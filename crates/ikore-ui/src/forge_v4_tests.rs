@@ -831,3 +831,24 @@ fn one_more_place_in_now_is_enough_for_what_is_already_there(cx: &mut TestAppCon
     click(&model, visual, "forge-limit-more");
     assert_eq!(forge(&model, visual, |s| s.desk.limit), 5);
 }
+
+#[gpui::test]
+fn a_task_is_written_over_any_screen_and_only_saved_with_a_title(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Board, 1440.0, 900.0);
+    click(&model, visual, "forge-new-task");
+    assert!(there(visual, "forge-capture-content"));
+    click(&model, visual, "add-task-draft");
+    click(&model, visual, "draft-kind-1:foundation");
+    model.read_with(visual, |model, _| {
+        let kinds: Vec<_> = model.forge.drafts.iter().map(|draft| draft.kind).collect();
+        assert_eq!(kinds[1], ikore_core::feature_forge::TaskKind::Foundation);
+        assert_eq!(kinds.len(), 2);
+    });
+    // Without a title nothing is saved, and the window stays.
+    click(&model, visual, "save-task-drafts");
+    assert!(model.read_with(visual, |model, _| model.forge.new_open));
+    click(&model, visual, "remove-draft-1");
+    press(&model, visual, "escape");
+    assert!(!model.read_with(visual, |model, _| model.forge.new_open));
+}

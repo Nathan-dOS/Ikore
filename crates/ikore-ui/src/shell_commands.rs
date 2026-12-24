@@ -473,6 +473,7 @@ impl AppModel {
             }
             UiCommand::NewWork => {
                 self.forge_action(crate::forge::ForgeAction::New(false), cx);
+                self.write_last_draft(window, cx);
                 (true, "Opened new work composer".into())
             }
             UiCommand::InspectBranch(branch) => {

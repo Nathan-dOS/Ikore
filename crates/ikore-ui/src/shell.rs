@@ -820,7 +820,12 @@ impl Render for AppModel {
                 d.child(gpui::deferred(menu).with_priority(20))
             })
             .when(self.forge.new_open, |panel| {
-                panel.child(crate::forge_view::capture_overlay(self, cx))
+                // The first Forge turns a task of its own into a feature.
+                panel.child(if self.forge.capture_feature {
+                    crate::forge_view::capture_overlay(self, cx)
+                } else {
+                    crate::forge_v4::capture::overlay(self, cx)
+                })
             })
             .when(self.resolution.read(cx).expanded.is_some(), |panel| {
                 panel.child(crate::resolution_view::expanded_conversation(self, cx))

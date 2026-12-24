@@ -34,6 +34,8 @@ pub(crate) enum Shot {
     Fast,
     Decided,
     Search,
+    /// "New task", over the board.
+    Capture,
     Large,
     LargeMap,
     /// A project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core.
@@ -41,7 +43,7 @@ pub(crate) enum Shot {
 }
 
 impl Shot {
-    const ALL: [(Self, &'static str); 26] = [
+    const ALL: [(Self, &'static str); 27] = [
         (Self::Board, "4d5b-board"),
         (Self::Tasks, "4d5b-tasks"),
         (Self::Batch, "4d5b-batch"),
@@ -65,6 +67,7 @@ impl Shot {
         (Self::Fast, "4d5b-fast"),
         (Self::Decided, "4d5b-decided"),
         (Self::Search, "4d5b-search"),
+        (Self::Capture, "4d5b-capture"),
         (Self::Large, "4d5b-large"),
         (Self::LargeMap, "4d5b-large-map"),
         (Self::Project, "4d5b-project"),
@@ -253,6 +256,10 @@ impl AppModel {
                         cx,
                     );
                 }
+            }
+            Shot::Capture => {
+                self.forge_action(crate::forge::ForgeAction::New(false), cx);
+                self.forge_action(crate::forge::ForgeAction::AddDraft, cx);
             }
             Shot::Search => {
                 if let Some(input) = self.forge_v4.search.clone() {

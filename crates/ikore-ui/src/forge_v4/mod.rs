@@ -33,6 +33,7 @@ use crate::text_input::{NativeTextInput, Submit};
 
 pub(crate) mod acts;
 pub(crate) mod board;
+pub(crate) mod capture;
 pub(crate) mod demo;
 pub(crate) mod desk;
 pub(crate) mod folio;
@@ -264,6 +265,8 @@ pub(crate) struct ForgeV4 {
     writing: Option<String>,
     /// Breaks left in the middle, with what was chosen, by creation, rule and way in.
     breaks: HashMap<(String, String, bool), Rupture>,
+    /// The draft of a task whose prerequisites are being chosen (`capture`).
+    pub(crate) after_open: Option<usize>,
     /// The archived features are shown in the panel.
     pub(crate) archived_open: bool,
 
@@ -350,6 +353,7 @@ impl Default for ForgeV4 {
             drafts: HashMap::new(),
             writing: None,
             breaks: HashMap::new(),
+            after_open: None,
             archived_open: false,
             hover: None,
             hold: None,

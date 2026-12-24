@@ -166,10 +166,17 @@ pub(crate) struct DraftInputs {
 impl DraftInputs {
     fn new(cx: &mut Context<AppModel>) -> Self {
         Self {
-            title: cx.new(|cx| NativeTextInput::new("Task title", cx)),
-            description: cx
-                .new(|cx| NativeTextInput::new("Current behavior and expected outcome", cx)),
-            criteria: cx.new(|cx| NativeTextInput::new("Acceptance criteria separated by ;", cx)),
+            title: cx.new(|cx| NativeTextInput::new("What has to be done", cx).compact()),
+            description: cx.new(|cx| {
+                NativeTextInput::new("How it is now, and how it should be", cx)
+                    .multiline()
+                    .enter_inserts_newline()
+                    .compact()
+                    .max_rows(6)
+            }),
+            criteria: cx.new(|cx| {
+                NativeTextInput::new("How to know that it is done, separated by ;", cx).compact()
+            }),
             kind: TaskKind::Bug,
             dependencies: Vec::new(),
         }
