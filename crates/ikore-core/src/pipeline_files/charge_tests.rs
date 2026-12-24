@@ -390,13 +390,25 @@ fn off_the_main_branch_the_charge_warns_first_and_never_switches() {
 #[test]
 fn the_count_costs_no_tokens_and_lists_what_is_left_out() {
     let repo = setup();
+    let counted = || repo.service.count_project_charge(&repo.project).unwrap();
+    assert_eq!(counted(), None, "nothing is read without the consent");
     repo.consent();
     repo.limit(3);
+    // The developer sees the count before anything starts (`N262`).
+    let before = counted().unwrap();
+    assert_eq!(before.counts.symbols_without_star, 4);
+    assert!(
+        repo.service
+            .project_charge(&repo.project)
+            .unwrap()
+            .is_none()
+    );
     let ChargeStartOutcome::Started { estimate, .. } =
         repo.service.load_the_rest(&repo.project, true).unwrap()
     else {
         panic!("the charge starts");
     };
+    assert_eq!(estimate, before);
     let counts = &estimate.counts;
     assert_eq!(counts.eligible_files, 2, "rate.py and vat.py");
     assert_eq!(counts.public_symbols, 4);

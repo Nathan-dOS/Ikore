@@ -41,6 +41,7 @@ pub mod secret_redactor;
 pub mod sky_host;
 #[cfg(test)]
 mod sky_red_tests;
+pub mod sky_survey;
 pub mod sky_ui;
 pub mod stage_briefs;
 pub mod stage_verifiers;

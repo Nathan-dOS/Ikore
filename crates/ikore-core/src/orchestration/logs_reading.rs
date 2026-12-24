@@ -179,7 +179,7 @@ pub struct LogFrame {
     pub text: String,
 }
 
-fn ms(text: &str) -> Option<i64> {
+pub(super) fn ms(text: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|time| time.timestamp_millis())
@@ -249,7 +249,7 @@ fn waits_during(waits: &[AgentWait], from: i64, to: Option<i64>) -> Vec<LogWait>
 }
 
 /// A run whose execution waits at it says so.
-fn settle(run: &mut LogRun, history: Option<&RunHistory>) {
+pub(super) fn settle(run: &mut LogRun, history: Option<&RunHistory>) {
     if !matches!(run.status, LogRunStatus::Running | LogRunStatus::Queued) {
         return;
     }
@@ -381,7 +381,7 @@ fn host_data(payload: Option<String>) -> Option<Value> {
 
 /// The payload of an event when it still reads as JSON. The redaction of secrets works on the
 /// serialized text and can leave one that does not; such an event keeps its summary.
-const READABLE_PAYLOAD: &str =
+pub(super) const READABLE_PAYLOAD: &str =
     "(CASE WHEN json_valid(e.payload_json) THEN e.payload_json ELSE '{}' END)";
 
 /// What the app itself wrote, as opposed to what came from the frames of a CLI.
@@ -668,7 +668,7 @@ fn agent_of_pipeline_slot(slot: &str) -> Option<&str> {
     rest.rsplit(':').next().filter(|agent| !agent.is_empty())
 }
 
-fn read_sessions(
+pub(super) fn read_sessions(
     db: &Connection,
     project_id: &str,
     since: &str,
