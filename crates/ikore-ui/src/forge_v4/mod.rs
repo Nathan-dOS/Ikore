@@ -552,11 +552,7 @@ impl AppModel {
         if state.composer.is_some() {
             return;
         }
-        state.composer = Some(cx.new(|cx| {
-            NativeTextInput::new("What do you want to build? A few words are enough.", cx)
-                .multiline()
-                .compact()
-        }));
+        state.composer = Some(cx.new(|cx| NativeTextInput::new("", cx).multiline().compact()));
         state.field = Some(cx.new(|cx| {
             NativeTextInput::new("", cx)
                 .multiline()
@@ -788,7 +784,7 @@ impl AppModel {
         self.follow_with_the_focus(window, cx);
         if let Some(composer) = self.forge_v4.composer.clone() {
             let asks = if self.forge_v4.journey.creation.is_none() {
-                "What do you want to build? A few words are enough."
+                "A few words, for example: export the history as CSV"
             } else {
                 "Or answer in your own words"
             };

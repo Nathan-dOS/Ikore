@@ -205,7 +205,8 @@ pub(crate) fn page(
                 Some(
                     "The app walks the graph of the project, without a model: what depends on \
                      what changes, and which features were planned with this rule. In grey, the \
-                     arrows of today; dashed, the one the task creates.",
+                     arrows of today; dashed, the one the task creates. Where version 2 of the plan works is in \
+                     blue.",
                 ),
             )
             .child(drawing(read, analysis, choices, fast))
@@ -511,7 +512,7 @@ pub(crate) fn arrange(modules: &[String], arrows: &[ReachArrow], width: f32) -> 
     }
     names.truncate(most);
     let number = names.len().max(1) as f32;
-    let gap = if width < 520.0 { 26.0 } else { 40.0 };
+    let gap = if width < 520.0 { 24.0 } else { 30.0 };
     let node = ((width - 32.0 - gap * (number - 1.0)) / number).clamp(70.0, 190.0);
     let left = (width - node * number - gap * (number - 1.0)) * 0.5;
     let spots = names
@@ -2017,5 +2018,82 @@ impl AppModel {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arrow(from: &str, to: &str, new: bool) -> ReachArrow {
+        ReachArrow {
+            from: from.into(),
+            to: to.into(),
+            new,
+        }
+    }
+
+    #[test]
+    fn the_drawing_keeps_both_ends_of_the_new_arrow_and_what_is_between_them() {
+        let arrows = [
+            arrow("ui", "core", false),
+            arrow("core", "db", false),
+            arrow("ui", "contracts", false),
+            arrow("ui", "db", true),
+        ];
+        let modules = ["contracts", "core", "db", "ui", "app", "tests"].map(str::to_owned);
+        let names = |width: f32| {
+            let (spots, hidden) = arrange(&modules, &arrows, width);
+            let last = spots.last().unwrap().place;
+            assert!(spots[0].place.x >= 0.0 && last.x + last.w <= width);
+            let names: Vec<String> = spots.into_iter().map(|spot| spot.name).collect();
+            (names.join(" "), hidden)
+        };
+        assert_eq!(names(700.0), ("ui core db contracts".into(), 2));
+        assert_eq!(names(400.0), ("ui core db".into(), 3));
+        // Without a new arrow, only an agent sees the break: the modules, as they come.
+        let (spots, _) = arrange(&modules, &arrows[..2], 700.0);
+        assert_eq!(spots[0].name, "contracts");
+        assert!(arrange(&[], &[], 700.0).0.is_empty());
+    }
+
+    #[test]
+    fn what_sextant_recommends_comes_marked() {
+        let read = super::super::demo::reading(1_798_000_000_000, false);
+        let mut analysis = steps::conflicts(&read.creations[0])[0].clone();
+        assert_eq!(recommended(&analysis), None, "nothing was compared yet");
+        let mut words = ikore_contracts::forge::RuptureComparisonV1 {
+            current_cost: String::new(),
+            current_risk: String::new(),
+            alternative_cost: String::new(),
+            alternative_risk: String::new(),
+            recommendation: String::new(),
+            rationale: String::new(),
+            decision_text: String::new(),
+        };
+        for (said, way) in [
+            (
+                "Take the temporary exception, with a date.",
+                Some(Way::Temporary),
+            ),
+            (
+                "Change the rule for the whole project.",
+                Some(Way::ChangeRule),
+            ),
+            ("Grant an exception to one file.", Some(Way::Exception)),
+            ("Keep version 2 of the plan.", None),
+        ] {
+            words.recommendation = said.into();
+            analysis.comparison = Some(words.clone());
+            assert_eq!(recommended(&analysis), way, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_path_inside_a_sentence_is_its_end() {
+        assert_eq!(tail("crates/ikore-ui/src/a/b.rs"), "a/b.rs");
+        assert_eq!(tail("b.rs"), "b.rs");
+        assert_eq!(day("2027-01-07"), "Jan 7");
+        assert_eq!(day("soon"), "soon");
     }
 }

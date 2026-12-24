@@ -1359,7 +1359,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_home);
-            let updates = if home {
+            let forge = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_forge);
+            let updates = if forge {
+                crate::performance_forge::apply(self, frame, cx)
+            } else if home {
                 crate::performance_home::apply(self, frame, cx)
             } else if pulsations {
                 crate::performance_pulsations::apply(self, frame, cx)

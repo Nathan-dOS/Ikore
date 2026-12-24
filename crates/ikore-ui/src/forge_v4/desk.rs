@@ -1006,3 +1006,144 @@ pub(crate) enum Found {
 pub(crate) fn ice_words(ice: f64) -> String {
     format!("{ice:.1}")
 }
+
+#[cfg(test)]
+mod tests {
+    use ikore_core::persistence_service::CreationStep;
+
+    use super::*;
+    use crate::forge_v4::demo::{self, REPLAY, ZOOM};
+
+    const NOW: Ms = 1_798_000_000_000;
+
+    fn desk(read: &ForgeReading) -> Desk {
+        Desk::of(read, NOW)
+    }
+
+    #[test]
+    fn a_card_says_what_the_core_read() {
+        let read = demo::reading(NOW, false);
+        let desk = desk(&read);
+        let replay = desk.card(REPLAY).unwrap();
+        assert_eq!((replay.done, replay.total, replay.proven()), (3, 7, 2));
+        assert_eq!(replay.health, Some(Health::OnTrack));
+        let zoom = desk.card(ZOOM).unwrap();
+        assert!(zoom.needs_you() && zoom.health == Some(Health::WaitsForYou));
+        assert_eq!(zoom.frees[0].0, "f-shortcuts");
+        let quota = desk.card("f-quota").unwrap();
+        assert_eq!(quota.health, Some(Health::Blocked), "`R61`");
+        // Out of Now there is no health: nothing is late there.
+        assert_eq!(desk.card("f-log").unwrap().health, None);
+        let creating = desk.card("f-notices").unwrap();
+        assert_eq!(creating.column, Column::Arriving);
+        assert!(creating.needs_you() && !creating.older && !creating.can_move());
+        assert_eq!((desk.in_now(), desk.limit), (3, 3));
+    }
+
+    #[test]
+    fn a_criterion_is_proven_by_every_task_that_delivers_it() {
+        let mut read = demo::reading(NOW, false);
+        let proven = |read: &ForgeReading| desk(read).card(ZOOM).unwrap().proven();
+        assert_eq!(proven(&read), 3);
+        // Another task of the plan delivers the first criterion too, and has no evidence.
+        let feature = read.snapshot.features.iter_mut().find(|f| f.id == ZOOM);
+        let links = &mut feature.unwrap().brief.task_criterion_links;
+        links.insert(format!("{ZOOM}-t5"), vec![format!("{ZOOM}-0")]);
+        assert_eq!(proven(&read), 2);
+        // Planned before those links: a proof of the whole, or none.
+        let feature = read.snapshot.features.iter_mut().find(|f| f.id == ZOOM);
+        feature.unwrap().brief.task_criterion_links.clear();
+        assert_eq!(proven(&read), 0);
+    }
+
+    #[test]
+    fn a_delivered_feature_leaves_the_board_after_a_week() {
+        let mut read = demo::reading(NOW, false);
+        assert_eq!(desk(&read).column(Column::Delivered).count(), 2);
+        let delivered = read.delivered.get_mut("f-logs-v4").unwrap();
+        delivered.at = "2026-01-01T00:00:00Z".into();
+        let after = desk(&read);
+        assert_eq!(after.column(Column::Delivered).count(), 1);
+        // Its tasks go with it: they are history.
+        assert!(after.tasks.iter().all(|task| {
+            task.feature
+                .as_ref()
+                .is_none_or(|(id, _, _)| id != "f-logs-v4")
+        }));
+    }
+
+    #[test]
+    fn a_batch_takes_what_comes_first_or_says_it() {
+        let read = demo::reading(NOW, false);
+        let desk = desk(&read);
+        let choose =
+            |ids: &[&str]| -> BTreeSet<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+        assert!(desk.check(&choose(&["loose:0"])).trouble.is_empty());
+        let alone = desk.check(&choose(&["f-quota-t0"]));
+        assert!(
+            alone.trouble[0].contains("waits for Log format"),
+            "{alone:?}"
+        );
+        // With everything it waits for in the same batch, only the room of Now is missing.
+        let mut whole = choose(&["f-quota-t0"]);
+        whole.extend((0..4).map(|index| format!("f-log-t{index}")));
+        let together = desk.check(&whole);
+        assert_eq!(together.trouble.len(), 1, "{together:?}");
+        assert!(together.trouble[0].contains("Now has 3 of 3"));
+        assert_eq!(together.entering, ["f-log"]);
+    }
+
+    #[test]
+    fn a_circle_is_never_closed_and_a_chain_is_the_whole_way() {
+        let read = demo::reading(NOW, false);
+        let desk = desk(&read);
+        assert!(desk.closes_a_circle(&[], "f-log", "f-quota"));
+        assert!(!desk.closes_a_circle(&[], "f-themes", "f-quota"));
+        let extra = [("f-log".to_owned(), "f-wiki".to_owned())];
+        assert!(desk.closes_a_circle(&extra, "f-nebula", "f-quota"));
+        let chain = desk.chain("f-nebula");
+        assert!(chain.contains("f-wiki") && !chain.contains("f-log"));
+    }
+
+    #[test]
+    fn a_creation_stands_at_its_step_and_says_who_works() {
+        let mut read = demo::reading(NOW, false);
+        let creation = &mut read.creations[1];
+        let standing = steps::Standing::of(creation);
+        assert_eq!(standing.step, steps::ASSESSMENT);
+        assert_eq!(standing.words(), "waits for you");
+        creation.waits_for_review = false;
+        creation.view.step = CreationStep::Plan;
+        creation.agents[1].status = "running".into();
+        let standing = steps::Standing::of(creation);
+        assert_eq!(standing.words(), "Compass is working");
+        assert_eq!(standing.done, [true, false, false, false, false, false]);
+        creation.view.pause_reason = Some("budget".into());
+        assert_eq!(
+            steps::Standing::of(creation).halt,
+            Some(steps::Halt::Balance)
+        );
+        creation.view.step = CreationStep::Stopped;
+        assert!(steps::Standing::of(creation).stopped);
+        assert!(!steps::missing(creation).is_empty());
+    }
+
+    #[test]
+    fn the_large_project_is_the_one_of_the_gate() {
+        let read = demo::reading(NOW, true);
+        assert_eq!(read.snapshot.features.len(), 63);
+        assert_eq!(read.snapshot.tasks.len(), 433);
+        let desk = desk(&read);
+        // What is not on the board is only what was delivered long ago.
+        assert_eq!(desk.cards.len(), 63);
+        let layout = crate::forge_v4::map::layout(&desk, 900.0);
+        for (index, (_, a)) in layout.spots.iter().enumerate() {
+            assert!(a.x + a.w <= layout.width && a.y + a.h <= layout.height);
+            for (_, b) in &layout.spots[index + 1..] {
+                let apart =
+                    a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "two features in the same place");
+            }
+        }
+    }
+}

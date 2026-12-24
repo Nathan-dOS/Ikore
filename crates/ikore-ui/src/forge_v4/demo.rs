@@ -317,6 +317,32 @@ const PROJECT: [Told; 10] = [
     },
 ];
 
+/// What was agreed about the features whose page is looked at: for whom, what is in, what is out
+/// and a decision.
+const AGREED: [(&str, &str, &str, &str, &str); 3] = [
+    (
+        REPLAY,
+        "You, looking for the moment a run went wrong.",
+        "The lanes, the map and the trail of a pulse.",
+        "Exporting the replay as a video.",
+        "The pace is of the whole pulse, never of one agent.",
+    ),
+    (
+        ZOOM,
+        "You, on a canvas with many pipelines.",
+        "The wheel, the pinch and the flight to a node.",
+        "A minimap that zooms by itself.",
+        "The point under the cursor never leaves its place.",
+    ),
+    (
+        "f-quota",
+        "Whoever leaves runs going overnight.",
+        "The wait, the three tries and the notice.",
+        "Buying quota from inside the app.",
+        "Waiting never starts another account by itself.",
+    ),
+];
+
 const LOOSE: [(&str, TaskKind, &str); 4] = [
     (
         "The quota notice goes away too early",
@@ -377,6 +403,14 @@ impl Writing {
             foundation: told.level == 0,
             ..Default::default()
         };
+        if let Some((_, audience, scope, out, decision)) =
+            AGREED.iter().find(|(id, ..)| *id == told.id)
+        {
+            brief.audience = (*audience).into();
+            brief.scope = (*scope).into();
+            brief.exclusions = (*out).into();
+            brief.decisions = vec![(*decision).into()];
+        }
         for (index, (words, _)) in told.criteria.iter().enumerate() {
             brief.criteria.push(AcceptanceCriterion {
                 id: format!("{}-{index}", told.id),
@@ -392,7 +426,7 @@ impl Writing {
             let state = match index {
                 _ if done => "done",
                 0..=2 if replay => "done",
-                _ if replay => "active",
+                _ if replay => "queued",
                 _ => "ready",
             };
             let kind = match (told.kind, index) {
@@ -2046,7 +2080,7 @@ pub(crate) fn play(state: &mut ForgeV4, act: &Act) -> Result<Done, String> {
             let mut features = BTreeSet::new();
             for task in &mut read.snapshot.tasks {
                 if chosen.contains(&task.id) {
-                    task.state = "active".into();
+                    task.state = "queued".into();
                     task.active_pulsation_id.clone_from(&run);
                     features.extend(task.draft.feature_id.clone());
                 }
