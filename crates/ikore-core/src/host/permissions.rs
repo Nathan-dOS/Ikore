@@ -12,6 +12,7 @@ use ikore_terminal::{CliBackend, RecordedSubagentRun};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use super::timeline_redaction::redact_or_omit;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 
 /// Exact reply returned to an agent when a bridged tool call falls outside its grant (`I33`).
@@ -21,6 +22,14 @@ pub const REFUSED_OUTSIDE_PERMISSION_REPLY: &str = "refused: outside permission"
 #[must_use]
 pub fn permission_refusal_history_text(action: &str, agent_label: &str) -> String {
     format!("The app refused {action} for agent {agent_label}")
+}
+
+/// What the audit row of a refusal keeps: the action, and the history line built from texts
+/// already redacted, never redacted after they are put together.
+pub(super) fn refusal_texts(action: &str, agent_label: &str) -> (String, String) {
+    let action = redact_or_omit(action);
+    let display_text = permission_refusal_history_text(&action, &redact_or_omit(agent_label));
+    (action, display_text)
 }
 
 /// Non-blocking alert text for a refused tool request (`I33`, `N113`).
@@ -347,7 +356,8 @@ impl PersistenceService {
     ///
     /// Writes the audit row to `permission_refusal_events` first, then updates the
     /// deduplicated in-memory alert counter without holding the memory lock during SQLite I/O
-    /// (Lesson 9).
+    /// (Lesson 9). The action is the agent's text: it is redacted before anything keeps it. The
+    /// suggested override stays as it came, since it has to match the next request.
     pub fn record_permission_refusal(
         &self,
         execution_id: &str,
@@ -357,7 +367,8 @@ impl PersistenceService {
         action: &str,
         suggested: Option<&SuggestedPermissionOverride>,
     ) -> Result<PermissionRefusalAlert, Error> {
-        let display_text = permission_refusal_history_text(action, agent_label);
+        let (action, display_text) = refusal_texts(action, agent_label);
+        let action = action.as_str();
         let now = Utc::now().to_rfc3339();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -552,6 +563,10 @@ impl PersistenceService {
         started_at: &str,
         finished_at: Option<&str>,
     ) -> Result<CliSubagentRecord, Error> {
+        // The CLI reports both as the agent wrote them.
+        let subagent_name = redact_or_omit(subagent_name);
+        let task_summary = redact_or_omit(task_summary);
+        let (subagent_name, task_summary) = (subagent_name.as_str(), task_summary.as_str());
         let now = Utc::now().to_rfc3339();
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

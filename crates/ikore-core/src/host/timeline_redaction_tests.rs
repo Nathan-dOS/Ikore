@@ -235,7 +235,7 @@ impl Fixture {
     fn repair(&self) {
         // Two rows at a time, so the repair goes on where it stopped.
         for _ in 0..50 {
-            if !self.service.step_timeline_redaction_repair(2).unwrap() {
+            if !self.service.step_redaction_repair(2).unwrap() {
                 return;
             }
         }
@@ -343,7 +343,7 @@ fn the_rows_written_before_are_repaired_once_with_their_copies() {
         assert!(!payload.contains(SECRET), "snapshot {run}");
     }
     assert!(!cache.join("history-index.sqlite").exists());
-    assert!(!fixture.service.step_timeline_redaction_repair(2).unwrap());
+    assert!(!fixture.service.step_redaction_repair(2).unwrap());
 }
 
 #[test]
