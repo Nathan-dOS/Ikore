@@ -17,6 +17,7 @@ pub mod recording;
 pub mod resources;
 pub mod summary;
 pub mod timeline;
+mod timeline_redaction;
 
 #[cfg(test)]
 mod admission_tests;
@@ -24,6 +25,8 @@ mod admission_tests;
 mod permissions_tests;
 #[cfg(test)]
 mod quota_tests;
+#[cfg(test)]
+mod timeline_redaction_tests;
 #[cfg(test)]
 mod timeline_tests;
 

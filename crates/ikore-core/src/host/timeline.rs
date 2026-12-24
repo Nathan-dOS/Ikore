@@ -9,7 +9,8 @@
 //! - Every row records the historical `agent_label_at_event` so UIs can render
 //!   `"Cloud (was: Cosmic Behavior)"` after a rename (`N138`).
 //! - Every text field (`summary`, `payload_json`, `identifiers_text`) is passed through
-//!   `ikore_text_policy::secret_redactor::redact_secrets` BEFORE SQLite insertion.
+//!   `ikore_text_policy::secret_redactor::redact_secrets` BEFORE SQLite insertion; the payload
+//!   name by name and text by text, before it is serialized (`timeline_redaction`).
 //! - Bulk writes execute in explicit `IMMEDIATE` batched transactions (`<= ceil(n / batch_size)`)
 //!   with per-item validation isolation (Lesson 1) and zero mutex locks held across SQLite I/O
 //!   (Lesson 9).
@@ -29,6 +30,7 @@ use super::agent_names::{
     coerce_agent_id, default_stage_agent_id, default_stage_label, format_agent_display_label,
     resolve_current_label_in_tx,
 };
+use super::timeline_redaction::redact_value;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use crate::secret_redactor;
 
@@ -224,9 +226,10 @@ fn prepare_and_redact(input: &TimelineEventInput) -> Result<PreparedTimelineRow,
     }
 
     let summary = secret_redactor::redact_secrets(&input.summary)?.text;
-    let payload_raw = serde_json::to_string(&input.payload)
+    let mut payload = input.payload.clone();
+    redact_value(&mut payload)?;
+    let payload_json = serde_json::to_string(&payload)
         .map_err(|err| format!("failed to serialize timeline payload: {err}"))?;
-    let payload_json = secret_redactor::redact_secrets(&payload_raw)?.text;
     let identifiers_raw = input
         .identifiers
         .iter()
@@ -355,31 +358,18 @@ pub(crate) fn append_terminal_events_in_tx(
 
     let mut seq_cache = HashMap::new();
     for event in events {
-        let (bounded_content, error_excerpt, content_truncated) =
-            bound_terminal_event_content(&event.content);
+        let (payload, bounded_content) = terminal_payload(
+            &event.id,
+            event.kind.as_str(),
+            event.stream.as_deref(),
+            &event.content,
+            &json!(event.detail),
+        );
         let (kind, identifiers) = classify_terminal_event(event, &bounded_content);
         let occurred_at = event
             .observed_at
             .clone()
             .unwrap_or_else(|| event.created_at.clone());
-        let mut payload = json!({
-            "source": "cli_terminal",
-            "terminalEventId": event.id,
-            "terminalKind": event.kind.as_str(),
-            "stream": event.stream,
-            "content": bounded_content,
-            "detail": event.detail,
-        });
-        if content_truncated && let Some(obj) = payload.as_object_mut() {
-            obj.insert("contentTruncated".to_owned(), Value::Bool(true));
-            obj.insert(
-                "originalContentBytes".to_owned(),
-                Value::from(event.content.len() as u64),
-            );
-            if !error_excerpt.is_empty() {
-                obj.insert("errorLines".to_owned(), Value::String(error_excerpt));
-            }
-        }
         let input = TimelineEventInput {
             execution_id: run.execution_id.clone(),
             run_id: run.run_id.clone(),
@@ -415,6 +405,37 @@ pub(crate) fn append_terminal_events_in_tx(
         insert_prepared_in_tx(tx, &adjusted, &mut seq_cache)?;
     }
     Ok(())
+}
+
+/// The payload of a frame of a CLI, and its content as far as the payload keeps it. Also how a
+/// payload is built again from the frame the terminal kept.
+pub(super) fn terminal_payload(
+    id: &str,
+    kind: &str,
+    stream: Option<&str>,
+    content: &str,
+    detail: &Value,
+) -> (Value, String) {
+    let (bounded_content, error_excerpt, content_truncated) = bound_terminal_event_content(content);
+    let mut payload = json!({
+        "source": "cli_terminal",
+        "terminalEventId": id,
+        "terminalKind": kind,
+        "stream": stream,
+        "content": bounded_content,
+        "detail": detail,
+    });
+    if content_truncated && let Some(fields) = payload.as_object_mut() {
+        fields.insert("contentTruncated".to_owned(), Value::Bool(true));
+        fields.insert(
+            "originalContentBytes".to_owned(),
+            Value::from(content.len() as u64),
+        );
+        if !error_excerpt.is_empty() {
+            fields.insert("errorLines".to_owned(), Value::String(error_excerpt));
+        }
+    }
+    (payload, bounded_content)
 }
 
 /// Bounds raw CLI terminal output stored in permanent `execution_timeline_events` (`G10`).
