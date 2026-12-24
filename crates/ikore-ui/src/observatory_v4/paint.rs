@@ -471,7 +471,8 @@ impl Scene {
                     continue;
                 }
                 // Whole on screen, even when its region is by the edge.
-                let x = middle[0].clamp(half + 10.0, (self.screen[0] - half - 10.0).max(half));
+                let least = half + 10.0;
+                let x = middle[0].clamp(least, (self.screen[0] - least).max(least));
                 let spot = [0.0, 26.0, -26.0, 52.0, -52.0]
                     .into_iter()
                     .find_map(|down| {

@@ -79,7 +79,7 @@ fn desk(reading: ChargeReading) -> ChargeDesk {
 
 fn with(charge: ProjectChargeView) -> ChargeDesk {
     desk(ChargeReading {
-        consented: true,
+        consent: BrownfieldConsentState::Granted,
         count: None,
         charge: Some(charge),
     })
@@ -90,10 +90,14 @@ const NOBODY: fn(&str) -> Option<Option<String>> = |_| None;
 #[test]
 fn nothing_is_asked_before_the_consent_nor_spent_before_the_count() {
     assert_eq!(ChargeDesk::default().stage(NOBODY), Stage::Unknown);
-    let mut desk = desk(ChargeReading::default());
+    let mut desk = desk(ChargeReading {
+        consent: BrownfieldConsentState::NotDecided,
+        count: None,
+        charge: None,
+    });
     assert_eq!(desk.stage(NOBODY), Stage::Consent);
     desk.reading = Some(ChargeReading {
-        consented: true,
+        consent: BrownfieldConsentState::Granted,
         count: Some(estimate(false, None)),
         charge: None,
     });
@@ -103,11 +107,15 @@ fn nothing_is_asked_before_the_consent_nor_spent_before_the_count() {
         desk.stage(NOBODY),
         Stage::Count(Box::new(estimate(false, None)))
     );
+    // Without an index there is no count, and the button that asks for it still says something.
+    desk.reading.as_mut().unwrap().count = None;
+    assert_eq!(desk.stage(NOBODY), Stage::Uncounted { reading: false });
     // The branch is asked about before anything else.
     let crossing = Crossing {
         branch: "feat/x".into(),
         main: "main".into(),
         from_consent: false,
+        here: Some("feat/x".into()),
     };
     desk.crossing = Some(crossing.clone());
     assert_eq!(desk.stage(NOBODY), Stage::Branch(crossing));

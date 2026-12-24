@@ -1338,7 +1338,8 @@ impl AppModel {
             return;
         };
         let read = run.data.execution_id.as_ref().unwrap_or(&run.data.id);
-        self.want_in_observatory(crate::observatory_v4::Wanted::Reading(read.clone()));
+        let wanted = crate::observatory_v4::Wanted::Reading(read.clone());
+        self.want_in_observatory(wanted, cx);
         self.select_view(AppView::Vault, cx);
     }
 

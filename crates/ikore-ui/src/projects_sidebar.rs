@@ -1498,7 +1498,7 @@ impl AppModel {
             && !self.sees_vault_files()
             && matches!(kind, SessionKind::Pulsation | SessionKind::Pipeline)
         {
-            self.want_in_observatory(crate::observatory_v4::Wanted::Reading(id));
+            self.want_in_observatory(crate::observatory_v4::Wanted::Reading(id), cx);
             cx.notify();
             return;
         }

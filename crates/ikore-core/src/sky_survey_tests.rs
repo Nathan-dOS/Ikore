@@ -296,10 +296,56 @@ async fn a_note_says_its_sections_its_literals_who_wrote_it_and_when() {
     assert_eq!(record.commits.len(), 1);
     assert_eq!(record.commits[0].author, "Ada");
     assert_eq!(record.commits[0].subject, "docs: describe the billing");
-    let out = project
-        .core
-        .sky_note_record(&project.id, "../src/lib.rs", None);
-    assert!(out.is_err() || out.unwrap().fingerprints.is_empty());
+    for (note, branch) in [
+        // Out of the notes, even inside the project.
+        ("../src/lib.rs", None),
+        ("..\\src\\lib.rs", None),
+        // Nobody answers for a branch with what the checkout has.
+        ("billing/order.md", Some("no-such-branch")),
+    ] {
+        let out = project.core.sky_note_record(&project.id, note, branch);
+        assert_eq!(out.unwrap_err().code, "note_missing", "{note} {branch:?}");
+    }
+}
+
+#[test]
+fn a_name_of_git_never_leads_out_of_the_folder_it_is_copied_to() {
+    for good in ["observatory/a.md", "observatory/.sky/stars/star_1.md"] {
+        assert!(stays_inside(good), "{good}");
+    }
+    for bad in [
+        "",
+        "../a.md",
+        "observatory/../../a.md",
+        "observatory/..\\..\\a.md",
+        "/a.md",
+        "C:/a.md",
+        "observatory/a.md:other",
+    ] {
+        assert!(!stays_inside(bad), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_branch_wins_over_a_tag_of_the_same_name_and_a_new_one_claims_nothing() {
+    let project = Project::new();
+    project.index();
+    let root = project.root();
+    git(root, &["tag", "release"]);
+    git(root, &["checkout", "-q", "-b", "release"]);
+    order(root, "The total of an order has its shipping.");
+    git(root, &["commit", "-qam", "docs: say it in other words"]);
+    git(root, &["checkout", "-q", "main"]);
+    let there = project.survey(Some("release"));
+    assert_eq!(find(&there, ORDER).change, NoteChange::Changed);
+
+    // Just after a checkout, the index is still the one of the branch that was left.
+    git(root, &["checkout", "-q", "-b", "fresh"]);
+    let fresh = project.survey(None);
+    assert_eq!(fresh.branch.as_deref(), Some("fresh"));
+    assert_eq!((fresh.source, fresh.coverage), (SurveySource::Git, None));
+    let total = &find(&fresh, ORDER).stars[0];
+    assert_eq!((total.state, total.line), (SkyStarState::Unverified, None));
 }
 
 #[tokio::test]

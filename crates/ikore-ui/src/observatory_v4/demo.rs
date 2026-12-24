@@ -11,6 +11,7 @@ use ikore_contracts::architecture::{
     CHARGE_ESTIMATE_SCHEMA_VERSION, ChargeCountsV1, ChargeEstimateV1, ChargeExclusionV1,
     ChargeSampleV1, ExclusionReason,
 };
+use ikore_core::orchestration::brownfield::BrownfieldConsentState;
 use ikore_core::persistence_service::{
     ChargeBatchView, ChargeCommitView, ChargeStartOutcome, ChargeState, ChartStart, LogRun,
     LogRunStatus, OnboardingChoice, ProjectChargeView, SkyMark, SkyReader,
@@ -1462,7 +1463,11 @@ impl DemoBackend {
         };
         Self {
             state: Mutex::new(ChargeReading {
-                consented: loading != Loading::Consent,
+                consent: if loading == Loading::Consent {
+                    BrownfieldConsentState::NotDecided
+                } else {
+                    BrownfieldConsentState::Granted
+                },
                 count: Some(estimate(false)),
                 charge,
             }),
@@ -1584,7 +1589,7 @@ impl ObservatoryBackend for DemoBackend {
             });
         }
         self.change(|state| {
-            state.consented = true;
+            state.consent = BrownfieldConsentState::Granted;
             state.charge = Some(charge(ChargeState::Sampling, Vec::new()));
         });
         done(ChargeStartOutcome::Started {
@@ -1600,7 +1605,13 @@ impl ObservatoryBackend for DemoBackend {
         accept_branch: bool,
     ) -> Reply<Option<ChargeStartOutcome>> {
         if self.aside.is_none() || accept_branch {
-            self.change(|state| state.consented = choice != OnboardingChoice::DoNotMap);
+            self.change(|state| {
+                state.consent = if choice == OnboardingChoice::DoNotMap {
+                    BrownfieldConsentState::Declined
+                } else {
+                    BrownfieldConsentState::Granted
+                };
+            });
         }
         if choice != OnboardingChoice::WholeProjectNow {
             return done(None);

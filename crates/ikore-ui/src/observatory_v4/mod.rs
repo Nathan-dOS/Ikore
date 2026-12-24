@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Bounds, Entity, Pixels, ScrollHandle, Subscription, Task};
+use gpui::{Bounds, Entity, Pixels, RenderImage, ScrollHandle, Subscription, Task, Window};
 use ikore_core::sky_survey::{CodeExcerpt, NoteChange, NoteRecord, SurveyStar};
 
 use self::chart::{Figure, Galaxy, Kind, Reader, RegionId};
@@ -250,6 +250,10 @@ pub(crate) struct ObservatoryV4 {
     /// Known galaxies, to travel without waiting.
     known: HashMap<String, Arc<Galaxy>>,
     pub(crate) backdrop: Option<Backdrop>,
+    backdrop_task: Option<Task<()>>,
+    /// The pictures the renderer keeps. One that no galaxy has any more is taken from it: GPUI
+    /// never does by itself.
+    painted: Vec<Arc<RenderImage>>,
 
     pub(crate) pilot: Pilot,
     /// The camera was placed for this size.
@@ -301,6 +305,8 @@ pub(crate) struct ObservatoryV4 {
     /// What a request to an agent answered, under the button that asked.
     pub(crate) said: Option<(&'static str, String)>,
     pub(crate) asking: bool,
+    /// What waits for an answer is open over the Sky, while the panel is not on screen.
+    pub(crate) aside: bool,
 
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The size before this one, and until when it is the same change.
@@ -332,6 +338,8 @@ impl Default for ObservatoryV4 {
             loaded_at: None,
             known: HashMap::new(),
             backdrop: None,
+            backdrop_task: None,
+            painted: Vec::new(),
             pilot: Pilot::default(),
             fitted: [0.0, 0.0],
             places: HashMap::new(),
@@ -369,6 +377,7 @@ impl Default for ObservatoryV4 {
             charge: charge::ChargeDesk::default(),
             said: None,
             asking: false,
+            aside: false,
             bounds: Rc::default(),
             bounds_before: Rc::default(),
             back_bounds: Rc::default(),
@@ -599,6 +608,36 @@ impl ObservatoryV4 {
         self.since = since;
         self.crowd = (420.0 / seen.len().max(1) as f32).sqrt().clamp(0.62, 1.0);
         self.seen = Rc::new(seen);
+    }
+
+    /// Gives back to the renderer the memory of the pictures nobody has any more: each change of
+    /// how much is charted makes new ones.
+    fn let_go_of_pictures(&mut self, window: &mut Window) {
+        let here = self.galaxy.as_ref();
+        let other = self
+            .travel
+            .as_ref()
+            .and_then(|travel| travel.other.as_ref());
+        for galaxy in here.into_iter().chain(other.map(|(galaxy, _)| galaxy)) {
+            for picture in [&galaxy.pictures.light, &galaxy.pictures.borders] {
+                if !self.painted.iter().any(|known| Arc::ptr_eq(known, picture)) {
+                    self.painted.push(picture.clone());
+                }
+            }
+        }
+        self.painted.retain(|picture| {
+            let held = Arc::strong_count(picture) > 1;
+            if !held {
+                window.drop_image(picture.clone()).ok();
+            }
+            held
+        });
+    }
+
+    /// How many pictures the renderer keeps for this screen.
+    #[cfg(test)]
+    pub(crate) fn pictures_kept(&self) -> usize {
+        self.painted.len()
     }
 
     /// One frame of everything that moves. True while there is more to come.

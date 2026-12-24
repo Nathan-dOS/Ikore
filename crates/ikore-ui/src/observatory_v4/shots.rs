@@ -338,6 +338,7 @@ impl AppModel {
                     branch: "fix/quota-retry".into(),
                     main: "main".into(),
                     from_consent: false,
+                    here: self.active_branch_name(cx),
                 });
             }
         }

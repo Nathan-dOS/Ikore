@@ -576,3 +576,106 @@ fn a_run_read_whole_keeps_what_the_app_said_of_another_agent_out() {
     let second = fixture.service.log_run(&fixture.project, "term-2").unwrap();
     assert_eq!(second.events.len(), 1);
 }
+
+/// An answer of an MCP tool, which has no exit code.
+fn answer(ordinal: u32) -> Option<EventDetailV1> {
+    Some(EventDetailV1::ActionResult {
+        v: 1,
+        ordinal,
+        status: ActionStatus::Ok,
+        exit_code: None,
+        lines: Some(1),
+        bytes: Some(20),
+        duration_ms: Some(900),
+    })
+}
+
+#[test]
+fn what_an_agent_read_of_the_sky_comes_from_the_answers_it_got() {
+    let fixture = Fixture::new();
+    fixture.execution("run-1", "running", 1, None);
+    fixture.session("reader", "running", 2, None);
+    fixture.node("run-1", "first", "reader", 2, None);
+    let star = |star: &str, note: &str| {
+        format!(r#"{{"id":"star_{star}","constellationId":"con_{note}","text":"It waits."}}"#)
+    };
+    let first = format!(
+        r#"{{"results":[{{"stars":[{},{}]}}]}}"#,
+        star("A", "A"),
+        star("B", "B")
+    );
+    let second = star("C", "A");
+    fixture.frames(
+        "reader",
+        "run-1",
+        &[
+            (
+                TerminalEventKind::ToolUse,
+                "search",
+                call(1, ToolKind::Mcp, "mcp:ikore.search"),
+                3,
+            ),
+            (TerminalEventKind::ToolResult, &first, answer(1), 4),
+            // The answer of another tool is not a read, whatever it says.
+            (
+                TerminalEventKind::ToolUse,
+                "Read · a.md",
+                call(2, ToolKind::Read, "Read"),
+                5,
+            ),
+            (TerminalEventKind::ToolResult, &star("Z", "Z"), answer(2), 5),
+            (
+                TerminalEventKind::ToolUse,
+                "read_star",
+                call(3, ToolKind::Mcp, "mcp:ikore.read_star"),
+                6,
+            ),
+            (TerminalEventKind::ToolResult, &second, answer(3), 7),
+            (TerminalEventKind::Message, "Now I know.", None, 8),
+        ],
+    );
+    // A session that never asked the Sky is not a reader of it.
+    fixture.session("other", "completed", 2, Some(5));
+    fixture.frames(
+        "other",
+        "other",
+        &[(TerminalEventKind::Message, "con_A star_A", None, 3)],
+    );
+    let query = LogsQuery {
+        since: at(0),
+        most_runs: 50,
+    };
+    let readers = fixture
+        .service
+        .sky_reading(&fixture.project, &query)
+        .unwrap();
+    assert_eq!(readers.len(), 1);
+    let reader = &readers[0];
+    assert_eq!(reader.run.execution_id.as_deref(), Some("run-1"));
+    let marks: Vec<(&str, Vec<&str>, i64)> = reader
+        .marks
+        .iter()
+        .map(|mark| {
+            let stars = mark.stars.iter().map(String::as_str).collect();
+            (mark.constellation_id.as_str(), stars, mark.at_ms)
+        })
+        .collect();
+    // Each note once, at its first read, with every Star of it.
+    assert_eq!(
+        marks,
+        [
+            ("con_A", vec!["star_A", "star_C"], minute(4)),
+            ("con_B", vec!["star_B"], minute(4)),
+        ]
+    );
+    assert_eq!(
+        reader.last_step_ms,
+        minute(8),
+        "it did something after it read"
+    );
+    let nobody = fixture
+        .service
+        .sky_reading("another-project", &query)
+        .unwrap();
+    assert!(nobody.is_empty());
+}

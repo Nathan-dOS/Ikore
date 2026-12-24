@@ -333,7 +333,7 @@ fn notes_of_git(
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|path| std::str::from_utf8(path).ok())
-        .filter(|path| !path.is_empty() && !path.split('/').any(|part| part == ".."))
+        .filter(|path| stays_inside(path))
         .collect();
     if paths.is_empty() {
         return Ok(Default::default());
@@ -535,22 +535,35 @@ fn revision_of(git: &dyn GitRunner, root: &Path, name: &str) -> Option<String> {
     if name.starts_with('-') {
         return None;
     }
-    let output = git
-        .run(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{name}^{{commit}}"),
-            ],
-            None,
-            true,
-        )
-        .ok()
-        .filter(|output| output.success)?;
-    let oid = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-    (!oid.is_empty()).then_some(oid)
+    // A tag of the same name would win over the branch if only the name was given.
+    ["refs/heads/", "refs/remotes/"].iter().find_map(|kind| {
+        let output = git
+            .run(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{kind}{name}^{{commit}}"),
+                ],
+                None,
+                true,
+            )
+            .ok()
+            .filter(|output| output.success)?;
+        let oid = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        (!oid.is_empty()).then_some(oid)
+    })
+}
+
+/// Whether a path only goes down from where it starts. Git keeps names that mean something else
+/// to Windows: `..\\` goes up, and `C:` or `name:stream` lead elsewhere.
+fn stays_inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':'])
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
 /// A file of the project, or `None` when the path leads out of it.
@@ -585,12 +598,14 @@ impl AppCore {
             .flatten();
         let mut head = None;
         if let Some(handle) = &handle {
-            let generation =
-                active_generation_for_branch(handle, current.as_deref().unwrap_or("HEAD"))
-                    .ok()
-                    .flatten()
-                    .or_else(|| handle.active_generation.clone())
-                    .or_else(|| active_branch_generations(handle).ok()?.into_iter().last());
+            let own = active_generation_for_branch(handle, current.as_deref().unwrap_or("HEAD"))
+                .ok()
+                .flatten();
+            // Right after a checkout only the branch that was left has an index.
+            let borrowed = own.is_none();
+            let generation = own
+                .or_else(|| handle.active_generation.clone())
+                .or_else(|| active_branch_generations(handle).ok()?.into_iter().last());
             if let Some(rows) =
                 generation.and_then(|generation| read_generation_rows(handle, &generation).ok())
             {
@@ -601,6 +616,18 @@ impl AppCore {
                 survey.notes = notes;
                 survey.lines = lines;
                 head = Some(rows.generation.head_oid.clone());
+                if borrowed {
+                    // It shows where things are, and claims nothing about this code.
+                    survey.source = SurveySource::Git;
+                    survey.coverage = None;
+                    for star in survey.notes.iter_mut().flat_map(|note| &mut note.stars) {
+                        if star.state != SkyStarState::Pending && star.path.is_some() {
+                            star.state = SkyStarState::Unverified;
+                            star.line = None;
+                            star.renamed_to = None;
+                        }
+                    }
+                }
             }
         }
         let Some(other) = branch.filter(|branch| Some(*branch) != current.as_deref()) else {
@@ -656,28 +683,44 @@ impl AppCore {
         note: &str,
         branch: Option<&str>,
     ) -> Result<NoteRecord, SkyUiError> {
+        let missing = || SkyUiError::new("note_missing", "This note is not there any more.");
         let root = self.resolve_sky_project_root(project_id)?;
         let sky = sky_app(self.persistence().database_path());
         let git = sky.shared_git_runner().ok();
+        if !stays_inside(note) {
+            return Err(missing());
+        }
         let relative = format!("observatory/{note}");
-        let there = branch.zip(git).and_then(|(branch, git)| {
-            let tip = revision_of(git, &root, branch)?;
-            Some((git, tip))
-        });
-        let read = |path: &str| -> Option<String> {
+        // Without the branch there is no note: the one of the checkout would be another.
+        let there = match branch {
+            Some(branch) => Some(
+                git.and_then(|git| Some((git, revision_of(git, &root, branch)?)))
+                    .ok_or_else(missing)?,
+            ),
+            None => None,
+        };
+        let read = |paths: &[String]| -> Vec<Option<String>> {
             match &there {
                 Some((git, tip)) => {
-                    let spec = format!("{tip}:./{path}");
-                    let object = read_git_objects_batch(*git, &root, &[&spec])
-                        .ok()?
-                        .pop()??;
-                    String::from_utf8(object.bytes).ok()
+                    let specs: Vec<String> =
+                        paths.iter().map(|path| format!("{tip}:./{path}")).collect();
+                    let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+                    read_git_objects_batch(*git, &root, &specs)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|object| String::from_utf8(object?.bytes).ok())
+                        .collect()
                 }
-                None => fs::read_to_string(inside(&root, path)?).ok(),
+                None => paths
+                    .iter()
+                    .map(|path| fs::read_to_string(inside(&root, path)?).ok())
+                    .collect(),
             }
         };
-        let text = read(&relative)
-            .ok_or_else(|| SkyUiError::new("note_missing", "This note is not there any more."))?;
+        let text = read(std::slice::from_ref(&relative))
+            .pop()
+            .flatten()
+            .ok_or_else(missing)?;
         let mut record = NoteRecord {
             sections: text
                 .lines()
@@ -714,9 +757,13 @@ impl AppCore {
                     .or_insert_with(|| literal.to_owned());
             }
         }
-        for id in ikore_sky::observatory::list_constellation_star_callout_ids(&text) {
-            let known = read(&format!("observatory/.sky/stars/{}.md", id.0))
-                .and_then(|text| parse_star_metadata_file(&id, &text).ok());
+        let ids = ikore_sky::observatory::list_constellation_star_callout_ids(&text);
+        let kept: Vec<String> = ids
+            .iter()
+            .map(|id| format!("observatory/.sky/stars/{}.md", id.0))
+            .collect();
+        for (id, kept) in ids.into_iter().zip(read(&kept)) {
+            let known = kept.and_then(|text| parse_star_metadata_file(&id, &text).ok());
             if let Some(StarMetadataRecord::Live {
                 author: StarAuthor::Human,
                 ..

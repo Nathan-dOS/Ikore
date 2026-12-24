@@ -8,7 +8,6 @@ use gpui::{
     MouseUpEvent, SharedString, Window, canvas, div, linear_color_stop, linear_gradient,
     prelude::*, px,
 };
-use ikore_core::persistence_service::OnboardingChoice;
 use ikore_core::sky_survey::{NoteChange, SurveySource};
 use ikore_core::sky_ui::SkyStarState;
 
@@ -60,6 +59,7 @@ pub(crate) fn observatory_screen(
     }
     model.advance_observatory(window, cx);
     let at = Instant::now();
+    let (no_panel, _) = crate::context_rail::effective_collapsed(model, window, cx);
     let focus = model.observatory_v4.focus_handles.screen(cx);
     let state = &model.observatory_v4;
     let scene = state.scene(at);
@@ -193,6 +193,7 @@ pub(crate) fn observatory_screen(
                 .child(ways_back(model, cx))
                 .children(banner(model, cx))
                 .children(reading_now(model, cx))
+                .children(no_panel.then(|| aside(model, cx)).flatten())
                 .child(counts(model))
                 .child(zoom_box(model, cx))
                 .children(tip(model))
@@ -459,6 +460,75 @@ fn changes(galaxy: &Galaxy) -> String {
         words.push_str("the same as your branch");
     }
     words
+}
+
+/// What waits for an answer, while the panel that has it is not on screen: a narrow window has
+/// no room for it (`N211`), and a load must never wait for a yes nobody can give.
+fn aside(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
+    use super::charge::Stage;
+    let state = &model.observatory_v4;
+    let empty = state
+        .galaxy
+        .as_ref()
+        .is_none_or(|galaxy| galaxy.notes.is_empty());
+    if state.branch.is_some() || state.travel.is_some() {
+        return None;
+    }
+    let mut cards = crate::sky_view::attention(model, cx);
+    let waiting = model.sky.attention_count();
+    let stage = model.charge_stage();
+    let quiet = matches!(stage, Stage::Ready | Stage::Unknown | Stage::Consent);
+    if !empty && !quiet {
+        cards.extend(super::charge::card(model, cx));
+    }
+    let label = match stage {
+        _ if waiting > 0 => counted(waiting, "thing waits for you", "things wait for you"),
+        _ if cards.is_empty() || empty || quiet => return None,
+        Stage::Sample { .. } | Stage::Layer(_) | Stage::Quota { .. } => {
+            "The project is being loaded".into()
+        }
+        _ => "The load waits for you".into(),
+    };
+    let open = state.aside;
+    let room = (state.screen()[1] - 150.0).max(160.0);
+    let button = pill("observatory-aside", label, cx, |model, _, cx| {
+        model.observatory_v4.aside = !model.observatory_v4.aside;
+        cx.notify();
+    });
+    Some(
+        div()
+            .absolute()
+            .left(px(12.0))
+            .bottom(px(40.0))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(8.0))
+            .when(open, |aside| {
+                aside.child(
+                    div()
+                        .id("observatory-aside-cards")
+                        .debug_selector(|| "observatory-aside-cards".into())
+                        .occlude()
+                        .w(px(330.0))
+                        .max_h(px(room))
+                        .overflow_y_scroll()
+                        .p(px(8.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .bg(theme::surface())
+                        .shadow(theme::floating_shadow())
+                        .text_color(theme::text())
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .children(cards),
+                )
+            })
+            .child(button)
+            .into_any_element(),
+    )
 }
 
 /// Who reads the Sky at this moment, and what.
@@ -921,7 +991,7 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
         words("This branch has no notes", "Nothing was charted on it.")
     } else {
         match model.charge_stage() {
-            super::charge::Stage::Consent if model.is_not_mapped(cx) => {
+            super::charge::Stage::Consent if model.is_not_mapped() => {
                 act = Some(super::charge::choose_again("observatory", cx));
                 words(
                     "This project is not mapped",
@@ -946,21 +1016,6 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     "The Stars come from the code. Choose how it begins.",
                 )
             }
-            super::charge::Stage::Branch(_) => {
-                act = super::charge::crossing(model, cx).map(|asked| {
-                    div()
-                        .w(px(420.0))
-                        .p(px(14.0))
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::surface())
-                        .text_color(theme::text())
-                        .child(asked)
-                        .into_any_element()
-                });
-                words("On which branch?", "The Sky is written where you are.")
-            }
             super::charge::Stage::Ready | super::charge::Stage::Unknown => {
                 if galaxy.is_none_or(|galaxy| galaxy.source == SurveySource::Nothing) {
                     act = Some(
@@ -970,13 +1025,8 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                             crate::widgets::ButtonVariant::Primary,
                             !state.charge.busy,
                             cx,
-                            |model, _, cx| {
-                                model.choose_onboarding(
-                                    OnboardingChoice::WholeProjectNow,
-                                    false,
-                                    cx,
-                                );
-                            },
+                            // The count comes before anything is spent (`N262`).
+                            |model, _, cx| model.open_charge(cx),
                         )
                         .into_any_element(),
                     );
@@ -986,10 +1036,34 @@ fn nothing(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                     "Each run charts the part of the code it touched.",
                 )
             }
-            _ => words(
-                "The first Stars are on their way",
-                "They come up here as the project is loaded.",
-            ),
+            stage => {
+                act = super::charge::card(model, cx).map(|card| {
+                    div()
+                        .w(px(400.0))
+                        .text_color(theme::text())
+                        .child(card)
+                        .into_any_element()
+                });
+                let asks = matches!(
+                    stage,
+                    super::charge::Stage::Branch(_)
+                        | super::charge::Stage::Uncounted { .. }
+                        | super::charge::Stage::Count(_)
+                        | super::charge::Stage::Confirm(_)
+                        | super::charge::Stage::Paused { .. }
+                );
+                if asks {
+                    words(
+                        "This Sky was not charted yet",
+                        "Its load waits for your answer.",
+                    )
+                } else {
+                    words(
+                        "The first Stars are on their way",
+                        "They come up here as the project is loaded.",
+                    )
+                }
+            }
         }
     };
     // Something to read stays readable over a Sky that is only regions.

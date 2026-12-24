@@ -612,6 +612,12 @@ impl AppModel {
             }
             self.projects_sidebar.open = true;
         } else {
+            if matches!(scenario, VisualQaScenario::Observatory(_))
+                && self.observatory_v4.backdrop.is_none()
+            {
+                window.request_animation_frame();
+                return;
+            }
             // The app may still be reading its empty database when the scenario starts.
             self.set_status_message("Session saved");
         }

@@ -817,7 +817,12 @@ impl AppModel {
     pub(crate) fn select_vault_section(&mut self, section: VaultSection, cx: &mut Context<Self>) {
         self.sky.vault_section = section;
         if section == VaultSection::Sky {
-            self.refresh_sky_overview(cx);
+            // The Sky is only read while it is in front, so it may never have been.
+            if self.active_view() == AppView::Vault {
+                self.open_observatory_screen(cx);
+            } else {
+                self.refresh_sky_overview(cx);
+            }
         }
         cx.notify();
     }

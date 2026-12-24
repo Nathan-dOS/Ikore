@@ -148,41 +148,40 @@ fn alone(model: &Entity<AppModel>, visual: &VisualTestContext) -> usize {
     })
 }
 
-#[gpui::test]
-fn every_place_of_the_observatory_draws_at_every_size(cx: &mut TestAppContext) {
+/// The places of a third of the captures, each in the three sizes.
+fn draws_every_place(cx: &mut TestAppContext, third: usize) {
     let _motion = moving(false);
-    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
-    for shot in Shot::all() {
-        model.update(visual, |model, cx| {
-            crate::visual_qa::seed_offline_shell_fixture(model, cx);
-            model.observatory_v4 = ObservatoryV4::default();
-            model.inspected_branch = None;
-            model.sky.overview = None;
-            model.open_observatory_shot(shot, cx);
-        });
+    for shot in Shot::all().skip(third).step_by(3) {
+        // A window of its own: what was drawn once keeps its place in a test window.
+        let (model, visual) = open(cx, shot, 1440.0, 900.0);
+        let place = match shot {
+            Shot::Files => "observatory-files",
+            Shot::Consent | Shot::Empty | Shot::Loading | Shot::Error => "observatory-empty",
+            _ => "observatory-counts",
+        };
         for (width, height) in [(1440.0, 900.0), (1280.0, 800.0), (1000.0, 680.0)] {
             visual.simulate_resize(size(px(width), px(height)));
             settle(&model, visual);
-            model.update(visual, |model, cx| model.place_observatory_shot(shot, cx));
-            settle(&model, visual);
             let view = model.read_with(visual, |model, _| model.active_view());
             assert_eq!(view, AppView::Vault, "{}", shot.id());
-            let place = match shot {
-                Shot::Files => "observatory-files",
-                Shot::Consent | Shot::Empty | Shot::Loading | Shot::Error => "observatory-empty",
-                _ => "observatory-counts",
-            };
             assert!(there(visual, place), "{} draws {place}", shot.id());
-            // Toggles go back for the next size.
-            if matches!(
-                shot,
-                Shot::Reading | Shot::Agents | Shot::Visit | Shot::Kind
-            ) || shot == Shot::Count
-            {
-                model.update(visual, |model, cx| model.place_observatory_shot(shot, cx));
-            }
         }
     }
+}
+
+#[gpui::test]
+fn every_place_draws_at_every_size_first_third(cx: &mut TestAppContext) {
+    draws_every_place(cx, 0);
+}
+
+#[gpui::test]
+fn every_place_draws_at_every_size_second_third(cx: &mut TestAppContext) {
+    draws_every_place(cx, 1);
+}
+
+#[gpui::test]
+fn every_place_draws_at_every_size_last_third(cx: &mut TestAppContext) {
+    draws_every_place(cx, 2);
 }
 
 #[gpui::test]
@@ -384,8 +383,11 @@ fn another_branch_is_only_looked_at(cx: &mut TestAppContext) {
     );
     assert!(there(visual, "observatory-banner"));
     click(&model, visual, "observatory-own-branch");
-    assert_eq!(sky(&model, visual, |state| state.branch.clone()), None);
-    assert!(there(visual, "sky-load-rest"));
+    let back = sky(&model, visual, |state| {
+        let galaxy = state.galaxy.clone().unwrap();
+        (state.branch.clone(), galaxy.branch.clone())
+    });
+    assert_eq!(back, (None, None));
 }
 
 /// An element that was ever drawn keeps its place in a test window, so what must not be there is
@@ -538,24 +540,24 @@ fn the_pointer_moves_the_sky_and_the_wheel_gets_closer(cx: &mut TestAppContext) 
 fn the_name_of_a_region_is_a_way_to_it(cx: &mut TestAppContext) {
     let _motion = moving(false);
     let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
-    let label = sky(&model, visual, |state| {
-        let labels = state.labels.borrow();
-        let label = labels
+    let place = sky(&model, visual, |state| {
+        let labels = state.labels.borrow().clone();
+        let names = labels
             .iter()
-            .find(|label| matches!(label.names, Hover::Region(_)))
-            .unwrap();
-        let [left, top, right, bottom] = label.area;
-        let place = [(left + right) * 0.5, (top + bottom) * 0.5];
-        // A note over the name would win over it.
-        (matches!(state.hit(place), Some(Hover::Region(_))))
-            .then(|| state.bounds.get().origin + point(px(place[0]), px(place[1])))
+            .filter(|label| matches!(label.names, Hover::Region(_)));
+        let middle = names.map(|label| {
+            let [left, top, right, bottom] = label.area;
+            [(left + right) * 0.5, (top + bottom) * 0.5]
+        });
+        // A note over a name wins over it: any name that is free will do.
+        let free = |place: &[f32; 2]| matches!(state.hit(*place), Some(Hover::Region(_)));
+        let [x, y] = middle.into_iter().find(free).unwrap();
+        state.bounds.get().origin + point(px(x), px(y))
     });
     let before = camera(&model, visual);
-    if let Some(place) = label {
-        visual.simulate_click(place, Modifiers::default());
-        settle(&model, visual);
-        assert!(camera(&model, visual).k > before.k);
-    }
+    visual.simulate_click(place, Modifiers::default());
+    settle(&model, visual);
+    assert!(camera(&model, visual).k > before.k);
 }
 
 #[gpui::test]
@@ -632,17 +634,111 @@ fn a_project_with_code_begins_in_one_of_three_ways(cx: &mut TestAppContext) {
 fn who_said_no_sees_it_and_may_choose_again(cx: &mut TestAppContext) {
     let _motion = moving(false);
     let (model, visual) = open(cx, Shot::Consent, 1440.0, 900.0);
+    click(&model, visual, "onboarding:empty:none");
+    assert_eq!(stage(&model, visual), Stage::Consent);
+    click(&model, visual, "onboarding-again:observatory");
+    click(&model, visual, "onboarding:empty:gradual");
+    // It is kept by the core, and not only on this screen.
+    assert_eq!(stage(&model, visual), Stage::Ready);
+}
+
+#[gpui::test]
+fn without_the_panel_a_load_can_still_be_answered(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Confirm, 1000.0, 680.0);
+    // The button is only there while the panel is not.
+    click(&model, visual, "observatory-aside");
+    click(&model, visual, "charge-confirm");
+    assert!(matches!(stage(&model, visual), Stage::Layer(_)));
+}
+
+#[gpui::test]
+fn who_comes_back_by_the_rail_has_no_block_to_go_back_to(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    model.update_in(visual, |model, window, cx| {
+        model.jump_from_block("implementation", "tests", Some(AppView::Vault), window, cx);
+    });
+    settle(&model, visual);
+    assert!(sky(&model, visual, |state| state.visit.is_some()));
+    model.update(visual, |model, cx| {
+        model.select_view(AppView::Logs, cx);
+        model.select_view(AppView::Vault, cx);
+    });
+    settle(&model, visual);
+    assert!(sky(&model, visual, |state| state.visit.is_none()));
+}
+
+#[gpui::test]
+fn a_change_of_heart_on_the_way_mixes_no_project_with_another(cx: &mut TestAppContext) {
+    let _motion = moving(true);
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    let place = camera(&model, visual);
+    for project in [STORE, PROJECT] {
+        model.update(visual, |model, cx| {
+            model.workspace.update(cx, |workspace, _| {
+                workspace.project_id = Some(project.into());
+            });
+            cx.notify();
+        });
+        visual.run_until_parked();
+    }
+    land(&model, visual);
+    land(&model, visual);
+    let galaxy = sky(&model, visual, |state| state.galaxy.clone().unwrap());
+    assert_eq!(galaxy.project, PROJECT);
+    let back = camera(&model, visual);
+    assert!((back.at[0] - place.at[0]).abs() < 1.0, "{back:?} {place:?}");
+    // The other one was never seen, so it has no place of its own yet.
     model.update(visual, |model, cx| {
         model.workspace.update(cx, |workspace, _| {
-            workspace.brownfield.state = crate::workspace::BrownfieldOnboardingState::Disabled;
+            workspace.project_id = Some(STORE.into());
         });
         cx.notify();
     });
     settle(&model, visual);
-    click(&model, visual, "onboarding-again:observatory");
-    assert!(there(visual, "onboarding:empty:gradual"));
-    click(&model, visual, "onboarding:empty:whole");
-    assert!(matches!(stage(&model, visual), Stage::Sample { .. }));
+    land(&model, visual);
+    land(&model, visual);
+    let (store, at) = sky(&model, visual, |state| {
+        (state.galaxy.clone().unwrap(), state.pilot.camera)
+    });
+    assert_eq!(store.project, STORE);
+    let middle = store.land.size.map(|side| side * 0.5);
+    assert!((at.at[0] - middle[0]).abs() < 1.0, "{at:?} {middle:?}");
+}
+
+#[gpui::test]
+fn a_project_whose_sky_cannot_be_read_ends_the_way_to_it(cx: &mut TestAppContext) {
+    let _motion = moving(true);
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        let backend = DemoBackend::new(Loading::Ready, false).with(Sky::Fails);
+        model.observatory_v4.backend = Some(Arc::new(backend));
+        model.observatory_v4.demo = None;
+        model.workspace.update(cx, |workspace, _| {
+            workspace.project_id = Some(STORE.into());
+        });
+        model.refresh_observatory(cx);
+    });
+    settle(&model, visual);
+    sky(&model, visual, |state| {
+        assert!(state.error.is_some());
+        assert!(state.travel.is_none() && state.galaxy.is_none());
+    });
+}
+
+#[gpui::test]
+fn the_pictures_of_a_sky_that_left_are_given_back(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Whole, 1440.0, 900.0);
+    assert_eq!(sky(&model, visual, ObservatoryV4::pictures_kept), 2);
+    for count in [80, 120, 160] {
+        model.update(visual, |model, cx| {
+            model.seed_observatory_demo(count, Loading::Ready, cx);
+        });
+        settle(&model, visual);
+        assert_eq!(sky(&model, visual, ObservatoryV4::pictures_kept), 2);
+    }
 }
 
 #[gpui::test]
@@ -690,6 +786,27 @@ fn the_files_of_the_workspace_are_one_step_away_and_back(cx: &mut TestAppContext
     });
     settle(&model, visual);
     assert!(there(visual, "observatory-files"));
+    assert!(model.read_with(visual, |model, _| model.sees_vault_files()));
     press(&model, visual, "escape");
-    assert!(there(visual, "observatory-counts"));
+    assert!(!model.read_with(visual, |model, _| model.sees_vault_files()));
+}
+
+/// The files were in front when the project came: the Sky is read when it is asked for.
+#[gpui::test]
+fn the_sky_is_read_on_the_way_back_from_the_files(cx: &mut TestAppContext) {
+    let _motion = moving(false);
+    let (model, visual) = open(cx, Shot::Empty, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        model.select_view(AppView::Logs, cx);
+        model.select_vault_section(crate::sky::VaultSection::FilesAndGraph, cx);
+        model.workspace.update(cx, |workspace, _| {
+            workspace.project_id = Some(STORE.into());
+        });
+        model.select_view(AppView::Vault, cx);
+    });
+    settle(&model, visual);
+    assert!(!sky(&model, visual, |state| state.loaded));
+    click(&model, visual, "observatory-back-to-sky");
+    assert!(sky(&model, visual, |state| state.loaded
+        && state.galaxy.is_some()));
 }

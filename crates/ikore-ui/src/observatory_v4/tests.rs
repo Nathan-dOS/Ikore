@@ -243,3 +243,33 @@ fn the_pointer_finds_the_notes_and_the_stars_of_the_one_that_is_open() {
         .to_screen([middle[0] + dot[0], middle[1] + dot[1]], screen);
     assert_eq!(state.hit(place), Some(Hover::Star(0)));
 }
+
+#[test]
+fn nothing_of_the_sky_that_left_is_under_the_pointer() {
+    let mut state = sky(PROJECT, None);
+    state.labels.borrow_mut().push(Label {
+        area: [0.0, 0.0, 1_000.0, 700.0],
+        names: Hover::Region(RegionId::Top(99)),
+    });
+    state.record = Some((String::from("con"), NoteRecord::default()));
+    let there = state.demo.as_ref().unwrap().galaxy(PROJECT, Some(ZOOM));
+    state.show(there.unwrap());
+    // Its notes and its names are only known again once it is drawn.
+    assert_eq!(state.hit([500.0, 350.0]), None);
+    assert!(state.seen.is_empty());
+    // And a note says something else on another branch.
+    assert!(state.record.is_none());
+}
+
+#[test]
+fn a_reading_that_is_gone_is_let_go() {
+    let mut state = sky(PROJECT, None);
+    state.read_with(RUN, Instant::now());
+    assert!(state.reading.is_some());
+    state.readers = Rc::default();
+    state.show(Demo::new(60, NOON).galaxy(PROJECT, None).unwrap());
+    assert!(
+        state.reading.is_none(),
+        "its places were of the Sky that left"
+    );
+}

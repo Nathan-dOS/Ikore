@@ -528,13 +528,10 @@ fn sky_tab(
         );
     }
     let Some(galaxy) = galaxy else {
-        all.extend(charge_only(model, cx));
         return all;
     };
-    if galaxy.notes.is_empty() {
-        // The screen itself says how a Sky begins; here is only what goes on.
-        all.extend(charge_only(model, cx));
-    } else {
+    // A Sky without notes says in its middle how it begins, and how its load goes.
+    if !galaxy.notes.is_empty() {
         all.push(coverage(model, galaxy, read_only, cx));
     }
     if !galaxy.broken.is_empty() && state.reading.is_none() {
@@ -577,19 +574,6 @@ fn sky_tab(
     }
     all.push(files(cx));
     all
-}
-
-/// A project without a Sky yet still says how its load goes.
-fn charge_only(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
-    if matches!(model.charge_stage(), Stage::Consent | Stage::Branch(_)) {
-        return None;
-    }
-    let card = super::charge::card(model, cx)?;
-    Some(
-        section("Its load", Vec::new())
-            .child(card)
-            .into_any_element(),
-    )
 }
 
 fn next_step(

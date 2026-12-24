@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ikore_contracts::architecture::ChargeEstimateV1;
 use ikore_core::AppCore;
+use ikore_core::orchestration::brownfield::BrownfieldConsentState;
 use ikore_core::persistence_service::{
     ChargeStartOutcome, ChartStart, LogsQuery, OnboardingChoice, PersistenceServiceError,
     ProjectChargeView, SkyReader,
@@ -31,10 +32,10 @@ pub(crate) enum ChargeAct {
 
 /// How a project with code stands before its Sky (`N260`): whether it may be read, what a charge
 /// would read, and the last one.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ChargeReading {
-    /// The developer said yes to reading the project.
-    pub(crate) consented: bool,
+    /// Whether the developer said that the project may be read.
+    pub(crate) consent: BrownfieldConsentState,
     pub(crate) count: Option<ChargeEstimateV1>,
     pub(crate) charge: Option<ProjectChargeView>,
 }
@@ -153,11 +154,10 @@ impl ObservatoryBackend for CoreObservatoryBackend {
                 } else {
                     service.count_project_charge(&project).map_err(plain)?
                 },
-                consented: core
+                consent: core
                     .get_brownfield_onboarding(&project)
                     .map_err(|error| error.message)?
-                    .consent
-                    == ikore_core::orchestration::brownfield::BrownfieldConsentState::Granted,
+                    .consent,
                 charge,
             })
         })

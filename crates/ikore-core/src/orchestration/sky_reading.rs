@@ -112,15 +112,37 @@ impl PersistenceService {
             settle(run, history);
         }
 
+        // Only the sessions that called an MCP tool may have read the Sky, and of those only the
+        // calls and their answers are opened: the rest of two weeks stays closed.
+        let mut last: HashMap<String, i64> = HashMap::new();
+        let mut statement = db.prepare(
+            "SELECT e.run_id, MAX(e.occurred_at) AS occurred_at
+               FROM execution_timeline_events e
+              WHERE e.project_id = ?1 AND e.occurred_at >= ?2
+              GROUP BY e.run_id
+             HAVING MAX(e.event_kind = 'sky_mcp') = 1",
+        )?;
+        let mut rows = statement.query(params![project_id, query.since])?;
+        while let Some(row) = rows.next()? {
+            let at: String = row.get("occurred_at")?;
+            last.insert(row.get("run_id")?, ms(&at).unwrap_or_default());
+        }
+        if last.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let mut calls: HashSet<(String, u32)> = HashSet::new();
         let mut marks: HashMap<String, Vec<SkyMark>> = HashMap::new();
-        let mut last: HashMap<String, i64> = HashMap::new();
         let mut statement = db.prepare(&format!(
             "SELECT e.run_id, e.occurred_at,
                     json_extract({READABLE_PAYLOAD}, '$.detail') AS detail,
                     json_extract({READABLE_PAYLOAD}, '$.content') AS content
                FROM execution_timeline_events e
               WHERE e.project_id = ?1 AND e.occurred_at >= ?2
+                AND e.event_kind IN ('sky_mcp', 'tool_result')
+                AND e.run_id IN (
+                    SELECT run_id FROM execution_timeline_events
+                     WHERE project_id = ?1 AND occurred_at >= ?2 AND event_kind = 'sky_mcp')
               ORDER BY e.id ASC"
         ))?;
         let mut rows = statement.query(params![project_id, query.since])?;
@@ -128,9 +150,6 @@ impl PersistenceService {
             let run: String = row.get("run_id")?;
             let at: String = row.get("occurred_at")?;
             let at_ms = ms(&at).unwrap_or_default();
-            last.entry(run.clone())
-                .and_modify(|known| *known = (*known).max(at_ms))
-                .or_insert(at_ms);
             let detail: Option<String> = row.get("detail")?;
             let Some(detail) =
                 detail.and_then(|detail| serde_json::from_str::<EventDetailV1>(&detail).ok())

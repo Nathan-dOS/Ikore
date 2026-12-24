@@ -1888,6 +1888,8 @@ impl AppModel {
                     None if consent => "Inventory completed; structural mapping scheduled".into(),
                     None => "Brownfield mapping disabled".into(),
                 };
+                // The Observatory asks the same question.
+                model.read_charge(cx);
                 cx.notify();
             });
         }));

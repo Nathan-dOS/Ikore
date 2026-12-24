@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, FontWeight, SharedString, Task, div, prelude::*, px};
 use ikore_contracts::architecture::{ChargeCountsV1, ChargeEstimateV1, ExclusionReason};
+use ikore_core::orchestration::brownfield::BrownfieldConsentState;
 use ikore_core::persistence_service::{
     ChargeStartOutcome, ChargeState, ChartStart, OnboardingChoice, ProjectChargeView, SessionStatus,
 };
@@ -34,6 +35,8 @@ pub(crate) struct Crossing {
     pub(crate) main: String,
     /// It came from the consent, and not from "Load the rest".
     pub(crate) from_consent: bool,
+    /// The branch the app was on when it asked: a yes is only about it.
+    pub(crate) here: Option<String>,
 }
 
 #[derive(Default)]
@@ -50,6 +53,8 @@ pub(crate) struct ChargeDesk {
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
     pub(crate) task: Option<Task<()>>,
+    /// Something changed while it was being read.
+    late: bool,
     act: Option<Task<()>>,
     pub(crate) read_at: Option<Instant>,
 }
@@ -63,6 +68,10 @@ pub(crate) enum Stage {
     Consent,
     /// Nothing under way.
     Ready,
+    /// The count was asked for and is not there: still being made, or the code has no index yet.
+    Uncounted {
+        reading: bool,
+    },
     /// What it would read, before anything is spent.
     Count(Box<ChargeEstimateV1>),
     Branch(Crossing),
@@ -152,12 +161,15 @@ impl ChargeDesk {
             .as_ref()
             .filter(|charge| is_live(charge.state));
         let Some(charge) = live else {
-            if !reading.consented {
+            if reading.consent != BrownfieldConsentState::Granted {
                 return Stage::Consent;
             }
             return match (&reading.count, self.open) {
+                (_, false) => Stage::Ready,
                 (Some(count), true) => Stage::Count(Box::new(count.clone())),
-                _ => Stage::Ready,
+                (None, true) => Stage::Uncounted {
+                    reading: self.task.is_some(),
+                },
             };
         };
         let layer = Layer::of(charge);
@@ -312,6 +324,7 @@ impl AppModel {
             return;
         };
         if self.observatory_v4.charge.task.is_some() {
+            self.observatory_v4.charge.late = true;
             return;
         }
         let reading = backend.charge(project.clone());
@@ -319,11 +332,11 @@ impl AppModel {
             let result = reading.await;
             this.update(cx, |model, cx| {
                 let desk = &mut model.observatory_v4.charge;
-                desk.task = None;
-                desk.read_at = Some(Instant::now());
                 if desk.project.as_deref() != Some(project.as_str()) {
                     return;
                 }
+                desk.task = None;
+                desk.read_at = Some(Instant::now());
                 match result {
                     Ok(reading) => {
                         let ended = desk.charge().is_some_and(|charge| is_live(charge.state))
@@ -339,6 +352,9 @@ impl AppModel {
                         }
                     }
                     Err(error) => desk.error = Some(error),
+                }
+                if std::mem::take(&mut model.observatory_v4.charge.late) {
+                    model.read_charge(cx);
                 }
                 cx.notify();
             })
@@ -383,6 +399,13 @@ impl AppModel {
         let desk = &mut self.observatory_v4.charge;
         desk.open = !desk.open;
         desk.error = None;
+        let counted = desk
+            .reading
+            .as_ref()
+            .is_some_and(|reading| reading.count.is_some());
+        if desk.open && !counted {
+            self.read_charge(cx);
+        }
         cx.notify();
     }
 
@@ -403,6 +426,7 @@ impl AppModel {
         from_consent: bool,
         cx: &mut Context<Self>,
     ) {
+        let here = self.active_branch_name(cx);
         let desk = &mut self.observatory_v4.charge;
         desk.busy = false;
         match outcome {
@@ -411,6 +435,7 @@ impl AppModel {
                     branch,
                     main,
                     from_consent,
+                    here,
                 });
             }
             Ok(Some(ChargeStartOutcome::Refused { reason })) => {
@@ -435,6 +460,10 @@ impl AppModel {
 
     /// Runs the sample, on this branch once the developer accepted it (`N264`).
     pub(crate) fn start_charge(&mut self, accept_branch: bool, cx: &mut Context<Self>) {
+        // The checkout may have gone to another branch since the question: it is asked again.
+        let here = self.active_branch_name(cx);
+        let crossing = self.observatory_v4.charge.crossing.as_ref();
+        let accept_branch = accept_branch && crossing.is_some_and(|asked| asked.here == here);
         let from_consent = self
             .observatory_v4
             .charge
@@ -470,12 +499,12 @@ impl AppModel {
     ) {
         // The first two are the consent the Workspace has always asked for, with its inventory.
         self.observatory_v4.charge.again = false;
-        if choice != OnboardingChoice::WholeProjectNow {
+        // A project that began without code never had that question there.
+        let asked = self.workspace_backend.is_some()
+            && self.workspace.read(cx).brownfield.state != BrownfieldOnboardingState::NotApplicable;
+        if choice != OnboardingChoice::WholeProjectNow && asked {
             self.observatory_v4.charge.crossing = None;
             self.set_brownfield_mapping_enabled(choice == OnboardingChoice::Gradual, cx);
-            if let Some(reading) = &mut self.observatory_v4.charge.reading {
-                reading.consented = choice == OnboardingChoice::Gradual;
-            }
             cx.notify();
             return;
         }
@@ -486,15 +515,20 @@ impl AppModel {
         if !self.begin_charge_act() {
             return;
         }
-        let chosen = backend.choose(project, choice, accept_branch);
+        let chosen = backend.choose(project.clone(), choice, accept_branch);
         self.observatory_v4.charge.act = Some(cx.spawn(async move |this, cx| {
             let result = chosen.await;
             this.update(cx, |model, cx| {
+                // The answer is about the project it was asked for, and no other.
+                if model.open_project_id(cx).as_ref() != Some(&project) {
+                    return;
+                }
                 let warned = matches!(
                     result,
                     Ok(Some(ChargeStartOutcome::NeedsBranchConfirmation { .. }))
                 );
-                if result.is_ok() && !warned {
+                let whole = choice == OnboardingChoice::WholeProjectNow;
+                if result.is_ok() && !warned && whole {
                     model.workspace.update(cx, |workspace, _| {
                         workspace.brownfield.state = BrownfieldOnboardingState::Enabled;
                         workspace.brownfield.error = None;
@@ -503,7 +537,7 @@ impl AppModel {
                 let on_screen = model.active_view() == AppView::Vault;
                 model.charge_answered(result, true, cx);
                 // The load is followed where the Sky is.
-                if !on_screen {
+                if !on_screen && whole {
                     model.select_view(AppView::Vault, cx);
                 }
             })
@@ -513,9 +547,13 @@ impl AppModel {
     }
 
     /// The developer said that the project is not to be read, and did not ask to choose again.
-    pub(crate) fn is_not_mapped(&self, cx: &gpui::App) -> bool {
-        !self.observatory_v4.charge.again
-            && self.workspace.read(cx).brownfield.state == BrownfieldOnboardingState::Disabled
+    pub(crate) fn is_not_mapped(&self) -> bool {
+        let desk = &self.observatory_v4.charge;
+        let declined = desk
+            .reading
+            .as_ref()
+            .is_some_and(|reading| reading.consent == BrownfieldConsentState::Declined);
+        declined && !desk.again
     }
 
     pub(crate) fn act_on_charge(&mut self, act: ChargeAct, cx: &mut Context<Self>) {
@@ -555,10 +593,13 @@ impl AppModel {
         if std::mem::replace(&mut self.observatory_v4.asking, true) {
             return;
         }
-        let asked = backend.chart(project);
+        let asked = backend.chart(project.clone());
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             this.update(cx, |model, cx| {
+                if model.observatory_v4.project_id.as_ref() != Some(&project) {
+                    return;
+                }
                 model.observatory_v4.asking = false;
                 model.observatory_v4.said = Some((
                     "chart",
@@ -1012,7 +1053,7 @@ pub(crate) fn card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEl
         .collect();
     match &stage {
         Stage::Unknown | Stage::Ready => {}
-        Stage::Consent if model.is_not_mapped(cx) => {
+        Stage::Consent if model.is_not_mapped() => {
             title = Some("This project is not mapped");
             lines.push(quiet("Nothing of its code is read.").into_any_element());
             buttons.push(choose_again("sky", cx));
@@ -1025,6 +1066,39 @@ pub(crate) fn card(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEl
             lines.push(onboarding(model, "sky", cx));
         }
         Stage::Branch(_) => lines.extend(crossing(model, cx)),
+        Stage::Uncounted { reading: true } => {
+            title = Some("Counting");
+            lines.push(quiet("The code is being counted. It costs nothing.").into_any_element());
+        }
+        Stage::Uncounted { reading: false } => {
+            title = Some("Not counted yet");
+            lines.push(
+                quiet("The code of this branch has no index yet. Try again in a moment.")
+                    .into_any_element(),
+            );
+            buttons.push(
+                small_btn(
+                    "charge-count-again",
+                    "Try again",
+                    ButtonVariant::Secondary,
+                    true,
+                    cx,
+                    |model, _, cx| model.read_charge(cx),
+                )
+                .into_any_element(),
+            );
+            buttons.push(
+                small_btn(
+                    "charge-close",
+                    "Not now",
+                    ButtonVariant::Ghost,
+                    true,
+                    cx,
+                    |model, _, cx| model.open_charge(cx),
+                )
+                .into_any_element(),
+            );
+        }
         Stage::Count(estimate) => {
             let counts = &estimate.counts;
             title = Some("What would be loaded");

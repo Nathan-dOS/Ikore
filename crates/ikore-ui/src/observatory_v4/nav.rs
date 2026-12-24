@@ -325,6 +325,8 @@ impl ObservatoryV4 {
             return;
         };
         let Some(reader) = self.readers.iter().find(|known| known.id == reading.reader) else {
+            // It left the last two weeks, or its record was taken away.
+            self.reading = None;
             return;
         };
         let notes: Vec<usize> = reader
@@ -348,7 +350,10 @@ impl ObservatoryV4 {
         let size = galaxy.land.size;
         if self.fitted[0] < 2.0 {
             self.pilot.hold(Camera::whole(size, screen));
-        } else if self.pilot.flight.is_none() && self.travel.is_none() {
+        } else if self.pilot.flight.is_some() || self.travel.is_some() {
+            // Its goal was worked out for the old size: it is put right when it gets there.
+            return;
+        } else {
             let scale = Camera::fit(size, screen) / Camera::fit(size, self.fitted);
             let camera = self.pilot.camera;
             self.pilot.hold(Camera {
@@ -413,7 +418,13 @@ impl ObservatoryV4 {
             self.kind = None;
             self.since.clear();
             self.panel_tab = PanelTab::Sky;
+            // The same note says something else on another branch.
+            self.record = None;
+            self.code = None;
         }
+        // Where the notes and the names were is of the Sky that left.
+        self.seen = Rc::default();
+        self.labels.borrow_mut().clear();
         self.hover = None;
         self.pointed = None;
         self.galaxy = Some(galaxy);
@@ -542,6 +553,15 @@ impl ObservatoryV4 {
         true
     }
 
+    /// Nothing of a Sky that is not on screen any more stays open.
+    fn show_nothing(&mut self) {
+        self.seen = Rc::default();
+        self.labels.borrow_mut().clear();
+        self.since.clear();
+        self.hover = None;
+        self.pilot.still();
+    }
+
     /// Lands everything that is on its way, at once.
     pub(crate) fn settle(&mut self) {
         let long_ago = Duration::from_secs(60);
@@ -593,6 +613,9 @@ impl AppModel {
     pub(crate) fn open_observatory_screen(&mut self, cx: &mut Context<Self>) {
         self.ensure_sky_search(cx);
         self.own_observatory(cx);
+        // Who comes by another way has no block to go back to.
+        self.observatory_v4.visit = None;
+        self.observatory_v4.chip = None;
         if self.sees_vault_files() {
             return;
         }
@@ -615,7 +638,12 @@ impl AppModel {
         let at = Instant::now();
         let state = &mut self.observatory_v4;
         let before = std::mem::replace(&mut state.project_id, project.clone());
-        if let (Some(before), Some(galaxy)) = (before, state.galaxy.clone()) {
+        // Until a travel crosses, the galaxy on screen is still the one that was left before.
+        let own = state
+            .galaxy
+            .clone()
+            .filter(|galaxy| before.as_ref() == Some(&galaxy.project));
+        if let (Some(before), Some(galaxy)) = (before, own) {
             let place = state.back.take().unwrap_or_else(|| state.goal());
             state.places.insert(before.clone(), place);
             if state.branch.is_none() {
@@ -630,6 +658,9 @@ impl AppModel {
         state.hover = None;
         state.pointed = None;
         state.said = None;
+        state.asking = false;
+        state.aside = false;
+        state.visit = None;
         state.record = None;
         state.code = None;
         state.branch = None;
@@ -757,7 +788,8 @@ impl AppModel {
         // How much of the way was made, along the line between the two.
         let length = away[0].hypot(away[1]).max(1.0);
         let made = ((x - middle[0]) * away[0] + (y - middle[1]) * away[1]) / (length * length);
-        if made < 0.5 {
+        // A camera left far out of its galaxy may land before half of the way.
+        if made < 0.5 && state.pilot.flight.is_some() {
             return;
         }
         let Some((ahead, _)) = travel.other.take() else {
@@ -805,8 +837,10 @@ impl AppModel {
         let asked = (project.clone(), branch.clone());
         self.observatory_v4.load_task = Some(cx.spawn(async move |this, cx| {
             let survey = backend.survey(project.clone(), branch).await;
-            // What nobody recorded is not a failure of the Sky.
-            let sessions = backend.reading(project, since).await.unwrap_or_default();
+            // What nobody recorded is not a failure of the Sky: what was known of it stays.
+            let sessions = backend.reading(project, since).await.ok();
+            let known = sessions.is_some();
+            let sessions = sessions.unwrap_or_default();
             let charted = match survey {
                 Ok(survey) => Ok(cx
                     .background_executor()
@@ -824,10 +858,24 @@ impl AppModel {
                     == (Some(asked.0.clone()), asked.1);
                 if current {
                     match charted {
-                        Ok(charted) => model.take_sky(charted),
+                        Ok(charted) => {
+                            model.take_sky(charted, known);
+                            model.read_open_note(true, cx);
+                            model.read_open_star(cx);
+                        }
                         Err(error) => {
-                            model.observatory_v4.error = Some(error);
-                            model.observatory_v4.loaded = true;
+                            let state = &mut model.observatory_v4;
+                            state.error = Some(error);
+                            state.loaded = true;
+                            // There is nowhere to go to, and what is on screen was left.
+                            if state
+                                .travel
+                                .take_if(|travel| travel.other.is_none())
+                                .is_some()
+                            {
+                                state.galaxy = None;
+                                state.show_nothing();
+                            }
                         }
                     }
                 }
@@ -889,7 +937,8 @@ impl AppModel {
     }
 
     /// Takes a Sky that was read. The same project keeps what is open and its place.
-    pub(crate) fn take_sky(&mut self, charted: Charted) {
+    /// `known` says whether what the agents read could be read too.
+    pub(crate) fn take_sky(&mut self, charted: Charted, known: bool) {
         let at = Instant::now();
         let Charted {
             galaxy,
@@ -897,14 +946,17 @@ impl AppModel {
             plan,
             indexing,
         } = charted;
-        if let Some(plan) = plan {
+        // The places are the ones of the project on its own branch: another one only looks.
+        if let Some(plan) = plan.filter(|_| self.observatory_v4.branch.is_none()) {
             self.persist_ui_preference(&plan_key(&galaxy.project), &plan);
         }
         let state = &mut self.observatory_v4;
         state.loaded = true;
         state.indexing = indexing;
         state.error = None;
-        state.readers = Rc::new(readers);
+        if known {
+            state.readers = Rc::new(readers);
+        }
         if state.branch.is_none() {
             if state.known.len() >= KNOWN && !state.known.contains_key(&galaxy.project) {
                 state.known.clear();
@@ -944,8 +996,17 @@ impl AppModel {
         self.ensure_sky_search(cx);
         self.own_observatory(cx);
         self.follow_inspected_branch(cx);
-        if self.observatory_v4.backdrop.is_none() {
-            self.observatory_v4.backdrop = Some(Backdrop::new());
+        self.observatory_v4.let_go_of_pictures(window);
+        if self.observatory_v4.backdrop.is_none() && self.observatory_v4.backdrop_task.is_none() {
+            let made = cx.background_executor().spawn(async { Backdrop::new() });
+            self.observatory_v4.backdrop_task = Some(cx.spawn(async move |this, cx| {
+                let backdrop = made.await;
+                this.update(cx, |model, cx| {
+                    model.observatory_v4.backdrop = Some(backdrop);
+                    cx.notify();
+                })
+                .ok();
+            }));
         }
         self.go_on_with_demo();
         self.observatory_v4.fit();
@@ -1060,9 +1121,11 @@ impl AppModel {
     // -------------------------------------------------------------- what other screens ask
 
     /// Another screen asks for something of the Sky; it is shown when it is there.
-    pub(crate) fn want_in_observatory(&mut self, wanted: Wanted) {
+    pub(crate) fn want_in_observatory(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
         self.observatory_v4.wanted = Some((wanted, Instant::now()));
-        self.sky.vault_section = VaultSection::Sky;
+        if self.sees_vault_files() {
+            self.select_vault_section(VaultSection::Sky, cx);
+        }
     }
 
     fn take_wanted(&mut self, at: Instant, cx: &mut Context<Self>) {
@@ -1132,10 +1195,13 @@ impl AppModel {
         from: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.want_in_observatory(Wanted::Agent {
-            pipeline: visit.pipeline.clone(),
-            agent: visit.agent_id.clone(),
-        });
+        self.want_in_observatory(
+            Wanted::Agent {
+                pipeline: visit.pipeline.clone(),
+                agent: visit.agent_id.clone(),
+            },
+            cx,
+        );
         let state = &mut self.observatory_v4;
         state.visit = Some(visit);
         state.chip = (!motion::reduced_motion()).then(|| Chip {
@@ -1164,7 +1230,7 @@ impl AppModel {
 
     pub(crate) fn open_sky_note(&mut self, note: usize, cx: &mut Context<Self>) {
         self.observatory_v4.open(note, Instant::now());
-        self.read_open_note(cx);
+        self.read_open_note(false, cx);
         self.scroll_sky_panel_to_top();
         cx.notify();
     }
@@ -1225,8 +1291,9 @@ impl AppModel {
             .set_offset(gpui::point(px(0.0), px(0.0)));
     }
 
-    /// What the note says of itself, read when it opens.
-    fn read_open_note(&mut self, cx: &mut Context<Self>) {
+    /// What the note says of itself, read when it opens, and `again` when the Sky was read again:
+    /// what is on screen stays there until the answer.
+    fn read_open_note(&mut self, again: bool, cx: &mut Context<Self>) {
         let state = &mut self.observatory_v4;
         let (Some(galaxy), Some(note)) = (&state.galaxy, state.open_note()) else {
             return;
@@ -1234,9 +1301,12 @@ impl AppModel {
         let note = &galaxy.notes[note];
         let (id, path) = (note.id.clone(), note.path.clone());
         if state.record.as_ref().is_some_and(|(known, _)| *known == id) {
-            return;
+            if !again {
+                return;
+            }
+        } else {
+            state.record = None;
         }
-        state.record = None;
         if let Some(demo) = &state.demo {
             state.record = Some((id, demo.record(note)));
             return;
@@ -1245,12 +1315,17 @@ impl AppModel {
         else {
             return;
         };
-        let read = backend.record(project, path, state.branch.clone());
+        let branch = state.branch.clone();
+        let read = backend.record(project.clone(), path, branch.clone());
         state.record_task = Some(cx.spawn(async move |this, cx| {
             let record = read.await;
             this.update(cx, |model, cx| {
-                if let Ok(record) = record {
-                    model.observatory_v4.record = Some((id, record));
+                let state = &mut model.observatory_v4;
+                let current = state.project_id.as_ref() == Some(&project) && state.branch == branch;
+                if let Ok(record) = record
+                    && current
+                {
+                    state.record = Some((id, record));
                     cx.notify();
                 }
             })
@@ -1261,7 +1336,6 @@ impl AppModel {
     /// The code of the Star that is open.
     fn read_open_star(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.observatory_v4;
-        state.code = None;
         let Some((note, star)) = state
             .galaxy
             .as_ref()
@@ -1272,8 +1346,11 @@ impl AppModel {
                 Some((note.clone(), note.stars.get(star)?.clone()))
             })
         else {
+            state.code = None;
             return;
         };
+        // The code of the same Star stays on screen until it is read again.
+        state.code.take_if(|(known, _)| *known != star.id);
         let Some(path) = star.path.clone() else {
             return;
         };
@@ -1660,10 +1737,13 @@ impl AppModel {
         if std::mem::replace(&mut state.asking, true) {
             return;
         }
-        let asked = backend.repair(project, branch);
+        let asked = backend.repair(project.clone(), branch);
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             this.update(cx, |model, cx| {
+                if model.observatory_v4.project_id.as_ref() != Some(&project) {
+                    return;
+                }
                 model.observatory_v4.asking = false;
                 let words = match result {
                     Ok(Some(_)) => "The star-repair started. You review what it proposes.".into(),
