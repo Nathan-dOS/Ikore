@@ -166,6 +166,7 @@ impl ObservatoryV4 {
             reading: self.reading.clone().map(|reading| (reading, running)),
             hits: self.search.hits.clone(),
             narrowed: self.kind.is_some(),
+            bare: self.bare,
             crowd: self.crowd,
             pointed: self.pointed,
             live: self.live(),
@@ -207,6 +208,7 @@ pub(crate) struct Scene {
     hits: Rc<std::collections::HashSet<usize>>,
     /// Only one type of note is lit.
     narrowed: bool,
+    bare: bool,
     crowd: f32,
     pointed: Option<usize>,
     live: Vec<(usize, Option<String>)>,
@@ -271,14 +273,19 @@ struct Reach {
 }
 
 /// What floats over the corners of the stage: the way back, the counts and the zoom.
-fn corners(screen: Point2, reading: bool) -> Taken {
+fn corners(screen: Point2, reading: bool, bare: bool) -> Taken {
     let [width, height] = screen;
     let now = if reading { 300.0 } else { 0.0 };
     Taken(vec![
         [width - now, 0.0, width, 50.0],
         [0.0, 0.0, 270.0, 50.0],
         [0.0, height - 34.0, 420.0, height],
-        [width - 178.0, height - 52.0, width, height],
+        [
+            width - 178.0,
+            height - if bare { 100.0 } else { 52.0 },
+            width,
+            height,
+        ],
     ])
 }
 
@@ -377,7 +384,7 @@ impl Scene {
         if self.screen[0] < 2.0 {
             return;
         }
-        let mut taken = corners(self.screen, !self.live.is_empty());
+        let mut taken = corners(self.screen, !self.live.is_empty(), self.bare);
         let mut labels = Vec::new();
         let names = self.region_names(pen, &mut taken, &mut labels);
         let reaches = self.reaches();

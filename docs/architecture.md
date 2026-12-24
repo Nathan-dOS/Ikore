@@ -427,6 +427,29 @@ events together by their words; no model reads them. A long output keeps its
 start, its failures and its end, and the panel draws the whole of it as a
 virtual list. A replay only moves a cursor: it starts no agent.
 
+## The Sky of a repository
+
+`Observatory` draws the notes of a project as stars in the region of the code
+they are about. The core answers in one read-only call
+([sky_survey](../crates/ikore-core/src/sky_survey.rs)): every note, Star and
+Line, and how much of each folder is charted. The current branch comes from its
+index. Another one comes from its own generation while that is about its tip, and
+otherwise straight from Git into a folder that goes away, never touching the
+checkout; what nobody checked against the code is `unverified`. What each agent
+read ([sky_reading](../crates/ikore-core/src/orchestration/sky_reading.rs)) comes
+from the answers the host already keeps, so there is no new table.
+
+The regions ([land](../crates/ikore-ui/src/observatory_v4/land.rs)) are a power
+diagram over a treemap of the folders, made away from the thread that draws and
+kept per developer as a preference, so a new folder never moves the others. The
+light and the borders are two pictures; the notes, the Lines and the names are
+painted each frame, only the ones that show at that distance. A picture that no
+Sky uses any more is given back to the renderer, which never frees one by itself.
+
+"Load the rest" ([charge](../crates/ikore-ui/src/observatory_v4/charge.rs)) shows
+what the core decides: the count, the sample, the measure and the layers. It
+starts nothing without a click.
+
 ## The front page of every project
 
 The app opens on the Home. The core reads it at once for every project that is

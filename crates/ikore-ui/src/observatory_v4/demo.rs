@@ -1114,14 +1114,15 @@ impl Demo {
         WORLDS.iter().find(|world| world.id == project)
     }
 
-    fn survey(&self, project: &str) -> Option<SkySurvey> {
+    /// What a survey of this project says, made when it is first asked for.
+    fn with_survey<T>(&self, project: &str, read: impl FnOnce(&SkySurvey) -> T) -> Option<T> {
         let world = Self::world(project)?;
         let mut surveys = self.surveys.borrow_mut();
         let known = surveys.entry(project.to_owned()).or_insert_with(|| {
             let count = (self.count as f32 * world.share).round() as usize;
             survey(world, count.max(20))
         });
-        Some(known.clone())
+        Some(read(known))
     }
 
     fn sessions(&self, survey: &SkySurvey, now: Ms) -> Vec<SkyReader> {
@@ -1150,7 +1151,7 @@ impl Demo {
         if let Some(known) = self.skies.borrow().get(&place) {
             return Some(known.clone());
         }
-        let survey = self.survey(project)?;
+        let survey = self.with_survey(project, SkySurvey::clone)?;
         let sessions = self.sessions(&survey, self.opened);
         // The regions of a branch are the ones of the project: they are not made again.
         let before = branch.and_then(|_| self.galaxy(project, None));
@@ -1165,9 +1166,8 @@ impl Demo {
     }
 
     pub(crate) fn readers(&self, project: &str, now: Ms) -> Vec<Reader> {
-        self.survey(project).map_or_else(Vec::new, |survey| {
-            super::chart::readers(self.sessions(&survey, now))
-        })
+        let sessions = self.with_survey(project, |survey| self.sessions(survey, now));
+        super::chart::readers(sessions.unwrap_or_default())
     }
 
     /// The agent at work goes to its next note. True when it did.

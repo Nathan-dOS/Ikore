@@ -307,6 +307,8 @@ pub(crate) struct ObservatoryV4 {
     pub(crate) asking: bool,
     /// What waits for an answer is open over the Sky, while the panel is not on screen.
     pub(crate) aside: bool,
+    /// The panel is not on screen, so the button of the Companion rests on the corner of the Sky.
+    pub(crate) bare: bool,
 
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The size before this one, and until when it is the same change.
@@ -378,6 +380,7 @@ impl Default for ObservatoryV4 {
             said: None,
             asking: false,
             aside: false,
+            bare: false,
             bounds: Rc::default(),
             bounds_before: Rc::default(),
             back_bounds: Rc::default(),

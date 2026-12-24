@@ -60,6 +60,7 @@ pub(crate) fn observatory_screen(
     model.advance_observatory(window, cx);
     let at = Instant::now();
     let (no_panel, _) = crate::context_rail::effective_collapsed(model, window, cx);
+    model.observatory_v4.bare = no_panel;
     let focus = model.observatory_v4.focus_handles.screen(cx);
     let state = &model.observatory_v4;
     let scene = state.scene(at);
@@ -491,10 +492,36 @@ fn aside(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
     };
     let open = state.aside;
     let room = (state.screen()[1] - 150.0).max(160.0);
-    let button = pill("observatory-aside", label, cx, |model, _, cx| {
-        model.observatory_v4.aside = !model.observatory_v4.aside;
-        cx.notify();
-    });
+    let button = floats(div())
+        .id("observatory-aside")
+        .debug_selector(|| "observatory-aside".into())
+        .tab_index(0)
+        .occlude()
+        .h(px(30.0))
+        .pl(px(12.0))
+        .pr(px(9.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .hover(|style| style.bg(night::hover()))
+        .focus_visible(|style| style.border_color(theme::accent()))
+        .on_click(cx.listener(|model, _, _, cx| {
+            model.observatory_v4.aside = !model.observatory_v4.aside;
+            cx.notify();
+        }))
+        .child(label)
+        .child(icon(
+            if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronUp
+            },
+            px(12.0),
+            night::text_muted(),
+        ));
     Some(
         div()
             .absolute()
@@ -513,12 +540,6 @@ fn aside(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
                         .w(px(330.0))
                         .max_h(px(room))
                         .overflow_y_scroll()
-                        .p(px(8.0))
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::surface())
-                        .shadow(theme::floating_shadow())
                         .text_color(theme::text())
                         .flex()
                         .flex_col()
@@ -661,7 +682,11 @@ fn zoom_box(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .occlude()
         .absolute()
         .right(px(12.0))
-        .bottom(px(12.0))
+        .bottom(px(if model.observatory_v4.bare {
+            58.0
+        } else {
+            12.0
+        }))
         .p(px(3.0))
         .rounded(px(9.0))
         .flex()
