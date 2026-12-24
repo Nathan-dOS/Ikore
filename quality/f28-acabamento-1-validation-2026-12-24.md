@@ -11,7 +11,7 @@ No new function. Each capture was set beside the v4 prototype and brought closer
 |---|---|---|
 | Logs | Blocks touched the edge and ran under the minimap; the chosen one had no mark in the list. | They keep their margins, and the chosen one has a ring. |
 | Logs | A command or a wait still open counted as nothing on the tape and in "Where the time went". | It counts up to now, and the panel says it is still running or waiting. |
-| Logs | The bar of a run took four lines, and "Blocks / Terminal" fell alone at 1280. | Two lines, with the last 15 runs of the agent beside the replay. |
+| Logs | The head and the bar of a run took four lines at every size, and "Blocks / Terminal" fell alone at 1280. | Three when the panel is closed, with the last 15 runs of the agent beside the replay. With it open at 1440 the runs keep a line of their own. |
 | Settings | Rows, titles, choices and tables of many shapes over 21 pages, with groups named twice. | One shape for each, at a scale of its own, and the open page always in view in the list. |
 | Companion | Code and strong words read as plain text; copy and branch covered the reply. | They have letters of their own, and the actions wait at the end of the line of the model. |
 | Keyboard | After a click the keys of Pulsations were dead, and Space acted twice in the Logs. | The keys of the screen answer, once. A control reached with Tab keeps Space. |
