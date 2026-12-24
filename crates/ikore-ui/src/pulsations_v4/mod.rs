@@ -24,6 +24,7 @@ use self::stage::{Go, Turn};
 use self::timeline::{Preset, TimeCamera};
 use crate::pipelines_v4::world::{Camera, Point2};
 use crate::pulsations::PulsationDetailSection;
+use crate::screen_focus::ScreenFocus;
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod demo;
@@ -259,6 +260,8 @@ pub(crate) struct PulsationsV4 {
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) bar_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) branch_anchor: Rc<Cell<Bounds<Pixels>>>,
+    /// What has the keyboard after a click on the screen or on its panel.
+    pub(crate) focus: ScreenFocus,
     clock: Instant,
     tick_scheduled: bool,
     /// Tests and the latency gate hold the hour still.
@@ -332,6 +335,7 @@ impl Default for PulsationsV4 {
             bounds: Rc::default(),
             bar_bounds: Rc::default(),
             branch_anchor: Rc::default(),
+            focus: ScreenFocus::default(),
             clock: Instant::now(),
             tick_scheduled: false,
             fixed_now: None,

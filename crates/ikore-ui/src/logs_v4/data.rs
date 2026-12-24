@@ -290,6 +290,11 @@ impl Block {
         !matches!(self.body, Body::None)
     }
 
+    /// A call with no result yet, or a wait nobody ended: in a live run it goes on now.
+    pub(crate) fn goes_on(&self) -> bool {
+        matches!(self.meta.as_str(), "running" | "waiting")
+    }
+
     /// Whether the text of the search is in what the line says.
     pub(crate) fn matches(&self, query: &str) -> bool {
         query.is_empty()
@@ -387,6 +392,58 @@ impl Run {
 
     pub(crate) fn lasted(&self, now: Ms) -> Ms {
         (self.end(now) - self.data.start_ms).max(0)
+    }
+
+    /// Where a turn ends: the last one of a live run goes on while a step of it does.
+    pub(crate) fn turn_end(&self, turn: &Turn, now: Ms) -> Ms {
+        let goes_on = self.live()
+            && self.turns.last().map(|last| last.number) == Some(turn.number)
+            && self
+                .blocks
+                .iter()
+                .any(|block| block.turn == turn.number && block.goes_on());
+        if goes_on { now } else { turn.end.min(now) }
+    }
+
+    /// Whether a step still runs, or still waits for someone, in a run that goes on.
+    pub(crate) fn going(&self, block: &Block) -> bool {
+        self.live() && block.goes_on()
+    }
+
+    /// How long a step has taken: what still goes on in a live run lasts until now.
+    pub(crate) fn span_of(&self, block: &Block, now: Ms) -> Ms {
+        if !self.live() {
+            return block.span;
+        }
+        let passed = (now - block.at).max(0);
+        if self.going(block) {
+            passed
+        } else {
+            block.span.min(passed)
+        }
+    }
+
+    /// Where the time went: what took the longest, each thing once with all of its time.
+    pub(crate) fn longest(&self, now: Ms) -> Vec<(String, Ms, Level)> {
+        let mut steps: Vec<(String, Ms, Level)> = Vec::new();
+        let mut known: HashMap<&str, usize> = HashMap::new();
+        for block in self.blocks.iter().filter(|b| b.kind != Kind::Request) {
+            let words = match block.kind {
+                Kind::Message => "thinking and writing",
+                _ => block.title.as_str(),
+            };
+            let span = self.span_of(block, now);
+            if let Some(step) = known.get(words).and_then(|at| steps.get_mut(*at)) {
+                step.1 += span;
+                step.2 = step.2.max(block.level);
+            } else {
+                known.insert(words, steps.len());
+                steps.push((words.to_owned(), span, block.level));
+            }
+        }
+        steps.sort_by_key(|step| std::cmp::Reverse(step.1));
+        steps.truncate(4);
+        steps
     }
 
     pub(crate) fn tokens(&self) -> Option<u64> {
@@ -858,7 +915,7 @@ fn call_block(
             let sky = name.contains("sky") || name.starts_with("mcp:ikore.");
             let tool = name.trim_start_matches("mcp:");
             if sky {
-                (Kind::Sky, format!("Sky: {tool}"))
+                (Kind::Sky, sky_words(tool))
             } else {
                 (Kind::Mcp, format!("MCP: {tool}"))
             }
@@ -978,6 +1035,14 @@ fn call_block(
         };
     }
     block
+}
+
+/// What a tool of the Sky did, in words: its name is the app's, not the developer's.
+fn sky_words(tool: &str) -> String {
+    match tool.trim_start_matches("ikore.") {
+        "search_sky" => "Searched the Sky".to_owned(),
+        other => format!("Sky: {}", other.replace('_', " ")),
+    }
 }
 
 const ADVICE: &str =
@@ -1191,9 +1256,14 @@ fn wait_blocks(data: &LogRun) -> Vec<Block> {
                 meta,
                 body: if quota {
                     Body::Text(
-                        "The CLI kept its session and went on from the same point. Nothing was \
-                         lost."
-                            .into(),
+                        if open {
+                            "The CLI keeps its session and goes on from the same point when the \
+                             quota is back. Nothing is lost."
+                        } else {
+                            "The CLI kept its session and went on from the same point. Nothing was \
+                             lost."
+                        }
+                        .into(),
                     )
                 } else {
                     Body::Wait { open }

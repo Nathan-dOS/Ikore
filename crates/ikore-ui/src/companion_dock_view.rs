@@ -341,7 +341,9 @@ fn launcher(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .conversations
         .iter()
         .any(|item| item.replying);
-    let unread = model.companion.conversations.iter().any(|item| item.unread);
+    // On the Companion itself the list beside has the dot, and the corner is the composer's.
+    let unread = model.active_view() != AppView::Chat
+        && model.companion.conversations.iter().any(|item| item.unread);
     let decisions = dock.pending.len();
     let status = if replying {
         Some(("replying", theme::text_muted()))

@@ -110,6 +110,7 @@ mod review_brief_view;
 mod review_view;
 mod run_changes;
 mod scope_request_view;
+mod screen_focus;
 mod select_menu;
 mod selectable_message;
 mod session;

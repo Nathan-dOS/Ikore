@@ -26,11 +26,12 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
         .min_h_0()
         .flex()
         .flex_col()
+        .line_height(gpui::relative(1.4))
         .child(
             div()
                 .flex_shrink_0()
                 .h(px(38.0))
-                .pl(px(8.0))
+                .pl(px(6.0))
                 .pr(px(6.0))
                 .border_b_1()
                 .border_color(theme::border())
@@ -53,8 +54,6 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(12.0))
-                .pb(px(16.0))
                 .child(body),
         )
         .into_any_element()
@@ -66,31 +65,7 @@ fn tab_button(
     active: CompanionPanelTab,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
-    let selected = tab == active;
-    let selector = format!("companion-panel-tab:{label}");
-    div()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector.clone())
-        .tab_index(0)
-        .h_full()
-        .px(px(8.0))
-        .border_b_2()
-        .border_color(if selected {
-            theme::accent().into()
-        } else {
-            gpui::transparent_black()
-        })
-        .flex()
-        .items_center()
-        .text_size(px(13.0))
-        .text_color(if selected {
-            theme::text()
-        } else {
-            theme::text_muted()
-        })
-        .cursor_pointer()
-        .hover(|style| style.text_color(theme::text()))
-        .focus_visible(|style| style.bg(theme::accent_soft()))
+    crate::work_panel::tab_frame(format!("companion-panel-tab:{label}"), tab == active)
         .on_click(cx.listener(move |model, _, _, cx| {
             model.companion.panel_tab = tab;
             cx.notify();
@@ -99,39 +74,71 @@ fn tab_button(
         .into_any_element()
 }
 
-fn heading(
+/// A part of the panel, told from the next by a line, as in the other screens.
+fn section(
     title: &'static str,
     count: Option<usize>,
     tip: Option<(&'static str, &'static str)>,
 ) -> Div {
     div()
+        .flex_shrink_0()
+        .px(px(14.0))
+        .py(px(11.0))
+        .border_b_1()
+        .border_color(theme::border())
         .flex()
-        .items_center()
-        .gap(px(6.0))
-        .pt(px(14.0))
-        .pb(px(6.0))
-        .text_size(px(12.0))
-        .text_color(theme::text_muted())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .children(count.map(|count| {
+        .flex_col()
+        .gap(px(3.0))
+        .child(
             div()
-                .text_color(theme::text_subtle())
-                .child(count.to_string())
-        }))
-        .children(tip.map(|(id, tip)| info_tip(id, tip)))
+                .pb(px(3.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_muted())
+                .child(title)
+                .children(count.map(|count| {
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.0))
+                        .text_color(theme::text_subtle())
+                        .child(count.to_string())
+                }))
+                .children(tip.map(|(id, tip)| info_tip(id, tip))),
+        )
+}
+
+/// A name and its value.
+fn fact(name: &'static str, value: String) -> Div {
+    div()
+        .py(px(2.0))
+        .flex()
+        .gap(px(10.0))
+        .text_size(px(12.5))
+        .child(
+            div()
+                .w(px(76.0))
+                .flex_shrink_0()
+                .text_color(theme::text_muted())
+                .child(name),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(value))
 }
 
 fn muted(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.0))
-        .line_height(px(18.0))
+        .line_height(px(17.0))
         .text_color(theme::text_muted())
         .child(text.into())
 }
 
 fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
     let Some(id) = model.companion_tab_conversation(cx) else {
-        return div().pt(px(14.0)).child(muted(
+        return div().px(px(14.0)).py(px(14.0)).child(muted(
             "Open a conversation to see what it is about and what it read.",
         ));
     };
@@ -186,25 +193,24 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
         .map(crate::chat_view::conversation_target_line)
         .unwrap_or_default();
 
-    let mut body = div().flex().flex_col();
-    body = body.child(heading(
+    let mut attached = section(
         "Attached",
         None,
         Some((
             "companion-attached-info",
             "What this conversation is about, with its state now.",
         )),
-    ));
+    );
     if attachments.is_empty() {
-        body = body.child(muted(
+        attached = attached.child(muted(
             "Nothing attached. Ask Companion, on a run or an alert, attaches it.",
         ));
     }
     for attachment in &attachments {
         let waiting = crate::companion_reading::waiting_for(model, attachment).is_some();
-        body = body.child(
+        attached = attached.child(
             div()
-                .py(px(4.0))
+                .py(px(2.0))
                 .flex()
                 .items_start()
                 .gap(px(8.0))
@@ -234,18 +240,18 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 ),
         );
     }
-    body = body.child(heading(
+    let mut cited = section(
         "Evidence",
         Some(evidence.len()),
         Some((
             "companion-evidence-info",
             "Every place the answers were read from. A click goes there.",
         )),
-    ));
+    );
     if evidence.is_empty() {
-        body = body.child(muted("Nothing cited yet."));
+        cited = cited.child(muted("Nothing cited yet."));
     } else {
-        body = body.child(div().flex().flex_col().items_start().gap(px(5.0)).children(
+        cited = cited.child(div().flex().flex_col().items_start().gap(px(5.0)).children(
             evidence.iter().enumerate().map(|(index, item)| {
                 crate::companion_reading::evidence_chip(
                     SharedString::from(format!("panel-evidence:{index}")),
@@ -256,13 +262,13 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
         ));
     }
     if !tools.is_empty() {
-        body = body
+        cited = cited
             .child(
                 div()
                     .id("chat-toggle-activity")
                     .debug_selector(|| "chat-toggle-activity".into())
                     .tab_index(0)
-                    .mt(px(14.0))
+                    .mt(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -287,8 +293,8 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     ))
                     .child(format!("What it read, call by call \u{b7} {}", tools.len())),
             )
-            .when(activity_open, |body| {
-                body.child(
+            .when(activity_open, |cited| {
+                cited.child(
                     div()
                         .pt(px(6.0))
                         .flex()
@@ -299,15 +305,15 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 )
             });
     }
-    body = body.child(heading(
+    let read = section(
         "Projects it read",
         None,
         Some((
             "companion-projects-info",
             "The projects this conversation read from. Scope chooses what it may read.",
         )),
-    ));
-    body = body.child(
+    )
+    .child(
         div()
             .flex()
             .flex_wrap()
@@ -326,37 +332,21 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     .child(name.clone())
             })),
     );
-    body = body.child(heading(
+    let mut about = section(
         "This conversation",
         None,
         Some((
             "companion-this-info",
             "Pinned conversations stay at the top. Archived ones fold at the end of the list.",
         )),
-    ));
-    let fact = |name: &'static str, value: String| {
-        div()
-            .py(px(3.0))
-            .flex()
-            .gap(px(8.0))
-            .text_size(px(12.0))
-            .child(
-                div()
-                    .w(px(72.0))
-                    .flex_shrink_0()
-                    .text_color(theme::text_subtle())
-                    .child(name),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(value))
-    };
-    body = body
-        .child(fact("Model", model_line))
-        .child(fact("Started", started))
-        .child(fact("Messages", messages.to_string()));
+    )
+    .child(fact("Model", model_line))
+    .child(fact("Started", started))
+    .child(fact("Messages", messages.to_string()));
     let (pin, take, archive, delete) = (id.clone(), id.clone(), id.clone(), id.clone());
-    body = body.child(
+    about = about.child(
         div()
-            .pt(px(8.0))
+            .pt(px(7.0))
             .flex()
             .flex_wrap()
             .gap(px(6.0))
@@ -425,7 +415,7 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
             )),
     );
     if confirm {
-        body = body.child(
+        about = about.child(
             div()
                 .mt(px(8.0))
                 .px(px(10.0))
@@ -450,7 +440,13 @@ fn conversation_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                 ))),
         );
     }
-    body
+    div()
+        .flex()
+        .flex_col()
+        .child(attached)
+        .child(cited)
+        .child(read)
+        .child(about)
 }
 
 /// `sonnet · medium · claude CLI` of a target chosen but not tied to a conversation.
@@ -474,9 +470,10 @@ fn switch_row(
         .id(SharedString::from(id))
         .debug_selector(move || selector.clone())
         .tab_index(0)
+        .mx(px(-7.0))
+        .px(px(7.0))
         .py(px(5.0))
-        .px(px(4.0))
-        .rounded(px(6.0))
+        .rounded(px(7.0))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -497,7 +494,6 @@ fn switch_row(
 
 fn scope_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
     let projects = model.companion.projects.clone();
-    let (read, _) = model.companion.reach_counts();
     let settings = model.companion.settings.clone();
     let id = model.companion_tab_conversation(cx);
     let record = id
@@ -530,36 +526,21 @@ fn scope_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
             ))
         })
         .unwrap_or_else(|| "not known".into());
-    let fact = |name: &'static str, value: String| {
-        div()
-            .py(px(3.0))
-            .flex()
-            .gap(px(8.0))
-            .text_size(px(12.0))
-            .child(
-                div()
-                    .w(px(72.0))
-                    .flex_shrink_0()
-                    .text_color(theme::text_subtle())
-                    .child(name),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(value))
-    };
-    let mut body = div().flex().flex_col().child(heading(
+    let mut reach = section(
         "Projects",
         None,
         Some((
             "companion-scope-info",
             "What the Companion may read. The filter at the top of the tab only narrows the list.",
         )),
-    ));
+    );
     if projects.is_empty() {
-        body = body.child(muted("The projects appear here once they are read."));
+        reach = reach.child(muted("The projects appear here once they are read."));
     }
     for project in projects {
         let project_id = project.id.clone();
         let read_now = !project.excluded;
-        body = body.child(switch_row(
+        reach = reach.child(switch_row(
             format!("companion-scope:{}", project.name),
             project.name.clone(),
             read_now,
@@ -567,35 +548,33 @@ fn scope_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
             move |model, cx| model.set_companion_excluded(project_id.clone(), read_now, cx),
         ));
     }
-    body = body
-        .child(div().pt(px(6.0)).child(muted(if read == 1 {
-            "Reads 1 project.".to_owned()
-        } else {
-            format!("Reads {read} projects.")
-        })))
-        .child(heading(
-            "Model",
-            None,
-            Some(("companion-model-info", "The Companion has its own model and reserve, apart from each project's agents.")),
-        ))
-        .child(fact("Answers", model_line))
-        .child(fact("Quota", used))
-        .child(fact("Reserve", reserve))
-        .child(div().pt(px(6.0)).flex().child(small_btn(
+    let answers = section(
+        "Model",
+        None,
+        Some((
+            "companion-model-info",
+            "The Companion has its own model and reserve, apart from each project's agents.",
+        )),
+    )
+    .child(fact("Answers", model_line))
+    .child(fact("Quota", used))
+    .child(fact("Reserve", reserve))
+    .child(div().pt(px(6.0)).flex().child(with_icon(
+        small_btn(
             "companion-scope-settings",
             "Change in Settings",
             ButtonVariant::Secondary,
             true,
             cx,
-            |model, _, cx| {
-                model.open_settings(Some(crate::settings::SettingsPage::Companion), cx)
-            },
-        )))
-        .child(heading("What it reads", None, None))
+            |model, _, cx| model.open_settings(Some(crate::settings::SettingsPage::Companion), cx),
+        ),
+        Icon::Settings,
+    )));
+    let kinds = section("What it reads", None, None)
         .child(muted("Executions, agents and their setup, queues, quota, alerts, outputs, diffs and the Sky. Never credentials, and never another conversation."))
-        .child(div().pt(px(6.0)).child(muted("It only reads. Every button it shows is the same one of its screen.")))
-        .when(!settings.disclosed, |body| {
-            body.child(
+        .child(div().pt(px(4.0)).child(muted("It only reads. Every button it shows is the same one of its screen.")))
+        .when(!settings.disclosed, |kinds| {
+            kinds.child(
                 div()
                     .debug_selector(|| "companion-scope-notice".into())
                     .mt(px(10.0))
@@ -620,7 +599,12 @@ fn scope_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
                     ))),
             )
         });
-    body
+    div()
+        .flex()
+        .flex_col()
+        .child(reach)
+        .child(answers)
+        .child(kinds)
 }
 
 /// A button with its glyph before the words.

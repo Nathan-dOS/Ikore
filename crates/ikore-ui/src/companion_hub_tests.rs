@@ -473,3 +473,22 @@ fn a_cited_run_opens_in_pulsations_however_old_it_is(cx: &mut TestAppContext) {
         assert!(model.companion_dock.open, "the conversation comes along");
     });
 }
+
+/// A row keeps the margin of the list at both sides, so the chosen one reads as a card.
+#[gpui::test]
+fn the_rows_of_the_list_keep_its_margin(cx: &mut TestAppContext) {
+    let (_, visual) = demo_tab(cx, |_, _| {});
+    let list = visual.debug_bounds("companion-list").unwrap();
+    let selector = format!("chat-conversation:{}", crate::companion_demo::FIRST);
+    let row = visual
+        .debug_bounds(Box::leak(selector.into_boxed_str()))
+        .unwrap();
+    assert!(
+        row.left() >= list.left() + gpui::px(6.0),
+        "{row:?} in {list:?}"
+    );
+    assert!(
+        row.right() <= list.right() - gpui::px(6.0),
+        "{row:?} in {list:?}"
+    );
+}

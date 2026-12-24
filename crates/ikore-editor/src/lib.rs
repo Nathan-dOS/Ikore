@@ -8,5 +8,8 @@ pub use diff::{
     ChatContentPart, DiffMark, DiffRow, DiffSide, DiffStats, build_diff_rows, diff_stats,
     parse_chat_content,
 };
-pub use markdown::{MarkdownBlock, parse_markdown, sanitize_link_destination};
+pub use markdown::{
+    InlineKind, InlineMark, MarkdownBlock, parse_markdown, parse_markdown_marked,
+    sanitize_link_destination,
+};
 pub use syntax::{MarkdownSyntax, MarkdownSyntaxSnapshot};

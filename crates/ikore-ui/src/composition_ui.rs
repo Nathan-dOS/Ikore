@@ -427,11 +427,20 @@ impl AppModel {
             Box::pin(async move {
                 let count = missing.len();
                 for preset in missing {
-                    backend.save_cargo_validation_profile(
-                        project_id.clone(), preset, CargoValidationPolicyV1::default(), false,
-                    ).await?;
+                    backend
+                        .save_cargo_validation_profile(
+                            project_id.clone(),
+                            preset,
+                            CargoValidationPolicyV1::default(),
+                            false,
+                        )
+                        .await?;
                 }
-                Ok(format!("{count} detected preset(s) added disabled. Inspect their configuration before enabling."))
+                Ok(format!(
+                    "{} added, off. Check the configuration before turning {} on.",
+                    crate::companion_reading::plural(count, "detected preset", "detected presets"),
+                    if count == 1 { "it" } else { "them" }
+                ))
             }),
             cx,
         );
@@ -887,10 +896,10 @@ fn sanitization_controls(
         .is_empty();
     let summary = &project.sanitization_summary;
     let mut controls = div().flex().flex_col().gap_3()
-        .child(note("Protection is always active. Known credential patterns are masked before model input and evidence export; unknown formats may be missed. Sensitive files remain blocked."))
+        .child(hint("Protection is always active. Known credential patterns are masked before model input and evidence export; unknown formats may be missed. Sensitive files remain blocked."))
         .child(readout(format!("Project history · {} inputs examined · {} input occurrences masked · {} output occurrences masked · {} fixture authorizations applied · {} bytes examined · {} ms", summary.entries_examined, summary.input_redaction_count, summary.output_redaction_count, summary.exceptions_applied, summary.examined_bytes, summary.duration_ms)))
         .when(!summary.categories.is_empty(), |v| v.child(hint(format!("Detected categories: {}", summary.categories.join(", ")))))
-        .child(note("Authorize only a synthetic test fixture. Approval is local to this project, file version, detector and occurrence; changing the file makes it inactive. The matched value is never shown here."))
+        .child(hint("Authorize only a synthetic test fixture. Approval is local to this project, file version, detector and occurrence; changing the file makes it inactive. The matched value is never shown here."))
         .child(div().flex().flex_wrap().items_center().gap_2()
             .child(crate::sizing::sized_input(model.sanitization_path_input.clone(), crate::sizing::INPUT_LONG))
             .child(crate::settings_view::action("sanitization-preview", if loading { "Inspecting…" } else { "Inspect file" }, !busy && !loading && !path.is_empty(), cx, |model, cx| model.preview_sanitization_file(cx))))
@@ -922,7 +931,7 @@ fn sanitization_controls(
                     span.detector_id,
                     span.detector_version
                 ))
-                .child(crate::widgets::btn(
+                .child(crate::widgets::settings_btn(
                     gpui::SharedString::from(format!("sanitization-authorize-{index}")),
                     if allowed {
                         "Authorized"
@@ -960,7 +969,7 @@ fn sanitization_controls(
                             "inactive: file or occurrence changed"
                         }
                     ))
-                    .child(crate::widgets::btn(
+                    .child(crate::widgets::settings_btn(
                         gpui::SharedString::from(format!("sanitization-remove-{id}")),
                         "Remove",
                         crate::widgets::ButtonVariant::Danger,
@@ -1037,7 +1046,7 @@ pub(crate) fn composition_page(
                 profile.executable,
                 profile.argv.join(" ")
             ))
-            .child(crate::widgets::btn(
+            .child(crate::widgets::settings_btn(
                 gpui::SharedString::from(format!("composition-profile-toggle-{check_ref}")),
                 if *profile_enabled { "Disable" } else { "Enable" },
                 crate::widgets::ButtonVariant::Secondary,
@@ -1045,7 +1054,7 @@ pub(crate) fn composition_page(
                 cx,
                 move |model, cx| model.toggle_composition_profile(check_ref.clone(), cx),
             ))
-            .child(crate::widgets::btn(
+            .child(crate::widgets::settings_btn(
                 gpui::SharedString::from(format!("composition-profile-remove-{remove_ref}")),
                 "Remove",
                 crate::widgets::ButtonVariant::Danger,
@@ -1053,7 +1062,7 @@ pub(crate) fn composition_page(
                 cx,
                 move |model, cx| model.remove_composition_profile(remove_ref.clone(), cx),
             ))
-            .when(qualified, |line| line.child(crate::widgets::btn(
+            .when(qualified, |line| line.child(crate::widgets::settings_btn(
                 gpui::SharedString::from(format!("composition-profile-configure-{configure_ref}")),
                 "Configure Cargo", crate::widgets::ButtonVariant::Secondary, !busy, cx,
                 move |model, cx| model.configure_cargo_profile(configure_ref.clone(), cx),
@@ -1068,7 +1077,7 @@ pub(crate) fn composition_page(
                     .child(hint("Build scripts and tests run as this user. Offline Cargo resolution does not isolate their filesystem or network access.")))
                 .when_some(upgrade, |card, preset| card
                     .child(readout(format!("Available preset v{}: {} {}", preset.profile_version, preset.executable, preset.argv.join(" "))))
-                    .child(crate::widgets::btn(
+                    .child(crate::widgets::settings_btn(
                         gpui::SharedString::from(format!("composition-profile-upgrade-{upgrade_ref}")),
                         "Update preset and disable", crate::widgets::ButtonVariant::Secondary, !busy, cx,
                         move |model, cx| model.upgrade_cargo_preset(upgrade_ref.clone(), cx),
@@ -1104,7 +1113,7 @@ pub(crate) fn composition_page(
                 setting.model.as_deref().unwrap_or("inherited"),
                 setting.thinking_level.as_str()
             ))
-            .child(crate::widgets::btn(
+            .child(crate::widgets::settings_btn(
                 gpui::SharedString::from(format!("composition-override-remove-{}", kind.as_str())),
                 "Remove",
                 crate::widgets::ButtonVariant::Danger,
@@ -1309,7 +1318,7 @@ fn risk_policy_editor(model: &AppModel, enabled: bool, cx: &mut Context<AppModel
             model.risk_high_checks_input.clone(),
             crate::sizing::INPUT_LONG,
         ))
-        .child(crate::widgets::btn(
+        .child(crate::widgets::settings_btn(
             "composition-risk-policy-save",
             "Save risk policy",
             crate::widgets::ButtonVariant::Secondary,
@@ -1329,7 +1338,7 @@ fn automation_stepper(current: u32, enabled: bool, cx: &mut Context<AppModel>) -
         .flex()
         .items_center()
         .gap_2()
-        .child(crate::widgets::btn(
+        .child(crate::widgets::settings_btn(
             "automation-max-concurrent-down",
             "−",
             crate::widgets::ButtonVariant::Ghost,
@@ -1344,7 +1353,7 @@ fn automation_stepper(current: u32, enabled: bool, cx: &mut Context<AppModel>) -
                 .text_center()
                 .child(current.to_string()),
         )
-        .child(crate::widgets::btn(
+        .child(crate::widgets::settings_btn(
             "automation-max-concurrent-up",
             "+",
             crate::widgets::ButtonVariant::Ghost,
@@ -1361,7 +1370,7 @@ fn revision_round_stepper(threshold: u32, enabled: bool, cx: &mut Context<AppMod
         .flex()
         .items_center()
         .gap_2()
-        .child(crate::widgets::btn(
+        .child(crate::widgets::settings_btn(
             "composition-revision-rounds-down",
             "−",
             crate::widgets::ButtonVariant::Ghost,
@@ -1376,7 +1385,7 @@ fn revision_round_stepper(threshold: u32, enabled: bool, cx: &mut Context<AppMod
                 .text_center()
                 .child(threshold.to_string()),
         )
-        .child(crate::widgets::btn(
+        .child(crate::widgets::settings_btn(
             "composition-revision-rounds-up",
             "+",
             crate::widgets::ButtonVariant::Ghost,
@@ -1411,7 +1420,7 @@ fn labs_row(labs: LabsRow, hl: Option<&str>, busy: bool, cx: &mut Context<AppMod
             .items_center()
             .gap_2()
             .when(labs.changed, |controls| {
-                controls.child(crate::widgets::btn(
+                controls.child(crate::widgets::settings_btn(
                     flag.id(),
                     "Reset",
                     crate::widgets::ButtonVariant::Ghost,

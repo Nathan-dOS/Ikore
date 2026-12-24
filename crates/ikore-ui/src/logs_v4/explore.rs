@@ -10,12 +10,12 @@ use gpui::{
 
 use super::data::{self, Level, Scope, Spot, grouped};
 use super::tape::{self, Hours, level_ink};
-use super::{Drag, ExRow, Hover, Mode};
+use super::{Drag, ExRow, Hover, LogsV4, Mode};
 use crate::app_model::AppModel;
 use crate::companion_list::marked;
 use crate::icons::Icon;
 use crate::pipelines_v4::blocks::role_color;
-use crate::pulsations_v4::history::HOUR;
+use crate::pulsations_v4::history::{HOUR, Ms};
 use crate::pulsations_v4::lanes::short_branch;
 use crate::pulsations_v4::timeline::{between, clock, when};
 use crate::theme;
@@ -53,7 +53,11 @@ pub(crate) fn explorer(model: &AppModel, cx: &mut Context<AppModel>) -> AnyEleme
         .child(head(model, cx))
         .child(hours(model, cx))
         .child(if !state.loaded {
-            waiting("Reading the logs…")
+            waiting(if state.error.is_some() {
+                "The logs could not be read."
+            } else {
+                "Reading the logs…"
+            })
         } else if state.book.runs.is_empty() {
             waiting("No agent has run in this project yet. Run a pipeline and its log shows here.")
         } else {
@@ -99,17 +103,23 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .flex()
         .gap(px(4.0))
         .text_size(px(12.5))
-        .text_color(theme::text_muted())
-        .child(strong(grouped(count as u64)))
-        .child(noun);
-    if state.mode == Mode::Patterns {
+        .text_color(theme::text_muted());
+    // Nothing is counted before it is read.
+    sentence = if state.loaded {
+        sentence.child(strong(grouped(count as u64))).child(noun)
+    } else {
+        sentence.child("The last 7 days")
+    };
+    if state.loaded && state.mode == Mode::Patterns {
         let patterns = explorer.patterns.len();
         sentence = sentence
             .child("in")
             .child(strong(patterns.to_string()))
             .child(if patterns == 1 { "pattern" } else { "patterns" });
     }
-    sentence = sentence.child("· 7 days");
+    if state.loaded {
+        sentence = sentence.child("· 7 days");
+    }
     if state.book.truncated {
         // Said plainly: the week held more runs than one reading takes.
         sentence = sentence.child("· the newest runs only");
@@ -153,6 +163,9 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         chips.push(
             div()
                 .id("logs-chip-range-target")
+                .rounded_full()
+                .tab_index(0)
+                .focus_visible(|s| s.bg(theme::surface_hover()))
                 .on_click(cx.listener(|model, _, _, cx| model.set_log_range(None, cx)))
                 .child(chip("logs-chip-range".into(), words))
                 .into_any_element(),
@@ -164,6 +177,9 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         chips.push(
             div()
                 .id(("logs-chip", index))
+                .rounded_full()
+                .tab_index(0)
+                .focus_visible(|s| s.bg(theme::surface_hover()))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.toggle_log_facet(facet, &value, cx);
                 }))
@@ -233,6 +249,15 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         .into_any_element()
 }
 
+/// Where the histogram starts. Before the week is read it is the same week, still empty.
+pub(crate) fn week_start(state: &LogsV4, now: Ms) -> Ms {
+    if state.loaded {
+        state.explorer.hours_from
+    } else {
+        now - data::WEEK
+    }
+}
+
 /// The histogram of the week: dragging chooses a stretch, a double click clears it.
 fn hours(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.logs_v4;
@@ -242,8 +267,13 @@ fn hours(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         _ => state.filters.range,
     };
     let picture = Hours {
-        from: state.explorer.hours_from,
-        buckets: state.explorer.hours.clone(),
+        from: week_start(state, now),
+        // The days are there while the week is read, so nothing moves when it arrives.
+        buckets: if state.loaded {
+            state.explorer.hours.clone()
+        } else {
+            vec![data::Bucket::default(); (data::WEEK / HOUR) as usize]
+        },
         now,
         hovered: match state.hover {
             Some(Hover::Hour(hour)) => Some(hour),
@@ -518,10 +548,14 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
     let mut parts = pattern.template.split("{}").peekable();
     let mut slot = 0;
     while let Some(part) = parts.next() {
-        words.extend(
-            part.split_whitespace()
-                .map(|word| div().child(marked(word, &query)).into_any_element()),
-        );
+        // `: ` after a value belongs to it: no gap before the sign.
+        let glued = slot > 0 && part.starts_with([':', ';', ',', '.', ')']);
+        words.extend(part.split_whitespace().enumerate().map(|(index, word)| {
+            div()
+                .when(glued && index == 0, |sign| sign.ml(px(-4.0)))
+                .child(marked(word, &query))
+                .into_any_element()
+        }));
         if parts.peek().is_some() {
             let (value, many) = pattern.value(slot);
             slot += 1;
@@ -609,7 +643,9 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
                 .rounded_br(px(0.0))
                 .border_b_0()
         })
+        .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
+        .focus_visible(|row| row.bg(theme::surface_hover()))
         .on_click(cx.listener(move |model, _, _, cx| model.toggle_log_pattern(&key, cx)))
         .child(place(model, row_key))
         .child(
@@ -772,7 +808,9 @@ fn occurrence_row(
                         .gap(px(10.0))
                         .text_size(px(12.5))
                         .cursor_pointer()
+                        .tab_index(0)
                         .hover(|row| row.bg(theme::surface_hover()))
+                        .focus_visible(|row| row.bg(theme::surface_hover()))
                         .on_click(cx.listener(move |model, _, _, cx| {
                             model.open_log_event(spot, grows.clone(), cx);
                         }))
@@ -824,7 +862,9 @@ fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppMod
         .gap(px(10.0))
         .text_size(px(12.5))
         .cursor_pointer()
+        .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
+        .focus_visible(|row| row.bg(theme::surface_hover()))
         .on_click(cx.listener(move |model, _, _, cx| {
             model.open_log_event(spot, grows.clone(), cx);
         }))

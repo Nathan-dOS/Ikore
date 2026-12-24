@@ -407,6 +407,7 @@ impl Render for AppModel {
         self.observe_companion(cx);
         let projects_trigger = self.observe_projects_sidebar_focus(window, cx);
         self.observe_work_panel_focus(window, cx);
+        self.observe_lost_focus(window, cx);
         let unread = self.notifications.queue.unread();
         // Rendered before the centre view: it records the height the Companion keeps clear.
         let agent_dock = crate::agent_dock_view::dock(self, window, cx);
@@ -505,8 +506,7 @@ impl Render for AppModel {
                         && !(handle == model.canvas.focus && model.canvas.editing_label.is_none())
                         && !model.projects_sidebar.owns_focus(&handle)
                         && !model.work_panel.owns_panel_focus(&handle)
-                        && !(model.active_view() == AppView::Logs
-                            && model.logs_v4.owns_focus(window, cx))
+                        && !model.screen_owns_focus(window, cx)
                 });
                 if in_text_context {
                     return;

@@ -278,6 +278,86 @@ pub(crate) fn action_icon(id: &str) -> Option<Icon> {
     })
 }
 
+/// The size of a button inside Settings: 28 px, between the 26 px of a panel and the 36 px of a
+/// form that has the screen to itself.
+pub(crate) fn settings_size(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    button
+        .h(px(28.0))
+        .px(px(10.0))
+        .py_0()
+        .rounded(px(theme::RADIUS_BTN))
+        .text_size(px(12.5))
+}
+
+/// [`btn`] at the size of Settings.
+pub(crate) fn settings_btn(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    enabled: bool,
+    cx: &mut Context<AppModel>,
+    handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let selector = id.clone();
+    // Its own row: a block would stretch the button over the whole column.
+    div()
+        .flex()
+        .flex_shrink_0()
+        .child(
+            settings_size(button_frame(
+                div()
+                    .id(id)
+                    .debug_selector(move || selector.to_string())
+                    .self_start()
+                    .tab_index(0),
+                variant,
+                enabled,
+            ))
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
+            })
+            .child(label.into()),
+        )
+        .into_any_element()
+}
+
+/// A [`segment`] with a ring on the chosen one, so the choice reads in the light theme too.
+pub(crate) fn ringed(
+    element: gpui::Stateful<gpui::Div>,
+    chosen: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let element = segment(element.tab_index(0), chosen);
+    if !chosen {
+        return element;
+    }
+    element
+        .bg(theme::surface())
+        .relative()
+        .child(ring(theme::border_strong(), 1.0, 0.0, 6.0))
+}
+
+/// A ring just outside an element, as `box-shadow: 0 0 0 <width>` draws it. GPUI paints nothing
+/// for a shadow without blur, so it is a border of its own. The element is `relative`, does not
+/// clip, and has a `border` and a `radius` of its own.
+pub(crate) fn ring(
+    color: impl Into<gpui::Hsla>,
+    width: f32,
+    border: f32,
+    radius: f32,
+) -> gpui::Div {
+    let out = px(-(width + border));
+    div()
+        .absolute()
+        .top(out)
+        .bottom(out)
+        .left(out)
+        .right(out)
+        .rounded(px(radius + width))
+        .border(px(width))
+        .border_color(color)
+}
+
 /// Track-and-knob switch. Purely visual: the row that owns it handles the click, so the whole
 /// row is the hit area.
 pub(crate) fn switch(on: bool, enabled: bool) -> AnyElement {

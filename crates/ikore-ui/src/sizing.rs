@@ -7,7 +7,10 @@
 //! Every shared control helper calls [`StyledExt::self_start`] so it sizes to
 //! its content, and every single-line input goes through [`sized_input`] with
 //! one of the three widths below; multiline fields use [`text_area`].
-use gpui::{AlignSelf, Div, Entity, Pixels, Styled, div, prelude::*, px};
+use gpui::{
+    AlignSelf, AnyElement, App, Bounds, Div, Element, ElementId, Entity, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Styled, Window, div, prelude::*, px,
+};
 
 use crate::text_input::NativeTextInput;
 
@@ -60,6 +63,80 @@ pub(crate) fn sized_input(input: Entity<NativeTextInput>, width: Pixels) -> Div 
         .max_w_full()
         .flex_shrink_0()
         .child(input)
+}
+
+/// Draws `child` with a `rem` of its own, so every text and padding of a region that is
+/// measured in rems follows one scale without each of its parts being told.
+pub(crate) fn with_rem(rem: Pixels, child: impl IntoElement) -> RemScope {
+    RemScope {
+        rem,
+        child: child.into_any_element(),
+    }
+}
+
+pub(crate) struct RemScope {
+    rem: Pixels,
+    child: AnyElement,
+}
+
+impl IntoElement for RemScope {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for RemScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = window.with_rem_size(Some(self.rem), |window| {
+            self.child.request_layout(window, cx)
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(self.rem), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
+    }
 }
 
 /// A multiline input that fills its column up to [`TEXTAREA_MAX`].

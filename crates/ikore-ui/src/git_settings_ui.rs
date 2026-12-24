@@ -24,7 +24,7 @@ use crate::settings_ui::{
 use crate::sizing::{INPUT_LONG, INPUT_MEDIUM, INPUT_SHORT, sized_input};
 use crate::text_input::NativeTextInput;
 use crate::theme;
-use crate::widgets::{ButtonVariant, btn};
+use crate::widgets::{ButtonVariant, settings_btn as btn};
 
 #[derive(Clone, Default)]
 pub(crate) struct GitSettingsState {
@@ -105,7 +105,7 @@ fn new_input(
     cx: &mut Context<AppModel>,
 ) -> Entity<NativeTextInput> {
     cx.new(|cx| {
-        let mut input = NativeTextInput::new(placeholder.to_owned(), cx);
+        let mut input = NativeTextInput::new(placeholder.to_owned(), cx).compact();
         input.set_value(value, cx);
         input
     })
@@ -1370,11 +1370,22 @@ fn render_preview_body(
                 if preview.already_in_head {
                     "Already matches HEAD (would mark committed without rewriting)".to_owned()
                 } else if preview.plan.blocking_violations.is_empty() {
-                    format!("Ready ({} planned commit(s))", preview.plan.groups.len())
+                    format!(
+                        "Ready ({})",
+                        crate::companion_reading::plural(
+                            preview.plan.groups.len(),
+                            "planned commit",
+                            "planned commits"
+                        )
+                    )
                 } else {
                     format!(
-                        "Blocked ({} violation(s))",
-                        preview.plan.blocking_violations.len()
+                        "Blocked ({})",
+                        crate::companion_reading::plural(
+                            preview.plan.blocking_violations.len(),
+                            "violation",
+                            "violations"
+                        )
                     )
                 },
                 !preview.plan.blocking_violations.is_empty(),
@@ -1412,10 +1423,22 @@ fn render_preview_body(
                                 .text_xs()
                                 .text_color(theme::text_muted())
                                 .child(format!(
-                                    "{} path(s) · {} counted file(s), {} counted line(s)",
-                                    group.paths.len(),
-                                    group.counted_files,
-                                    group.counted_lines
+                                    "{} · {} and {} counted",
+                                    crate::companion_reading::plural(
+                                        group.paths.len(),
+                                        "path",
+                                        "paths"
+                                    ),
+                                    crate::companion_reading::plural(
+                                        group.counted_files,
+                                        "file",
+                                        "files"
+                                    ),
+                                    crate::companion_reading::plural(
+                                        group.counted_lines,
+                                        "line",
+                                        "lines"
+                                    )
                                 )),
                         ),
                 );

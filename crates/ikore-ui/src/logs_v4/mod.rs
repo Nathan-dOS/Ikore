@@ -16,14 +16,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Entity, FocusHandle, ListAlignment, ListState, Pixels, Point, ScrollHandle,
-    Subscription, Task, UniformListScrollHandle, Window, px,
+    Bounds, Entity, ListAlignment, ListState, Pixels, Point, ScrollHandle, Subscription, Task,
+    UniformListScrollHandle, px,
 };
 use ikore_core::persistence_service::LogsReading;
 
 use self::data::{Book, Bucket, Filters, Pattern, Spot};
 use crate::app_model::AppView;
 use crate::pulsations_v4::history::Ms;
+use crate::screen_focus::ScreenFocus;
 use crate::text_input::NativeTextInput;
 
 pub(crate) mod data;
@@ -340,11 +341,15 @@ pub(crate) struct LogsV4 {
     pub(crate) recording_stale: bool,
     /// The explorer is behind the run on screen, and catches up when it is next seen.
     pub(crate) explorer_stale: bool,
+    /// The block the replay brought into view last: it is brought once, not in every frame.
+    pub(crate) followed: Option<u64>,
+    /// The blocks were scrolled to a row. The list only says where it stopped after it is drawn,
+    /// so the tape and the minimap need one more frame.
+    pub(crate) scrolled: bool,
     /// How many lines the terminal drew last.
     pub(crate) term_shown: Cell<usize>,
     /// What has the keyboard after a click on the screen or on its panel.
-    pub(crate) screen_focus: Option<FocusHandle>,
-    pub(crate) panel_focus: Option<FocusHandle>,
+    pub(crate) focus: ScreenFocus,
 }
 
 impl Default for LogsV4 {
@@ -415,22 +420,15 @@ impl Default for LogsV4 {
             recording_at: None,
             recording_stale: false,
             explorer_stale: false,
+            followed: None,
+            scrolled: false,
             term_shown: Cell::new(0),
-            screen_focus: None,
-            panel_focus: None,
+            focus: ScreenFocus::default(),
         }
     }
 }
 
 impl LogsV4 {
-    /// Whether what has the keyboard is a control of this screen or of its panel.
-    pub(crate) fn owns_focus(&self, window: &Window, cx: &App) -> bool {
-        [&self.screen_focus, &self.panel_focus]
-            .into_iter()
-            .flatten()
-            .any(|focus| focus.contains_focused(window, cx))
-    }
-
     pub(crate) fn run_index(&self) -> Option<usize> {
         self.open.as_deref().and_then(|id| self.book.run(id))
     }
@@ -470,23 +468,4 @@ impl LogsV4 {
     }
 }
 
-/// A segment of this screen: the shared one, and on the chosen one the ring of the prototype, so
-/// the choice reads in the light theme too.
-pub(crate) fn ringed(
-    element: gpui::Stateful<gpui::Div>,
-    chosen: bool,
-) -> gpui::Stateful<gpui::Div> {
-    use gpui::Styled as _;
-    let element = crate::widgets::segment(element, chosen);
-    if !chosen {
-        return element;
-    }
-    element
-        .bg(crate::theme::surface())
-        .shadow(vec![gpui::BoxShadow {
-            color: crate::theme::border_strong().into(),
-            offset: gpui::point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-        }])
-}
+pub(crate) use crate::widgets::ringed;

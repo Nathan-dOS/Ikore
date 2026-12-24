@@ -5,6 +5,7 @@
 //! model calls, touches zero real credentials, and lets `scripts/capture-ui-visual.ps1` capture
 //! deterministic GPUI frames across all four quadrants (`Dark`/`Light` × `Normal`/`Reduced`).
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -68,11 +69,10 @@ pub(crate) enum VisualQaScenario {
     CompanionBubbles,
     CompanionTwo,
     CompanionMinimized,
-    SettingsCompanion,
-    SettingsMachine,
-    SettingsRuntime,
-    SettingsPermissions,
-    SettingsShortcuts,
+    /// Settings over the demonstration, on one of its pages.
+    Settings(crate::settings::SettingsPage),
+    /// The same, with words in its search.
+    SettingsSearch,
     // 4D2: Pulsations, from the week of every pipeline to the inside of one run.
     PulsesWeek,
     PulsesDay,
@@ -111,6 +111,8 @@ pub(crate) enum VisualQaScenario {
     HomeWide,
     /// The Home of the real core, with a project of `IKORE_VISUAL_QA_WORKSPACE`.
     HomeProject,
+    /// A page of Settings over a project of `IKORE_VISUAL_QA_WORKSPACE`, read by the real core.
+    SettingsProject(crate::settings::SettingsPage),
     // 4D5b: the Forge, from the deliveries to the end of a creation.
     Forge(crate::forge_v4::shots::Shot),
     // 4D3: the Logs, from the explorer to the run of an agent.
@@ -165,11 +167,15 @@ impl VisualQaScenario {
             "4e-bubbles" => Some(Self::CompanionBubbles),
             "4e-two" => Some(Self::CompanionTwo),
             "4e-minimized" => Some(Self::CompanionMinimized),
-            "4e-settings-companion" => Some(Self::SettingsCompanion),
-            "4e-settings-machine" => Some(Self::SettingsMachine),
-            "4e-settings-runtime" => Some(Self::SettingsRuntime),
-            "4e-settings-permissions" => Some(Self::SettingsPermissions),
-            "4e-settings-shortcuts" => Some(Self::SettingsShortcuts),
+            "4e-settings-search" => Some(Self::SettingsSearch),
+            raw if raw.starts_with("4e-project-settings-") => crate::settings::SettingsPage::ALL
+                .into_iter()
+                .find(|page| Some(page.id()) == raw.strip_prefix("4e-project-settings-"))
+                .map(Self::SettingsProject),
+            raw if raw.starts_with("4e-settings-") => crate::settings::SettingsPage::ALL
+                .into_iter()
+                .find(|page| Some(page.id()) == raw.strip_prefix("4e-settings-"))
+                .map(Self::Settings),
             "demo-4e" => Some(Self::CompanionTab),
             "4d2-week" => Some(Self::PulsesWeek),
             "4d2-day" => Some(Self::PulsesDay),
@@ -210,8 +216,8 @@ impl VisualQaScenario {
         }
     }
 
-    pub(crate) fn id(self) -> &'static str {
-        match self {
+    pub(crate) fn id(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::ShellOverview => "4a-shell",
             Self::ShellLearning => "4a-learning",
             Self::ShellPalette => "4a-palette",
@@ -256,11 +262,11 @@ impl VisualQaScenario {
             Self::CompanionBubbles => "4e-bubbles",
             Self::CompanionTwo => "4e-two",
             Self::CompanionMinimized => "4e-minimized",
-            Self::SettingsCompanion => "4e-settings-companion",
-            Self::SettingsMachine => "4e-settings-machine",
-            Self::SettingsRuntime => "4e-settings-runtime",
-            Self::SettingsPermissions => "4e-settings-permissions",
-            Self::SettingsShortcuts => "4e-settings-shortcuts",
+            Self::Settings(page) => return format!("4e-settings-{}", page.id()).into(),
+            Self::SettingsProject(page) => {
+                return format!("4e-project-settings-{}", page.id()).into();
+            }
+            Self::SettingsSearch => "4e-settings-search",
             Self::PulsesWeek => "4d2-week",
             Self::PulsesDay => "4d2-day",
             Self::PulsesHover => "4d2-hover",
@@ -295,7 +301,7 @@ impl VisualQaScenario {
             Self::HomeProject => "4d5a-project",
             Self::Forge(shot) => shot.id(),
             Self::Logs(shot) => shot.id(),
-        }
+        })
     }
 }
 
@@ -465,6 +471,7 @@ impl AppModel {
                 VisualQaScenario::PipelinesProject
                     | VisualQaScenario::PulsesProject
                     | VisualQaScenario::HomeProject
+                    | VisualQaScenario::SettingsProject(_)
                     | VisualQaScenario::Forge(crate::forge_v4::shots::Shot::Project)
             );
             if !real {
@@ -549,6 +556,18 @@ impl AppModel {
             }
             if self.active_view() != AppView::Forge {
                 self.select_view(AppView::Forge, cx);
+            }
+        } else if let VisualQaScenario::SettingsProject(page) = scenario {
+            if self.open_project_id(cx).is_none() {
+                window.request_animation_frame();
+                return;
+            }
+            if !self.settings_modal.open {
+                self.open_settings(Some(page), cx);
+            }
+            if self.settings.read(cx).snapshot.is_none() {
+                window.request_animation_frame();
+                return;
             }
         } else if scenario == VisualQaScenario::PulsesProject {
             if self.pulsations_v4.read.is_none() {
@@ -860,6 +879,10 @@ impl AppModel {
             | VisualQaScenario::CompanionSearch
             | VisualQaScenario::CompanionAway => {
                 crate::companion_demo::seed(self, 0, cx);
+                if scenario == VisualQaScenario::CompanionTab {
+                    // Opened by hand, it leads to the Logs too.
+                    self.seed_logs_demo(false, cx);
+                }
                 // The prototype shows the console folded under the conversation.
                 self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
                 self.select_view(AppView::Chat, cx);
@@ -914,23 +937,20 @@ impl AppModel {
                     }
                 }
             }
-            VisualQaScenario::SettingsCompanion
-            | VisualQaScenario::SettingsMachine
-            | VisualQaScenario::SettingsRuntime
-            | VisualQaScenario::SettingsPermissions
-            | VisualQaScenario::SettingsShortcuts => {
+            VisualQaScenario::Settings(_) | VisualQaScenario::SettingsSearch => {
                 use crate::settings::SettingsPage;
                 crate::companion_demo::seed(self, 0, cx);
                 crate::companion_demo::seed_settings(self, cx);
                 self.select_view(AppView::Agents, cx);
                 let page = match scenario {
-                    VisualQaScenario::SettingsCompanion => SettingsPage::Companion,
-                    VisualQaScenario::SettingsMachine => SettingsPage::Machine,
-                    VisualQaScenario::SettingsRuntime => SettingsPage::Runtime,
-                    VisualQaScenario::SettingsPermissions => SettingsPage::Permissions,
-                    _ => SettingsPage::Shortcuts,
+                    VisualQaScenario::Settings(page) => page,
+                    _ => SettingsPage::General,
                 };
                 self.open_settings(Some(page), cx);
+                if scenario == VisualQaScenario::SettingsSearch {
+                    let input = self.settings_modal.search.clone();
+                    input.update(cx, |input, cx| input.set_value("quota", cx));
+                }
             }
             VisualQaScenario::ShellHome => {
                 self.seed_home_demo(false, cx);
@@ -998,6 +1018,7 @@ impl AppModel {
             VisualQaScenario::PipelinesOverview => self.select_view(AppView::Agents, cx),
             VisualQaScenario::PipelinesProject
             | VisualQaScenario::PulsesProject
+            | VisualQaScenario::SettingsProject(_)
             | VisualQaScenario::HomeProject => {}
             VisualQaScenario::Forge(shot) => self.open_forge_shot(shot, cx),
             VisualQaScenario::Logs(shot) => self.open_logs_shot(shot, cx),
@@ -1230,4 +1251,22 @@ pub(crate) fn component_gallery(
             .child(wide)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VisualQaScenario;
+    use crate::settings::SettingsPage;
+
+    #[test]
+    fn the_name_of_a_settings_scenario_opens_the_same_scenario() {
+        for page in SettingsPage::ALL {
+            for scenario in [
+                VisualQaScenario::Settings(page),
+                VisualQaScenario::SettingsProject(page),
+            ] {
+                assert_eq!(VisualQaScenario::parse(&scenario.id()), Some(scenario));
+            }
+        }
+    }
 }

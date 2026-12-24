@@ -132,14 +132,16 @@ pub(crate) fn column(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
                 }),
         )
         .child(
-            list(
-                model.companion.list.clone(),
-                cx.processor(|model: &mut AppModel, index: usize, _, cx| row(model, index, cx)),
-            )
-            .flex_1()
-            .min_h_0()
-            .px(px(6.0))
-            .pb(px(12.0)),
+            // A GPUI list keeps no margin at its sides: what holds it does.
+            div().flex_1().min_h_0().flex().flex_col().px(px(6.0)).child(
+                list(
+                    model.companion.list.clone(),
+                    cx.processor(|model: &mut AppModel, index: usize, _, cx| row(model, index, cx)),
+                )
+                .flex_1()
+                .min_h_0()
+                .pb(px(12.0)),
+            ),
         )
         .into_any_element()
 }
@@ -211,16 +213,23 @@ fn row(model: &mut AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyEle
             .as_ref()
             .and_then(|matches| matches.get(index))
         {
-            Some(found) => match_row(&found.clone(), &model.companion.query.clone(), cx),
+            Some(found) => match_row(model, &found.clone(), cx),
             None => div().into_any_element(),
         },
         ListRow::Empty(text) => div()
-            .px(px(6.0))
-            .py(px(18.0))
+            .px(px(9.0))
+            .py(px(16.0))
             .text_size(px(12.5))
             .line_height(px(19.0))
             .text_color(theme::text_muted())
-            .child(text)
+            // The column beside says that it is loading; the list does not say there is none.
+            .child(
+                if model.chat.read(cx).loading && model.companion.conversations.is_empty() {
+                    ""
+                } else {
+                    text
+                },
+            )
             .into_any_element(),
     }
 }
@@ -246,11 +255,12 @@ fn group_header(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .px(px(8.0))
+        .px(px(9.0))
         .pt(px(12.0))
         .pb(px(4.0))
         .rounded(px(6.0))
         .text_size(px(11.5))
+        .line_height(px(16.0))
         .text_color(theme::text_subtle())
         .when(fold, |header| {
             header
@@ -348,8 +358,9 @@ fn conversation_row(
     let id = summary.id.clone();
     let selected = model.companion.selected.as_deref() == Some(id.as_str());
     let today = Local::now().date_naive();
+    // The same ground as the chosen run of the projects, which reads in both themes.
     let surface = if selected {
-        theme::surface_raised()
+        theme::accent_soft()
     } else {
         theme::surface()
     };
@@ -394,7 +405,7 @@ fn conversation_row(
                 .rounded(px(7.0))
                 .tab_index(0)
                 .cursor_pointer()
-                .when(selected, |row| row.bg(theme::surface_raised()))
+                .when(selected, |row| row.bg(surface))
                 .when(!selected, |row| {
                     row.hover(|row| row.bg(theme::surface_hover()))
                 })
@@ -407,18 +418,7 @@ fn conversation_row(
                         model.show_companion_conversation(open.clone(), cx);
                     }
                 }))
-                .when(selected, |row| {
-                    row.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(2.0))
-                            .rounded(px(2.0))
-                            .bg(theme::accent()),
-                    )
-                })
+                .when(selected, |row| row.child(open_mark()))
                 .child(
                     div()
                         .flex()
@@ -431,6 +431,7 @@ fn conversation_row(
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(px(12.8))
+                                .line_height(px(18.0))
                                 .child(crate::fading_title::FadingTitle::new(
                                     summary.title.clone(),
                                     surface,
@@ -452,6 +453,7 @@ fn conversation_row(
                         .gap(px(6.0))
                         .min_w_0()
                         .text_size(px(11.5))
+                        .line_height(px(17.0))
                         .child(match attachment {
                             Some((glyph, label)) => div()
                                 .min_w_0()
@@ -570,8 +572,23 @@ pub(crate) fn marked(text: &str, query: &str) -> StyledText {
     )
 }
 
+/// The mark at the left of the open conversation.
+fn open_mark() -> gpui::Div {
+    div()
+        .absolute()
+        .left_0()
+        .top(px(9.0))
+        .bottom(px(9.0))
+        .w(px(2.5))
+        .rounded_r(px(2.0))
+        .bg(theme::accent())
+}
+
 /// A message a search found, with the words around it.
-fn match_row(found: &MessageMatch, query: &str, cx: &mut Context<AppModel>) -> AnyElement {
+fn match_row(model: &AppModel, found: &MessageMatch, cx: &mut Context<AppModel>) -> AnyElement {
+    let query = model.companion.query.as_str();
+    // The open conversation keeps its mark; the ground stays plain, since the words found have it.
+    let open = model.companion.selected.as_deref() == Some(found.conversation_id.as_str());
     let selector = format!("chat-search-result:{}", found.conversation_id);
     let conversation = found.conversation_id.clone();
     let message = found.message_id.clone();
@@ -588,6 +605,10 @@ fn match_row(found: &MessageMatch, query: &str, cx: &mut Context<AppModel>) -> A
                 .py(px(7.0))
                 .rounded(px(7.0))
                 .cursor_pointer()
+                .relative()
+                .when(open, |row| {
+                    row.bg(theme::surface_raised()).child(open_mark())
+                })
                 .hover(|row| row.bg(theme::surface_hover()))
                 .focus_visible(|row| row.bg(theme::surface_hover()))
                 .on_click(cx.listener(move |model, _, _, cx| {
@@ -605,6 +626,7 @@ fn match_row(found: &MessageMatch, query: &str, cx: &mut Context<AppModel>) -> A
                         .flex()
                         .items_center()
                         .gap(px(6.0))
+                        .line_height(px(18.0))
                         .child(
                             div()
                                 .flex_1()
@@ -627,6 +649,7 @@ fn match_row(found: &MessageMatch, query: &str, cx: &mut Context<AppModel>) -> A
                         div()
                             .mt(px(3.0))
                             .text_size(px(11.5))
+                            .line_height(px(17.0))
                             .text_color(theme::text_muted())
                             .line_clamp(2)
                             .child(marked(&excerpt, query)),

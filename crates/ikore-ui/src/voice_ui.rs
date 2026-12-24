@@ -4,7 +4,9 @@
 //! runs in the core, so it works while Ikore is in the background.
 use crate::session::HeaderNoticeKind;
 use crate::settings::SettingsPage;
-use crate::settings_ui::{PageContent, note, readout, row, section, select, stacked_row, switch};
+use crate::settings_ui::{
+    PageContent, note, readout, row, section, select, stacked_row, switch, untitled_section,
+};
 use crate::settings_view::action;
 use crate::{AppModel, theme};
 use gpui::{Context, div, prelude::*};
@@ -332,9 +334,8 @@ pub(crate) fn voice_page(
     let hotkey = status.settings.hotkey;
     page.section(
         "Speech model",
-        section(
+        untitled_section(
             "Speech model",
-            None,
             vec![
                 stacked_row(
                     "voice-model",
@@ -365,7 +366,7 @@ pub(crate) fn voice_page(
                         .flex_col()
                         .gap_2()
                         .child(readout(runtime_line))
-                        .child(div().child(control))
+                        .child(div().flex().child(control))
                         .when_some(progress, |body, (color, text)| {
                             body.child(div().text_sm().text_color(color).child(text))
                         }),
@@ -375,9 +376,8 @@ pub(crate) fn voice_page(
     )
     .section(
         "Push-to-talk",
-        section(
+        untitled_section(
             "Push-to-talk",
-            None,
             vec![
                 row(
                     "voice-push-to-talk",
@@ -412,8 +412,7 @@ pub(crate) fn voice_page(
                 ),
                 div()
                     .debug_selector(|| "settings-voice-status".into())
-                    .px_3()
-                    .py_2()
+                    .py(gpui::px(9.0))
                     .text_sm()
                     .text_color(line_color)
                     .child(line)

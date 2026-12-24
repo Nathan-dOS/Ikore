@@ -108,6 +108,7 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
     div()
         .id("pulse-panel")
         .debug_selector(|| "pulse-panel".into())
+        .when_some(state.focus.panel(), |panel, focus| panel.track_focus(focus))
         .flex_1()
         .min_h_0()
         .flex()

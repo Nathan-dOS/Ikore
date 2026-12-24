@@ -6554,9 +6554,16 @@ fn settings_rows_keep_to_their_section_and_align_their_controls(cx: &mut TestApp
             section.right(),
             "{row} overflows its section"
         );
-        assert!(control_bounds.right() <= row_bounds.right());
+        // The row ends where the control does; half a pixel is the rounding of a frame.
+        assert!(
+            control_bounds.right() <= row_bounds.right() + px(0.5),
+            "{control} at {control_bounds:?} leaves {row_bounds:?}"
+        );
         let right = control_right.get_or_insert(control_bounds.right());
-        assert_eq!(*right, control_bounds.right(), "{control} is out of line");
+        assert!(
+            (*right - control_bounds.right()).abs() <= px(0.5),
+            "{control} is out of line"
+        );
     }
 }
 
@@ -6874,14 +6881,20 @@ fn companion_conversation_is_a_centred_reading_column(cx: &mut TestAppContext) {
         cx.notify();
     });
     visual.run_until_parked();
-    // The model line closes the answer, under its header and inside the message. A user
-    // message has none.
+    // The model line closes the answer, inside the message, with copy and branch at its end: they
+    // never cover what is being read. A user message has none.
     let answer = visual.debug_bounds("chat-message:message-1").unwrap();
     let answer_copy = visual.debug_bounds("chat-copy-message:message-1").unwrap();
     let model_line = visual.debug_bounds("chat-message-model:message-1").unwrap();
     assert!(
-        model_line.top() >= answer_copy.bottom() && model_line.bottom() <= answer.bottom(),
-        "model line {model_line:?} is not under the answer {answer:?}"
+        model_line.bottom() <= answer.bottom() + px(0.5)
+            && answer.bottom() - model_line.bottom() < px(2.0),
+        "model line {model_line:?} does not close the answer {answer:?}"
+    );
+    assert!(
+        (answer_copy.center().y - model_line.center().y).abs() < px(6.0)
+            && answer_copy.left() > model_line.right(),
+        "copy {answer_copy:?} is not at the end of the model line {model_line:?}"
     );
     assert!(model_line.left() >= answer.left() && model_line.right() <= answer.right());
     assert!(
@@ -10992,4 +11005,31 @@ fn settings_git_page_renders_status_rules_errors_and_fixed_guardrails(cx: &mut T
             .debug_bounds("settings-row:git-commit-rules")
             .is_none()
     );
+}
+
+/// Settings opened on a page far down the list shows that page in the list.
+#[gpui::test]
+fn the_open_settings_page_is_in_view_in_the_list(cx: &mut TestAppContext) {
+    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
+    for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
+        visual.simulate_resize(size(px(width), px(height)));
+        for page in [
+            SettingsPage::About,
+            SettingsPage::General,
+            SettingsPage::Machine,
+        ] {
+            select(&model, visual, AppView::Agents);
+            open_settings(&model, visual, Some(page));
+            visual.run_until_parked();
+            let list = visual.debug_bounds("settings-nav-list").unwrap();
+            let item = visual
+                .debug_bounds(leak(format!("settings-nav:{}", page.id())))
+                .unwrap();
+            assert!(
+                item.top() >= list.top() && item.bottom() <= list.bottom(),
+                "{page:?} at {item:?} is out of {list:?} ({width}x{height})"
+            );
+            click(visual, "settings-close");
+        }
+    }
 }

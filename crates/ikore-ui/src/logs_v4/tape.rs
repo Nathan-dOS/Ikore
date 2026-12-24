@@ -87,18 +87,11 @@ impl Tape {
             return None;
         }
         let run = self.run()?;
-        let span = |block: &super::data::Block| {
-            if run.live() {
-                block.span.min((self.now - block.at).max(0))
-            } else {
-                block.span
-            }
-        };
         run.blocks.iter().rev().find_map(|block| {
             let rect = step_rect(
                 block.kind.track(),
                 block.at,
-                span(block),
+                run.span_of(block, self.now),
                 width,
                 self.window,
             );
@@ -166,11 +159,7 @@ impl Tape {
                     let Some(tokens) = turn.tokens else {
                         continue;
                     };
-                    let end = if live {
-                        turn.end.min(self.now)
-                    } else {
-                        turn.end
-                    };
+                    let end = run.turn_end(turn, self.now);
                     let a = x_of(turn.start, width, from, to).max(LABELS);
                     let b = x_of(end, width, from, to);
                     if b <= a {
@@ -266,13 +255,8 @@ impl Tape {
             if block.at > self.now + 50 {
                 continue;
             }
-            let running =
-                live && block.at + block.span >= self.now - 1_000 && block.meta == "running";
-            let span = if running {
-                (self.now - block.at).max(0)
-            } else {
-                block.span
-            };
+            let running = live && block.meta == "running";
+            let span = run.span_of(block, self.now);
             let rect = step_rect(block.kind.track(), block.at, span, width, self.window);
             if rect.x > width || rect.x + rect.w < LABELS {
                 continue;
@@ -445,6 +429,14 @@ pub(crate) fn hour_moment(x: f32, width: f32, from: Ms, now: Ms) -> Ms {
     from + (part * (now - from) as f32) as Ms
 }
 
+/// Whether the name of a day has room under it. The first day of the week is what is left of it,
+/// narrower as today goes on, and half a name says nothing.
+fn name_fits(name: &str, room: f32) -> bool {
+    // The letters of a terminal are all this wide, at 11 px.
+    const LETTER: f32 = 6.7;
+    name.chars().count() as f32 * LETTER + 6.0 <= room
+}
+
 impl Hours {
     pub(crate) fn paint(&self, area: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let mut pen = Pen::new(window, cx, area);
@@ -494,14 +486,8 @@ impl Hours {
                     Align::Right,
                     None,
                 );
-            } else {
-                pen.write(
-                    &name,
-                    [left + 4.0, height - 5.0],
-                    style,
-                    Align::Left,
-                    Some((right - left - 6.0).max(0.0)),
-                );
+            } else if name_fits(&name, right - left) {
+                pen.write(&name, [left + 4.0, height - 5.0], style, Align::Left, None);
             }
             day = next;
         }
@@ -580,4 +566,18 @@ pub(crate) fn paint_spark(
         pen.upright(x, height - 12.0, height - 2.0, 1.5, mark_ink(*level));
     }
     pen.strokes();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_fits;
+
+    /// The first day of the week is narrower in the afternoon: its name is whole or not there.
+    #[test]
+    fn a_day_with_no_room_for_its_name_has_none() {
+        let hour = 4.4;
+        assert!(name_fits("Thu 17", 13.0 * hour));
+        assert!(!name_fits("Thu 17", 9.0 * hour));
+        assert!(name_fits("yesterday", 24.0 * hour));
+    }
 }

@@ -221,36 +221,32 @@ fn start(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap_3()
+                        .gap(px(4.0))
+                        .text_size(px(12.5))
                         .child(
                             composer_targets(model, None, cx)
                                 .flex_shrink_0()
                                 .max_w(px(360.0)),
                         )
-                        .child(action(
-                            "chat-start-conversation",
-                            if busy {
-                                "Please wait\u{2026}"
-                            } else {
-                                "Start conversation"
-                            },
-                            available && !busy && !target_change_pending,
-                            cx,
-                            |model, cx| model.new_companion_conversation(cx),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_size(px(11.5))
-                        .text_color(theme::text_subtle())
-                        .child("The choice is kept for the next conversations.")
                         .child(crate::widgets::info_tip(
                             "chat-start-target",
                             TARGET_REMEMBERED_TIP,
-                        )),
+                        ))
+                        .child(
+                            crate::widgets::small_btn(
+                                "chat-start-conversation",
+                                if busy {
+                                    "Please wait\u{2026}"
+                                } else {
+                                    "Start conversation"
+                                },
+                                crate::widgets::ButtonVariant::Primary,
+                                available && !busy && !target_change_pending,
+                                cx,
+                                |model, _, cx| model.new_companion_conversation(cx),
+                            )
+                            .ml(px(8.0)),
+                        ),
                 ),
         ))
         .into_any_element()

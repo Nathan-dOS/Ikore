@@ -338,7 +338,13 @@ fn read_summary(evidence: &[Evidence], attached: bool) -> Option<String> {
     if files > 0 {
         parts.push(plural(files, "file", "files"));
     }
-    (!parts.is_empty()).then(|| format!("read {}", parts.join(" and ")))
+    // `the attachment, 1 run and 2 files`.
+    let last = parts.pop()?;
+    Some(if parts.is_empty() {
+        format!("read {last}")
+    } else {
+        format!("read {} and {last}", parts.join(", "))
+    })
 }
 
 fn message_time(at: &str) -> String {
@@ -443,33 +449,37 @@ fn developer_message(
         .flex_col()
         .items_end()
         .child(
+            // Copy and branch wait beside the bubble: under it they kept a line of their own.
             div()
-                .max_w(gpui::relative(if surface.floating() { 0.86 } else { 0.78 }))
-                .min_w_0()
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(12.0))
-                .rounded_br(px(4.0))
-                .bg(theme::accent_soft())
-                .border_1()
-                .border_color(if glow { theme::accent() } else { edge })
-                .text_size(px(if surface.floating() { 12.8 } else { 13.2 }))
-                .line_height(px(if surface.floating() { 19.0 } else { 20.0 }))
-                .child(message_body(message, cx)),
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(4.0))
+                .child(message_actions(message, cx).flex_shrink_0())
+                .child(
+                    div()
+                        .max_w(gpui::relative(if surface.floating() { 0.86 } else { 0.78 }))
+                        .min_w_0()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(12.0))
+                        .rounded_br(px(4.0))
+                        .bg(theme::accent_soft())
+                        .border_1()
+                        .border_color(if glow { theme::accent() } else { edge })
+                        .text_size(px(if surface.floating() { 12.8 } else { 13.2 }))
+                        .line_height(px(if surface.floating() { 19.0 } else { 20.0 }))
+                        .child(message_body(message, cx)),
+                ),
         )
         .child(
             div()
-                .mt(px(2.0))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(message_actions(message, cx))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(theme::text_subtle())
-                        .child(time),
-                ),
+                .mt(px(3.0))
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .text_color(theme::text_subtle())
+                .child(time),
         )
         .into_any_element()
 }
@@ -508,6 +518,7 @@ fn companion_message(
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    let no_meta = meta.is_empty();
     let mut layers = tools.unwrap_or_default();
     layers.dedup();
     div()
@@ -586,11 +597,13 @@ fn companion_message(
                     })),
             )
         })
-        // Copy and branch float over the top corner while the pointer is on the reply.
+        // Copy and branch come at the end of the last line, the one of the model, so they never
+        // cover what is being read. A reply that says neither keeps a line for them.
+        .when(no_meta && !replying, |block| block.pb(px(26.0)))
         .child(
             message_actions(message, cx)
                 .absolute()
-                .top(px(-11.0))
+                .bottom(px(-4.0))
                 .right_0()
                 .rounded(px(7.0))
                 .bg(theme::surface_raised()),
@@ -828,11 +841,14 @@ pub(crate) fn reach_line(
     } else {
         format!("{names}. It reads them and never writes anything.")
     };
+    // Three pieces with air between them, and no mark in the air: in a narrow column the last one
+    // moves down whole and leaves nothing hanging behind.
     div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap_x(px(12.0))
+        .gap_y(px(1.0))
         .min_w_0()
         .text_size(px(11.5))
         .text_color(theme::text_muted())
@@ -840,6 +856,8 @@ pub(crate) fn reach_line(
             line.child(
                 div()
                     .debug_selector(|| "companion-reserve".into())
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .flex()
                     .items_center()
                     .gap(px(5.0))
@@ -858,14 +876,12 @@ pub(crate) fn reach_line(
             )
         })
         .when(!amber || !surface.floating(), |line| line.child(target))
-        .child(div().opacity(0.6).child("\u{b7}"))
-        // One piece: in a narrow column the whole reach moves down, not its last mark alone.
         .child(
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .whitespace_nowrap()
                 .child(projects)
                 .child(info_tip(format!("companion-reach:{conversation_id}"), tip))

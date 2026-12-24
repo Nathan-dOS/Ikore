@@ -5,9 +5,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, ListOffset, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Rgba, ScrollDelta, ScrollWheelEvent, SharedString, Window,
-    canvas, div, point, prelude::*, px,
+    AnyElement, Context, FontWeight, ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Rgba, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div,
+    prelude::*, px,
 };
 
 use super::data::{self, Block, Body, Kind, Level, Line, Run, Tone, grouped};
@@ -22,13 +22,13 @@ use crate::pulsations_v4::lanes::short_branch;
 use crate::pulsations_v4::timeline::{clock_seconds, when};
 use crate::theme;
 use crate::widgets::{
-    ButtonVariant, StateMark, button_frame, icon, info_tip, segment_track, small_icon_button,
+    ButtonVariant, StateMark, button_frame, icon, info_tip, ring, segment_track, small_icon_button,
     state_mark, text_tooltip,
 };
 use ikore_core::persistence_service::LogRunStatus;
 
 /// The height of a line of output.
-const LINE: f32 = 18.6;
+const LINE: f32 = 18.0;
 /// Rows of the minimap are estimated, never measured: offscreen rows were never laid out.
 const HEADER: f32 = 34.0;
 const TURN: f32 = 28.0;
@@ -193,13 +193,6 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
     let Some(run) = state.run() else {
         return div().into_any_element();
     };
-    let book = &state.book;
-    let runs = book.of_agent(&run.data.agent_id);
-    let at = state
-        .run_index()
-        .and_then(|open| runs.iter().position(|run| *run == open))
-        .unwrap_or(0);
-    let from = at.saturating_sub(8).min(runs.len().saturating_sub(15));
     let about = [
         role_words(run).map(str::to_owned),
         Some(run.model()),
@@ -219,76 +212,6 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         Some(branch) => format!("{} · {branch}", run.label()),
         None => run.label(),
     };
-    let strip = runs
-        .iter()
-        .skip(from)
-        .take(15)
-        .enumerate()
-        .map(|(place, index)| {
-            let other = &book.runs[*index];
-            let mine = state.run_index() == Some(*index);
-            let ink = match other.data.status {
-                LogRunStatus::Done => theme::mix(theme::text(), theme::surface(), 0.38),
-                LogRunStatus::Failed => theme::danger(),
-                LogRunStatus::Running => theme::running(),
-                LogRunStatus::NeedsYou => theme::needs(),
-                LogRunStatus::Quota => theme::warning(),
-                LogRunStatus::Queued => theme::border_strong(),
-                LogRunStatus::Cancelled => theme::surface(),
-            };
-            let cancelled = other.data.status == LogRunStatus::Cancelled;
-            let id = other.data.id.clone();
-            let tip = format!(
-                "{} · {} · {}",
-                other.label(),
-                when(other.data.start_ms, now_ms()),
-                status_words(other.data.status)
-            );
-            let index = *index;
-            div()
-                .id(("logs-strip-run", index))
-                .debug_selector(move || format!("logs-strip-run:{place}"))
-                .flex_shrink_0()
-                .p(px(2.0))
-                .rounded(px(5.0))
-                .border_2()
-                .border_color(if mine {
-                    theme::accent().into()
-                } else {
-                    gpui::transparent_black()
-                })
-                .cursor_pointer()
-                .tooltip(text_tooltip(tip))
-                .on_click(cx.listener(move |model, _, _, cx| {
-                    model.open_log(&id, None, None, cx);
-                }))
-                .child(div().w(px(13.0)).h(px(12.0)).rounded(px(3.0)).bg(ink).when(
-                    cancelled,
-                    |square| {
-                        square
-                            .border_1()
-                            .border_dashed()
-                            .border_color(theme::gray())
-                    },
-                ))
-        })
-        .collect::<Vec<_>>();
-    let previous = small_icon_button(
-        "logs-run-previous",
-        Icon::ChevronLeft,
-        "Run before",
-        at > 0,
-        cx,
-        |model, _, cx| model.step_log_run(-1, cx),
-    );
-    let next = small_icon_button(
-        "logs-run-next",
-        Icon::ChevronRight,
-        "Run after",
-        at + 1 < runs.len(),
-        cx,
-        |model, _, cx| model.step_log_run(1, cx),
-    );
     div()
         .id("logs-run-head")
         .debug_selector(|| "logs-run-head".into())
@@ -369,7 +292,9 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .gap(px(6.0))
                 .text_size(px(12.0))
                 .cursor_pointer()
+                .tab_index(0)
                 .hover(|s| s.bg(theme::surface_hover()))
+                .focus_visible(|s| s.bg(theme::surface_hover()))
                 .tooltip(text_tooltip("See this execution in Pulsations"))
                 .on_click(cx.listener(|model, _, window, cx| {
                     model.see_log_in_pulsations(window, cx);
@@ -378,29 +303,116 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 .child(chip_words),
         )
         .child(status_chip(run.data.status))
-        // At the right of the line, or on its own line when the head does not fit.
-        .child(
-            div()
-                .ml_auto()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .mr(px(4.0))
-                        .text_size(px(11.5))
-                        .text_color(theme::text_subtle())
-                        .child(format!("runs of {}", run.data.agent)),
-                )
-                .child(previous)
-                .children(strip)
-                .child(next),
-        )
         .into_any_element()
 }
 
 // ------------------------------------------------------------------ replay bar
+
+/// How many runs of the agent the strip shows, with the open one among them.
+const STRIP: usize = 15;
+
+/// The runs of the same agent, one square each, with the way to the one before and after.
+fn strip(model: &AppModel, run: &data::Run, cx: &mut Context<AppModel>) -> AnyElement {
+    let state = &model.logs_v4;
+    let book = &state.book;
+    let runs = book.of_agent(&run.data.agent_id);
+    let at = state
+        .run_index()
+        .and_then(|open| runs.iter().position(|run| *run == open))
+        .unwrap_or(0);
+    let from = at.saturating_sub(8).min(runs.len().saturating_sub(STRIP));
+    let squares = runs
+        .iter()
+        .skip(from)
+        .take(STRIP)
+        .enumerate()
+        .map(|(place, index)| {
+            let other = &book.runs[*index];
+            let mine = state.run_index() == Some(*index);
+            let ink = match other.data.status {
+                LogRunStatus::Done => theme::mix(theme::text(), theme::surface(), 0.38),
+                LogRunStatus::Failed => theme::danger(),
+                LogRunStatus::Running => theme::running(),
+                LogRunStatus::NeedsYou => theme::needs(),
+                LogRunStatus::Quota => theme::warning(),
+                LogRunStatus::Queued => theme::border_strong(),
+                LogRunStatus::Cancelled => theme::surface(),
+            };
+            let cancelled = other.data.status == LogRunStatus::Cancelled;
+            let id = other.data.id.clone();
+            let tip = format!(
+                "{} · {} · {}",
+                other.label(),
+                when(other.data.start_ms, now_ms()),
+                status_words(other.data.status)
+            );
+            let index = *index;
+            div()
+                .id(("logs-strip-run", index))
+                .debug_selector(move || format!("logs-strip-run:{place}"))
+                .flex_shrink_0()
+                .p(px(1.0))
+                .rounded(px(5.0))
+                .border_2()
+                .border_color(if mine {
+                    theme::accent().into()
+                } else {
+                    gpui::transparent_black()
+                })
+                .cursor_pointer()
+                .tooltip(text_tooltip(tip))
+                .on_click(cx.listener(move |model, _, _, cx| {
+                    model.open_log(&id, None, None, cx);
+                }))
+                .child(div().w(px(11.0)).h(px(12.0)).rounded(px(3.0)).bg(ink).when(
+                    cancelled,
+                    |square| {
+                        square
+                            .border_1()
+                            .border_dashed()
+                            .border_color(theme::gray())
+                    },
+                ))
+        })
+        .collect::<Vec<_>>();
+    let previous = small_icon_button(
+        "logs-run-previous",
+        Icon::ChevronLeft,
+        "Run before",
+        at > 0,
+        cx,
+        |model, _, cx| model.step_log_run(-1, cx),
+    );
+    let next = small_icon_button(
+        "logs-run-next",
+        Icon::ChevronRight,
+        "Run after",
+        at + 1 < runs.len(),
+        cx,
+        |model, _, cx| model.step_log_run(1, cx),
+    );
+    div()
+        .id("logs-strip")
+        .debug_selector(|| "logs-strip".into())
+        // It grows to the right edge; an automatic margin would take the gaps out of the line.
+        .flex_grow()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(1.0))
+        .child(
+            div()
+                .mr(px(4.0))
+                .text_size(px(11.5))
+                .text_color(theme::text_subtle())
+                .child(format!("runs of {}", run.data.agent)),
+        )
+        .child(previous)
+        .children(squares)
+        .child(next)
+        .into_any_element()
+}
 
 fn choice(id: SharedString, words: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     let selector = id.clone();
@@ -512,6 +524,8 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                 theme::text_muted()
             })
             .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(theme::accent()))
             .tooltip(text_tooltip("Back to what is happening now"))
             .on_click(cx.listener(|model, _, _, cx| model.go_live_log(cx)))
             .child(state_mark("logs-live-mark", StateMark::Running, px(10.0)))
@@ -569,13 +583,9 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .child(icon(Icon::Terminal, px(13.0), theme::text_muted()))
             .child("Terminal"),
         );
-    div()
-        .id("logs-run-bar")
-        .debug_selector(|| "logs-run-bar".into())
-        .flex_shrink_0()
-        .px(px(12.0))
-        .pt(px(4.0))
-        .pb(px(6.0))
+    // At the right of the replay, or on its own line when the window is too narrow for both.
+    let strip = strip(model, run, cx);
+    let replay = div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -599,7 +609,9 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         ))
         .child(
             div()
-                .min_w(px(150.0))
+                // Room for the digits that change, so nothing beside them moves.
+                .min_w(px(if live { 128.0 } else { 150.0 }))
+                .pr(px(8.0))
                 .flex()
                 .font_family(theme::FONT_MONO)
                 .text_size(px(11.5))
@@ -609,13 +621,12 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         )
         .child(speed)
         .children(live_button)
-        .child(
-            div()
-                .w(px(1.0))
-                .h(px(18.0))
-                .mx(px(4.0))
-                .bg(theme::border_strong()),
-        )
+        .child(strip);
+    let filters = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
         .child(only)
         .child(div().flex_1())
         .child(info_tip(
@@ -624,7 +635,19 @@ fn bar(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
              turn. The wheel zooms it, a double click shows the whole run again and dragging moves \
              the replay. The clear band is what the blocks below show.",
         ))
-        .child(surface)
+        .child(surface);
+    div()
+        .id("logs-run-bar")
+        .debug_selector(|| "logs-run-bar".into())
+        .flex_shrink_0()
+        .px(px(12.0))
+        .pt(px(4.0))
+        .pb(px(6.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(replay)
+        .child(filters)
         .into_any_element()
 }
 
@@ -657,7 +680,7 @@ fn band(model: &AppModel, seen: (usize, usize), now: Ms) -> Option<(Ms, Ms)> {
             _ => None,
         })
         .fold(None, |range: Option<(Ms, Ms)>, block| {
-            let end = block.at + block.span.min((now - block.at).max(0));
+            let end = block.at + run.span_of(block, now);
             Some(range.map_or((block.at, end), |(a, b)| (a.min(block.at), b.max(end))))
         })
 }
@@ -885,7 +908,8 @@ pub(crate) fn code_box(lines: &[Line], numbered: bool) -> gpui::Div {
         .bg(theme::bg())
         .py(px(6.0))
         .font_family(theme::FONT_MONO)
-        .text_size(px(12.0))
+        // The size of the panel: a path with its line number fits beside the minimap.
+        .text_size(px(11.5))
         .line_height(px(LINE))
         .children(lines.iter().enumerate().map(|(index, line)| {
             let gap = line.tone == Tone::Muted && line.text.starts_with('…');
@@ -1197,7 +1221,9 @@ fn header(
         .gap(px(8.0))
         .rounded(px(8.0))
         .cursor_pointer()
+        .tab_index(0)
         .hover(|s| s.bg(theme::surface_hover()))
+        .focus_visible(|s| s.bg(theme::surface_hover()))
         .on_click(cx.listener(move |model, _, _, cx| model.toggle_log_block(key, cx)))
         .child(
             div()
@@ -1276,15 +1302,6 @@ fn header(
         }))
 }
 
-fn ring(color: Rgba, spread: f32) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: color.into(),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(spread),
-    }]
-}
-
 /// One block, with the state the tape, the replay and the search give it.
 fn block(
     model: &AppModel,
@@ -1305,7 +1322,7 @@ fn block(
     let future = state.cursor.is_some_and(|at| block.at > at);
     let current = state
         .cursor
-        .is_some_and(|at| block.at <= at && at < block.at + block.span);
+        .is_some_and(|at| block.at <= at && at < block.at + run.span_of(block, now_ms()));
     let query = &state.filters.query;
     let dimmed = !query.is_empty() && !block.matches(query);
     let flash = state.flash.filter(|(of, _)| *of == key).map(|(_, at)| {
@@ -1372,6 +1389,15 @@ fn block(
             None => content,
         }
     });
+    // The chosen one, wider when it was just reached, or the one the replay is on.
+    let mark = if selected {
+        Some((theme::accent(), 2.0 + flash.unwrap_or(0.0)))
+    } else if let Some(strength) = flash {
+        let ink = crate::pipelines_v4::thumb::faded(theme::accent(), strength);
+        Some((ink, 3.0))
+    } else {
+        current.then(|| (theme::running(), 1.0))
+    };
     let arrive = state
         .arrived
         .filter(|_| row < super::PATTERN_ROWS)
@@ -1396,16 +1422,10 @@ fn block(
         })
         .when(dashed, |card| card.border_dashed())
         .when(!message, |card| card.bg(ground))
-        .when(selected, |card| card.shadow(ring(theme::accent(), 2.0)))
-        .when(current && !selected, |card| {
-            card.shadow(ring(theme::running(), 1.0))
-        })
-        .when_some(flash, |card, strength| {
-            card.shadow(ring(
-                crate::pipelines_v4::thumb::faded(theme::accent(), strength),
-                3.0,
-            ))
-        })
+        .relative()
+        .children(mark.map(|(color, width)| {
+            ring(color, width, 1.0, 8.0).debug_selector(move || format!("logs-block-ring:{key}"))
+        }))
         .when(future, |card| card.opacity(0.32))
         .when(dimmed && !future, |card| card.opacity(0.4))
         .child(head)
@@ -1425,7 +1445,7 @@ fn turn_line(run: &Run, index: usize) -> AnyElement {
     let Some(turn) = run.turns.get(index) else {
         return div().into_any_element();
     };
-    let lasted = (turn.end.min(now_ms()) - turn.start).max(0);
+    let lasted = (run.turn_end(turn, now_ms()) - turn.start).max(0);
     div()
         .w_full()
         .pt(px(12.0))
@@ -1448,12 +1468,26 @@ fn turn_line(run: &Run, index: usize) -> AnyElement {
         .into_any_element()
 }
 
+/// The margins of the blocks. The rows carry them: a GPUI list only keeps its own above and
+/// below, so the cards ran under the minimap and into the edges of the screen.
+const LEFT: f32 = 12.0;
+const MINIMAP_ROOM: f32 = 26.0;
+
 fn row(
     model: &mut AppModel,
     index: usize,
     _window: &mut Window,
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
+    div()
+        .w_full()
+        .pl(px(LEFT))
+        .pr(px(MINIMAP_ROOM))
+        .child(row_content(model, index, cx))
+        .into_any_element()
+}
+
+fn row_content(model: &mut AppModel, index: usize, cx: &mut Context<AppModel>) -> AnyElement {
     let state = &model.logs_v4;
     let rows = Rc::clone(&state.rows);
     let Some(run) = state.run() else {
@@ -1505,8 +1539,8 @@ fn stuck_header(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyEleme
         div()
             .absolute()
             .top_0()
-            .left(px(12.0))
-            .right(px(26.0))
+            .left(px(LEFT))
+            .right(px(MINIMAP_ROOM))
             .rounded(px(8.0))
             .border_1()
             .border_color(theme::border())
@@ -1565,6 +1599,7 @@ fn minimap(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     offset_in_item: px(0.0),
                 });
                 model.logs_v4.follow = false;
+                model.logs_v4.scrolled = true;
                 cx.notify();
             }),
         )
@@ -1636,8 +1671,6 @@ fn run_body(model: &mut AppModel, narrow: bool, cx: &mut Context<AppModel>) -> A
     });
     let list = gpui::list(state.blocks_list.clone(), cx.processor(row))
         .size_full()
-        .pl(px(12.0))
-        .pr(px(26.0))
         .pt(px(4.0))
         .pb(px(40.0));
     let follow = {
