@@ -614,6 +614,7 @@ impl AppModel {
         } else {
             if matches!(scenario, VisualQaScenario::Observatory(_))
                 && self.observatory_v4.backdrop.is_none()
+                && !self.sees_vault_files()
             {
                 window.request_animation_frame();
                 return;
