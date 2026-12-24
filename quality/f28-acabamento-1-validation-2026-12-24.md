@@ -1,6 +1,6 @@
 # Feature 28 Layer 4 finishing pass 1: Companion, Settings and Logs (2026-12-24)
 
-- **Branch**: `feat/f28-camada-4-acabamento-1`, base `4cc0b6d` (the Layer 4 integration with 4D3, PR #103). Code in `f9a04f0`.
+- **Branch**: `feat/f28-camada-4-acabamento-1`, base `4cc0b6d` (the Layer 4 integration with 4D3, PR #103). Code in `f9a04f0`, and the reading of the week of the Logs in the commit that follows the evidence.
 - **Policy**: offline, isolated `IKORE_DATA_DIR`, no real model or provider, no edit to `third_party/gpui`, nothing merged into `main`. No migration and no change in the core.
 
 ## What changed
@@ -12,6 +12,7 @@ No new function. Each capture was set beside the v4 prototype and brought closer
 | Logs | Blocks touched the edge and ran under the minimap; the chosen one had no mark in the list. | They keep their margins, and the chosen one has a ring. |
 | Logs | A command or a wait still open counted as nothing on the tape and in "Where the time went". | It counts up to now, and the panel says it is still running or waiting. |
 | Logs | The head and the bar of a run took four lines at every size, and "Blocks / Terminal" fell alone at 1280. | Three when the panel is closed, with the last 15 runs of the agent beside the replay. With it open at 1440 the runs keep a line of their own. |
+| Logs | While the week was read the histogram started in 1969, and the screen and its panel counted nothing. | Its days are already there, and nothing is counted before it is read. The name of a day that does not fit is left out. |
 | Settings | Rows, titles, choices and tables of many shapes over 21 pages, with groups named twice. | One shape for each, at a scale of its own, and the open page always in view in the list. |
 | Companion | Code and strong words read as plain text; copy and branch covered the reply. | They have letters of their own, and the actions wait at the end of the line of the model. |
 | Keyboard | After a click the keys of Pulsations were dead, and Space acted twice in the Logs. | The keys of the screen answer, once. A control reached with Tab keeps Space. |
@@ -30,11 +31,11 @@ same words with and without a mark in one message are both drawn with it, and on
 
 ## Evidence
 
-- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`): 4,335 tests, all passed, 34 skipped, 3 flaky (two of the CLI executor and one of the default pipelines), all three green with `--profile strict`.
+- **Full tier** (`scripts/test-tier.ps1 -Tier full`, `NEXTEST_TEST_THREADS=4`): 4,335 tests, all passed, 34 skipped, 3 flaky (two of the CLI executor and one of the default pipelines), all three green with `--profile strict`. It ran on `f9a04f0`; after the reading of the week was changed, the 939 tests of the interface ran again and passed, and the CI of the pull request runs them all.
 - **Gates**: formatting, crate boundaries, GPUI structure and Clippy with `-D warnings`.
 - **Existing tests that changed**: the size of the Settings window, half a pixel of rounding in the alignment of its controls, and the place of copy in a reply.
 - **By hand**: mouse and keyboard on the real window, on the demonstration and on a real folder with the real core and no CLI in `PATH`.
-- **Visual QA**: 288 captures: 36 states, dark and light, normal and reduced motion, 1440x900 and 1280x800, from the release binary, in `target/visual-qa/acabamento-1/final/`, set beside the v4 prototypes; and every page of Settings on the demonstration and on a real folder.
+- **Visual QA**: 288 captures: 36 states, dark and light, normal and reduced motion, 1440x900 and 1280x800, from the release binary, in `target/visual-qa/acabamento-1/final/`, set beside the v4 prototypes; 8 more of the Logs while they are read, from the development binary; and every page of Settings on the demonstration and on a real folder.
 
 ## Latency (`ADR-039`)
 

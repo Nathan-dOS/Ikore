@@ -879,6 +879,10 @@ impl AppModel {
             | VisualQaScenario::CompanionSearch
             | VisualQaScenario::CompanionAway => {
                 crate::companion_demo::seed(self, 0, cx);
+                if scenario == VisualQaScenario::CompanionTab {
+                    // Opened by hand, it leads to the Logs too.
+                    self.seed_logs_demo(false, cx);
+                }
                 // The prototype shows the console folded under the conversation.
                 self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
                 self.select_view(AppView::Chat, cx);

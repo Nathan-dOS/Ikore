@@ -849,3 +849,27 @@ fn an_open_wait_still_goes_on(cx: &mut TestAppContext) {
         assert!(!run.going(done));
     });
 }
+
+/// Before the week is read the screen counts nothing, and its days are those of this week.
+#[gpui::test]
+fn while_the_week_is_read_its_days_are_already_right(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Loading, 1440.0, 900.0);
+    let now = crate::logs_v4::nav::now_ms();
+    logs(&model, visual, |state| {
+        assert!(!state.loaded);
+        assert_eq!(
+            crate::logs_v4::explore::week_start(state, now),
+            now - crate::logs_v4::data::WEEK
+        );
+    });
+    model.update(visual, |model, cx| model.seed_logs_demo(false, cx));
+    settle(&model, visual);
+    logs(&model, visual, |state| {
+        assert!(state.loaded);
+        assert_eq!(
+            crate::logs_v4::explore::week_start(state, now),
+            state.explorer.hours_from
+        );
+    });
+}

@@ -360,29 +360,40 @@ fn logs_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
         .clone()
         .unwrap_or_else(|| "all branches".into());
     let problems = state.explorer.problems;
-    let mut out = vec![head(
-        format!("Logs · {project} · {branch}"),
-        None,
-        "What the agents did".into(),
-        false,
-        vec![
-            div()
-                .px(px(7.0))
-                .rounded_full()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::surface_raised())
-                .child("7 days")
-                .into_any_element(),
+    let mut meta = vec![
+        div()
+            .px(px(7.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::surface_raised())
+            .child("7 days")
+            .into_any_element(),
+    ];
+    if state.loaded {
+        meta.extend([
             words(data::counted(book.runs.len() as u64, "run", "runs")),
             words(data::counted(book.events.len() as u64, "event", "events")),
             div()
                 .when(problems > 0, |count| count.text_color(theme::danger()))
                 .child(data::counted(problems as u64, "problem", "problems"))
                 .into_any_element(),
-        ],
+        ]);
+    }
+    let mut out = vec![head(
+        format!("Logs · {project} · {branch}"),
+        None,
+        "What the agents did".into(),
+        false,
+        meta,
         Vec::new(),
     )];
+    if !state.loaded {
+        // The screen says that it is reading; the panel does not say that the week has nothing.
+        out.extend(streaming(model, cx));
+        out.extend(runtime(model, cx));
+        return out;
+    }
 
     let top: Vec<AnyElement> = state
         .explorer

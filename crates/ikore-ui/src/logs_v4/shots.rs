@@ -38,10 +38,12 @@ pub(crate) enum Shot {
     Large,
     /// A project where nothing ran.
     Empty,
+    /// The week still being read.
+    Loading,
 }
 
 impl Shot {
-    const ALL: [(Self, &'static str); 14] = [
+    const ALL: [(Self, &'static str); 15] = [
         (Self::Explorer, "4d3-explorer"),
         (Self::Pattern, "4d3-pattern"),
         (Self::Events, "4d3-events"),
@@ -56,6 +58,7 @@ impl Shot {
         (Self::Waiting, "4d3-waiting"),
         (Self::Large, "4d3-large"),
         (Self::Empty, "4d3-empty"),
+        (Self::Loading, "4d3-loading"),
     ];
 
     #[cfg(test)]
@@ -83,13 +86,16 @@ impl AppModel {
     pub(crate) fn open_logs_shot(&mut self, shot: Shot, cx: &mut Context<Self>) {
         self.agent_dock.mode = Some(crate::agent_dock::DockMode::Strip);
         self.select_view(AppView::Logs, cx);
+        if shot == Shot::Loading {
+            return;
+        }
         if shot == Shot::Empty {
             self.load_logs_demo(Default::default(), cx);
             return;
         }
         self.seed_logs_demo(shot == Shot::Large, cx);
         match shot {
-            Shot::Explorer | Shot::Large | Shot::Empty => {}
+            Shot::Explorer | Shot::Large | Shot::Empty | Shot::Loading => {}
             Shot::Pattern => {
                 let key = self
                     .logs_v4
