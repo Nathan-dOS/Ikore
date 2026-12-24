@@ -3,7 +3,8 @@
     reason = "The tests write rows by hand and fail at once when a fixture is wrong"
 )]
 
-//! The two audit tables, `permission_refusal_events` and `cli_subagent_events`, keep no secret.
+//! The audit tables, `permission_refusal_events` and `cli_subagent_events`, and the summaries of
+//! the agents, `execution_agent_summaries`, keep no secret.
 
 use std::path::Path;
 
@@ -11,6 +12,7 @@ use ikore_terminal::CliBackend;
 use rusqlite::{Connection, params};
 
 use crate::host::permissions::permission_refusal_history_text;
+use crate::host::summary::AgentSummaryV1;
 use crate::persistence_service::{EnsureProjectForWorkspaceRequest, PersistenceService};
 use crate::secret_redactor::{MAX_REDACTION_SPANS, OMITTED_CONTENT};
 
@@ -19,6 +21,9 @@ const SECRET: &str = "fakevalue123456";
 
 const REFUSALS: &str = "SELECT action, display_text FROM permission_refusal_events ORDER BY id";
 const SUBAGENTS: &str = "SELECT subagent_name, task_summary FROM cli_subagent_events ORDER BY id";
+/// Every text of a summary; `none` where a row has no reason.
+const SUMMARIES: &str = "SELECT action || ' | ' || where_target || ' | ' || next_step || ' | ' ||
+    display_line, IFNULL(invalid_reason, 'none') FROM execution_agent_summaries ORDER BY id";
 /// The mark an app that already repaired the timeline holds.
 const TIMELINE_DONE: &str = r#"{"cursor":9,"changed":1,"done":true,"compaction":false}"#;
 
@@ -56,6 +61,38 @@ impl Fixture {
 
     fn subagents(&self) -> Vec<(String, String)> {
         kept(&self.service.connection().unwrap(), SUBAGENTS)
+    }
+
+    fn summaries(&self) -> Vec<(String, String)> {
+        kept(&self.service.connection().unwrap(), SUMMARIES)
+    }
+
+    /// A summary as written before: valid with its line, or refused with its reason.
+    fn old_summary(&self, action: &str, refused: Option<&str>) {
+        let (action, place, next_step, line) = if refused.is_none() {
+            let line = format!("Code · {action} login.rs; next: tests");
+            (action, "login.rs", "tests", line)
+        } else {
+            ("", "", "", String::new())
+        };
+        self.service
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO execution_agent_summaries(execution_id, agent_id, agent_label,
+                     action, where_target, next_step, display_line, valid, invalid_reason,
+                     created_at)
+                 VALUES('exec', 'code', 'Code', ?1, ?2, ?3, ?4, ?5, ?6, '2026-12-24T12:00:00Z')",
+                params![
+                    action,
+                    place,
+                    next_step,
+                    line,
+                    i32::from(refused.is_none()),
+                    refused
+                ],
+            )
+            .unwrap();
     }
 
     /// A row of each table as the app wrote it before: the texts of the agent as they came.
@@ -229,6 +266,76 @@ fn a_run_of_a_cli_subagent_is_kept_without_its_secret() {
     }
 }
 
+/// The reason the app gave before for an output that is a text where an object was expected.
+fn refusal_of_a_text(text: &str) -> String {
+    AgentSummaryV1::parse_json(&serde_json::to_string(text).unwrap())
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_summary_of_an_agent_is_kept_without_its_secrets() {
+    let fixture = Fixture::new();
+    let output = serde_json::json!({
+        "action": format!("set API_KEY=\"{SECRET}\""),
+        "where": format!("env password={SECRET}"),
+        "nextStep": format!("use token={SECRET}"),
+    })
+    .to_string();
+    let record = fixture
+        .service
+        .record_agent_summary("exec", "code", "Code", &output)
+        .unwrap();
+    let summary = record.summary.unwrap();
+    for text in [
+        &summary.action,
+        &summary.where_target,
+        &summary.next_step,
+        &record.display_line,
+    ] {
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(text.contains("<REDACTED_SECRET:"), "{text}");
+    }
+    let kept = fixture.summaries();
+    assert!(!kept[0].0.contains(SECRET), "{}", kept[0].0);
+    assert_eq!(kept[0].1, "none");
+}
+
+#[test]
+fn a_refused_summary_keeps_no_value_the_agent_wrote() {
+    let fixture = Fixture::new();
+    for output in [
+        // A text where an object was expected: the reason quotes all of it, escaped.
+        serde_json::to_string(&format!("API_KEY=\"{SECRET}\"")).unwrap(),
+        // A field of its own: the reason names it.
+        serde_json::json!({ (format!("token={SECRET}")): true }).to_string(),
+        // Cut short: the reason quotes nothing.
+        "{\"action\":".to_owned(),
+    ] {
+        let error = fixture
+            .service
+            .record_agent_summary("exec", "code", "Code", &output)
+            .unwrap_err();
+        assert!(!error.to_string().contains(SECRET), "{error}");
+    }
+    let reasons: Vec<String> = fixture.summaries().into_iter().map(|row| row.1).collect();
+    assert!(
+        reasons.iter().all(|reason| !reason.contains(SECRET)),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[0].starts_with("invalid summary JSON: "),
+        "{}",
+        reasons[0]
+    );
+    assert!(
+        reasons[1].contains("unknown field `token=<REDACTED_SECRET:"),
+        "{}",
+        reasons[1]
+    );
+    assert!(reasons[2].contains("EOF while parsing"), "{}", reasons[2]);
+}
+
 #[test]
 fn a_text_the_redaction_cannot_work_through_is_left_out() {
     let fixture = Fixture::new();
@@ -252,6 +359,13 @@ fn the_audit_rows_written_before_are_repaired_once_with_their_copies() {
     }
     fixture.old_rows("npm install", "look for the login code");
     let clean = (fixture.refusals().pop(), fixture.subagents().pop());
+    for text in with_a_secret() {
+        fixture.old_summary(&text, None);
+        fixture.old_summary("", Some(&refusal_of_a_text(&text)));
+    }
+    fixture.old_summary("wrote", None);
+    fixture.old_summary("", Some("summary field `action` cannot be empty"));
+    let clean_summaries = fixture.summaries().split_off(2 * with_a_secret().len());
 
     let snapshot = fixture.data.path().join(format!(
         "{}.pre-v114.{}.db",
@@ -293,14 +407,30 @@ fn the_audit_rows_written_before_are_repaired_once_with_their_copies() {
         }
     }
     assert_eq!((fixture.refusals().pop(), fixture.subagents().pop()), clean);
+    for (place, mut rows) in [
+        ("summaries", fixture.summaries()),
+        ("summaries of the snapshot", kept(&copy, SUMMARIES)),
+    ] {
+        assert_eq!(rows.len(), 2 * (with_a_secret().len() + 1), "{place}");
+        for (texts, reason) in &rows {
+            assert!(!texts.contains(SECRET), "{place}: {texts}");
+            assert!(!reason.contains(SECRET), "{place}: {reason}");
+        }
+        assert_eq!(
+            rows.split_off(2 * with_a_secret().len()),
+            clean_summaries,
+            "{place}"
+        );
+    }
     assert!(!holds(&database, SECRET), "in the database");
     assert!(!holds(&log, SECRET), "in its log");
     assert!(!holds(&snapshot, SECRET), "in the snapshot");
     assert!(cache.join("history-index.sqlite").exists());
 
-    let repaired = (fixture.refusals(), fixture.subagents());
+    let every_row = || (fixture.refusals(), fixture.subagents(), fixture.summaries());
+    let repaired = every_row();
     assert!(!fixture.service.step_redaction_repair(2).unwrap());
-    assert_eq!((fixture.refusals(), fixture.subagents()), repaired);
+    assert_eq!(every_row(), repaired);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -309,13 +439,14 @@ async fn the_background_work_of_the_app_repairs_the_audit_rows() {
     fixture.mark_the_timeline_repaired();
     let text = format!("deploy --password={SECRET}");
     fixture.old_rows(&text, &text);
+    fixture.old_summary(&text, None);
     let stop = tokio_util::sync::CancellationToken::new();
     let worker = tokio::spawn({
         let (service, stop) = (fixture.service.clone(), stop.clone());
         async move { service.run_job_worker_until(stop).await }
     });
     let dirty = || {
-        let rows = [fixture.refusals(), fixture.subagents()].concat();
+        let rows = [fixture.refusals(), fixture.subagents(), fixture.summaries()].concat();
         rows.iter()
             .any(|(first, second)| first.contains(SECRET) || second.contains(SECRET))
     };

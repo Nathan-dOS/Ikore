@@ -229,7 +229,7 @@ impl PersistenceService {
             Err(error) => eprintln!("attestation sealing postponed: {error}"),
         }
         // Rows written before their texts were redacted (timeline events, permission refusals,
-        // CLI subagent runs) are repaired here, a batch at a time, once.
+        // CLI subagent runs, agent summaries) are repaired here, a batch at a time, once.
         let service = self.clone();
         match tokio::task::spawn_blocking(move || {
             service.step_redaction_repair(REDACTION_REPAIR_BATCH)

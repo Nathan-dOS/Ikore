@@ -1,12 +1,13 @@
 //! Redaction of the structured part of a timeline event, field by field (`N207`), and the
-//! one-time repair of the rows written before their texts were redacted: those of the timeline
-//! and those of the two audit tables, `permission_refusal_events` and `cli_subagent_events`.
+//! one-time repair of the rows written before their texts were redacted: those of the timeline,
+//! of the two audit tables (`permission_refusal_events`, `cli_subagent_events`) and of the
+//! summaries of the agents (`execution_agent_summaries`).
 //!
 //! The payload used to be redacted after it was serialized. A quote inside a text is written
 //! `\"` there, so `API_KEY="value"` had its backslash hidden instead of its value: the value
 //! stayed readable and the JSON broke. Every name and text is now redacted as the text it is,
-//! before the payload is put together. The audit tables kept the texts of the agents as they
-//! came, without any redaction.
+//! before the payload is put together. The other three tables kept the texts of the agents as
+//! they came, without any redaction.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::permissions::refusal_texts;
+use super::summary::{AgentSummaryV1, kept_reason, kept_summary};
 use super::timeline::terminal_payload;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 use crate::secret_redactor;
@@ -90,10 +92,16 @@ enum Repair {
     Timeline,
     Refusals,
     Subagents,
+    Summaries,
 }
 
 impl Repair {
-    const ALL: [Self; 3] = [Self::Timeline, Self::Refusals, Self::Subagents];
+    const ALL: [Self; 4] = [
+        Self::Timeline,
+        Self::Refusals,
+        Self::Subagents,
+        Self::Summaries,
+    ];
 
     /// Where `runtime_settings` keeps how far this repair went.
     const fn key(self) -> &'static str {
@@ -101,6 +109,7 @@ impl Repair {
             Self::Timeline => "repair.timeline_redaction.v1",
             Self::Refusals => "repair.permission_refusal_redaction.v1",
             Self::Subagents => "repair.cli_subagent_redaction.v1",
+            Self::Summaries => "repair.agent_summary_redaction.v1",
         }
     }
 
@@ -109,14 +118,15 @@ impl Repair {
             Self::Timeline => "execution_timeline_events",
             Self::Refusals => "permission_refusal_events",
             Self::Subagents => "cli_subagent_events",
+            Self::Summaries => "execution_agent_summaries",
         }
     }
 
-    /// The rows after an id, at most so many: the id and the three texts `repair_row` reads.
+    /// The rows after an id, at most so many: the id, then the texts `repair_row` reads.
     const fn select(self) -> &'static str {
         match self {
             Self::Timeline => {
-                "SELECT id, run_id, payload_json, '' FROM execution_timeline_events
+                "SELECT id, run_id, payload_json FROM execution_timeline_events
                   WHERE id > ?1 ORDER BY id LIMIT ?2"
             }
             Self::Refusals => {
@@ -124,8 +134,13 @@ impl Repair {
                   WHERE id > ?1 ORDER BY id LIMIT ?2"
             }
             Self::Subagents => {
-                "SELECT id, subagent_name, task_summary, '' FROM cli_subagent_events
+                "SELECT id, subagent_name, task_summary FROM cli_subagent_events
                   WHERE id > ?1 ORDER BY id LIMIT ?2"
+            }
+            Self::Summaries => {
+                "SELECT id, action, where_target, next_step, display_line,
+                        IFNULL(invalid_reason, ''), agent_label
+                   FROM execution_agent_summaries WHERE id > ?1 ORDER BY id LIMIT ?2"
             }
         }
     }
@@ -241,12 +256,16 @@ fn rows_after(
     repair: Repair,
     cursor: i64,
     batch: usize,
-) -> Result<Vec<(i64, [String; 3])>, Error> {
-    Ok(db
-        .prepare(repair.select())?
+) -> Result<Vec<(i64, Vec<String>)>, Error> {
+    let mut statement = db.prepare(repair.select())?;
+    let last = statement.column_count();
+    Ok(statement
         .query_map(
             params![cursor, i64::try_from(batch).unwrap_or(i64::MAX)],
-            |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?])),
+            |row| {
+                let texts = (1..last).map(|column| row.get(column));
+                Ok((row.get(0)?, texts.collect::<Result<Vec<String>, _>>()?))
+            },
         )?
         .collect::<Result<Vec<_>, _>>()?)
 }
@@ -256,12 +275,12 @@ fn repair_row(
     db: &Connection,
     repair: Repair,
     id: i64,
-    [first, second, third]: [String; 3],
+    texts: &[String],
     write: bool,
 ) -> Result<bool, Error> {
-    match repair {
-        Repair::Timeline => {
-            let Some(payload) = repaired_payload(db, &first, &second)? else {
+    match (repair, texts) {
+        (Repair::Timeline, [run_id, payload]) => {
+            let Some(payload) = repaired_payload(db, run_id, payload)? else {
                 return Ok(false);
             };
             if write {
@@ -271,9 +290,9 @@ fn repair_row(
                 )?;
             }
         }
-        Repair::Refusals => {
-            let (action, display_text) = refusal_texts(&first, &second);
-            if action == first && display_text == third {
+        (Repair::Refusals, [first, label, line]) => {
+            let (action, display_text) = refusal_texts(first, label);
+            if action == *first && display_text == *line {
                 return Ok(false);
             }
             if write {
@@ -284,9 +303,9 @@ fn repair_row(
                 )?;
             }
         }
-        Repair::Subagents => {
-            let (name, task) = (redact_or_omit(&first), redact_or_omit(&second));
-            if name == first && task == second {
+        (Repair::Subagents, [first, second]) => {
+            let (name, task) = (redact_or_omit(first), redact_or_omit(second));
+            if name == *first && task == *second {
                 return Ok(false);
             }
             if write {
@@ -296,6 +315,52 @@ fn repair_row(
                     params![id, name, task],
                 )?;
             }
+        }
+        (Repair::Summaries, [action, place, next_step, line, reason, label]) => {
+            let (kept, kept_line) = kept_summary(
+                &AgentSummaryV1 {
+                    action: action.clone(),
+                    where_target: place.clone(),
+                    next_step: next_step.clone(),
+                },
+                label,
+            );
+            // A refused output has empty fields and no line.
+            let kept_line = if line.is_empty() {
+                String::new()
+            } else {
+                kept_line
+            };
+            let kept_why = kept_reason(reason);
+            if kept.action == *action
+                && kept.where_target == *place
+                && kept.next_step == *next_step
+                && kept_line == *line
+                && kept_why == *reason
+            {
+                return Ok(false);
+            }
+            if write {
+                db.execute(
+                    "UPDATE execution_agent_summaries
+                        SET action = ?2, where_target = ?3, next_step = ?4, display_line = ?5,
+                            invalid_reason = CASE WHEN invalid_reason IS NULL THEN NULL ELSE ?6 END
+                      WHERE id = ?1",
+                    params![
+                        id,
+                        kept.action,
+                        kept.where_target,
+                        kept.next_step,
+                        kept_line,
+                        kept_why
+                    ],
+                )?;
+            }
+        }
+        _ => {
+            return Err(Error::Validation(
+                "A redaction repair read the wrong columns.".into(),
+            ));
         }
     }
     Ok(true)
@@ -315,7 +380,7 @@ fn repair_rows(
     };
     let mut changed = 0;
     for (id, texts) in rows {
-        if repair_row(db, repair, id, texts, true)? {
+        if repair_row(db, repair, id, &texts, true)? {
             changed += 1;
         }
     }
@@ -343,7 +408,7 @@ fn needs_repair(path: &Path, repair: Repair) -> Result<bool, Error> {
             return Ok(false);
         };
         for (id, texts) in rows {
-            if repair_row(&db, repair, id, texts, false)? {
+            if repair_row(&db, repair, id, &texts, false)? {
                 return Ok(true);
             }
         }
@@ -412,8 +477,8 @@ fn snapshots(directory: &Path) -> Result<Vec<PathBuf>, Error> {
 
 impl PersistenceService {
     /// One bounded step of the repair of the rows written before their texts were redacted: the
-    /// events of the timeline and the two audit tables. `true` while there is more to do; once
-    /// done it only reads settings.
+    /// events of the timeline, the two audit tables and the summaries of the agents. `true` while
+    /// there is more to do; once done it only reads settings.
     ///
     /// When rows changed, the recovery snapshots lose the old text too, and so does the search
     /// cache of the timeline, which is rebuilt. The pages of the database are compacted at the
@@ -439,7 +504,7 @@ impl PersistenceService {
             }
             tx.commit()?;
             if progress.changed > 0 {
-                // The search cache holds events of the timeline and nothing of the audit tables.
+                // The search cache holds events of the timeline and nothing of the other tables.
                 if repair == Repair::Timeline {
                     self.delete_history_fts_cache()?;
                 }
