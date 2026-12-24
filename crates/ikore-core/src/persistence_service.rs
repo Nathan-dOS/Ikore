@@ -148,6 +148,9 @@ pub use needs_you::{
     ChangedFile, FeatureAsk, Held, LoopFailure, Need, NeedsYou, NeedsYouItem, QuotaWait,
     ReviewSize, WaitingRun,
 };
+#[path = "orchestration/home_reading.rs"]
+mod home_reading;
+pub use home_reading::{DayUsage, HomeProject, HomeQuery, HomeReading, RunFiles};
 #[path = "orchestration/activity_events.rs"]
 mod activity_events;
 pub use activity_events::{ActivityEvent, ActivityKind, EventCursor};

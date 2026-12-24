@@ -43,7 +43,6 @@ use ikore_core::{AppCore, AppEvent};
 use ikore_editor::{EditorSelection, EditorSnapshot, TextPosition};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::activity::{ActivityEntry, ActivityKind};
 use crate::agents::{
     AgentIdentifier, AgentsBackend, AgentsDashboardSnapshot, AgentsModel, ApiActivityFilter,
     CliModelPickerState, CliModelPickerTarget, CoreAgentsBackend,
@@ -52,7 +51,6 @@ use crate::chat::{
     ChatBackend, ChatEventOutcome, ChatModel, ChatOperation, ChatTargetEdit, CoreChatBackend,
 };
 use crate::errors::UiCommandError;
-use crate::flow::FlowTarget;
 use crate::icons::Icon;
 use crate::lifecycle::LifecycleState;
 use crate::logs::{CoreLogsBackend, LogsBackend, LogsModel, SequenceClassification};
@@ -75,7 +73,6 @@ use crate::workspace::{
     AUTOSAVE_DEBOUNCE, BrownfieldOnboardingState, CoreWorkspaceBackend, WorkspaceBackend,
     WorkspaceEditorModel, WorkspaceTabModel,
 };
-use ikore_core::embedding_service::ModelPullEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView {
@@ -282,8 +279,6 @@ pub(crate) struct RestoredSession {
     pub(crate) brownfield_status: Option<BrownfieldOnboardingStatus>,
 }
 
-/// Repeated Forge/watcher events inside this window collapse into one activity line.
-const ACTIVITY_COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 /// How often Review re-reads a Visualizer note still being written (ADR-027 M5).
 const VISUALIZER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 /// ADR-034 M3: shown when Approve needs an acknowledgement and the feedback is empty.
@@ -455,14 +450,12 @@ pub struct AppModel {
     pub(crate) settings: Entity<SettingsModel>,
     /// The Settings modal (search, focus, scroll); page and drill-in state live in `settings`.
     pub(crate) settings_modal: crate::settings_modal::SettingsModalState,
-    /// Home's seven-day usage read (the charts' other data come from existing snapshots).
-    pub(crate) home_stats: crate::home_stats::HomeStatsState,
+    /// The Home: every project at once (`4D5a`).
+    pub(crate) home_v4: crate::home_v4::HomeV4,
     pub(crate) logs: Entity<LogsModel>,
     active_view: AppView,
     /// Wall-clock `HH:MM` shown in the status bar; refreshed by the lifecycle poll.
     footer_clock: SharedString,
-    /// Home's "recent activity": one line per milestone across every event family.
-    pub(crate) activity: crate::activity::ActivityFeed,
     status: SharedString,
     event_count: u64,
     needs_resync: bool,
@@ -1085,11 +1078,10 @@ impl AppModel {
             agents: cx.new(|_| AgentsModel::default()),
             settings: cx.new(|_| SettingsModel::default()),
             settings_modal,
-            home_stats: Default::default(),
+            home_v4: Default::default(),
             logs: cx.new(|_| LogsModel::default()),
             active_view,
             footer_clock: crate::time::current_clock_hhmm().into(),
-            activity: crate::activity::ActivityFeed::default(),
             status: "Ready".into(),
             event_count: 0,
             needs_resync: false,
@@ -1361,7 +1353,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_pulsations);
-            let updates = if pulsations {
+            let home = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_home);
+            let updates = if home {
+                crate::performance_home::apply(self, frame, cx)
+            } else if pulsations {
                 crate::performance_pulsations::apply(self, frame, cx)
             } else if companion {
                 crate::performance_companion::apply(self, frame, cx)
@@ -1477,6 +1475,11 @@ impl AppModel {
         self.close_settings(false, cx);
         if self.active_view != view {
             self.close_cli_model_picker(cx);
+            if view == AppView::Home {
+                self.remember_place_for_home(cx);
+            } else if self.active_view == AppView::Home {
+                self.leave_home(cx);
+            }
         }
         self.active_view = view;
         self.navigation.update(cx, |navigation, _| {
@@ -1546,7 +1549,7 @@ impl AppModel {
                 }
             }
             AppView::Logs => self.refresh_logs(cx),
-            AppView::Home => self.refresh_home_stats(false, cx),
+            AppView::Home => self.open_home(cx),
             _ => {}
         }
         self.sync_viewing_execution(cx);
@@ -1669,38 +1672,11 @@ impl AppModel {
             .as_ref()
             .map(ToString::to_string);
         let message = message.into();
-        if matches!(kind, HeaderNoticeKind::Warning | HeaderNoticeKind::Error) {
-            let target = action.as_ref().map(|action| {
-                FlowTarget::PulsationSection(
-                    action.pulsation_id.clone(),
-                    PulsationDetailSection::Review,
-                )
-            });
-            self.record_activity(ActivityKind::Notice, message.clone(), target, true);
-        }
         self.notifications.queue.set_project(project);
         self.notifications
             .queue
             .push_actionable(kind, message, action);
         cx.notify();
-    }
-
-    /// Appends one line to Home's activity feed. Callers pass a finished milestone, never a
-    /// delta; the feed is what the developer reads after looking away for a minute.
-    pub(crate) fn record_activity(
-        &mut self,
-        kind: ActivityKind,
-        summary: impl Into<SharedString>,
-        target: Option<FlowTarget>,
-        attention: bool,
-    ) {
-        self.activity.push(ActivityEntry {
-            at: std::time::SystemTime::now(),
-            kind,
-            summary: summary.into(),
-            target,
-            attention,
-        });
     }
 
     pub fn choose_workspace(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1741,6 +1717,7 @@ impl AppModel {
     pub(crate) fn open_selected_workspace(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.canvas_can_leave(cx) {
             self.pending_canvas_workspace = Some(path);
+            self.give_the_trip_up(cx);
             self.status = "Saving the drawing before changing projects…".into();
             self.select_view(AppView::Canvas, cx);
             return;
@@ -2346,67 +2323,20 @@ impl AppModel {
             .iter()
             .map(|pulsation| (pulsation.id.clone(), (pulsation.status, pulsation.stage)))
             .collect();
-        let transitions: Vec<(
-            String,
-            String,
-            PulsationStatus,
-            PulsationStage,
-            Option<String>,
-        )> = if previous_statuses.is_empty() {
-            Vec::new()
-        } else {
-            snapshot
-                .pulsations
-                .iter()
-                .filter(|pulsation| {
-                    previous_statuses
-                        .get(&pulsation.id)
-                        .is_some_and(|(status, stage)| {
-                            *status != pulsation.status || *stage != pulsation.stage
-                        })
-                })
-                .map(|pulsation| {
-                    (
-                        pulsation.id.clone(),
-                        pulsation.feature_name.clone(),
-                        pulsation.status,
-                        pulsation.stage,
-                        pulsation.terminal_reason.clone(),
-                    )
-                })
-                .collect()
-        };
+        let reached_checkpoint = snapshot.pulsations.iter().any(|pulsation| {
+            pulsation.status == PulsationStatus::Checkpoint
+                && previous_statuses
+                    .get(&pulsation.id)
+                    .is_some_and(|(status, stage)| {
+                        *status != pulsation.status || *stage != pulsation.stage
+                    })
+        });
         let active_id = self.pulsations.update(cx, |pulsations, _| {
             pulsations.apply_snapshot(project_id, snapshot, preferred_id)
         });
-        if transitions
-            .iter()
-            .any(|(_, _, status, _, _)| *status == PulsationStatus::Checkpoint)
-            && self.active_view != AppView::Agents
-        {
+        if reached_checkpoint && self.active_view != AppView::Agents {
             // A checkpoint may be a CLI fallback, which only the agents snapshot carries.
             self.refresh_agents_quiet(cx);
-        }
-        for (id, feature, status, stage, terminal_reason) in transitions {
-            let section = match status {
-                PulsationStatus::Checkpoint => PulsationDetailSection::Review,
-                PulsationStatus::Done => PulsationDetailSection::Artifacts,
-                _ => PulsationDetailSection::Overview,
-            };
-            self.record_activity(
-                ActivityKind::Pulsation,
-                format!(
-                    "{} · {} · {}",
-                    feature.trim(),
-                    crate::pipeline_status::step_label(stage),
-                    crate::pulsations::status_label(status, terminal_reason.as_deref())
-                ),
-                Some(FlowTarget::PulsationSection(id, section)),
-                matches!(
-                    status,
-                    PulsationStatus::Failed | PulsationStatus::Checkpoint
-                ),
-            );
         }
         let current_failure = &self.pulsations.read(cx).failure.checkpoint;
         if previous_failure
@@ -7669,12 +7599,6 @@ impl AppModel {
             )
         };
         self.push_header_notice(kind, format!("{summary} — {diagnostic}"), cx);
-        self.record_activity(
-            ActivityKind::Agent,
-            summary,
-            Some(FlowTarget::AgentFallback(role)),
-            true,
-        );
     }
 
     /// "Update & validate CLI": lets the CLI launch (Gemini updates itself on launch), probes the
@@ -7730,16 +7654,6 @@ impl AppModel {
                                 cx,
                             );
                         }
-                        model.record_activity(
-                            ActivityKind::Agent,
-                            if validated {
-                                format!("{label} v{version} validated · pulsation resumed")
-                            } else {
-                                format!("{label} v{version} failed validation")
-                            },
-                            Some(FlowTarget::View(AppView::Agents)),
-                            !validated,
-                        );
                         model.refresh_agents(cx);
                         model.refresh_pulsations(cx);
                         model.schedule_agents_notice_dismiss(cx);
@@ -9157,6 +9071,19 @@ impl AppModel {
                 .await;
             let _ = this.update(cx, |model, cx| {
                 model.finish_workspace_restore(restored, cx);
+                // The app opens on its front page (`N234`); the place it was left at is one of
+                // the next steps there.
+                if model.active_view != AppView::Home {
+                    model.select_view(AppView::Home, cx);
+                } else {
+                    model.open_home(cx);
+                }
+                if !model.projects_sidebar.user_toggled {
+                    model.projects_sidebar.open =
+                        crate::projects_sidebar::ProjectsSidebar::default_open_for_view(
+                            AppView::Home,
+                        );
+                }
             });
         }));
     }
@@ -9175,11 +9102,13 @@ impl AppModel {
                 self.status = "Ready — select a workspace".into();
             }
             Ok(Err(error)) => {
+                self.give_the_trip_up(cx);
                 self.hydrating = false;
                 self.status = format!("Failed to restore session: {error}").into();
                 self.push_header_notice(HeaderNoticeKind::Error, error, cx);
             }
             Err(error) => {
+                self.give_the_trip_up(cx);
                 self.hydrating = false;
                 self.status = format!("Restore worker failed: {error}").into();
                 self.push_header_notice(
@@ -9246,7 +9175,6 @@ impl AppModel {
         self.agent_dock = crate::agent_dock::AgentDock::restore(
             session.and_then(|value| value.agent_dock.as_ref()),
         );
-        self.activity.clear();
         self.workspace.update(cx, |workspace, cx| {
             workspace.project_id = Some(restored.project_id.clone().into());
             workspace.root_path = Some(restored.root_path.clone().into());
@@ -9315,6 +9243,8 @@ impl AppModel {
         self.reset_pipelines_v4_for_project_switch(cx);
         self.apply_pending_sidebar_session(&restored.project_id, cx);
         self.arrive_at_visit(&restored.project_id, cx);
+        self.recall_place_for_home(&restored.project_id);
+        self.home_project_opened(&restored.project_id, cx);
         let active_view = self.active_view;
         self.needs_resync = false;
         self.session_dirty = false;
@@ -9345,7 +9275,7 @@ impl AppModel {
                 }
             }
             AppView::Logs => self.refresh_logs(cx),
-            AppView::Home => self.refresh_home_stats(true, cx),
+            AppView::Home => self.open_home(cx),
             AppView::Pulsations => self.open_pulsations_screen(cx),
             _ => {}
         }
@@ -9492,6 +9422,7 @@ impl AppModel {
 
     fn flush_pending_session(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let companion = self.flush_companion_for_shutdown(cx);
+        self.close_home(cx);
         if let Some(backend) = &self.pulsations_backend {
             backend.set_viewing_execution(None);
         }
@@ -9666,25 +9597,6 @@ impl AppModel {
             return;
         }
         if let AppEvent::ModelPull(event) = event {
-            match &event {
-                ModelPullEvent::Completed { model } => self.record_activity(
-                    ActivityKind::Indexing,
-                    format!("Embedding model {model} ready"),
-                    Some(FlowTarget::Settings(
-                        crate::settings::SettingsPage::Embeddings,
-                    )),
-                    false,
-                ),
-                ModelPullEvent::Failed { model, error } => self.record_activity(
-                    ActivityKind::Indexing,
-                    format!("Embedding model {model} failed: {error}"),
-                    Some(FlowTarget::Settings(
-                        crate::settings::SettingsPage::Embeddings,
-                    )),
-                    true,
-                ),
-                ModelPullEvent::Started { .. } | ModelPullEvent::Progress { .. } => {}
-            }
             self.model_pull_status = Some(event);
             cx.notify();
             return;
@@ -9719,22 +9631,6 @@ impl AppModel {
                     .as_ref()
                     .is_some_and(|p| p.as_ref() == event.project_id)
                 {
-                    self.activity.push_coalesced(
-                        ActivityEntry {
-                            at: std::time::SystemTime::now(),
-                            kind: ActivityKind::Forge,
-                            summary: if event.feature_id.is_some() {
-                                "Forge feature updated".into()
-                            } else {
-                                "Forge backlog updated".into()
-                            },
-                            target: Some(FlowTarget::ForgeSection(
-                                crate::forge::ForgeSection::Backlog,
-                            )),
-                            attention: false,
-                        },
-                        ACTIVITY_COALESCE_WINDOW,
-                    );
                     self.refresh_forge(cx);
                 }
             }
@@ -9780,16 +9676,6 @@ impl AppModel {
                 }
             }
             AppEvent::WorkspaceChanged(event) => {
-                self.activity.push_coalesced(
-                    ActivityEntry {
-                        at: std::time::SystemTime::now(),
-                        kind: ActivityKind::Workspace,
-                        summary: format!("{} {}", event.relative_path, event.kind).into(),
-                        target: Some(FlowTarget::View(AppView::Workspace)),
-                        attention: false,
-                    },
-                    ACTIVITY_COALESCE_WINDOW,
-                );
                 self.logs.update(cx, |logs, _| {
                     logs.record_workspace(event.clone());
                 });
@@ -9810,31 +9696,6 @@ impl AppModel {
                     ikore_core::llm::LlmStreamEvent::RouteFailed { .. }
                         | ikore_core::llm::LlmStreamEvent::AttemptFailed { .. }
                 );
-                match &envelope.event {
-                    ikore_core::llm::LlmStreamEvent::RouteCompleted { model, .. } => {
-                        let stage = envelope
-                            .context
-                            .as_ref()
-                            .map(|context| context.stage.clone())
-                            .filter(|stage| !stage.is_empty())
-                            .unwrap_or_else(|| "LLM".to_string());
-                        self.record_activity(
-                            ActivityKind::Agent,
-                            format!("{stage} · {model} completed"),
-                            Some(FlowTarget::View(AppView::Logs)),
-                            false,
-                        );
-                    }
-                    ikore_core::llm::LlmStreamEvent::RouteFailed { error_code, .. } => {
-                        self.record_activity(
-                            ActivityKind::Agent,
-                            format!("LLM route failed ({error_code})"),
-                            Some(FlowTarget::View(AppView::Logs)),
-                            true,
-                        );
-                    }
-                    _ => {}
-                }
                 let agents_gap = self
                     .agents
                     .update(cx, |agents, _| agents.record_llm(&envelope));
@@ -9865,22 +9726,6 @@ impl AppModel {
                 }
                 let terminal = envelope.run.status.is_terminal()
                     || envelope.run.status == TerminalRunStatus::AwaitingFallback;
-                if terminal {
-                    let agent = match (envelope.run.agent_role, &envelope.run.slot) {
-                        (Some(role), _) => ikore_core::terminals::canonical_agent(role).name,
-                        (None, ikore_core::terminals::SessionSlot::Automation { .. }) => {
-                            "Pipeline step"
-                        }
-                        (None, _) => "Free-form agent",
-                    };
-                    let status = envelope.run.status;
-                    self.record_activity(
-                        ActivityKind::Agent,
-                        format!("{agent} · {}", crate::agents_view::run_status(status)),
-                        Some(FlowTarget::View(AppView::Agents)),
-                        !matches!(status, TerminalRunStatus::Completed),
-                    );
-                }
                 // The dock learns of the run: its tab, and whether it follows it.
                 self.note_agent_dock_run(&envelope, cx);
                 let gap = self
@@ -9900,27 +9745,6 @@ impl AppModel {
                 }
             }
             AppEvent::Chat(envelope) => {
-                match envelope.kind {
-                    ikore_core::chat_service::ChatEventKind::TurnCompleted => self.record_activity(
-                        ActivityKind::Chat,
-                        "Companion replied",
-                        Some(FlowTarget::View(AppView::Chat)),
-                        false,
-                    ),
-                    ikore_core::chat_service::ChatEventKind::TurnFailed => self.record_activity(
-                        ActivityKind::Chat,
-                        "Companion turn failed",
-                        Some(FlowTarget::View(AppView::Chat)),
-                        true,
-                    ),
-                    ikore_core::chat_service::ChatEventKind::TurnCancelled => self.record_activity(
-                        ActivityKind::Chat,
-                        "Companion turn cancelled",
-                        Some(FlowTarget::View(AppView::Chat)),
-                        false,
-                    ),
-                    _ => {}
-                }
                 let replied = matches!(
                     envelope.kind,
                     ikore_core::chat_service::ChatEventKind::TurnCompleted

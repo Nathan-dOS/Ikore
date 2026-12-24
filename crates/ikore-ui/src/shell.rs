@@ -309,6 +309,14 @@ impl AppModel {
         if self.end_visit(cx) {
             return true;
         }
+        // Where the Home left the developer, one step goes back to it (`N238`).
+        if self.is_where_home_led() {
+            self.dispatch_ui_command(UiCommand::BackToHome, "shell-escape", window, cx);
+            return true;
+        }
+        if self.active_view() == AppView::Home && self.home_escape(cx) {
+            return true;
+        }
         // 2b. Zoom out of zoomed-in pipeline/drawing back to Pipelines overview (`N175`)
         if self.active_view() == AppView::Agents
             && self.pipelines_v4.active_tab == crate::pipelines_v4::PipelinesTab::Canvas
@@ -613,7 +621,16 @@ impl Render for AppModel {
                     model.cycle_current_section(1, cx);
                 }
             }))
+            .capture_key_up(cx.listener(|model, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    model.shell_motion.primary_down = None;
+                }
+            }))
             .on_action(cx.listener(|model, _: &RunPrimaryFlowStep, window, cx| {
+                // Held down, it would answer the next thing before it was read.
+                if !model.shell_motion.presses_primary(Instant::now()) {
+                    return;
+                }
                 // What lies over the screen has its own answers: the ones under it stay put.
                 if model.settings_modal.open
                     || model.command_palette.open
@@ -627,6 +644,10 @@ impl Render for AppModel {
                         model.canvas.focus.focus(window);
                     }
                     cx.stop_propagation();
+                    return;
+                }
+                if model.active_view() == AppView::Home {
+                    model.home_primary(window, cx);
                     return;
                 }
                 if let Some(step) = crate::flow::next_steps(model, cx).into_iter().next() {
@@ -728,6 +749,16 @@ impl Render for AppModel {
                                             .bg(theme::surface())
                                             .overflow_hidden()
                                             .opacity(transition_opacity)
+                                            .child({
+                                                // What a trip from the Home grows to.
+                                                let frame = self.home_v4.frame.clone();
+                                                gpui::canvas(
+                                                    move |bounds, _, _| frame.set(bounds),
+                                                    |_, _, _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0()
+                                            })
                                             .child(
                                                 div()
                                                     .relative()
@@ -773,6 +804,7 @@ impl Render for AppModel {
             )
             .child(status_bar(self, badges, cx))
             .child(self.notification_overlay(window, cx))
+            .children(crate::home_v4::trip::overlay(self, window, cx))
             .child(crate::companion_dock_view::dock(self, window, cx))
             .children(
                 crate::companion_flight::overlay(self, window)
@@ -823,6 +855,8 @@ fn top_breadcrumb_line(
     let sub_item = active_sub_item_label(model, active, cx);
     let companion = active == AppView::Chat;
     let pulsations = active == AppView::Pulsations;
+    // The Home looks at every project: its filter takes the place of the open one.
+    let home = active == AppView::Home;
     let has_sub_item = sub_item.is_some();
     // The pulse a run belongs to, on the way back from inside it.
     let outer_place = pulsations
@@ -935,7 +969,10 @@ fn top_breadcrumb_line(
                         })
                 }))
                 .when(companion, |row| row.child(companion_scope_chip(model, cx)))
-                .when(!companion, |row| {
+                .when(home, |row| {
+                    row.child(crate::home_v4::view::project_filter(model, cx))
+                })
+                .when(!companion && !home, |row| {
                     row.child(
                         div()
                             .id("topline-project")
@@ -963,7 +1000,9 @@ fn top_breadcrumb_line(
                         .child(crate::pulsations_v4::view::branch_filter(model, cx))
                 })
                 .when_some(
-                    branch_info.clone().filter(|_| !companion && !pulsations),
+                    branch_info
+                        .clone()
+                        .filter(|_| !companion && !pulsations && !home),
                     |row, (branch_name, readonly)| {
                         let branch_ink = if readonly {
                             theme::accent()
@@ -1138,7 +1177,10 @@ fn top_breadcrumb_line(
                 .when(pulsations, |right| {
                     right.child(crate::pulsations_v4::view::search(model, cx))
                 })
-                .when(!companion && !pulsations, |right| {
+                .when(home, |right| {
+                    right.child(crate::home_v4::view::search(model, cx))
+                })
+                .when(!companion && !pulsations && !home, |right| {
                     right.child(crate::widgets::small_icon_button(
                         "topline-search",
                         Icon::Search,
@@ -1157,7 +1199,7 @@ fn top_breadcrumb_line(
                 })
                 // `N211`: "Show panel" lives on the top breadcrumb line ONLY while the right panel
                 // is hidden (and on views that host the work panel), keeping zero duplicate buttons.
-                .when(!right_panel_open && active != AppView::Home, |right| {
+                .when(!right_panel_open, |right| {
                     right.child(
                         div()
                             .id("topline-show-panel")
@@ -1328,7 +1370,7 @@ fn companion_search(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement 
         .into_any_element()
 }
 
-fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App) -> Option<String> {
+pub(crate) fn active_sub_item_label(model: &AppModel, active: AppView, cx: &App) -> Option<String> {
     match active {
         AppView::Chat => model
             .companion_tab_conversation(cx)
@@ -2046,7 +2088,7 @@ fn content_panel(
     cx: &mut Context<AppModel>,
 ) -> AnyElement {
     match active {
-        AppView::Home | AppView::Settings => crate::home_view::home_panel(model, window, cx),
+        AppView::Home | AppView::Settings => crate::home_v4::view::home_panel(model, window, cx),
         AppView::Forge => crate::forge_view::forge_panel(model, cx),
         AppView::Workspace => workspace_content_panel(model, cx).into_any_element(),
         AppView::Pulsations => pulsations_screen(model, window, cx),

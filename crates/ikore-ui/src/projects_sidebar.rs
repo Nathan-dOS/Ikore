@@ -1360,6 +1360,7 @@ impl AppModel {
                 }
                 model.follow_pipelines_v4(runs_moved, cx);
                 model.follow_pulse_history(runs_moved, cx);
+                model.follow_home(runs_moved, cx);
                 if changed {
                     cx.notify();
                 }

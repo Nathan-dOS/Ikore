@@ -26,7 +26,6 @@ use crate::pipelines_v4::world::{Camera, Point2};
 use crate::pulsations::PulsationDetailSection;
 use crate::text_input::NativeTextInput;
 
-pub(crate) mod compact;
 pub(crate) mod demo;
 pub(crate) mod demo_review;
 pub(crate) mod grid;

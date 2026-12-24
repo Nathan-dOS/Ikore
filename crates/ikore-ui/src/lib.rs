@@ -1,7 +1,6 @@
 // A UI consome temporariamente os DTOs de erro por valor do contrato compartilhado.
 #![allow(clippy::result_large_err)]
 
-mod activity;
 mod agent_console;
 mod agent_dock;
 mod agent_dock_view;
@@ -48,9 +47,11 @@ mod forge;
 mod forge_view;
 mod git_settings_ui;
 mod hitl;
-mod home_charts;
-mod home_stats;
-mod home_view;
+mod home_v4;
+#[cfg(test)]
+mod home_v4_core_tests;
+#[cfg(test)]
+mod home_v4_tests;
 mod host_dialog;
 pub use host_dialog::open_history_reader;
 mod icons;
@@ -74,6 +75,7 @@ mod performance;
 mod performance_agent_dock;
 mod performance_agents_canvas;
 mod performance_companion;
+mod performance_home;
 mod performance_pipelines_v4;
 mod performance_pulsations;
 mod performance_review;

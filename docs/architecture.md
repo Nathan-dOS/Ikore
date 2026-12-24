@@ -411,6 +411,34 @@ counted, not asked of a model. The review, the preparation, the artifacts and th
 report of a pulsation are the panels the app already had, under the drawing of
 its run.
 
+## The front page of every project
+
+The app opens on the Home. The core reads it at once for every project that is
+not archived, in
+[home_reading](../crates/ikore-core/src/orchestration/home_reading.rs): the same
+history of runs as `Pulsations`, the files each run left different, the tokens
+of each day of the developer and the branch, which is read from the `HEAD` file
+so no Git process starts. A project that cannot be read keeps what it had on
+screen and never hides the others.
+
+The queue is not a copy: it is the one of "What waits for the developer", with
+the same answers and commands as the card, so an answer counts once wherever it
+is given. Over the Home, the counter of the header leads to that queue instead
+of opening the card.
+
+Everything else is worked out by the interface
+([story](../crates/ikore-ui/src/home_v4/story.rs)) from the times the host
+recorded: what happened since the developer left, the numbers of the week, the
+next run that should stop for them. No model writes any of it. The app keeps one
+small preference with when the Home was last seen, what was opened since and
+what was answered today. An absence of 30 minutes or more begins a new "since
+you left".
+
+Going somewhere is a trip ([trip](../crates/ikore-ui/src/home_v4/trip.rs)): what
+was clicked grows into the screen, and `Esc` folds the screen into it again. If
+the thing is of another project, that project opens on the way; if it does not
+open, the trip is given up and the Home stays.
+
 ## The Companion across projects
 
 The Companion tab lists the conversations of every project and reads them all,

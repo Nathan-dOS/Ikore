@@ -278,7 +278,7 @@ pub(crate) fn day_start(at: Ms) -> Ms {
     midnight(day, at)
 }
 
-fn midnight(day: chrono::NaiveDate, fallback: Ms) -> Ms {
+pub(crate) fn midnight(day: chrono::NaiveDate, fallback: Ms) -> Ms {
     Local
         .from_local_datetime(&day.and_time(NaiveTime::MIN))
         .earliest()

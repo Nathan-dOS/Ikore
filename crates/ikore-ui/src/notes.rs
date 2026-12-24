@@ -7,8 +7,6 @@
 //! triggers the refresh that shows the result.
 use crate::{
     AppModel, AppView,
-    activity::ActivityKind,
-    flow::FlowTarget,
     session::HeaderNoticeKind,
     text_input::{NativeTextInput, Submit},
 };
@@ -476,7 +474,6 @@ impl AppModel {
             .collect::<Vec<_>>();
         let watching = self.active_view() == AppView::Notes;
         for (status, revision, title) in finished {
-            let target = Some(FlowTarget::View(AppView::Notes));
             match status {
                 NoteStatus::Ready => {
                     let line = if revision <= 2 {
@@ -484,14 +481,11 @@ impl AppModel {
                     } else {
                         format!("Note updated: {title}")
                     };
-                    self.record_activity(ActivityKind::Notes, line.clone(), target, false);
                     if !watching {
                         self.push_header_notice(HeaderNoticeKind::Notice, line, cx);
                     }
                 }
                 NoteStatus::Failed => {
-                    let line = format!("The Notes Scribe could not structure: {title}");
-                    self.record_activity(ActivityKind::Notes, line, target, true);
                     if !watching {
                         self.push_header_notice(
                             HeaderNoticeKind::Warning,
@@ -644,24 +638,16 @@ mod tests {
                 ("b".to_string(), "t2".to_string()),
             ]);
             model.report_finished_notes(&before, cx);
-            let lines = model
-                .activity
-                .recent(10)
-                .map(|entry| (entry.summary.to_string(), entry.attention))
-                .collect::<Vec<_>>();
-            assert!(lines.contains(&("Note ready: Dark mode contrast".to_string(), false)));
-            assert!(lines.contains(&(
-                "The Notes Scribe could not structure: raw words for b".to_string(),
-                true
-            )));
-            assert!(
-                model.current_notice().is_some(),
-                "away from Notes, a notice shows"
+            let told = model.notifications.queue.unread();
+            assert_eq!(
+                told, 2,
+                "away from Notes, one that is ready and one that failed"
             );
+            assert!(model.current_notice().is_some());
             model.report_finished_notes(&HashMap::new(), cx);
             assert_eq!(
-                model.activity.recent(10).count(),
-                lines.len(),
+                model.notifications.queue.unread(),
+                told,
                 "nothing new finished"
             );
         });

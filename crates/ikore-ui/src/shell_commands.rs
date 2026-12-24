@@ -213,12 +213,22 @@ pub(crate) struct ShellMotionState {
     /// Last time the right panel transitioned to collapsed, driving the `260 ms` reveal of
     /// the top-line "Show panel" button (`N211`).
     pub(crate) panel_collapsed_at: Option<Instant>,
+    /// The last primary step by its key, until the key goes up: a key held down is one step.
+    pub(crate) primary_down: Option<Instant>,
     /// Monotonic command sequence counter for [`UiCommandReceipt`].
     pub(crate) command_seq: u64,
 }
 
 impl ShellMotionState {
     pub(crate) const G_CHORD_TIMEOUT: Duration = Duration::from_millis(900);
+    /// The longest a held key takes to repeat. Past it, the key went up in another window.
+    const HELD: Duration = Duration::from_millis(1_200);
+
+    /// The key of the primary step went down at `now`. False when it only repeats.
+    pub(crate) fn presses_primary(&mut self, now: Instant) -> bool {
+        let before = self.primary_down.replace(now);
+        before.is_none_or(|before| now.saturating_duration_since(before) >= Self::HELD)
+    }
 
     pub(crate) fn start_rail_slide(&mut self, from_index: usize, to_index: usize) {
         if from_index == to_index {
@@ -358,8 +368,7 @@ impl AppModel {
                 (true, format!("Zoomed from Home to {}", view.short_label()))
             }
             UiCommand::BackToHome => {
-                self.shell_motion.start_home_zoom_out();
-                self.select_view(AppView::Home, cx);
+                self.back_to_home(cx);
                 (true, "Returned to Home".into())
             }
             UiCommand::OpenCommandPalette => {
@@ -417,6 +426,14 @@ impl AppModel {
             UiCommand::ToggleAgentDock => {
                 self.toggle_agent_dock(AppModel::shell_body_height(window), cx);
                 (true, "Toggled agent terminal dock".into())
+            }
+            UiCommand::NextNeedsYou if self.home_has_the_queue() => {
+                self.show_home_queue(true, cx);
+                (true, "Opened the next of the queue".into())
+            }
+            UiCommand::ToggleNeedsYou if self.home_has_the_queue() => {
+                self.show_home_queue(false, cx);
+                (true, "Went to what needs you".into())
             }
             UiCommand::NextNeedsYou => {
                 let jumped = self.jump_to_next_needs_you(window, cx);
@@ -507,8 +524,7 @@ impl AppModel {
                 (true, format!("Zoomed from Home to {}", view.short_label()))
             }
             UiCommand::BackToHome => {
-                self.shell_motion.start_home_zoom_out();
-                self.select_view(AppView::Home, cx);
+                self.back_to_home(cx);
                 (true, "Returned to Home".into())
             }
             UiCommand::ToggleTheme => {

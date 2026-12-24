@@ -2105,31 +2105,27 @@ fn home_is_the_default_view_and_its_primary_step_runs_the_flow(cx: &mut TestAppC
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Home);
         let center = visual.debug_bounds("shell-center").unwrap();
-        let hero = visual.debug_bounds("home-hero").unwrap();
-        assert!(hero.left() >= center.left() && hero.right() <= center.right());
-        assert!(hero.top() >= center.top());
-        assert!(visual.debug_bounds("home-hero-title").is_some());
-        let pipeline = visual.debug_bounds("home-pipeline").unwrap();
-        assert!(pipeline.left() >= hero.left() && pipeline.right() <= hero.right());
-        assert!(
-            visual
-                .debug_bounds("home-pipeline-stage-specification")
-                .is_some()
-        );
+        let queue = visual.debug_bounds("home-queue").unwrap();
+        assert!(queue.left() >= center.left() && queue.right() <= center.right());
+        assert!(queue.top() >= center.top());
         let step = visual.debug_bounds("home-next-step").unwrap();
-        assert!(step.top() >= hero.bottom());
-        assert!(step.right() <= center.right());
-        // Home is the unfolded context; the rail's collapse toggle has nothing to fold here.
-        assert!(visual.debug_bounds("context-rail").is_none());
+        assert!(step.top() >= queue.top() && step.right() <= queue.right());
+        // The panel of the Home is there whenever the window has room for it (`R77`).
+        if width > 960.0 {
+            assert!(visual.debug_bounds("context-rail").is_some());
+        }
     }
     // The fixture's pulsation is Planning, so the primary step is "Follow pipeline".
     click(visual, "home-next-step");
+    // The step grows into the screen it leads to (`N238`).
+    visual.executor().advance_clock(crate::motion::HOME_ZOOM_IN);
+    visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |model, _| model.active_view()),
         AppView::Pulsations
     );
 
-    // Without a project the hero gives way to a single call to action.
+    // Without a project there is a single thing to do.
     let (_, fresh) = cx.add_window_view(|_, cx| {
         let model = fixture(cx);
         model
@@ -2138,7 +2134,7 @@ fn home_is_the_default_view_and_its_primary_step_runs_the_flow(cx: &mut TestAppC
         model
     });
     assert!(fresh.debug_bounds("home-open-project").is_some());
-    assert!(fresh.debug_bounds("home-hero").is_none());
+    assert!(fresh.debug_bounds("home-queue").is_none());
 }
 
 fn leak(selector: String) -> &'static str {
@@ -3062,7 +3058,7 @@ fn forge_headings_carry_their_explanation_in_an_info_tip(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn context_rail_is_absent_on_home_and_present_on_workbench_views(cx: &mut TestAppContext) {
+fn context_rail_is_a_card_beside_every_screen(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     // `Pulsations` has a panel of its own (`N204`), measured in `pulsations_v4_tests.rs`.
@@ -3100,10 +3096,11 @@ fn context_rail_is_absent_on_home_and_present_on_workbench_views(cx: &mut TestAp
         let code = visual.debug_bounds("rail-pipeline-stage-code").unwrap();
         assert!(code.top() > spec.bottom(), "{view:?}");
     }
-    // Last, because `assert_absent` opens a second window: a split-pane view rendered in two
-    // windows of different widths re-measures itself forever (see `split_pane`'s canvas).
+    // The Home has a panel of its own in the same place (`N181`, `R77`).
     select(&model, visual, AppView::Home);
-    assert_absent(&model, visual, "context-rail");
+    let rail = visual.debug_bounds("context-rail").unwrap();
+    assert_eq!(rail.right(), px(1432.0));
+    assert!(visual.debug_bounds("home-panel").is_some());
 }
 
 #[gpui::test]
@@ -3189,168 +3186,6 @@ fn context_rail_quick_action_runs_the_primary_step(cx: &mut TestAppContext) {
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Pulsations
     );
-}
-
-#[gpui::test]
-fn home_waiting_list_jumps_to_review_for_a_checkpoint(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Home);
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    assert!(waiting.size.width > px(0.0));
-    assert!(visual.debug_bounds("home-waiting-hitl").is_none());
-    model.update(visual, |m, cx| {
-        m.pulsations.update(cx, |pulsations, _| {
-            pulsations.awaiting_hitl = 1;
-            pulsations.awaiting_failure = 2;
-        });
-        cx.notify();
-    });
-    visual.run_until_parked();
-    let hitl = visual.debug_bounds("home-waiting-hitl").unwrap();
-    let failures = visual.debug_bounds("home-waiting-failures").unwrap();
-    assert!(hitl.top() >= waiting.top());
-    assert!(failures.top() >= hitl.bottom());
-    click(visual, "home-waiting-hitl");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Pulsations
-    );
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.pulsations.read(cx).detail_section),
-        PulsationDetailSection::Review
-    );
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.pulsations.read(cx).active_id()),
-        Some("pulse-a".to_string())
-    );
-}
-
-#[gpui::test]
-fn home_activity_lists_recent_events_newest_first(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Home);
-    let activity = visual.debug_bounds("home-activity").unwrap();
-    assert!(activity.size.width > px(0.0));
-    assert!(visual.debug_bounds("home-activity-0").is_none());
-    model.update(visual, |m, cx| {
-        m.record_activity(
-            crate::activity::ActivityKind::Workspace,
-            "src/a.rs changed",
-            Some(crate::flow::FlowTarget::View(AppView::Workspace)),
-            false,
-        );
-        m.record_activity(
-            crate::activity::ActivityKind::Agent,
-            "BackendAgent · Failed",
-            Some(crate::flow::FlowTarget::View(AppView::Agents)),
-            true,
-        );
-        m.record_activity(
-            crate::activity::ActivityKind::Notice,
-            "Provider cooldown",
-            None,
-            true,
-        );
-        cx.notify();
-    });
-    visual.run_until_parked();
-    let first = visual.debug_bounds("home-activity-0").unwrap();
-    let second = visual.debug_bounds("home-activity-1").unwrap();
-    let third = visual.debug_bounds("home-activity-2").unwrap();
-    assert!(first.top() >= activity.top());
-    assert!(second.top() >= first.bottom());
-    assert!(third.top() >= second.bottom());
-    // Entry 1 is the agent failure (newest first): clicking it opens Agents.
-    click(visual, "home-activity-1");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Agents
-    );
-    select(&model, visual, AppView::Home);
-    click(visual, "home-open-logs");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Logs
-    );
-}
-
-#[gpui::test]
-fn home_stacks_its_cards_at_the_minimum_width(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(960.0), px(640.0)));
-    select(&model, visual, AppView::Home);
-    let hero = visual.debug_bounds("home-hero").unwrap();
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    let health = visual.debug_bounds("home-health").unwrap();
-    let activity = visual.debug_bounds("home-activity").unwrap();
-    assert!(waiting.top() >= hero.bottom());
-    assert!(
-        health.top() >= waiting.bottom(),
-        "{health:?} vs {waiting:?}"
-    );
-    assert!(
-        activity.top() >= health.bottom(),
-        "{activity:?} vs {health:?}"
-    );
-    assert!(activity.right() <= px(960.0));
-
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    visual.run_until_parked();
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    let health = visual.debug_bounds("home-health").unwrap();
-    let activity = visual.debug_bounds("home-activity").unwrap();
-    assert_eq!(waiting.top(), health.top());
-    assert_eq!(health.top(), activity.top());
-    assert!(health.left() >= waiting.right());
-    assert!(activity.left() >= health.right());
-}
-
-#[gpui::test]
-fn pulsation_status_transitions_feed_the_activity_list(cx: &mut TestAppContext) {
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    visual.simulate_resize(size(px(1440.0), px(900.0)));
-    select(&model, visual, AppView::Home);
-    assert!(model.read_with(visual, |m, _| m.activity.is_empty()));
-    // pulse-a moves from Planning to Checkpoint: one attention line, jumping to its Review.
-    model.update(visual, |m, cx| {
-        let mut pulsations = m.pulsations.read(cx).pulsations.clone();
-        pulsations[0].status = PulsationStatus::Checkpoint;
-        pulsations[0].stage = PulsationStage::Code;
-        m.apply_pulsation_snapshot(
-            "layout-project".into(),
-            ikore_core::persistence_service::PulsationRuntimeSnapshot {
-                details: Vec::new(),
-                coordination: None,
-                main_agents_count: 0,
-                hitl_checkpoints: Vec::new(),
-                pulsations,
-                hitl_waiting_count: 0,
-                failure_checkpoints: Vec::new(),
-                verification_error_checkpoints: Vec::new(),
-                failure_waiting_count: 0,
-                background_agents_count: 0,
-                active_jobs: Vec::new(),
-                brownfield_coverage: None,
-                quota_waits: Vec::new(),
-                cli_alerts: Vec::new(),
-            },
-            None,
-            cx,
-        );
-    });
-    visual.run_until_parked();
-    let lines: Vec<String> = model.read_with(visual, |m, _| {
-        m.activity
-            .recent(5)
-            .map(|entry| entry.summary.to_string())
-            .collect()
-    });
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("Layout regression"), "{lines:?}");
-    assert!(lines[0].contains("Code"), "{lines:?}");
-    assert!(visual.debug_bounds("home-activity-0").is_some());
 }
 
 #[gpui::test]
@@ -3462,14 +3297,16 @@ fn an_unvalidated_cli_fallback_offers_validate_switch_or_abort_and_a_flow_step(
     });
     visual.run_until_parked();
 
-    // Home and the context rail surface the decision as the primary step and a waiting row.
+    // Home and the context rail surface the decision as the primary step.
     select(&model, visual, AppView::Home);
     assert!(visual.debug_bounds("home-next-step").is_some());
     let steps = model.read_with(visual, crate::flow::next_steps);
     assert_eq!(steps[0].id, "flow-cli-fallback");
     assert_eq!(steps[0].label.as_ref(), "Validate updated CLI");
-    assert!(visual.debug_bounds("home-waiting-fallbacks").is_some());
     click(visual, "home-next-step");
+    // The step grows into the screen it leads to (`N238`).
+    visual.executor().advance_clock(crate::motion::HOME_ZOOM_IN);
+    visual.run_until_parked();
     assert_eq!(
         model.read_with(visual, |m, _| m.active_view()),
         AppView::Agents
@@ -3509,7 +3346,7 @@ fn an_unvalidated_cli_fallback_offers_validate_switch_or_abort_and_a_flow_step(
     assert!(visual.debug_bounds("fallback-api:cp-gemini").is_some());
     assert!(visual.debug_bounds("fallback-cancel:cp-gemini").is_some());
     // (No `assert_absent` here: Agents renders split panes, and a second window of another
-    // width would re-measure them forever — see `context_rail_is_absent_on_home_...`.)
+    // width would re-measure them forever — see `split_pane`'s canvas.)
 }
 
 /// Feature 25, M1 (criterion 1): the Agents page is a canvas. The default box
@@ -6720,183 +6557,6 @@ fn sky_embeddings_settings_hides_legacy_retrieval_and_shows_read_only_pinned_mod
             "legacy control {removed} must be absent from Sky embeddings settings"
         );
     }
-}
-
-/// An RFC 3339 timestamp `minutes` before now (the dashboard reads the last seven days).
-fn minutes_ago(minutes: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339()
-}
-
-fn layout_run(
-    role: AgentRole,
-    id: &str,
-    started_minutes_ago: i64,
-    took_minutes: i64,
-    pulsation: Option<&str>,
-) -> ikore_core::terminals::TerminalRun {
-    use ikore_core::terminals::{ExecutionOrigin, SessionSlot, TerminalRun, TerminalRunStatus};
-    TerminalRun {
-        id: id.into(),
-        project_id: "layout-project".into(),
-        slot: SessionSlot::Canonical { agent_role: role },
-        slot_id: format!("canonical:layout-project:{}", role.as_str()),
-        agent_role: Some(role),
-        origin: ExecutionOrigin::Pipeline,
-        execution_mode: AgentExecutionMode::CliProcess,
-        backend: Some(CliBackend::Codex),
-        model: None,
-        requested_model_profile: None,
-        model_source: CliModelSelectionSource::Default,
-        observed_model: None,
-        native_session_id: None,
-        pulsation_id: pulsation.map(Into::into),
-        job_id: None,
-        agent_run_id: None,
-        llm_execution_id: None,
-        status: TerminalRunStatus::Completed,
-        exit_code: Some(0),
-        error_code: None,
-        error_message: None,
-        created_at: minutes_ago(started_minutes_ago),
-        started_at: Some(minutes_ago(started_minutes_ago)),
-        finished_at: Some(minutes_ago(started_minutes_ago - took_minutes)),
-        updated_at: minutes_ago(started_minutes_ago - took_minutes),
-        deadline_at: None,
-        termination_reason: None,
-        output_bytes: 0,
-        event_count: 0,
-        workspace_snapshot_hash: None,
-        launch_identity_sha256: None,
-        detected_cli_version: None,
-        adapter_contract_version: 1,
-        parent_run_id: None,
-        continuation_reason: None,
-        session_fingerprint: None,
-        observation_trial_id: None,
-    }
-}
-
-#[gpui::test]
-fn home_dashboard_shows_the_week_in_numbers_and_charts(cx: &mut TestAppContext) {
-    use ikore_core::usage::{ModelUsage, UsageBucket, UsageSummary, UsageTotals, UsageTransport};
-    let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
-    let today = chrono::Utc::now().date_naive();
-    model.update(visual, |m, cx| {
-        let totals = |input: i64, output: i64| UsageTotals {
-            input_tokens: Some(input),
-            output_tokens: Some(output),
-            total_tokens: Some(input + output),
-            records: 1,
-            ..Default::default()
-        };
-        m.home_stats.usage = Some(UsageSummary {
-            series: vec![
-                UsageBucket {
-                    period: (today - chrono::Duration::days(2)).to_string(),
-                    totals: totals(4_000, 1_000),
-                },
-                UsageBucket {
-                    period: today.to_string(),
-                    totals: totals(12_000, 3_000),
-                },
-            ],
-            models: vec![ModelUsage {
-                provider_id: "openai".into(),
-                model_id: "gpt-5".into(),
-                model_source: "configured".into(),
-                transport: UsageTransport::Api,
-                totals: totals(16_000, 4_000),
-            }],
-            ..Default::default()
-        });
-        m.agents.update(cx, |agents, _| {
-            let snapshot = agents.snapshot.as_mut().expect("fixture snapshot");
-            for agent in &mut snapshot.agents {
-                let role = agent.config.agent_role;
-                agent.recent_runs = vec![
-                    layout_run(
-                        role,
-                        &format!("{}-1", role.as_str()),
-                        50,
-                        4,
-                        Some("pulse-live"),
-                    ),
-                    layout_run(role, &format!("{}-2", role.as_str()), 300, 9, None),
-                ];
-            }
-        });
-        m.pulsations.update(cx, |state, _| {
-            for (id, status, created, updated) in [
-                ("pulse-done", PulsationStatus::Done, 200, 150),
-                ("pulse-live", PulsationStatus::Running, 60, 1),
-            ] {
-                state.pulsations.push(Pulsation {
-                    id: id.into(),
-                    project_id: "layout-project".into(),
-                    feature_name: format!("Dashboard {id}"),
-                    stage: PulsationStage::Code,
-                    status,
-                    terminal_reason: None,
-                    created_at: minutes_ago(created),
-                    updated_at: minutes_ago(updated),
-                });
-            }
-            state.select("pulse-live");
-        });
-        cx.notify();
-    });
-    visual.simulate_resize(size(px(1440.0), px(1600.0)));
-    select(&model, visual, AppView::Home);
-    for id in [
-        "home-kpi-tokens",
-        "home-kpi-runs",
-        "home-kpi-pulsation",
-        "home-kpi-active",
-        "home-chart-tokens",
-        "home-chart-models",
-        "home-chart-agents",
-        "home-chart-pulsations",
-        "home-active-timeline",
-        "home-agent-0",
-        "home-agent-1",
-        "home-pulsation-0",
-        "home-pulsation-1",
-    ] {
-        assert!(visual.debug_bounds(id).is_some(), "missing {id}");
-    }
-    // Headline numbers first, then what is waiting on you, then the charts two by two.
-    let kpis = visual.debug_bounds("home-kpis").unwrap();
-    let waiting = visual.debug_bounds("home-waiting").unwrap();
-    let tokens = visual.debug_bounds("home-chart-tokens").unwrap();
-    let models = visual.debug_bounds("home-chart-models").unwrap();
-    let agents = visual.debug_bounds("home-chart-agents").unwrap();
-    assert!(kpis.bottom() <= waiting.top(), "{kpis:?} {waiting:?}");
-    assert!(waiting.bottom() <= tokens.top(), "{waiting:?} {tokens:?}");
-    assert!(models.left() >= tokens.right(), "{tokens:?} {models:?}");
-    assert_eq!(models.top(), tokens.top());
-    assert!(agents.top() >= tokens.bottom());
-    // Seven day columns, oldest on the left; every card stays inside the window.
-    let first = visual.debug_bounds("home-day-0").unwrap();
-    let last = visual.debug_bounds("home-day-6").unwrap();
-    assert!(last.left() > first.right());
-    assert!(models.right() <= px(1440.0));
-    // A pulsation bar opens that pulsation (oldest first: the finished one).
-    click(visual, "home-pulsation-0");
-    assert_eq!(
-        model.read_with(visual, |m, _| m.active_view()),
-        AppView::Pulsations
-    );
-    assert_eq!(
-        model.read_with(visual, |m, cx| m.pulsations.read(cx).active_id()),
-        Some("pulse-done".to_string())
-    );
-    // Narrow windows stack the charts one per row.
-    visual.simulate_resize(size(px(960.0), px(1800.0)));
-    select(&model, visual, AppView::Home);
-    let tokens = visual.debug_bounds("home-chart-tokens").unwrap();
-    let models = visual.debug_bounds("home-chart-models").unwrap();
-    assert!(models.top() >= tokens.bottom(), "{tokens:?} {models:?}");
-    assert!(models.right() <= px(960.0));
 }
 
 #[gpui::test]

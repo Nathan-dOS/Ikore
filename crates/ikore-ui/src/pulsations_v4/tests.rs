@@ -897,44 +897,6 @@ fn approving_makes_the_pulse_grow() {
     assert_eq!(pulses.pulse_of(run).end, None, "the chain goes on");
 }
 
-// ------------------------------------------------------------------ the strip of the Home (R74)
-
-#[test]
-fn what_waits_is_stacked_on_the_strip_and_a_question_between_agents_is_not() {
-    let open = |id: &str, from: i64, kind: WaitFor| {
-        run(
-            id,
-            "build",
-            from,
-            None,
-            vec![agent(
-                "reviewer",
-                vec![turn(from, Some(from + 2), TurnEnd::Done)],
-                vec![wait(from + 2, None, kind)],
-            )],
-        )
-    };
-    let pulses = join(vec![
-        open("a", 0, WaitFor::Review),
-        open("b", 5, WaitFor::Quota),
-        open("c", 9, WaitFor::Call),
-        open("d", 12, WaitFor::Answer),
-    ]);
-    let flags = compact::flags(&pulses, at(30));
-    let told: Vec<(usize, usize, WaitFor)> = flags
-        .iter()
-        .map(|flag| (flag.run, flag.level, flag.wait))
-        .collect();
-    assert_eq!(
-        told,
-        [
-            (0, 0, WaitFor::Review),
-            (1, 1, WaitFor::Quota),
-            (3, 2, WaitFor::Answer)
-        ]
-    );
-}
-
 #[test]
 fn words_say_how_long_and_how_much() {
     assert_eq!(duration(400), "1 s");

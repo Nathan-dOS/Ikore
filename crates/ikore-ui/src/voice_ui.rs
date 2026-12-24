@@ -2,13 +2,11 @@
 //! downloads the speech model and configures push-to-talk, and the reactions
 //! to what the core reports while the developer dictates. Dictation itself
 //! runs in the core, so it works while Ikore is in the background.
-use crate::activity::ActivityKind;
-use crate::flow::FlowTarget;
 use crate::session::HeaderNoticeKind;
 use crate::settings::SettingsPage;
 use crate::settings_ui::{PageContent, note, readout, row, section, select, stacked_row, switch};
 use crate::settings_view::action;
-use crate::{AppModel, AppView, theme};
+use crate::{AppModel, theme};
 use gpui::{Context, div, prelude::*};
 use ikore_core::voice::{
     Dictation, Hotkey, Modifiers, SetupStage, VoiceBackend, VoiceSettings, VoiceStatus,
@@ -42,12 +40,6 @@ impl AppModel {
         if status.dictation != previous {
             match &status.dictation {
                 Dictation::Saved { project_id, .. } => {
-                    self.record_activity(
-                        ActivityKind::Notes,
-                        "Voice note saved",
-                        Some(FlowTarget::View(AppView::Notes)),
-                        false,
-                    );
                     let open = self
                         .workspace
                         .read(cx)
