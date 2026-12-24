@@ -73,6 +73,7 @@ fn date_of(model: &AppModel, until: &Until) -> Option<String> {
         Until::TwoWeeks => 14,
         Until::Month => 30,
         Until::Ships(_) => return None,
+        Until::On(day) => return Some(day.clone()),
     };
     let now = chrono::DateTime::from_timestamp_millis(model.forge_v4.now())?;
     Some(
@@ -268,7 +269,19 @@ pub(crate) fn page(
         part("The decision", Some("you"), None)
             .child(ways(model, read, rupture, analysis, choices, way, cx))
             .when(way == Way::Temporary, |section| {
-                section.child(dates(model, rupture, fast, cx))
+                section.child(dates(model, rupture, fast, cx)).when(
+                    model.forge_v4.asking == Some(Asking::Date),
+                    |section| {
+                        section.child(inside(ask_line(
+                            model,
+                            "Which day? Year, month and day, as in 2027-03-15.",
+                            "Review it then",
+                            false,
+                            cx,
+                            |model, words, cx| model.review_on(&words, cx),
+                        )))
+                    },
+                )
             }),
     )
     .child(sky_words(model, read, rupture, analysis, choices, way, cx))
@@ -704,7 +717,7 @@ fn draw(
     pen.strokes();
     for spot in spots {
         let breaks = breaker == Some(spot.name.as_str());
-        let lives = !breaks && second.iter().any(|name| *name == spot.name);
+        let lives = !breaks && second.contains(&spot.name);
         let (ground, edge) = if breaks {
             (theme::danger_soft(), theme::danger())
         } else if lives {
@@ -852,12 +865,14 @@ fn alternative(
         })
     };
     let rule = &rupture.rule;
-    let rows: Vec<(
+    /// A name, what each side says and, when it matters, their colours.
+    type Row = (
         &'static str,
         String,
         String,
         Option<(gpui::Rgba, gpui::Rgba)>,
-    )> = vec![
+    );
+    let rows: Vec<Row> = vec![
         (
             "Rules",
             format!("breaks {rule}"),
@@ -1014,9 +1029,7 @@ fn cost(
 ) -> Div {
     let decided = steps::approved_break(read, &rupture.rule).is_some();
     let asking = model.forge_v4.asking == Some(Asking::Migration);
-    let preview = (!rupture.migration.is_empty() && !decided)
-        .then(|| model.migration_preview(read, rupture))
-        .flatten();
+    let sized = !rupture.migration.is_empty() && !decided;
     inside(
         div()
             .flex()
@@ -1043,23 +1056,32 @@ fn cost(
                             {
                                 rupture.migration.remove(index);
                             }
-                            cx.notify();
+                            model.measure_break(cx);
                         },
                     ))
             }))
-            .children(preview.map(|(separate, title)| {
-                let words = if separate {
-                    format!(
-                        "This is larger than the feature itself. It becomes “{title}”, which this \
-                         feature waits for, created together in Ready."
-                    )
-                } else {
-                    "It fits in this feature: these tasks go first, marked as foundation.".into()
-                };
-                let ink = if separate {
-                    theme::warning()
-                } else {
-                    theme::success()
+            .children(sized.then(|| {
+                let (glyph, ink, words) = match &rupture.size {
+                    None => (
+                        Icon::Clock,
+                        theme::text_subtle(),
+                        "Counting whether it fits in this feature…".to_owned(),
+                    ),
+                    Some(Ok((true, title))) => (
+                        Icon::TriangleAlert,
+                        theme::warning(),
+                        format!(
+                            "This is larger than the feature itself. It becomes “{title}”, which \
+                             this feature waits for, created together in Ready."
+                        ),
+                    ),
+                    Some(Ok((false, _))) => (
+                        Icon::Check,
+                        theme::success(),
+                        "It fits in this feature: these tasks go first, marked as foundation."
+                            .to_owned(),
+                    ),
+                    Some(Err(error)) => (Icon::TriangleAlert, theme::danger(), error.clone()),
                 };
                 div()
                     .debug_selector(|| "forge-migration-size".into())
@@ -1069,15 +1091,7 @@ fn cost(
                     .text_size(px(12.5))
                     .line_height(px(18.0))
                     .text_color(ink)
-                    .child(div().pt(px(3.0)).child(icon(
-                        if separate {
-                            Icon::TriangleAlert
-                        } else {
-                            Icon::Check
-                        },
-                        px(12.0),
-                        ink,
-                    )))
+                    .child(div().pt(px(3.0)).child(icon(glyph, px(12.0), ink)))
                     .child(div().min_w_0().child(words))
             }))
             .when(asking, |body| {
@@ -1345,7 +1359,7 @@ fn ways(
                                     rupture.words = None;
                                     rupture.editing = false;
                                 }
-                                cx.notify();
+                                model.measure_break(cx);
                             }));
                     }
                     card
@@ -1378,6 +1392,9 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
         (Until::TwoWeeks, "in 2 weeks".to_owned()),
         (Until::Month, "in 1 month".to_owned()),
     ];
+    if let Until::On(day) = &rupture.until {
+        all.push((rupture.until.clone(), format!("on {day}")));
+    }
     // The fast path needs a date (`N289`).
     if !fast {
         let state = &model.forge_v4;
@@ -1436,7 +1453,7 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                     if let Some(rupture) = &mut model.forge_v4.journey.rupture {
                         rupture.until = until.clone();
                     }
-                    cx.notify();
+                    model.measure_break(cx);
                 }))
                 .child(div().min_w_0().truncate().child(words))
                 .children(date.map(|date| mono(day(&date))))
@@ -1449,6 +1466,18 @@ fn dates(model: &AppModel, rupture: &Rupture, fast: bool, cx: &mut Context<AppMo
                     )
                 })
         }))
+        .child(
+            button(
+                "forge-until-day",
+                None,
+                "Another day",
+                ButtonVariant::Ghost,
+                true,
+                cx,
+                |model, window, cx| model.ask_in_forge(Asking::Date, window, cx),
+            )
+            .h(px(26.0)),
+        )
         .child(info_tip(
             "forge-until",
             "On that day the Home shows the exception again: turn it into a rule, extend it or fix \
@@ -1655,7 +1684,10 @@ fn approve(
     let shut = closed(read, rupture, choices, way);
     let request = model.rupture_request(read, rupture, analysis, choices, way);
     let creation = read.view.id.clone();
+    // The core counts what comes before the break; it is not approved without that answer.
+    let sized = rupture.migration.is_empty() || matches!(rupture.size, Some(Ok(_)));
     let ready = shut.is_none()
+        && sized
         && !rupture.editing
         && model.forge_v4.busy.is_none()
         && model.forge_v4.asking.is_none();
@@ -1756,7 +1788,13 @@ impl AppModel {
         if !open {
             return;
         }
-        let rupture = Rupture {
+        // What was chosen before stays chosen, when the developer comes back to it.
+        let creation = self.forge_v4.journey.creation.clone().unwrap_or_default();
+        let kept = self
+            .forge_v4
+            .breaks
+            .remove(&(creation, rule.to_owned(), fast));
+        let rupture = kept.unwrap_or_else(|| Rupture {
             rule: rule.to_owned(),
             fast,
             way: None,
@@ -1765,7 +1803,8 @@ impl AppModel {
             editing: false,
             show_plan: false,
             migration: Vec::new(),
-        };
+            size: None,
+        });
         self.forge_v4.asking = None;
         let from = self.place_of(&format!("conflict:{rule}"));
         match from {
@@ -1794,6 +1833,7 @@ impl AppModel {
 
     /// Back to the assessment: the page folds into the conflicts (`400 ms`).
     pub(crate) fn close_rupture(&mut self, cx: &mut Context<Self>) {
+        self.keep_break(cx);
         let state = &mut self.forge_v4;
         if state.journey.rupture.take().is_none() {
             return;
@@ -1821,6 +1861,43 @@ impl AppModel {
             );
         }
         cx.notify();
+    }
+
+    /// Leaving the page is not giving up: the way, the date, the words and the tasks come back.
+    pub(super) fn keep_break(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.forge_v4;
+        let (Some(creation), Some(rupture)) =
+            (state.journey.creation.clone(), &state.journey.rupture)
+        else {
+            return;
+        };
+        let mut rupture = rupture.clone();
+        if std::mem::take(&mut rupture.editing) {
+            let words = state
+                .sky_words
+                .as_ref()
+                .map(|input| input.read(cx).value().trim().to_owned());
+            rupture.words = words.filter(|words| !words.is_empty()).or(rupture.words);
+        }
+        let key = (creation, rupture.rule.clone(), rupture.fast);
+        state.breaks.insert(key, rupture);
+    }
+
+    /// The day the developer wrote, when it is one that comes.
+    fn review_on(&mut self, words: &str, cx: &mut Context<Self>) {
+        let today = chrono::DateTime::from_timestamp_millis(self.forge_v4.now())
+            .unwrap_or_default()
+            .date_naive();
+        let day = chrono::NaiveDate::parse_from_str(words.trim(), "%Y-%m-%d").ok();
+        let Some(day) = day.filter(|day| *day > today) else {
+            self.forge_trouble("Write a day after today, as in 2027-03-15.".into(), cx);
+            return;
+        };
+        self.forge_v4.asking = None;
+        if let Some(rupture) = &mut self.forge_v4.journey.rupture {
+            rupture.until = Until::On(day.to_string());
+        }
+        self.measure_break(cx);
     }
 
     fn edit_sky_words(&mut self, words: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -1866,26 +1943,30 @@ impl AppModel {
                 })?;
             let (_, plan) = read.view.plan.as_ref()?;
             let task = plan.tasks.iter().find(|task| task.id == fit.task_id)?;
-            let number = rupture.migration.len() + 1;
+            // One id for ever: another rule, or a task taken out, never gives it again.
+            let id = format!("break-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
             let first = words.lines().next().unwrap_or(words);
             Some(PlanTaskV1 {
-                id: format!("break-{number}"),
                 title: first.chars().take(200).collect(),
                 kind: PlanTaskKindV1::Foundation,
                 description: words.to_owned(),
                 criteria: vec![TaskCriterionV1 {
-                    id: format!("break-{number}-1"),
+                    id: format!("{id}-1"),
                     description: format!("Done before the break: {first}"),
                 }],
                 new_dependencies: Vec::new(),
                 depends_on: Vec::new(),
                 destination_hint: None,
+                id,
                 ..task.clone()
             })
         });
         self.forge_v4.asking = None;
         match (made, &mut self.forge_v4.journey.rupture) {
-            (Some(task), Some(rupture)) => rupture.migration.push(task),
+            (Some(task), Some(rupture)) => {
+                rupture.migration.push(task);
+                self.measure_break(cx);
+            }
             _ => self.forge_trouble(
                 "No task of the plan breaks this rule, so nothing has to come before it.".into(),
                 cx,
@@ -1894,29 +1975,68 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Whether the foundation deserves a feature of its own, and its title.
-    pub(crate) fn migration_preview(
-        &self,
-        read: &CreationReading,
-        rupture: &Rupture,
-    ) -> Option<(bool, String)> {
-        if self.forge_v4.demo {
-            let title = super::journey::title(self);
-            return Some((rupture.migration.len() > 4, format!("Migration: {title}")));
+    /// Asks the core whether the foundation deserves a feature of its own, off the interface
+    /// thread. The break is not approved before it answers.
+    fn measure_break(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let demo = self
+            .forge_v4
+            .demo
+            .then(|| format!("Migration: {}", super::journey::title(self)));
+        let request = self.forge_v4.current().and_then(|read| {
+            let rupture = self.forge_v4.journey.rupture.as_ref()?;
+            let analysis = steps::conflicts(read)
+                .iter()
+                .find(|each| each.rule_id == rupture.rule)?;
+            let choices = read.choices.get(&rupture.rule)?;
+            let way = way_of(rupture, analysis);
+            let request = self.bare_request(read, rupture, analysis, choices, way)?;
+            Some((read.view.id.clone(), request))
+        });
+        let Some(rupture) = &mut self.forge_v4.journey.rupture else {
+            return;
+        };
+        rupture.size = None;
+        if rupture.migration.is_empty() {
+            return;
         }
-        let analysis = steps::conflicts(read)
-            .iter()
-            .find(|each| each.rule_id == rupture.rule)?;
-        let choices = read.choices.get(&rupture.rule)?;
-        let way = way_of(rupture, analysis);
-        let request = self.bare_request(read, rupture, analysis, choices, way)?;
-        self.core
-            .as_ref()?
-            .persistence()
-            .preview_creation_migration(&read.view.id, &request)
-            .ok()
-            .flatten()
-            .map(|found| (found.separate_feature, found.title))
+        if let Some(title) = demo {
+            rupture.size = Some(Ok((rupture.migration.len() > 4, title)));
+            return;
+        }
+        let (Some(core), Some((creation, request))) = (self.core.clone(), request) else {
+            return;
+        };
+        let runtime = core.runtime_handle().clone();
+        cx.spawn(async move |this, cx| {
+            let asked = request.clone();
+            let found = runtime
+                .spawn_blocking(move || {
+                    let service = core.persistence();
+                    service
+                        .preview_creation_migration(&creation, &asked)
+                        .map(|found| {
+                            found.map_or((false, String::new()), |found| {
+                                (found.separate_feature, found.title)
+                            })
+                        })
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            this.update(cx, |model, cx| {
+                // Only the answer about what is on screen counts.
+                if let Some(rupture) = &mut model.forge_v4.journey.rupture
+                    && rupture.rule == request.rule_id
+                    && rupture.migration == request.migration
+                {
+                    rupture.size = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn bare_request(
@@ -1985,9 +2105,7 @@ impl AppModel {
     ) -> Option<ApproveRuptureV1> {
         let mut request = self.bare_request(read, rupture, analysis, choices, way)?;
         if !request.migration.is_empty() {
-            request.link_larger_migration = self
-                .migration_preview(read, rupture)
-                .is_some_and(|(separate, _)| separate);
+            request.link_larger_migration = matches!(rupture.size, Some(Ok((true, _))));
         }
         Some(request)
     }
@@ -1997,6 +2115,9 @@ impl AppModel {
         let words = format!("Break: {}", steps::decision_words(&request.decision));
         let key = format!("conflict:{}", request.rule_id);
         self.close_rupture(cx);
+        self.forge_v4
+            .breaks
+            .retain(|(_, rule, _), _| *rule != request.rule_id);
         self.push_header_notice(
             crate::session::HeaderNoticeKind::Notice,
             "Break approved. Nothing is written yet: Ready writes it in Sky with the creation.",

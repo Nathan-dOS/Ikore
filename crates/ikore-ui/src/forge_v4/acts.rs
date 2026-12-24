@@ -17,7 +17,8 @@ use ikore_core::persistence_service::{
     PersistenceServiceError, PlanChoice, ReadyAction,
 };
 
-use crate::app_model::AppModel;
+use super::Place;
+use crate::app_model::{AppModel, AppView};
 use crate::session::HeaderNoticeKind;
 
 #[derive(Debug, Clone)]
@@ -174,6 +175,10 @@ pub(crate) enum Act {
         entering: Vec<String>,
     },
     SetLimit(u32),
+    /// An archived feature comes back.
+    Reopen {
+        feature: String,
+    },
 }
 
 /// What an act left behind, for the screen to go on from.
@@ -404,7 +409,7 @@ pub(crate) fn carry_out(core: &Arc<AppCore>, project: &str, act: &Act) -> Result
                     missing: missing.clone(),
                 },
             )?,
-            None => forge.complete(project, feature, *revision)?,
+            None => forge.complete_proven(project, feature, *revision)?,
         },
         Act::Correct {
             feature,
@@ -423,8 +428,27 @@ pub(crate) fn carry_out(core: &Arc<AppCore>, project: &str, act: &Act) -> Result
         } => {
             refresh_clis(core, project)?;
             let before = forge.snapshot(project)?;
+            // Nothing started: each feature goes back to the wave and the place it had.
+            let put_back = || {
+                for feature in entering {
+                    let features = &before.features;
+                    let Some(at) = features.iter().position(|known| known.id == *feature) else {
+                        continue;
+                    };
+                    let wave = features[at].wave;
+                    let next = features[at + 1..]
+                        .iter()
+                        .find(|known| known.wave == wave && !entering.contains(&known.id));
+                    let next = next.map(|known| known.id.as_str());
+                    // The first trouble is the one to tell.
+                    let _ = forge.place(project, feature, wave, next);
+                }
+            };
             for feature in entering {
-                forge.place(project, feature, Some(Wave::Current), None)?;
+                if let Err(error) = forge.place(project, feature, Some(Wave::Current), None) {
+                    put_back();
+                    return Err(error);
+                }
             }
             let request = CreatePulsationFromTasksRequest {
                 project_id: project.to_owned(),
@@ -442,20 +466,15 @@ pub(crate) fn carry_out(core: &Arc<AppCore>, project: &str, act: &Act) -> Result
             match TaskService::new(service.clone()).dispatch(request) {
                 Ok(run) => done.run = Some(run.id),
                 Err(error) => {
-                    // Nothing started: the features go back to the wave they were in.
-                    for feature in entering {
-                        let wave = before
-                            .features
-                            .iter()
-                            .find(|known| known.id == *feature)
-                            .and_then(|known| known.wave);
-                        forge.place(project, feature, wave, None)?;
-                    }
+                    put_back();
                     return Err(error);
                 }
             }
         }
         Act::SetLimit(limit) => forge.set_wave_limit(project, *limit)?,
+        Act::Reopen { feature } => {
+            forge.reopen(project, feature)?;
+        }
     }
     Ok(done)
 }
@@ -485,15 +504,18 @@ impl AppModel {
         }
         self.forge_v4.error = None;
         if self.forge_v4.demo {
+            let here = self.still_here(&act);
             let outcome = super::demo::play(&mut self.forge_v4, &act);
             self.derive_forge_v4();
-            self.after_act(act, outcome, cx);
+            self.after_act(act, outcome, here, cx);
             return;
         }
         let (Some(core), Some(project)) = (self.core.clone(), self.open_project_id(cx)) else {
             return;
         };
         self.forge_v4.busy = Some(act.clone());
+        self.forge_v4.serial += 1;
+        let serial = self.forge_v4.serial;
         let runtime = core.runtime_handle().clone();
         cx.spawn(async move |this, cx| {
             let of = project.clone();
@@ -505,22 +527,33 @@ impl AppModel {
                 })
                 .await;
             this.update(cx, |model, cx| {
-                model.forge_v4.busy = None;
+                // Another project may have an act of its own on the way by now.
+                if model.forge_v4.serial == serial {
+                    model.forge_v4.busy = None;
+                }
                 if model.open_project_id(cx).as_deref() != Some(project.as_str()) {
+                    if let Ok((Err(error), _)) = finished {
+                        model.push_header_notice(HeaderNoticeKind::Warning, error, cx);
+                    }
                     return;
                 }
                 match finished {
                     Ok((outcome, read)) => {
+                        // Where the developer is, before what was read moves the screen.
+                        let here = model.still_here(&act);
                         match read {
                             Ok(read) => model.take_forge_v4(&project, read),
                             Err(error) => model.forge_v4.error = Some(error),
                         }
-                        model.after_act(act, outcome, cx);
+                        model.after_act(act, outcome, here, cx);
                         // The next steps, the badges and the Companion read the same project.
                         model.refresh_forge_facts(cx);
                         model.refresh_needs_you(cx);
                     }
-                    Err(error) => model.forge_v4.error = Some(error.to_string()),
+                    Err(error) => {
+                        model.forge_v4.journey.sent = None;
+                        model.forge_trouble(error.to_string(), cx);
+                    }
                 }
                 cx.notify();
             })
@@ -528,6 +561,41 @@ impl AppModel {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The developer is still where the act began: only then does the screen go on from it.
+    fn still_here(&self, act: &Act) -> bool {
+        let state = &self.forge_v4;
+        let on_journey = |creation: Option<&str>| {
+            state.place == Place::Journey && state.journey.creation.as_deref() == creation
+        };
+        let on = |feature: &str| match &state.place {
+            Place::Feature(open) => open == feature,
+            Place::Journey => state
+                .current()
+                .is_some_and(|read| read.view.feature_id == feature),
+            _ => false,
+        };
+        self.active_view() == AppView::Forge
+            && match act {
+                Act::Begin { .. } => on_journey(None),
+                Act::BeginAgain { feature, .. }
+                | Act::Archive { feature, .. }
+                | Act::Complete { feature, .. }
+                | Act::Correct { feature, .. } => on(feature),
+                Act::Cards { creation, .. }
+                | Act::AnswerPlan { creation, .. }
+                | Act::Approve { creation, .. }
+                | Act::SuggestWave { creation }
+                | Act::ChooseWave { creation, .. }
+                | Act::Finish { creation, .. }
+                | Act::Change { creation, .. }
+                | Act::UsePlan { creation, .. }
+                | Act::Break { creation, .. }
+                | Act::NotAConflict { creation, .. }
+                | Act::LoadProject { creation, .. } => on_journey(Some(creation)),
+                _ => true,
+            }
     }
 
     pub(crate) fn forge_trouble(&mut self, words: String, cx: &mut Context<Self>) {

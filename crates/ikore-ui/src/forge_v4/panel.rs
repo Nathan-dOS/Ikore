@@ -303,6 +303,7 @@ fn deliveries(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                         )
                     }
                 }
+                _ if card.correction().is_some() => "the correction waits for you".into(),
                 _ => "its run waits for you".into(),
             };
             feature_row("needs", mark(card, StateMark::NeedsYou), card, about, cx)
@@ -411,7 +412,128 @@ fn deliveries(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                 .into_any_element(),
         );
     }
+    sections.extend(archived(model, cx));
     sections
+}
+
+/// What was archived, folded: a feature may come back with its brief.
+fn archived(model: &AppModel, cx: &mut Context<AppModel>) -> Option<AnyElement> {
+    let state = &model.forge_v4;
+    let features = &state.read.snapshot.features;
+    let archived: Vec<_> = features
+        .iter()
+        .filter(|feature| feature.state == ikore_core::feature_forge::FeatureState::Archived)
+        .collect();
+    if archived.is_empty() {
+        return None;
+    }
+    let open = state.archived_open;
+    let free = state.busy.is_none();
+    let head = line("forge-archived".into())
+        .on_click(cx.listener(|model, _, _, cx| {
+            model.forge_v4.archived_open = !model.forge_v4.archived_open;
+            cx.notify();
+        }))
+        .text_color(theme::text_muted())
+        .child(icon(
+            if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            },
+            px(12.0),
+            theme::text_subtle(),
+        ))
+        .child("Archived")
+        .child(number(archived.len()));
+    let rows: Vec<AnyElement> = archived
+        .into_iter()
+        .filter(|_| open)
+        .map(|feature| {
+            let id = feature.id.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(feature.title.clone()))
+                        .children(feature.archive_reason.clone().map(|reason| {
+                            div()
+                                .truncate()
+                                .text_size(px(12.0))
+                                .text_color(theme::text_subtle())
+                                .child(reason)
+                        })),
+                )
+                .child(button(
+                    format!("forge-reopen:{id}"),
+                    None,
+                    "Reopen",
+                    ButtonVariant::Ghost,
+                    free,
+                    cx,
+                    move |model, _, cx| {
+                        model.do_in_forge(
+                            super::acts::Act::Reopen {
+                                feature: id.clone(),
+                            },
+                            cx,
+                        );
+                    },
+                ))
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        div()
+            .flex_shrink_0()
+            .px(px(14.0))
+            .py(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(head)
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
+/// Where the feature is, and where else it may go: the board without the pointer.
+fn waves(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Option<AnyElement> {
+    if !card.can_move() {
+        return None;
+    }
+    let free = model.forge_v4.busy.is_none();
+    let chips = [Column::Arriving, Column::Now, Column::Next, Column::Later].map(|column| {
+        let on = card.column == column;
+        let id = card.id.clone();
+        button(
+            format!("forge-put:{}", column.id()),
+            None,
+            column.words(),
+            if on {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            },
+            free,
+            cx,
+            move |model, _, cx| {
+                if !on {
+                    model.put_in_column(&id, column, None, cx);
+                }
+            },
+        )
+    });
+    Some(
+        section("Wave", None)
+            .child(div().flex().flex_wrap().gap(px(4.0)).children(chips))
+            .into_any_element(),
+    )
 }
 
 // ------------------------------------------------------------------ a feature, a task
@@ -421,7 +543,9 @@ fn feature_tab(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Vec
     let now = state.now();
     let on_page = state.place == Place::Feature(card.id.clone());
     if on_page {
-        return agreed(model, card);
+        let mut sections = agreed(model, card);
+        sections.extend(waves(model, card, cx));
+        return sections;
     }
     let mut meta = vec![state_chip(card.state).into_any_element()];
     if let Some(creating) = card
@@ -476,6 +600,7 @@ fn feature_tab(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Vec
                 .into_any_element(),
         );
     }
+    sections.extend(waves(model, card, cx));
     if !card.runs.is_empty() {
         let rows: Vec<AnyElement> = card
             .runs
@@ -595,6 +720,23 @@ fn task_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                 true,
                 cx,
                 move |model, _, cx| model.see_run_in_pulsations(&id, cx),
+            )
+            .into_any_element(),
+        );
+    }
+    if task.state == TaskState::Ready && !state.demo {
+        let id = task.id.clone();
+        actions.push(
+            button(
+                "forge-edit-task",
+                Some(Icon::Pencil),
+                "Edit",
+                ButtonVariant::Ghost,
+                true,
+                cx,
+                move |model, _, cx| {
+                    model.forge_action(crate::forge::ForgeAction::EditTask(id.clone()), cx);
+                },
             )
             .into_any_element(),
         );
@@ -769,8 +911,12 @@ fn journey_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
         })
         .collect();
     sections.push(section("Steps", None).children(rows).into_any_element());
-    let missing = steps::missing(read);
-    sections.push(
+    let missing = if standing.stopped {
+        Vec::new()
+    } else {
+        steps::missing(read)
+    };
+    sections.extend((!standing.stopped).then(|| {
         section("Missing", None)
             .children(
                 missing
@@ -780,8 +926,8 @@ fn journey_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> 
             .when(missing.is_empty(), |section| {
                 section.child(quiet("Nothing: create it in Ready."))
             })
-            .into_any_element(),
-    );
+            .into_any_element()
+    }));
     let balance = |spent: i64, all: i64| spent as f32 / all.max(1) as f32;
     let used = balance(read.view.spent_tokens, read.view.budget_tokens)
         .max(balance(read.spent_ms, read.budget_ms));

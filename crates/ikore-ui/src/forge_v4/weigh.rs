@@ -205,8 +205,14 @@ pub(crate) fn assessment(
     ))
 }
 
-fn archive_line(model: &AppModel, read: &CreationReading, cx: &mut Context<AppModel>) -> Div {
-    let (creation, feature) = (read.view.id.clone(), read.view.feature_id.clone());
+pub(crate) fn archive_line(
+    model: &AppModel,
+    read: &CreationReading,
+    cx: &mut Context<AppModel>,
+) -> Div {
+    let feature = read.view.feature_id.clone();
+    // A creation that stopped has nothing left to close: only its feature is archived.
+    let creation = (!Standing::of(read).stopped).then(|| read.view.id.clone());
     ask_line(
         model,
         "Why archive it? Optional: the reason stays with the feature.",
@@ -216,10 +222,10 @@ fn archive_line(model: &AppModel, read: &CreationReading, cx: &mut Context<AppMo
         move |model, words, cx| {
             model.do_in_forge(
                 Act::Archive {
-                    creation: Some(creation.clone()),
+                    creation: creation.clone(),
                     feature: feature.clone(),
                     reason: if words.is_empty() {
-                        "Archived in the assessment.".into()
+                        "Archived by the developer.".into()
                     } else {
                         words
                     },

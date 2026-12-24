@@ -2090,6 +2090,7 @@ pub(crate) fn play(state: &mut ForgeV4, act: &Act) -> Result<Done, String> {
             }
         }
         Act::SetLimit(limit) => read.snapshot.current_wave_limit = *limit,
+        Act::Reopen { feature } => set_state(read, feature, FeatureState::Approved),
         Act::AnswerPlan { .. } | Act::UsePlan { .. } => {}
     }
     Ok(done)

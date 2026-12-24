@@ -817,6 +817,21 @@ fn banner(model: &AppModel, read: &CreationReading, cx: &mut Context<AppModel>) 
         .dependencies
         .first()
         .map(|new| format!("{} → {}", new.from, new.to));
+    // Refused with the plan on screen: the conflict goes away with the task (`R137`).
+    let refused = read
+        .plan_cards
+        .get(&task.id)
+        .is_some_and(|card| card.decision == CardDecision::Refuse);
+    if refused {
+        return Some(
+            note(format!(
+                "“{}” breaks {rule}, and you refused it: the next plan comes without it.",
+                task.title
+            ))
+            .debug_selector(|| "forge-break-refused".into())
+            .pb(px(6.0)),
+        );
+    }
     let has_alternative = steps::conflicts(read)
         .iter()
         .find(|a| a.rule_id == rule)
@@ -1188,22 +1203,51 @@ impl AppModel {
         version: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        let found = version.and_then(|version| {
-            let plan = if self.forge_v4.demo {
-                super::demo::old_plan(&self.forge_v4, creation, version)
-            } else {
-                self.core
-                    .as_ref()?
-                    .persistence()
-                    .creation_plan_version(creation, version)
-                    .ok()
-                    .flatten()
-            }?;
-            Some((version, Rc::new(plan)))
-        });
-        self.forge_v4.journey.old_plan = found;
         self.forge_v4.asking = None;
         cx.notify();
+        let Some(version) = version else {
+            self.forge_v4.journey.old_plan = None;
+            return;
+        };
+        if self.forge_v4.demo {
+            let plan = super::demo::old_plan(&self.forge_v4, creation, version);
+            self.forge_v4.journey.old_plan = plan.map(|plan| (version, Rc::new(plan)));
+            return;
+        }
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let runtime = core.runtime_handle().clone();
+        let creation = creation.to_owned();
+        cx.spawn(async move |this, cx| {
+            let of = creation.clone();
+            let read = runtime
+                .spawn_blocking(move || {
+                    let service = core.persistence();
+                    service
+                        .creation_plan_version(&of, version)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            this.update(cx, |model, cx| {
+                let journey = &mut model.forge_v4.journey;
+                if journey.creation.as_deref() != Some(creation.as_str()) {
+                    return;
+                }
+                match read {
+                    Ok(Some(plan)) => journey.old_plan = Some((version, Rc::new(plan))),
+                    Ok(None) => {
+                        let words = format!("Version {version} of the plan is not here any more.");
+                        model.forge_trouble(words, cx);
+                    }
+                    Err(error) => model.forge_trouble(error, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The task that breaks a rule is marked to change, and Compass writes a plan without it.

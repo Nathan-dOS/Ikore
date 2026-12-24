@@ -562,37 +562,58 @@ fn halted(
     let free = model.forge_v4.busy.is_none();
     let creation = read.view.id.clone();
     if standing.stopped {
-        let (feature, text) = (read.view.feature_id.clone(), read.seed.clone());
-        return Some(pause_bar(
-            theme::text_subtle(),
-            Icon::Pause,
-            "This creation was stopped".into(),
-            vec![
-                "What was written stays here to read. Begin again with the same idea, or archive \
-                  the feature."
-                    .into(),
-            ],
-            vec![
-                button(
-                    "forge-begin-again",
-                    Some(Icon::RotateCw),
-                    "Begin again",
-                    ButtonVariant::Primary,
-                    free,
-                    cx,
-                    move |model, _, cx| {
-                        model.do_in_forge(
-                            Act::BeginAgain {
-                                feature: feature.clone(),
-                                text: text.clone(),
-                            },
-                            cx,
-                        );
-                    },
-                )
-                .into_any_element(),
-            ],
-        ));
+        let feature = read.view.feature_id.clone();
+        // A correction begins again on its delivery; anything else is a new creation.
+        let again = match &read.correction {
+            Some(missing) => Act::Correct {
+                revision: model
+                    .forge_v4
+                    .desk
+                    .card(&feature)
+                    .map_or(0, |card| card.revision),
+                missing: missing.iter().map(|each| each.id.clone()).collect(),
+                feature,
+            },
+            None => Act::BeginAgain {
+                feature,
+                text: read.seed.clone(),
+            },
+        };
+        let correction = read.correction.is_some();
+        return Some(
+            pause_bar(
+                theme::text_subtle(),
+                Icon::Pause,
+                "This creation was stopped".into(),
+                vec!["What was written stays here to read.".into()],
+                vec![
+                    button(
+                        "forge-begin-again",
+                        Some(Icon::RotateCw),
+                        "Begin again",
+                        ButtonVariant::Primary,
+                        free,
+                        cx,
+                        move |model, _, cx| model.do_in_forge(again.clone(), cx),
+                    )
+                    .into_any_element(),
+                    button(
+                        "forge-archive-stopped",
+                        None,
+                        "Archive the feature",
+                        ButtonVariant::Ghost,
+                        // The delivery that was being corrected stays under review.
+                        free && !correction,
+                        cx,
+                        |model, window, cx| model.ask_in_forge(Asking::Archive, window, cx),
+                    )
+                    .into_any_element(),
+                ],
+            )
+            .when(model.forge_v4.asking == Some(Asking::Archive), |bar| {
+                bar.child(super::weigh::archive_line(model, read, cx))
+            }),
+        );
     }
     let stop = {
         let creation = creation.clone();
@@ -667,15 +688,18 @@ fn halted(
                 );
             }
             buttons.push(stop);
+            let (lines, error) = steps::trouble(read);
             pause_bar(
                 theme::needs(),
                 Icon::PauseCircle,
                 if by_prumo {
                     "The plan did not pass Prumo".into()
+                } else if error {
+                    format!("{who} stopped on an error")
                 } else {
                     format!("{who} still fails after the automatic rounds")
                 },
-                pause.lines.clone(),
+                lines,
                 buttons,
             )
         }
@@ -719,13 +743,21 @@ fn halted(
             vec!["A file on disk is in its way. Settle it, and finish the creation again.".into()],
             Vec::new(),
         ),
-        Halt::Paused => {
+        halt @ (Halt::Paused | Halt::Interrupted) => {
             let execution = read.view.execution_id.clone();
             pause_bar(
                 theme::text_subtle(),
                 Icon::Pause,
-                "This creation is paused".into(),
-                Vec::new(),
+                if halt == Halt::Paused {
+                    "This creation is paused".into()
+                } else {
+                    "The app closed while an agent worked".into()
+                },
+                if halt == Halt::Paused {
+                    Vec::new()
+                } else {
+                    vec!["Nothing that was written is lost. Its turn runs again.".into()]
+                },
                 vec![
                     button(
                         "forge-resume",

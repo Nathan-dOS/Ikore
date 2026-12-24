@@ -4024,6 +4024,15 @@ impl PersistenceService {
                             "Implement now needs the feature in Now.".into(),
                         ));
                     }
+                    if let Some((total, limit)) = crate::feature_forge::board::full_for(
+                        &tx,
+                        &creation.project_id,
+                        &creation.feature_id,
+                    )? {
+                        return Err(Error::Validation(
+                            crate::feature_forge::board::limit_message(total + 1, limit),
+                        ));
+                    }
                     let mut prereqs: BTreeSet<String> = tx
                         .prepare(
                             "SELECT prerequisite_id FROM forge_feature_dependencies WHERE feature_id=?1",

@@ -345,13 +345,26 @@ fn a_delivery_lacks_one_proof_and_is_closed_with_the_reason() {
     );
     assert!(ask().is_err(), "asked once");
     assert!(forge.complete(&p.id, &p.billing, f.revision).is_err());
+    // The core counts the proofs itself: neither way of closing takes the word of the screen.
+    let unproven = forge.complete_proven(&p.id, &p.billing, f.revision);
+    assert!(unproven.unwrap_err().to_string().contains("no evidence"));
     let receipt = CompletionReceipt {
         reason: "Checked by hand on the trackpad.".into(),
-        missing: vec!["c1".into()],
+        missing: Vec::new(),
     };
     forge
         .complete_with_reason(&p.id, &p.billing, f.revision, &receipt)
         .unwrap();
+    let written: String = s
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT result_json FROM forge_commands WHERE kind='complete_feature'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(written.contains("\"missing\":[\"c1\"]"), "{written}");
     let all = s.forge_reading(&p.id).unwrap();
     assert_eq!(
         all.delivered[&p.billing].reason.as_deref(),
@@ -375,10 +388,48 @@ fn a_creation_leaves_its_feature_in_a_full_now() {
     p.service
         .choose_creation_wave(&c.id, Wave::Current)
         .unwrap();
+    // Asked to start in a full Now, it refuses before anything is written.
+    let refused = p
+        .service
+        .finish_feature_creation(&c.id, ReadyAction::ImplementNow);
+    assert!(refused.unwrap_err().to_string().contains("4 of 3"));
+    assert_eq!(read(&p, &c.id).view.step, CreationStep::Ready);
     let placed = p
         .service
         .finish_feature_creation(&c.id, ReadyAction::LeaveInWave)
         .unwrap();
     assert_eq!(placed.wave, Some(Wave::Current));
     assert_eq!(wave_of_board(&p, Some(Wave::Current)).len(), 4);
+}
+
+#[test]
+fn the_first_card_that_is_dragged_leaves_the_others_as_the_board_showed_them() {
+    let p = project();
+    let forge = FeatureForgeService::new(p.service.clone());
+    let ids: Vec<String> = ["Low", "High", "Moved"]
+        .iter()
+        .map(|name| approved(&p, name))
+        .collect();
+    let db = p.service.connection().unwrap();
+    for (id, impact) in ids.iter().zip([1, 5, 3]) {
+        // The first Forge gave everyone the same place: the higher ICE comes first.
+        db.execute(
+            "UPDATE forge_features SET wave='next', position=0, evaluation_json=json_set(
+                evaluation_json,'$.impact',?2,'$.confidence',3,'$.effort',1) WHERE id=?1",
+            rusqlite::params![id, impact],
+        )
+        .unwrap();
+    }
+    drop(db);
+    assert_eq!(
+        wave_of_board(&p, Some(Wave::Next)),
+        ["High", "Moved", "Low"]
+    );
+    forge
+        .place(&p.id, &ids[2], Some(Wave::Next), Some(&ids[1]))
+        .unwrap();
+    assert_eq!(
+        wave_of_board(&p, Some(Wave::Next)),
+        ["Moved", "High", "Low"]
+    );
 }

@@ -5,7 +5,7 @@ pub use assumptions::{
 };
 pub(crate) mod batch_budget;
 pub(crate) mod board;
-pub use board::{CompletionReceipt, is_evidence_task};
+pub use board::{CompletionReceipt, is_evidence_task, proof_of, tasks_of};
 mod destinations;
 mod failure;
 pub use destinations::*;

@@ -9,7 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use ikore_contracts::architecture::{ArchitectureRuleV1, FactCitationV1, GraphScope, RuleChecker};
 use ikore_contracts::forge::{ApproveRuptureV1, IceV1, RuptureAnalysisV1, TaskFitV1};
 
-use super::*;
+use super::{
+    AcceptanceCriterion, CardDecision, Connection, CreationRow, CreationView, Error,
+    FeatureAssessmentV1, FeaturePlanV1, LoopFailureDigestV1, OptionalExtension, PersistenceService,
+    Serialize, agent_cli_in, architecture, creation_row, creation_time_in, params,
+    parse_json_answer, stories,
+};
 use crate::feature_forge::{FeatureForgeService, ForgeSnapshot};
 use crate::persistence_service::RunHistory;
 use crate::persistence_service::architecture_graph::ProjectGraph;
@@ -236,7 +241,8 @@ fn talk_of(db: &Connection, execution: &str) -> Result<Vec<CreationTurn>, Error>
 }
 
 fn question_of(db: &Connection, execution: &str) -> Result<Option<CreationQuestion>, Error> {
-    let row: Option<(String, Option<String>, Option<String>, Option<usize>)> = db
+    type Asked = (String, Option<String>, Option<String>, Option<usize>);
+    let row: Option<Asked> = db
         .query_row(
             "SELECT c.id, c.question_json, b.questions_json, b.position
                FROM pipeline_checkpoints c

@@ -595,7 +595,75 @@ fn foot(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Div {
     };
     let id = card.id.clone();
     if state.asking == Some(Asking::CompleteWithReason) {
-        return reason_line(model, card, bar, cx);
+        let (feature, revision) = (card.id.clone(), card.revision);
+        let missing: Vec<String> = card.unproven().map(|c| c.id.clone()).collect();
+        return reason_line(
+            model,
+            "Why without it?",
+            "The reason stays with the delivery, beside the criteria that had no evidence.",
+            "Complete",
+            bar,
+            cx,
+            move |model, reason, cx| {
+                model.do_in_forge(
+                    Act::Complete {
+                        feature: feature.clone(),
+                        revision,
+                        reason: Some((reason, missing.clone())),
+                    },
+                    cx,
+                );
+            },
+        );
+    }
+    if state.asking == Some(Asking::Archive) && card.can_archive() {
+        let feature = card.id.clone();
+        return reason_line(
+            model,
+            "Why archive it?",
+            "It leaves the board with its tasks and your reason. It can come back.",
+            "Archive",
+            bar,
+            cx,
+            move |model, reason, cx| {
+                model.do_in_forge(
+                    Act::Archive {
+                        creation: None,
+                        feature: feature.clone(),
+                        reason,
+                    },
+                    cx,
+                );
+            },
+        );
+    }
+    let archive = card.can_archive().then(|| {
+        button(
+            "forge-archive-feature",
+            None,
+            "Archive",
+            ButtonVariant::Ghost,
+            free,
+            cx,
+            |model, window, cx| model.ask_in_forge(Asking::Archive, window, cx),
+        )
+    });
+    if let Some(correction) = card.correction() {
+        let creation = correction.id.clone();
+        return bar
+            .child(words(match &correction.working {
+                Some(name) => format!("A corrective review is open: {name} is working on it."),
+                None => "A corrective review is open, and waits for you.".into(),
+            }))
+            .child(button(
+                "forge-continue-correction",
+                Some(Icon::ChevronRight),
+                "Open the correction",
+                ButtonVariant::Primary,
+                true,
+                cx,
+                move |model, _, cx| model.open_creation(&creation, None, cx),
+            ));
     }
     match card.state {
         CardState::Review => {
@@ -700,6 +768,7 @@ fn foot(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Div {
                     .child(words(format!(
                         "It waits for {title}: it can only start after that delivery."
                     )))
+                    .children(archive)
                     .child(button(
                         "forge-open-first",
                         None,
@@ -715,13 +784,15 @@ fn foot(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Div {
                 return bar
                     .child(words(if past {
                         format!(
-                            "Now has {} of {}: it starts when another feature leaves.",
+                            "Now has {} of {}: it starts when another feature leaves, or when you \
+                             put it higher in Now.",
                             state.desk.in_now(),
                             state.desk.limit
                         )
                     } else {
                         "In Now, and nothing blocks it.".into()
                     }))
+                    .children(archive)
                     .child(button(
                         "forge-implement-now",
                         Some(Icon::Play),
@@ -736,7 +807,7 @@ fn foot(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Div {
                 "In {}. To be implemented it goes in Now first.",
                 card.column.words()
             ));
-            bar.child(words).child(button(
+            bar.child(words).children(archive).child(button(
                 "forge-move-now",
                 None,
                 "Move to Now",
@@ -749,21 +820,18 @@ fn foot(model: &AppModel, card: &Card, cx: &mut Context<AppModel>) -> Div {
     }
 }
 
-fn reason_line(model: &AppModel, card: &Card, bar: Div, cx: &mut Context<AppModel>) -> Div {
+/// The foot becomes the line where a reason is written.
+fn reason_line(
+    model: &AppModel,
+    asks: &'static str,
+    about: &'static str,
+    go: &'static str,
+    bar: Div,
+    cx: &mut Context<AppModel>,
+    act: impl Fn(&mut AppModel, String, &mut Context<AppModel>) + 'static,
+) -> Div {
     let state = &model.forge_v4;
-    let (feature, revision) = (card.id.clone(), card.revision);
-    let missing: Vec<String> = card.unproven().map(|c| c.id.clone()).collect();
-    let go: super::Answered = std::rc::Rc::new(move |model, reason, cx| {
-        model.do_in_forge(
-            Act::Complete {
-                feature: feature.clone(),
-                revision,
-                reason: Some((reason, missing.clone())),
-            },
-            cx,
-        );
-    });
-    state.answers(go, false);
+    state.answers(std::rc::Rc::new(act), false);
     bar.child(
         div()
             .flex_1()
@@ -776,12 +844,9 @@ fn reason_line(model: &AppModel, card: &Card, bar: Div, cx: &mut Context<AppMode
                     .flex_shrink_0()
                     .text_size(px(12.5))
                     .text_color(theme::text_muted())
-                    .child("Why without it?"),
+                    .child(asks),
             )
-            .child(info_tip(
-                "forge-reason",
-                "The reason stays with the delivery, beside the criteria that had no evidence.",
-            ))
+            .child(info_tip("forge-reason", about))
             .children(
                 state
                     .field
@@ -804,7 +869,7 @@ fn reason_line(model: &AppModel, card: &Card, bar: Div, cx: &mut Context<AppMode
     .child(button(
         "forge-reason-go",
         Some(Icon::Check),
-        "Complete",
+        go,
         ButtonVariant::Primary,
         !model.asked_words(cx).is_empty() && state.busy.is_none(),
         cx,

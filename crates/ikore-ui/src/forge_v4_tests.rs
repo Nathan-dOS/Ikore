@@ -363,15 +363,24 @@ fn a_few_words_become_a_feature_in_its_wave(cx: &mut TestAppContext) {
         forge(&model, visual, |s| s.read.creations.len()),
         before + 1
     );
-    // One question at a time: an option, an answer in other words, and "You decide" (`R70`).
-    click(&model, visual, "forge-option:0");
-    visual.update(|window, cx| {
-        let composer = model.read(cx).forge_v4.composer.clone().unwrap();
-        gpui::Focusable::focus_handle(composer.read(cx), cx).focus(window);
-    });
-    write(&model, visual, "One line per run");
-    press(&model, visual, "enter");
+    // One question at a time: "You decide", an answer in other words and an option (`R70`). A
+    // draft that was not sent stays, and the line has the keys for each question.
+    write(&model, visual, "One line per");
     click(&model, visual, "forge-skip");
+    forge(&model, visual, |state| {
+        assert_eq!(state.journey.sent, None, "the next question is on screen");
+        assert_eq!(state.current().unwrap().talk.len(), 2);
+    });
+    write(&model, visual, " run");
+    press(&model, visual, "enter");
+    let answers = forge(&model, visual, |state| {
+        let talk = &state.current().unwrap().talk;
+        talk.iter()
+            .map(|turn| turn.answer.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(answers[1].as_deref(), Some("One line per run"));
+    click(&model, visual, "forge-option:0");
     assert_eq!(step_of(&model, visual), CreationStep::Plan);
     reach(&model, visual, "forge-to-plan");
     reach(&model, visual, "forge-accept-criteria");
@@ -689,4 +698,136 @@ fn an_act_of_the_demonstration_never_loses_a_feature(cx: &mut TestAppContext) {
             .find(|f| f.id == "f-themes");
         assert_eq!(moved.unwrap().state, FeatureState::Planned);
     });
+}
+
+// ------------------------------------------------------------------ nothing is lost
+
+#[gpui::test]
+fn a_note_being_written_and_a_draft_survive_what_happens_beside_them(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Plan, 1440.0, 900.0);
+    reach(&model, visual, "forge-adjust:criterion-3");
+    write(&model, visual, "Two seconds");
+    // Another card is accepted meanwhile: the note stays open, with its words.
+    reach(&model, visual, "forge-accept:task-1");
+    model.read_with(visual, |model, cx| {
+        assert!(model.forge_v4.asking.is_some());
+        assert_eq!(model.asked_words(cx), "Two seconds");
+    });
+    // A new feature that was not sent waits for the developer to come back.
+    model.update(visual, |model, cx| {
+        model.leave_forge_place(cx);
+        model.begin_feature(None, None, cx);
+    });
+    settle(&model, visual);
+    write(&model, visual, "Import the history");
+    model.update(visual, |model, cx| {
+        model.open_creation(NOTICES, None, cx);
+    });
+    settle(&model, visual);
+    let written = |model: &Entity<AppModel>, visual: &VisualTestContext| {
+        model.read_with(visual, |model, cx| {
+            let composer = model.forge_v4.composer.as_ref().unwrap();
+            composer.read(cx).value().to_owned()
+        })
+    };
+    assert_eq!(written(&model, visual), "");
+    model.update(visual, |model, cx| model.begin_feature(None, None, cx));
+    settle(&model, visual);
+    assert_eq!(written(&model, visual), "Import the history");
+}
+
+#[gpui::test]
+fn a_break_left_in_the_middle_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Rupture, 1440.0, 900.0);
+    reach(&model, visual, "forge-until-day");
+    write(&model, visual, "yesterday");
+    press(&model, visual, "enter");
+    let until = |model: &Entity<AppModel>, visual: &VisualTestContext| {
+        forge(model, visual, |s| {
+            s.journey.rupture.as_ref().unwrap().until.clone()
+        })
+    };
+    assert_eq!(until(&model, visual), crate::forge_v4::Until::TwoWeeks);
+    model.update(visual, |model, cx| {
+        let field = model.forge_v4.field.clone().unwrap();
+        field.update(cx, |field, cx| field.set_value("2099-03-15", cx));
+        model.answer_asked(cx);
+    });
+    settle(&model, visual);
+    let chosen = crate::forge_v4::Until::On("2099-03-15".into());
+    assert_eq!(until(&model, visual), chosen);
+    press(&model, visual, "escape");
+    assert!(forge(&model, visual, |s| s.journey.rupture.is_none()));
+    model.update(visual, |model, cx| model.open_rupture("R-07", false, cx));
+    settle(&model, visual);
+    assert_eq!(until(&model, visual), chosen);
+}
+
+#[gpui::test]
+fn a_stopped_correction_never_archives_the_delivery(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Assessment, 1440.0, 900.0);
+    model.update(visual, |model, cx| {
+        let mut read = (*model.forge_v4.read).clone();
+        let creation = read
+            .creations
+            .iter_mut()
+            .find(|c| c.view.id == NOTICES)
+            .unwrap();
+        creation.correction = Some(Vec::new());
+        creation.view.step = CreationStep::Stopped;
+        model.take_forge_v4("proj-ikore", read);
+        cx.notify();
+    });
+    settle(&model, visual);
+    click(&model, visual, "forge-begin-again");
+    forge(&model, visual, |state| {
+        let feature = state
+            .read
+            .snapshot
+            .features
+            .iter()
+            .find(|f| f.id == "f-notices");
+        assert_ne!(feature.unwrap().state, FeatureState::Archived);
+    });
+}
+
+#[gpui::test]
+fn a_feature_changes_wave_is_archived_and_comes_back_without_the_pointer(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Map, 1440.0, 900.0);
+    click(&model, visual, "forge-node:f-themes");
+    assert_eq!(
+        forge(&model, visual, |s| s.place.clone()),
+        Place::Feature("f-themes".into())
+    );
+    click(&model, visual, "forge-put:next");
+    assert_eq!(column_of(&model, visual, "f-themes"), Column::Next);
+    click(&model, visual, "forge-archive-feature");
+    write(&model, visual, "Nobody asked for it.");
+    press(&model, visual, "enter");
+    assert!(forge(&model, visual, |s| s.desk.card("f-themes").is_none()));
+    click(&model, visual, "forge-archived");
+    click(&model, visual, "forge-reopen:f-themes");
+    assert!(forge(&model, visual, |s| s.desk.card("f-themes").is_some()));
+}
+
+#[gpui::test]
+fn one_more_place_in_now_is_enough_for_what_is_already_there(cx: &mut TestAppContext) {
+    let _motion = reduced(true);
+    let (model, visual) = open(cx, Shot::Board, 1440.0, 900.0);
+    for feature in ["f-nebula", "f-themes"] {
+        model.update(visual, |model, cx| {
+            model.put_in_column(feature, Column::Now, None, cx);
+        });
+        settle(&model, visual);
+    }
+    assert_eq!(
+        forge(&model, visual, |s| (s.desk.in_now(), s.desk.limit)),
+        (5, 3)
+    );
+    click(&model, visual, "forge-limit-more");
+    assert_eq!(forge(&model, visual, |s| s.desk.limit), 5);
 }

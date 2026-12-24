@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ikore_core::feature_forge::{
-    AcceptanceCriterion, Feature, FeatureState, TaskKind, Wave, WorkTask, is_evidence_task,
+    Feature, FeatureState, TaskEvidence, TaskKind, Wave, WorkTask, is_evidence_task, proof_of,
 };
 use ikore_core::persistence_service::{CreationReading, ForgeReading, RunHistory, SessionStatus};
 
@@ -199,6 +199,8 @@ pub(crate) struct Card {
     /// Begun with the first Forge, before the journey: it goes on where it was made.
     pub(crate) older: bool,
     pub(crate) delivered: Option<(Ms, Option<String>)>,
+    /// Delivered more than a week ago: it is not on the board any more.
+    pub(crate) past: bool,
 }
 
 impl Card {
@@ -217,6 +219,13 @@ impl Card {
         self.done as f32 / self.total as f32
     }
 
+    /// A corrective review of a delivery that is still open (ADR-041).
+    pub(crate) fn correction(&self) -> Option<&Creating> {
+        self.creating
+            .as_ref()
+            .filter(|creating| self.state != CardState::Creating && !creating.stopped)
+    }
+
     /// Something here waits for the developer.
     pub(crate) fn needs_you(&self) -> bool {
         self.health == Some(Health::WaitsForYou)
@@ -224,6 +233,11 @@ impl Card {
                 .creating
                 .as_ref()
                 .is_some_and(|creating| creating.working.is_none() && !creating.stopped)
+    }
+
+    /// Nothing of it runs or waits for a review.
+    pub(crate) fn can_archive(&self) -> bool {
+        matches!(self.state, CardState::Approved | CardState::Planned)
     }
 
     pub(crate) fn can_move(&self) -> bool {
@@ -394,72 +408,41 @@ fn live_words(run: &RunHistory) -> Option<String> {
     })
 }
 
-/// The proofs of a feature. The evidence is of tasks, and the plan says which criteria of the
-/// feature each task delivers: a criterion is proven once every task that delivers it is done and
-/// proven. A feature planned before those links is proven as a whole.
+/// The criteria of a feature with their proofs, judged by the core.
 fn criteria_of(
     feature: &Feature,
     tasks: &[&WorkTask],
-    evidence: &HashMap<&str, &ikore_core::feature_forge::TaskEvidence>,
+    evidence: &HashMap<&str, &TaskEvidence>,
     runs: &HashMap<&str, &RunHistory>,
 ) -> Vec<Criterion> {
     let brief = &feature.brief;
-    let proof_of = |task: &WorkTask| -> Option<Proof> {
-        let found = evidence.get(task.id.as_str())?;
-        let whole = task
-            .draft
-            .criteria
-            .iter()
-            .all(|c| found.criterion_ids.contains(&c.id));
-        if task.state != "done" || !whole {
-            return None;
-        }
-        let run = task.completed_pulsation_id.clone();
-        Some(Proof {
-            run_words: run
-                .as_deref()
-                .and_then(|id| runs.get(id))
-                .map(|run| run_words(run)),
-            run,
-            summary: found.summary.clone(),
-        })
-    };
-    let asked = |id: &str| {
-        tasks
-            .iter()
-            .filter(|task| is_evidence_task(&task.draft, brief))
-            .filter(|task| task.draft.criteria.iter().any(|c| c.id == id))
-            .copied()
-            .collect::<Vec<&WorkTask>>()
-    };
-    let linked = !brief.task_criterion_links.is_empty();
     brief
         .criteria
         .iter()
-        .map(|criterion: &AcceptanceCriterion| {
-            let asked = asked(&criterion.id);
-            let by_plan: Vec<&WorkTask> = tasks
-                .iter()
-                .filter(|task| !is_evidence_task(&task.draft, brief))
-                .filter(|task| {
-                    !linked
-                        || brief
-                            .task_bindings
-                            .get(&task.id)
-                            .and_then(|plan| brief.task_criterion_links.get(plan))
-                            .is_some_and(|links| links.contains(&criterion.id))
-                })
-                .copied()
-                .collect();
-            let proofs: Option<Vec<Proof>> = by_plan.iter().map(|task| proof_of(task)).collect();
-            let proof = asked
-                .iter()
-                .find_map(|task| proof_of(task))
-                .or_else(|| proofs.and_then(|proofs| proofs.into_iter().next_back()));
+        .map(|criterion| {
+            let proof = proof_of(feature, &criterion.id, tasks, evidence).map(|task| {
+                let run = task.completed_pulsation_id.clone();
+                Proof {
+                    run_words: run
+                        .as_deref()
+                        .and_then(|id| runs.get(id))
+                        .map(|run| run_words(run)),
+                    run,
+                    summary: evidence
+                        .get(task.id.as_str())
+                        .map(|found| found.summary.clone())
+                        .unwrap_or_default(),
+                }
+            });
+            let asked = tasks.iter().any(|task| {
+                task.state != "done"
+                    && is_evidence_task(&task.draft, brief)
+                    && task.draft.criteria.iter().any(|c| c.id == criterion.id)
+            });
             Criterion {
                 id: criterion.id.clone(),
                 text: criterion.description.clone(),
-                asked: proof.is_none() && asked.iter().any(|task| task.state != "done"),
+                asked: proof.is_none() && asked,
                 proof,
             }
         })
@@ -548,12 +531,14 @@ impl Desk {
                 }
                 FeatureState::Approved | FeatureState::Planned => CardState::Approved,
             };
+            // Off the board after a week, and still found by the search or from another screen.
+            let mut past = false;
             if state == CardState::Completed
                 && delivered
                     .as_ref()
                     .is_some_and(|(at, _)| now - at > DELIVERED_FOR)
             {
-                continue;
+                past = true;
             }
             let column = match state {
                 CardState::Completed => Column::Delivered,
@@ -657,6 +642,7 @@ impl Desk {
                 older: state == CardState::Creating && creation.is_none(),
                 creating: creation.map(creating_of),
                 delivered,
+                past,
             });
         }
         // The board keeps the order of the snapshot; the last delivered comes first.
@@ -706,9 +692,9 @@ impl Desk {
             }
             let card = match task.draft.feature_id.as_deref() {
                 // What belongs to a feature that is not on the board is history.
-                Some(id) => match places.get(id) {
-                    Some(place) => Some(&cards[*place]),
-                    None => continue,
+                Some(id) => match places.get(id).map(|place| &cards[*place]) {
+                    Some(card) if !card.past => Some(card),
+                    _ => continue,
                 },
                 None => None,
             };
@@ -790,7 +776,9 @@ impl Desk {
     }
 
     pub(crate) fn column(&self, column: Column) -> impl Iterator<Item = &Card> {
-        self.cards.iter().filter(move |card| card.column == column)
+        self.cards
+            .iter()
+            .filter(move |card| card.column == column && !card.past)
     }
 
     pub(crate) fn in_now(&self) -> usize {
@@ -1064,6 +1052,7 @@ mod tests {
         delivered.at = "2026-01-01T00:00:00Z".into();
         let after = desk(&read);
         assert_eq!(after.column(Column::Delivered).count(), 1);
+        assert!(after.card("f-logs-v4").unwrap().past, "still found by name");
         // Its tasks go with it: they are history.
         assert!(after.tasks.iter().all(|task| {
             task.feature
@@ -1122,6 +1111,14 @@ mod tests {
         assert_eq!(
             steps::Standing::of(creation).halt,
             Some(steps::Halt::Balance)
+        );
+        // The app closed while Compass worked: nobody works, and the way on is to resume.
+        creation.view.pause_reason = None;
+        creation.status = "interrupted".into();
+        let standing = steps::Standing::of(creation);
+        assert_eq!(
+            (standing.halt, standing.working),
+            (Some(steps::Halt::Interrupted), None)
         );
         creation.view.step = CreationStep::Stopped;
         assert!(steps::Standing::of(creation).stopped);

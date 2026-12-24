@@ -53,6 +53,8 @@ pub(crate) mod weigh;
 /// How old what is on screen may get before it is read again.
 const STALE_AFTER: Duration = Duration::from_secs(15);
 const BEAT_TICK: Duration = Duration::from_millis(50);
+/// The draft of a feature that does not exist yet.
+const NEW: &str = "new";
 const WHOLE_KEY: &str = "ui.forge.whole_sheet";
 const CONFIRMED_KEY: &str = "ui.forge.confirmed.";
 
@@ -102,6 +104,8 @@ pub(crate) enum Asking {
     Change(usize),
     CompleteWithReason,
     Migration,
+    /// The day a temporary exception is reviewed.
+    Date,
 }
 
 /// What the developer chooses about a break, before it is approved.
@@ -118,6 +122,8 @@ pub(crate) enum Until {
     Month,
     /// "When feature X ships".
     Ships(String),
+    /// A day of the developer's, `YYYY-MM-DD`.
+    On(String),
 }
 
 /// The page of a break, over the assessment.
@@ -133,6 +139,9 @@ pub(crate) struct Rupture {
     pub(crate) editing: bool,
     pub(crate) show_plan: bool,
     pub(crate) migration: Vec<PlanTaskV1>,
+    /// Whether that deserves a feature of its own, and its title, as the core counted it. `None`
+    /// while it counts.
+    pub(crate) size: Option<Result<(bool, String), String>>,
 }
 
 /// The creation on screen, and what of it is only the screen's.
@@ -196,6 +205,10 @@ pub(crate) struct ForgePlace {
 /// What the words of the line that asks are for.
 pub(crate) type Answered = Rc<dyn Fn(&mut AppModel, String, &mut Context<AppModel>)>;
 
+/// The place, the step, whether a break is open, how many questions were asked and whether a
+/// line asks for words.
+type Focused = (Place, usize, bool, usize, bool);
+
 /// Something accepted, on its way to the sheet.
 pub(crate) struct Flight {
     pub(crate) words: String,
@@ -222,6 +235,8 @@ pub(crate) struct ForgeV4 {
     loaded_at: Option<Instant>,
     pub(crate) error: Option<String>,
     pub(crate) busy: Option<Act>,
+    /// The last act that began: an older one that ends does not end it.
+    serial: u64,
     /// The offline demonstration: nothing is read from the core.
     pub(crate) demo: bool,
     /// The plans the demonstration left behind, by creation and version.
@@ -241,6 +256,16 @@ pub(crate) struct ForgeV4 {
     /// Assumptions the developer said are right, by creation.
     pub(crate) confirmed: HashMap<String, BTreeSet<String>>,
     pub(crate) asking: Option<Asking>,
+    /// The line whose words are being carried out: only it closes when they are.
+    settling: Option<Asking>,
+    /// What was written and not sent, by creation; a new feature has its own.
+    drafts: HashMap<String, String>,
+    /// Whose words are in the composer now.
+    writing: Option<String>,
+    /// Breaks left in the middle, with what was chosen, by creation, rule and way in.
+    breaks: HashMap<(String, String, bool), Rupture>,
+    /// The archived features are shown in the panel.
+    pub(crate) archived_open: bool,
 
     pub(crate) hover: Option<String>,
     pub(crate) hold: Option<Hold>,
@@ -287,7 +312,7 @@ pub(crate) struct ForgeV4 {
     pub(crate) reveal: Option<(String, u8)>,
 
     /// The place the keys were last given to.
-    focused: Option<(Place, usize, bool)>,
+    focused: Option<Focused>,
     clock: Instant,
     tick_scheduled: bool,
     /// Tests and the latency gate hold the hour still.
@@ -306,6 +331,7 @@ impl Default for ForgeV4 {
             loaded_at: None,
             error: None,
             busy: None,
+            serial: 0,
             demo: false,
             demo_plans: Vec::new(),
             look: Look::default(),
@@ -320,6 +346,11 @@ impl Default for ForgeV4 {
             whole: false,
             confirmed: HashMap::new(),
             asking: None,
+            settling: None,
+            drafts: HashMap::new(),
+            writing: None,
+            breaks: HashMap::new(),
+            archived_open: false,
             hover: None,
             hold: None,
             shaken: None,
@@ -456,12 +487,12 @@ impl ForgeV4 {
             self.appeared = None;
         }
         if let Some((since, next)) = &mut self.turning {
-            if next.is_some() && over(*since, glide::LEAVES) {
-                if let Some(next) = next.take() {
-                    self.place = Place::Feature(next.clone());
-                    self.feature = Some(next);
-                    self.page_scroll.set_offset(Default::default());
-                }
+            if over(*since, glide::LEAVES)
+                && let Some(next) = next.take()
+            {
+                self.place = Place::Feature(next.clone());
+                self.feature = Some(next);
+                self.page_scroll.set_offset(Default::default());
             }
             if self
                 .turning
@@ -498,6 +529,7 @@ impl ForgeV4 {
     fn forget(&mut self, project: Option<String>) {
         let kept = (self.whole, self.look, self.demo, self.fixed_now);
         let wanted = self.wanted.take();
+        let serial = self.serial + 1;
         let (composer, field, words) = (
             self.composer.take(),
             self.field.take(),
@@ -508,6 +540,7 @@ impl ForgeV4 {
         *self = Self {
             project,
             whole: kept.0,
+            serial,
             wanted,
             look: kept.1,
             demo: kept.2,
@@ -627,7 +660,7 @@ impl AppModel {
                         Ok(read) => {
                             state.error = None;
                             model.take_forge_v4(&project, read);
-                            model.arrive_in_forge(cx);
+                            model.arrive_in_forge(true, cx);
                         }
                         Err(error) => state.error = Some(error),
                     }
@@ -956,6 +989,9 @@ impl AppModel {
             state.place.clone(),
             state.journey.at,
             state.journey.rupture.is_some(),
+            // Each question is answered from the same line, one after the other.
+            state.current().map_or(0, |read| read.talk.len()),
+            state.asking.is_some(),
         );
         if state
             .zoom
@@ -966,6 +1002,10 @@ impl AppModel {
             return;
         }
         let first = state.focused.replace(now).is_none();
+        if state.asking.is_some() {
+            // The line that asks took the keys when it opened.
+            return;
+        }
         let writes = state.place == Place::Journey
             && state.journey.at == steps::CONVERSATION
             && !state.whole;
@@ -1041,7 +1081,7 @@ impl AppModel {
         state.tab = Tab::Journey;
         state.step_scroll.set_offset(Default::default());
         state.sheet_scroll.set_offset(Default::default());
-        self.write_composer("", cx);
+        self.write_for(id, None, cx);
         self.grow_to(Place::Journey, key, glide::JOURNEY_OPENS, cx);
     }
 
@@ -1054,7 +1094,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         self.ensure_forge_inputs(cx);
-        let (text, note) = words.unwrap_or_default();
+        let (text, note) = words.map_or((None, None), |(text, note)| (Some(text), note));
         let state = &mut self.forge_v4;
         state.journey = Journey {
             note,
@@ -1064,8 +1104,48 @@ impl AppModel {
         state.asking = None;
         state.tab = Tab::Journey;
         state.error = None;
-        self.write_composer(&text, cx);
+        self.write_for(NEW, text.as_deref(), cx);
         self.grow_to(Place::Journey, key, glide::JOURNEY_OPENS, cx);
+    }
+
+    /// Whose words the composer holds changes: what was written and not sent is kept, and what was
+    /// kept comes back.
+    fn write_for(&mut self, whose: &str, words: Option<&str>, cx: &mut Context<Self>) {
+        let written = self
+            .forge_v4
+            .composer
+            .as_ref()
+            .map(|input| input.read(cx).value().to_owned())
+            .unwrap_or_default();
+        let state = &mut self.forge_v4;
+        let same = state.writing.as_deref() == Some(whose);
+        if same && words.is_none() {
+            return;
+        }
+        if let Some(before) = state.writing.replace(whose.to_owned())
+            && !same
+        {
+            if written.trim().is_empty() {
+                state.drafts.remove(&before);
+            } else {
+                state.drafts.insert(before, written);
+            }
+        }
+        let kept = state.drafts.remove(whose).unwrap_or_default();
+        let text = words.map_or(kept, str::to_owned);
+        self.write_composer(&text, cx);
+    }
+
+    /// What was sent arrived: the composer is empty again, unless something else is in it by now.
+    fn sent_to_amber(&mut self, words: &str, cx: &mut Context<Self>) {
+        let same = self
+            .forge_v4
+            .composer
+            .as_ref()
+            .is_some_and(|input| input.read(cx).value().trim() == words.trim());
+        if same {
+            self.write_composer("", cx);
+        }
     }
 
     pub(crate) fn write_composer(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -1127,6 +1207,7 @@ impl AppModel {
 
     /// "Forge" on the line at the top: out of whatever is open, to the deliveries.
     pub(crate) fn leave_forge_place(&mut self, cx: &mut Context<Self>) {
+        self.keep_break(cx);
         self.forge_v4.asking = None;
         self.forge_v4.search_open = false;
         self.forge_v4.journey.rupture = None;
@@ -1159,6 +1240,7 @@ impl AppModel {
     }
 
     pub(crate) fn go_to_step(&mut self, step: usize, cx: &mut Context<Self>) {
+        self.keep_break(cx);
         let state = &mut self.forge_v4;
         let was = state.journey.at;
         if state.whole {
@@ -1238,6 +1320,7 @@ impl AppModel {
         };
         let words = self.asked_words(cx);
         if optional || !words.is_empty() {
+            self.forge_v4.settling = self.forge_v4.asking.clone();
             answered(self, words, cx);
         }
     }
@@ -1337,23 +1420,35 @@ impl AppModel {
         &mut self,
         act: Act,
         outcome: Result<Done, String>,
+        here: bool,
         cx: &mut Context<Self>,
     ) {
+        let settling = self.forge_v4.settling.take();
         let done = match outcome {
             Ok(done) => done,
             Err(error) => {
+                // What was written stays where it is, to be sent again.
                 self.forge_v4.journey.sent = None;
                 self.forge_trouble(error, cx);
                 cx.notify();
                 return;
             }
         };
-        self.forge_v4.asking = None;
+        if settling.is_some() && self.forge_v4.asking == settling {
+            self.forge_v4.asking = None;
+        }
         let say = |model: &mut Self, words: String, cx: &mut Context<Self>| {
             model.push_header_notice(HeaderNoticeKind::Notice, words, cx);
         };
+        if !here {
+            self.after_act_elsewhere(&act, &done, cx);
+            cx.notify();
+            return;
+        }
         match act {
             Act::Begin { .. } | Act::BeginAgain { .. } => {
+                self.forge_v4.drafts.remove(NEW);
+                self.forge_v4.writing = done.creation.clone();
                 self.write_composer("", cx);
                 self.forge_v4.journey = Journey {
                     creation: done.creation,
@@ -1365,24 +1460,23 @@ impl AppModel {
                 self.forge_v4
                     .light(section_key("objective"), glide::SHEET_LIGHTS);
             }
+            Act::Answer { text, .. } => {
+                self.forge_v4.journey.sent = None;
+                self.sent_to_amber(text.as_deref().unwrap_or_default(), cx);
+            }
             Act::Correct { .. } => {
                 if let Some(creation) = done.creation {
                     self.open_creation(&creation, None, cx);
                 }
             }
+            // Another plan is being written: the step says so by itself.
             Act::AnswerPlan { note, .. } => {
-                let asked = note.is_some()
-                    || self
+                let settled = note.is_none()
+                    && self
                         .forge_v4
                         .current()
-                        .is_some_and(|read| read.view.step == CreationStep::Plan);
-                if asked {
-                    say(
-                        self,
-                        "Compass writes another plan with your notes.".into(),
-                        cx,
-                    );
-                } else {
+                        .is_some_and(|read| read.view.step != CreationStep::Plan);
+                if settled {
                     self.go_on_from(steps::PLAN, cx);
                 }
             }
@@ -1434,11 +1528,16 @@ impl AppModel {
                     .light(section_key("architecture"), glide::SHEET_LIGHTS);
             }
             Act::Break { request, .. } => self.break_approved(&request, cx),
-            Act::LoadProject { load: true, .. } => say(
-                self,
-                "Open the Observatory to load the project: it shows the cost first.".into(),
-                cx,
-            ),
+            Act::LoadProject { load: true, .. } => {
+                self.select_view(AppView::Vault, cx);
+                say(
+                    self,
+                    "The Observatory loads the project, and shows the cost first. The creation \
+                     waits for you in the Forge."
+                        .into(),
+                    cx,
+                );
+            }
             Act::Place { feature, wave, .. } => {
                 self.forge_v4.light(card_key(&feature), glide::LIGHTS);
                 let desk = self.forge_v4.desk.clone();
@@ -1447,7 +1546,7 @@ impl AppModel {
                         HeaderNoticeKind::Warning,
                         format!(
                             "Now has {} of {}. The feature stays there, and starts when another \
-                             one leaves.",
+                             one leaves or when you put it higher.",
                             desk.in_now(),
                             desk.limit
                         ),
@@ -1473,6 +1572,29 @@ impl AppModel {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The developer went somewhere else while the act ran: the screen stays, and only what they
+    /// would miss is said.
+    fn after_act_elsewhere(&mut self, act: &Act, done: &Done, cx: &mut Context<Self>) {
+        let words = match act {
+            Act::Begin { text, .. } => {
+                self.forge_v4.drafts.remove(NEW);
+                self.sent_to_amber(text, cx);
+                "The creation began. It is in Arriving, in the Forge."
+            }
+            Act::BeginAgain { .. } => "The creation began again. It is in Arriving, in the Forge.",
+            Act::Finish { .. } => "The feature was created. It is on the board of the Forge.",
+            Act::Implement { .. } if done.run.is_some() => "The batch started.",
+            Act::Correct { .. } => "The corrective review is open, in the Forge.",
+            Act::Answer { text, .. } => {
+                self.forge_v4.journey.sent = None;
+                self.sent_to_amber(text.as_deref().unwrap_or_default(), cx);
+                return;
+            }
+            _ => return,
+        };
+        self.push_header_notice(HeaderNoticeKind::Notice, words, cx);
     }
 
     /// The feature is made: its sheet becomes a card and flies to its wave (`N232`).
@@ -1540,32 +1662,50 @@ impl AppModel {
         self.forge_v4.feature = Some(feature.to_owned());
         self.forge.selected_feature = Some(feature.to_owned());
         self.select_view(AppView::Forge, cx);
-        self.arrive_in_forge(cx);
+        self.arrive_in_forge(false, cx);
     }
 
     /// Another screen leads to the board, the tasks or the map.
     pub(crate) fn show_forge_look(&mut self, look: Look, cx: &mut Context<Self>) {
         self.forge_v4.wanted = Some(Wanted::Look(look));
         self.select_view(AppView::Forge, cx);
-        self.arrive_in_forge(cx);
+        self.arrive_in_forge(false, cx);
     }
 
-    /// Goes where another screen asked, once the project was read.
-    fn arrive_in_forge(&mut self, cx: &mut Context<Self>) {
+    /// Goes where another screen asked, once the project was read. A feature that is not there yet
+    /// waits for a `fresh` reading before it is given up.
+    fn arrive_in_forge(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let state = &mut self.forge_v4;
-        if !state.loaded && !matches!(state.wanted, Some(Wanted::Look(_))) {
-            return;
-        }
-        match state.wanted.take() {
+        match state.wanted.clone() {
             Some(Wanted::Look(look)) => {
+                state.wanted = None;
                 state.tab = Tab::Deliveries;
                 self.look_in_forge(look, cx);
             }
             Some(Wanted::Feature(id)) => {
+                let Some(card) = state.desk.card(&id) else {
+                    if fresh || state.demo {
+                        state.wanted = None;
+                        state.feature = None;
+                        self.push_header_notice(
+                            HeaderNoticeKind::Warning,
+                            "This feature is not in the Forge any more: it was archived or \
+                             removed.",
+                            cx,
+                        );
+                    }
+                    return;
+                };
+                let correction = card.correction().map(|creating| creating.id.clone());
+                state.wanted = None;
                 state.zoom = None;
                 state.place = Place::Deliveries;
                 state.look = Look::Board;
-                self.open_forge_feature(&id, cx);
+                match correction {
+                    // What waits of a delivery under correction is the correction.
+                    Some(creation) => self.open_creation(&creation, None, cx),
+                    None => self.open_forge_feature(&id, cx),
+                }
             }
             None => {}
         }

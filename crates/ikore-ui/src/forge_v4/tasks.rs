@@ -239,7 +239,9 @@ fn row(model: &AppModel, task: &TaskRow, wide: bool, cx: &mut Context<AppModel>)
         .gap(px(12.0))
         .text_size(px(12.5))
         .cursor_pointer()
+        .tab_index(0)
         .hover(|style| style.bg(theme::hover_bg()))
+        .focus_visible(|style| style.bg(theme::hover_bg()))
         .on_click(cx.listener(move |model, _, _, cx| {
             model.forge_v4.task = Some(id.clone());
             model.forge_v4.tab = Tab::Task;

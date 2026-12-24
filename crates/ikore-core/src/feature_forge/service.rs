@@ -349,7 +349,10 @@ impl FeatureForgeService {
         })
     }
 
-    fn snapshot_from_connection(db: &Connection, project: &str) -> Result<ForgeSnapshot, Error> {
+    pub(super) fn snapshot_from_connection(
+        db: &Connection,
+        project: &str,
+    ) -> Result<ForgeSnapshot, Error> {
         let ids = db
             .prepare(
                 "SELECT id FROM forge_features WHERE project_id=?1 ORDER BY position,created_at,id",
@@ -360,16 +363,7 @@ impl FeatureForgeService {
             .iter()
             .map(|id| feature(db, project, id))
             .collect::<Result<Vec<_>, _>>()?;
-        features.sort_by(|a, b| {
-            a.position.cmp(&b.position).then_with(|| {
-                match (a.evaluation.score(), b.evaluation.score()) {
-                    (Some(a), Some(b)) => b.total_cmp(&a),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    _ => std::cmp::Ordering::Equal,
-                }
-            })
-        });
+        features.sort_by(super::board::in_order);
         let dependencies=db.prepare("SELECT d.feature_id,d.prerequisite_id,d.rationale,d.origin FROM forge_feature_dependencies d JOIN forge_features f ON f.id=d.feature_id WHERE f.project_id=?1 ORDER BY d.feature_id,d.prerequisite_id")?.query_map([project],|r|Ok(FeatureDependency{feature_id:r.get(0)?,prerequisite_id:r.get(1)?,rationale:r.get(2)?,origin:DependencyOrigin::from_db(&r.get::<_,String>(3)?)}))?.collect::<Result<Vec<_>,_>>()?;
         let current_wave_limit = db
             .query_row(

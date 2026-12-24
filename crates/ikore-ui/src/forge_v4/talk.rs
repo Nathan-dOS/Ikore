@@ -86,6 +86,7 @@ pub(crate) fn talk(
             .children((question.total > 1).then(|| {
                 div()
                     .pt(px(8.0))
+                    .pl(px(18.0))
                     .text_size(px(12.0))
                     .text_color(theme::text_subtle())
                     .child(format!(
@@ -519,7 +520,6 @@ impl AppModel {
             return;
         };
         self.forge_v4.journey.sent = Some(words.clone().unwrap_or_else(|| "You decide.".into()));
-        self.write_composer("", cx);
         let index = self
             .forge_v4
             .current()

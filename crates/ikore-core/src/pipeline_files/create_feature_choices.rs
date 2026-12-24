@@ -2,7 +2,11 @@
 //! assessment (`N251`) and which plan the journey goes on with, the one of today, an older version
 //! or the alternative that does not break a rule (`N285`, `R136`). A child of `create_feature`.
 
-use super::*;
+use super::{
+    COMPASS, Connection, CreationStep, Error, FeatureAssessmentV1, FeaturePlanV1,
+    PersistenceService, SettleOutcome, TransactionBehavior, creation_row, json, latest_artifact,
+    latest_artifact_version, latest_version, now_text, params, pronto_phase1_committed, rupture,
+};
 
 /// The plan to go on with.
 #[derive(Debug, Clone, PartialEq, Eq)]

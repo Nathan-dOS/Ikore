@@ -142,6 +142,9 @@ impl AppModel {
             }
             Shot::Begin => self.begin_feature(None, None, cx),
             Shot::Talk | Shot::Plan => {
+                self.begin_feature(None, None, cx);
+                self.settle_forge();
+                self.forge_v4.place = Place::Journey;
                 self.do_in_forge(
                     Act::Begin {
                         text: "I want to export the history of the runs as CSV".into(),

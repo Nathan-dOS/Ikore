@@ -55,6 +55,8 @@ pub(crate) enum Halt {
     Publication,
     /// The developer paused it.
     Paused,
+    /// The app closed, or broke, while an agent worked.
+    Interrupted,
 }
 
 /// Where a creation stands now.
@@ -88,6 +90,7 @@ impl Standing {
             Some("budget") => Some(Halt::Balance),
             Some("publication_conflict" | "publication_pending") => Some(Halt::Publication),
             _ if read.pause.is_some() => Some(Halt::Rounds),
+            _ if read.status == "interrupted" => Some(Halt::Interrupted),
             _ if read.status == "paused" && read.question.is_none() && !read.waits_for_review => {
                 Some(Halt::Paused)
             }
@@ -128,6 +131,7 @@ impl Standing {
             (_, Some(Halt::Balance)) => "spent its balance".into(),
             (_, Some(Halt::Publication)) => "could not write the plan".into(),
             (_, Some(Halt::Paused)) => "paused".into(),
+            (_, Some(Halt::Interrupted)) => "stopped in the middle".into(),
             (Some(name), None) => format!("{name} is working"),
             (None, None) => "waits for you".into(),
         }
@@ -154,6 +158,28 @@ pub(crate) fn settled_by_agent(read: &CreationReading, desk: &Desk) -> [bool; 6]
     });
     sure[WAVE] = waits || desk.in_now() >= desk.limit;
     sure
+}
+
+/// Why an agent does not go on: what its rounds failed on, or the error that stopped it. The core
+/// keeps some reasons as a word of its own, which the title of the bar already says.
+pub(crate) fn trouble(read: &CreationReading) -> (Vec<String>, bool) {
+    let lines = read
+        .pause
+        .as_ref()
+        .map(|pause| pause.lines.clone())
+        .unwrap_or_default();
+    if !lines.is_empty() {
+        return (lines, false);
+    }
+    let said = read
+        .view
+        .pause_reason
+        .iter()
+        .chain(read.pause.iter().filter_map(|pause| pause.reason.as_ref()))
+        .filter(|reason| reason.contains(' '))
+        .chain(read.agents.iter().filter_map(|agent| agent.error.as_ref()))
+        .next();
+    (said.cloned().into_iter().collect(), said.is_some())
 }
 
 // ------------------------------------------------------------------ architecture

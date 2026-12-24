@@ -5,9 +5,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use gpui::{
-    AnyElement, Context, Div, MouseButton, MouseMoveEvent, canvas, div, point, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Div, MouseMoveEvent, canvas, div, point, prelude::*, px};
 
 use super::desk::{Card, CardState, Column, Desk, level_words};
 use super::view::PAD;
@@ -99,9 +97,34 @@ pub(crate) fn map(model: &AppModel, _: Instant, cx: &mut Context<AppModel>) -> A
     let hover = state.hover.clone();
     let places = state.places.clone();
     let origin = std::rc::Rc::new(std::cell::Cell::new(gpui::Point::default()));
-    let (at_paint, at_move, at_click) = (origin.clone(), origin.clone(), origin);
-    let (move_plan, click_plan) = (plan.clone(), plan.clone());
+    let (at_paint, at_move) = (origin.clone(), origin);
+    let move_plan = plan.clone();
     let draw_plan = plan.clone();
+    // The drawing is one element; what is pressed, by the pointer or by the keys, is over it.
+    let nodes: Vec<AnyElement> = plan
+        .spots
+        .iter()
+        .map(|(id, spot)| {
+            let selector = format!("forge-node:{id}");
+            let id = id.clone();
+            div()
+                .id(gpui::SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .absolute()
+                .left(px(spot.x))
+                .top(px(spot.y))
+                .w(px(spot.w))
+                .h(px(spot.h))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .tab_index(0)
+                .cursor_pointer()
+                .focus_visible(|style| style.border_color(theme::accent()))
+                .on_click(cx.listener(move |model, _, _, cx| model.open_forge_feature(&id, cx)))
+                .into_any_element()
+        })
+        .collect();
     div()
         .size_full()
         .flex()
@@ -121,7 +144,6 @@ pub(crate) fn map(model: &AppModel, _: Instant, cx: &mut Context<AppModel>) -> A
                         .relative()
                         .w(px(width.max(room)))
                         .h(px(height))
-                        .when(hover.is_some(), |stage| stage.cursor_pointer())
                         .on_mouse_move(cx.listener(move |model, event: &MouseMoveEvent, _, cx| {
                             let from: gpui::Point<gpui::Pixels> = at_move.get();
                             let at = event.position - from;
@@ -137,19 +159,6 @@ pub(crate) fn map(model: &AppModel, _: Instant, cx: &mut Context<AppModel>) -> A
                                 cx.notify();
                             }
                         }))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |model, event: &gpui::MouseUpEvent, _, cx| {
-                                let from: gpui::Point<gpui::Pixels> = at_click.get();
-                                let at = event.position - from;
-                                let found =
-                                    spot_at(&click_plan, [f32::from(at.x), f32::from(at.y)])
-                                        .map(str::to_owned);
-                                if let Some(id) = found {
-                                    model.open_forge_feature(&id, cx);
-                                }
-                            }),
-                        )
                         .child(
                             canvas(
                                 move |area, _, _| {
@@ -171,7 +180,8 @@ pub(crate) fn map(model: &AppModel, _: Instant, cx: &mut Context<AppModel>) -> A
                                 },
                             )
                             .size_full(),
-                        ),
+                        )
+                        .children(nodes),
                 ),
         )
         .into_any_element()

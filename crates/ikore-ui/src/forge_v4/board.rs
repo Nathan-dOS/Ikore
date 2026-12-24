@@ -287,7 +287,7 @@ fn limit_steps(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
             id,
             glyph,
             tip,
-            to >= 1 && to <= 12,
+            (1..=12).contains(&to),
             cx,
             move |model, _, cx| {
                 model.do_in_forge(Act::SetLimit(to as u32), cx);
@@ -312,7 +312,8 @@ fn limit_steps(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
         .child(step(
             "forge-limit-more",
             Icon::Plus,
-            limit + 1,
+            // Past the limit, one more is a place for everything that is already there.
+            (limit + 1).max(desk.in_now()),
             "Hold one feature more",
             cx,
         ))
@@ -538,6 +539,16 @@ fn card_view(
                 format!("waits for {}", names(&card.waits)),
             ))
         })
+        .children(card.correction().map(|correction| {
+            small_line(
+                Icon::RotateCw,
+                theme::needs(),
+                match &correction.working {
+                    Some(name) => format!("{name} is correcting it"),
+                    None => "the correction waits for you".into(),
+                },
+            )
+        }))
         .when(past && card.waits.is_empty(), |body| {
             body.child(small_line(
                 Icon::Pause,
@@ -737,13 +748,11 @@ pub(crate) fn place_locally(
         })
         .unwrap_or(features.len());
     features.insert(place, moved);
-    let mut position = 0;
-    for known in features
+    let wave = features
         .iter_mut()
-        .filter(|known| known.wave == wave && open(known.state))
-    {
+        .filter(|known| known.wave == wave && open(known.state));
+    for (position, known) in (0..).zip(wave) {
         known.position = position;
-        position += 1;
     }
 }
 
@@ -825,6 +834,12 @@ impl AppModel {
             }
         }
         if self.forge_v4.busy.is_some() {
+            self.forge_v4.shaken = Some((column, Instant::now()));
+            self.push_header_notice(
+                HeaderNoticeKind::Warning,
+                "The last change is still being written. Move it again in a moment.",
+                cx,
+            );
             return;
         }
         let wave = column.wave();
