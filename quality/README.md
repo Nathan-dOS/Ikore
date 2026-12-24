@@ -8,6 +8,7 @@ historical check applies to the source and environment identified in that report
 
 | Topic | Public reference |
 |---|---|
+| Feature 28 Layer 4 finishing pass 1 | [Companion, Settings and Logs against the v4 prototype, the keyboard after a click and latency](f28-acabamento-1-validation-2026-12-24.md) |
 | Feature 28 Sublayer 4D3 | [The Logs: explorer, a run with its tape, blocks, replay and terminal, the review of 4D5b and latency](f28-4d3-validation-2026-12-24.md) |
 | Feature 28 Sublayer 4D5b | [The Forge, the journey of a feature, deliberate breaks of a rule, the review of 4D5a and latency](f28-4d5b-validation-2026-12-24.md) |
 | Feature 28 Sublayer 4D5a | [The Home of every project, its zoom to the other screens, the review of 4D2 and latency](f28-4d5a-validation-2026-12-23.md) |
