@@ -460,10 +460,11 @@ pub(super) fn stage(
             original = Some((old.relative_path.clone(), hash(&root, &old.relative_path)?));
             hub.clone_from(&shared_map);
         }
-        let text = a
-            .comparison
-            .as_ref()
-            .map_or_else(|| request.reason.clone(), |c| c.decision_text.clone());
+        let text = request
+            .decision_text
+            .clone()
+            .or_else(|| a.comparison.as_ref().map(|c| c.decision_text.clone()))
+            .unwrap_or_else(|| request.reason.clone());
         let intent = Intent {
             request: request.clone(),
             expected,

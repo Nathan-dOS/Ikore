@@ -452,6 +452,7 @@ pub struct AppModel {
     pub(crate) settings_modal: crate::settings_modal::SettingsModalState,
     /// The Home: every project at once (`4D5a`).
     pub(crate) home_v4: crate::home_v4::HomeV4,
+    pub(crate) forge_v4: crate::forge_v4::ForgeV4,
     pub(crate) logs: Entity<LogsModel>,
     active_view: AppView,
     /// Wall-clock `HH:MM` shown in the status bar; refreshed by the lifecycle poll.
@@ -1079,6 +1080,7 @@ impl AppModel {
             settings: cx.new(|_| SettingsModel::default()),
             settings_modal,
             home_v4: Default::default(),
+            forge_v4: Default::default(),
             logs: cx.new(|_| LogsModel::default()),
             active_view,
             footer_clock: crate::time::current_clock_hhmm().into(),
@@ -1357,7 +1359,13 @@ impl AppModel {
                 .performance_probe
                 .as_ref()
                 .is_some_and(crate::performance::FrameLatencyProbe::drives_home);
-            let updates = if home {
+            let forge = self
+                .performance_probe
+                .as_ref()
+                .is_some_and(crate::performance::FrameLatencyProbe::drives_forge);
+            let updates = if forge {
+                crate::performance_forge::apply(self, frame, cx)
+            } else if home {
                 crate::performance_home::apply(self, frame, cx)
             } else if pulsations {
                 crate::performance_pulsations::apply(self, frame, cx)
@@ -1525,7 +1533,10 @@ impl AppModel {
                     self.refresh_backend_override(id, cx);
                 }
             }
-            AppView::Forge => self.refresh_forge(cx),
+            AppView::Forge => {
+                self.ensure_forge_inputs(cx);
+                self.refresh_forge(cx);
+            }
             AppView::Notes => self.refresh_notes(cx),
             AppView::Canvas => self.refresh_canvas(cx),
             // Both explorers show the same tree; either one opening consumes the stale marker.
@@ -9071,6 +9082,10 @@ impl AppModel {
                 .await;
             let _ = this.update(cx, |model, cx| {
                 model.finish_workspace_restore(restored, cx);
+                // A demonstration put the core aside while this was read: it is where it wants to be.
+                if model.core.is_none() {
+                    return;
+                }
                 // The app opens on its front page (`N234`); the place it was left at is one of
                 // the next steps there.
                 if model.active_view != AppView::Home {

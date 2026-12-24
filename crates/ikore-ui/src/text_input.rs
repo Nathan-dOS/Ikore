@@ -91,6 +91,14 @@ pub(crate) struct NativeTextInput {
 impl gpui::EventEmitter<Submit> for NativeTextInput {}
 
 impl NativeTextInput {
+    /// What it asks for while it is empty changes with what is being answered.
+    pub(crate) fn set_placeholder(&mut self, placeholder: &str, cx: &mut Context<Self>) {
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.to_owned();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn new(placeholder: impl Into<String>, cx: &mut Context<Self>) -> Self {
         Self {
             value: String::new(),

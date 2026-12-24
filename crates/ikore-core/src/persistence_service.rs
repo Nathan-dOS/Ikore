@@ -195,8 +195,10 @@ pub(crate) mod architecture_rules;
 #[path = "pipeline_files/create_feature.rs"]
 pub(crate) mod forge_creation;
 pub use forge_creation::{
-    ArchitectureOffer, CardDecision, CreationSeed, CreationStep, CreationView, FrozenContext,
-    KnownTask, MigrationSuggestion, PrinciplesFile, ReadyAction, StoryBatchSuggestion,
+    ArchitectureOffer, CardDecision, CreationAgent, CreationCard, CreationPause, CreationQuestion,
+    CreationReading, CreationSeed, CreationSkySearch, CreationStep, CreationTurn, CreationView,
+    Delivery, ForgeReading, FrozenContext, KnownTask, MigrationSuggestion, PlanChoice,
+    PrinciplesFile, ReachArrow, ReadyAction, RuptureAnswer, RuptureChoices, StoryBatchSuggestion,
 };
 #[path = "pipeline_files/checkpoints.rs"]
 pub(crate) mod pipeline_checkpoints;
@@ -229,7 +231,10 @@ pub use pipeline_checkpoints::{
     CheckpointDecision, CheckpointKind, CheckpointNoteView, CheckpointOutcome, CheckpointQuestion,
     PipelineCheckpointView, PipelineNotification, QuestionChoice,
 };
-pub use pipeline_defaults::{DefaultEventOutcome, DefaultPipelineEvent, DefaultPipelineView};
+pub use pipeline_defaults::{
+    CreationModels, DefaultAgentChoice, DefaultEventOutcome, DefaultPipelineEvent,
+    DefaultPipelineView,
+};
 pub use pipeline_edits::{NodeEditSaved, NodeEditStart};
 pub use pipeline_generics::{
     AddGenericOutcome, AddGenericRequest, GenericAgentSaved, GenericAgentView, GenericUse,

@@ -725,7 +725,7 @@ impl PersistenceService {
         feature.revision += 1;
         feature.approved_revision = Some(feature.revision);
         feature.state = FeatureState::Planned;
-        feature.position = i64::MAX / 2;
+        feature.position = crate::feature_forge::board::LAST_PLACE;
         feature.wave = c.wave.as_deref().and_then(wave_of).or(Some(Wave::Next));
         let mut feature_dependencies=db.prepare("SELECT prerequisite_id,rationale,origin FROM forge_feature_dependencies WHERE feature_id=?1 ORDER BY prerequisite_id")?
             .query_map([&feature.id],|r|Ok(crate::feature_forge::FeatureDependency{feature_id:feature.id.clone(),prerequisite_id:r.get(0)?,rationale:r.get(1)?,origin:DependencyOrigin::from_db(&r.get::<_,String>(2)?)}))?.collect::<Result<Vec<_>,_>>()?;

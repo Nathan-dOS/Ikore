@@ -34,6 +34,9 @@ enum BenchmarkScenario {
     /// The Home with 12 projects and their waits (`4D5a`): the arrival, the pointer over the
     /// pulses, answers one after the other, the filter and the charts.
     HomeScale,
+    /// The Forge with 63 features and 433 tasks (`4D5b`): the board and a card that is dragged,
+    /// the tasks, the map, a journey and the page of a break.
+    ForgeScale,
 }
 impl BenchmarkScenario {
     fn parse(value: &str) -> Option<Self> {
@@ -49,6 +52,7 @@ impl BenchmarkScenario {
             "companion-scale" => Some(Self::CompanionScale),
             "pulsations-scale" => Some(Self::PulsationsScale),
             "home-scale" => Some(Self::HomeScale),
+            "forge-scale" => Some(Self::ForgeScale),
             _ => None,
         }
     }
@@ -65,6 +69,7 @@ impl BenchmarkScenario {
             Self::CompanionScale => "companion-scale",
             Self::PulsationsScale => "pulsations-scale",
             Self::HomeScale => "home-scale",
+            Self::ForgeScale => "forge-scale",
         }
     }
 
@@ -81,6 +86,7 @@ impl BenchmarkScenario {
                 | Self::CompanionScale
                 | Self::PulsationsScale
                 | Self::HomeScale
+                | Self::ForgeScale
         )
     }
 }
@@ -220,6 +226,11 @@ impl FrameLatencyProbe {
     /// The workload drives the `Pulsations` screen (`4D2`).
     pub(crate) fn drives_pulsations(&self) -> bool {
         self.scenario == BenchmarkScenario::PulsationsScale
+    }
+
+    /// The workload drives the Forge (`4D5b`).
+    pub(crate) fn drives_forge(&self) -> bool {
+        self.scenario == BenchmarkScenario::ForgeScale
     }
 
     /// The workload drives the Home (`4D5a`).

@@ -29,6 +29,7 @@ pub(crate) struct Place {
     shown_runs: std::collections::HashMap<String, String>,
     feature: Option<String>,
     forge_section: crate::forge::ForgeSection,
+    forge: crate::forge_v4::ForgePlace,
 }
 
 /// How long a project may take to open before its visit counts as given up.
@@ -86,6 +87,7 @@ impl AppModel {
             shown_runs: self.pipelines_v4.shown_runs.clone(),
             feature: self.forge.selected_feature.clone(),
             forge_section: self.forge.section,
+            forge: self.forge_place(),
             project_id,
         };
         self.visit = Some(Visit {
@@ -200,6 +202,7 @@ impl AppModel {
             self.forge_action(crate::forge::ForgeAction::SelectFeature(feature), cx);
         }
         self.forge.section = place.forge_section;
+        self.put_back_forge_place(place.forge);
         self.select_view(place.view, cx);
         self.pipelines_v4.stage.put_back(place.camera);
         cx.notify();

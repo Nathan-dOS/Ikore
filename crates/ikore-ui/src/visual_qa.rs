@@ -111,6 +111,8 @@ pub(crate) enum VisualQaScenario {
     HomeWide,
     /// The Home of the real core, with a project of `IKORE_VISUAL_QA_WORKSPACE`.
     HomeProject,
+    // 4D5b: the Forge, from the deliveries to the end of a creation.
+    Forge(crate::forge_v4::shots::Shot),
 }
 
 impl VisualQaScenario {
@@ -200,11 +202,11 @@ impl VisualQaScenario {
             "4d5a-large" => Some(Self::HomeLarge),
             "4d5a-wide" => Some(Self::HomeWide),
             "4d5a-project" => Some(Self::HomeProject),
-            _ => None,
+            raw => crate::forge_v4::shots::Shot::parse(raw).map(Self::Forge),
         }
     }
 
-    pub(crate) const fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::ShellOverview => "4a-shell",
             Self::ShellLearning => "4a-learning",
@@ -287,6 +289,7 @@ impl VisualQaScenario {
             Self::HomeLarge => "4d5a-large",
             Self::HomeWide => "4d5a-wide",
             Self::HomeProject => "4d5a-project",
+            Self::Forge(shot) => shot.id(),
         }
     }
 }
@@ -457,6 +460,7 @@ impl AppModel {
                 VisualQaScenario::PipelinesProject
                     | VisualQaScenario::PulsesProject
                     | VisualQaScenario::HomeProject
+                    | VisualQaScenario::Forge(crate::forge_v4::shots::Shot::Project)
             );
             if !real {
                 let core = self.detach_core();
@@ -480,10 +484,10 @@ impl AppModel {
                     self.open_selected_workspace(path, cx);
                 }
                 self.select_view(
-                    if scenario == VisualQaScenario::HomeProject {
-                        AppView::Home
-                    } else {
-                        AppView::Agents
+                    match scenario {
+                        VisualQaScenario::HomeProject => AppView::Home,
+                        VisualQaScenario::Forge(_) => AppView::Forge,
+                        _ => AppView::Agents,
                     },
                     cx,
                 );
@@ -517,6 +521,9 @@ impl AppModel {
         {
             self.show_pulsations_scenario(scenario, cx);
             self.show_home_scenario(scenario, window, cx);
+            if let VisualQaScenario::Forge(shot) = scenario {
+                self.scroll_forge_shot(shot);
+            }
         }
         if scenario == VisualQaScenario::HomeProject {
             if !self.home_v4.loaded || self.open_project_id(cx).is_none() {
@@ -527,6 +534,14 @@ impl AppModel {
                 self.select_view(AppView::Home, cx);
             }
             self.home_v4.arrived = None;
+        } else if scenario == VisualQaScenario::Forge(crate::forge_v4::shots::Shot::Project) {
+            if self.open_project_id(cx).is_none() || !self.forge_v4.loaded {
+                window.request_animation_frame();
+                return;
+            }
+            if self.active_view() != AppView::Forge {
+                self.select_view(AppView::Forge, cx);
+            }
         } else if scenario == VisualQaScenario::PulsesProject {
             if self.pulsations_v4.read.is_none() {
                 if self.open_project_id(cx).is_some() && self.active_view() != AppView::Pulsations {
@@ -800,6 +815,7 @@ impl AppModel {
         let (sidebar, panel) = match scenario {
             VisualQaScenario::HomeWide => (false, false),
             VisualQaScenario::ShellLearning
+            | VisualQaScenario::Forge(_)
             | VisualQaScenario::HomeQueue
             | VisualQaScenario::HomeQuestion
             | VisualQaScenario::HomeLoop
@@ -975,6 +991,7 @@ impl AppModel {
             VisualQaScenario::PipelinesProject
             | VisualQaScenario::PulsesProject
             | VisualQaScenario::HomeProject => {}
+            VisualQaScenario::Forge(shot) => self.open_forge_shot(shot, cx),
             VisualQaScenario::HomeQueue
             | VisualQaScenario::HomeQuestion
             | VisualQaScenario::HomeLoop

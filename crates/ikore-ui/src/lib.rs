@@ -44,6 +44,11 @@ mod failure_checkpoint;
 mod file_tree;
 mod flow;
 mod forge;
+mod forge_v4;
+#[cfg(test)]
+mod forge_v4_core_tests;
+#[cfg(test)]
+mod forge_v4_tests;
 mod forge_view;
 mod git_settings_ui;
 mod hitl;
@@ -75,6 +80,7 @@ mod performance;
 mod performance_agent_dock;
 mod performance_agents_canvas;
 mod performance_companion;
+mod performance_forge;
 mod performance_home;
 mod performance_pipelines_v4;
 mod performance_pulsations;

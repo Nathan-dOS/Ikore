@@ -3044,6 +3044,7 @@ fn forge_headings_carry_their_explanation_in_an_info_tip(cx: &mut TestAppContext
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(1280.0), px(800.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     let tip = visual
         .debug_bounds("info:forge-section")
         .expect("the section description is an i beside the section tabs");
@@ -5237,6 +5238,7 @@ fn pulsations_detail_scrolls_unified_header_on_compact_height(cx: &mut TestAppCo
 fn forge_capture_separates_multiple_tasks_from_feature_discovery(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         visual.run_until_parked();
@@ -5262,9 +5264,15 @@ fn forge_capture_separates_multiple_tasks_from_feature_discovery(cx: &mut TestAp
             body.bottom() <= px(height),
             "multiple tasks must scroll inside the overlay"
         );
+        // A feature begins in the journey of the Forge, not in this form (`N232`).
         click(visual, "capture-feature-option");
-        assert!(model.read_with(visual, |m, _| m.forge.capture_feature));
-        assert!(visual.debug_bounds("create-feature").is_some());
+        model.read_with(visual, |m, _| {
+            assert!(!m.forge.new_open);
+            assert_eq!(m.forge_v4.place, crate::forge_v4::Place::Journey);
+        });
+        model.update(visual, |model, cx| model.open_first_forge(cx));
+        visual.run_until_parked();
+        click(visual, "new-work");
         click(visual, "close-capture");
         assert!(!model.read_with(visual, |m, _| m.forge.new_open));
         click(visual, "new-work");
@@ -5296,6 +5304,7 @@ fn forge_busy_state_never_moves_the_task_controls(cx: &mut TestAppContext) {
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     visual.simulate_resize(size(px(960.0), px(640.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     let control = visual.debug_bounds("retry-forge-publications").unwrap();
     for busy in [true, false, true, false] {
         model.update(visual, |m, cx| {
@@ -5352,6 +5361,7 @@ fn forge_failed_reply_is_explained_once_with_its_actions(cx: &mut TestAppContext
             turn("newest", TurnFailureKind::ReplyUnreadable),
         ];
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
         m.forge_action(ForgeAction::Section(ForgeSection::Incubation), cx);
     });
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
@@ -5453,6 +5463,7 @@ fn forge_graph_waves_and_delivery_fit_supported_window_sizes(cx: &mut TestAppCon
         }];
         m.forge.selected_feature = Some("feature-1".into());
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
     use crate::forge::ForgeSection;
     let sections = [
@@ -5577,6 +5588,7 @@ fn forge_analysis_button_keeps_its_geometry_when_gated(cx: &mut TestAppContext) 
         m.forge.selected_feature = Some("feature-1".into());
         m.forge.section = crate::forge::ForgeSection::Triage;
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
     visual.run_until_parked();
     let control = visual.debug_bounds("analyze-triage").unwrap();
@@ -5635,6 +5647,7 @@ fn forge_feature_fixture(
         m.forge.selected_feature = Some("feature-0".into());
         m.forge.section = crate::forge::ForgeSection::Incubation;
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
     visual.run_until_parked();
 }
@@ -5672,6 +5685,9 @@ fn all_three_navigation_lists_keep_long_titles_on_one_line(cx: &mut TestAppConte
         (AppView::Forge, "feature-title:feature-0"),
     ] {
         select(&model, visual, view);
+        if view == AppView::Forge {
+            model.update(visual, |model, cx| model.open_first_forge(cx));
+        }
         // Chat navigation starts hydration; this geometry fixture has no backend.
         model.update(visual, |m, cx| {
             m.chat.update(cx, |chat, _| {
@@ -5728,6 +5744,7 @@ fn forge_multiline_composer_keeps_its_hint_below_the_input(cx: &mut TestAppConte
     let (model, visual) = cx.add_window_view(|_, cx| fixture(cx));
     forge_feature_fixture(&model, visual, &[FeatureState::Incubating]);
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     model.update(visual, |m, cx| {
         m.forge.section = crate::forge::ForgeSection::Incubation;
         cx.notify();
@@ -5806,6 +5823,7 @@ fn forge_incubation_and_triage_render_three_resizable_columns(cx: &mut TestAppCo
     // The analysis column costs width, so it stays out of the way until asked for.
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     model.update(visual, |m, cx| {
         m.forge.section = crate::forge::ForgeSection::Triage;
         cx.notify();
@@ -5820,6 +5838,7 @@ fn forge_incubation_and_triage_render_three_resizable_columns(cx: &mut TestAppCo
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Forge);
+        model.update(visual, |model, cx| model.open_first_forge(cx));
 
         model.update(visual, |m, cx| {
             m.forge.section = crate::forge::ForgeSection::Incubation;
@@ -6627,6 +6646,7 @@ fn backlog_task_actions_sit_at_the_card_top_right(cx: &mut TestAppContext) {
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {
         visual.simulate_resize(size(px(width), px(height)));
         select(&model, visual, AppView::Forge);
+        model.update(visual, |model, cx| model.open_first_forge(cx));
         let card = visual.debug_bounds("task-card-task-layout").unwrap();
         let actions = visual.debug_bounds("task-actions-task-layout").unwrap();
         let select_button = visual.debug_bounds("select-task-task-layout").unwrap();
@@ -7927,6 +7947,7 @@ fn a_keyboard_focus_ring_never_resizes_its_control(cx: &mut TestAppContext) {
     visual.update(|_, cx| crate::shell::register_navigation_keybindings(cx));
     visual.simulate_resize(size(px(1440.0), px(900.0)));
     select(&model, visual, AppView::Forge);
+    model.update(visual, |model, cx| model.open_first_forge(cx));
     // A click focuses the tab without a ring; Shift-Tab then Tab bring the focus back to it
     // from the keyboard, ring on.
     click(visual, "forge-section-triage");
@@ -9199,6 +9220,7 @@ fn forge_triage_shows_the_conformance_card_and_holds_approval_on_a_blocking_conf
             m.forge.snapshot.preflight = vec![finding];
             m.forge.section = crate::forge::ForgeSection::Triage;
             m.select_view(AppView::Forge, cx);
+            m.open_first_forge(cx);
             cx.notify();
         });
         visual.run_until_parked();
@@ -9238,6 +9260,7 @@ fn forge_triage_shows_the_conformance_card_and_holds_approval_on_a_blocking_conf
         m.forge.snapshot.preflight = vec![finding];
         m.forge.section = crate::forge::ForgeSection::Triage;
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
         cx.notify();
     });
     visual.run_until_parked();
@@ -10359,6 +10382,7 @@ fn forge_redesigned_tabs_fit_supported_window_sizes_and_wire_direct_controls(
         }];
         m.forge.selected_feature = Some("feature-1".into());
         m.select_view(AppView::Forge, cx);
+        m.open_first_forge(cx);
     });
 
     for (width, height) in [(960.0, 640.0), (1440.0, 900.0)] {

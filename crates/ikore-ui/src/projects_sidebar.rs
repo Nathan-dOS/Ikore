@@ -460,7 +460,7 @@ pub(crate) fn projects_sidebar(
             .as_ref()
             .map(ToString::to_string),
         shown_run,
-        model.forge.selected_feature.clone(),
+        model.forge_v4.feature.clone(),
         model
             .chat
             .read(cx)
@@ -1361,6 +1361,7 @@ impl AppModel {
                 model.follow_pipelines_v4(runs_moved, cx);
                 model.follow_pulse_history(runs_moved, cx);
                 model.follow_home(runs_moved, cx);
+                model.follow_forge_v4(runs_moved, cx);
                 if changed {
                     cx.notify();
                 }
@@ -1536,8 +1537,7 @@ impl AppModel {
                 }
             }
             SessionKind::Feature => {
-                self.select_view(AppView::Forge, cx);
-                self.forge_action(crate::forge::ForgeAction::SelectFeature(id), cx);
+                self.show_in_forge(&id, cx);
             }
             SessionKind::Conversation => {
                 if self.floating(&id) {

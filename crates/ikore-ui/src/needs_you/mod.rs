@@ -1028,8 +1028,7 @@ impl AppModel {
         };
         if let Some(feature) = feature {
             if self.open_project_id(cx).as_deref() == Some(item.project_id.as_str()) {
-                self.forge_action(crate::forge::ForgeAction::SelectFeature(feature), cx);
-                self.select_view(AppView::Forge, cx);
+                self.show_in_forge(&feature, cx);
             } else {
                 self.open_sidebar_session(
                     &item.project_id,
