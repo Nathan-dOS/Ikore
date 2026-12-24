@@ -153,6 +153,9 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         chips.push(
             div()
                 .id("logs-chip-range-target")
+                .rounded_full()
+                .tab_index(0)
+                .focus_visible(|s| s.bg(theme::surface_hover()))
                 .on_click(cx.listener(|model, _, _, cx| model.set_log_range(None, cx)))
                 .child(chip("logs-chip-range".into(), words))
                 .into_any_element(),
@@ -164,6 +167,9 @@ fn head(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
         chips.push(
             div()
                 .id(("logs-chip", index))
+                .rounded_full()
+                .tab_index(0)
+                .focus_visible(|s| s.bg(theme::surface_hover()))
                 .on_click(cx.listener(move |model, _, _, cx| {
                     model.toggle_log_facet(facet, &value, cx);
                 }))
@@ -518,10 +524,14 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
     let mut parts = pattern.template.split("{}").peekable();
     let mut slot = 0;
     while let Some(part) = parts.next() {
-        words.extend(
-            part.split_whitespace()
-                .map(|word| div().child(marked(word, &query)).into_any_element()),
-        );
+        // `: ` after a value belongs to it: no gap before the sign.
+        let glued = slot > 0 && part.starts_with([':', ';', ',', '.', ')']);
+        words.extend(part.split_whitespace().enumerate().map(|(index, word)| {
+            div()
+                .when(glued && index == 0, |sign| sign.ml(px(-4.0)))
+                .child(marked(word, &query))
+                .into_any_element()
+        }));
         if parts.peek().is_some() {
             let (value, many) = pattern.value(slot);
             slot += 1;
@@ -609,7 +619,9 @@ fn pattern_row(model: &AppModel, at: usize, cx: &mut Context<AppModel>) -> AnyEl
                 .rounded_br(px(0.0))
                 .border_b_0()
         })
+        .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
+        .focus_visible(|row| row.bg(theme::surface_hover()))
         .on_click(cx.listener(move |model, _, _, cx| model.toggle_log_pattern(&key, cx)))
         .child(place(model, row_key))
         .child(
@@ -772,7 +784,9 @@ fn occurrence_row(
                         .gap(px(10.0))
                         .text_size(px(12.5))
                         .cursor_pointer()
+                        .tab_index(0)
                         .hover(|row| row.bg(theme::surface_hover()))
+                        .focus_visible(|row| row.bg(theme::surface_hover()))
                         .on_click(cx.listener(move |model, _, _, cx| {
                             model.open_log_event(spot, grows.clone(), cx);
                         }))
@@ -824,7 +838,9 @@ fn event_row(model: &AppModel, spot: Spot, index: usize, cx: &mut Context<AppMod
         .gap(px(10.0))
         .text_size(px(12.5))
         .cursor_pointer()
+        .tab_index(0)
         .hover(|row| row.bg(theme::surface_hover()))
+        .focus_visible(|row| row.bg(theme::surface_hover()))
         .on_click(cx.listener(move |model, _, _, cx| {
             model.open_log_event(spot, grows.clone(), cx);
         }))

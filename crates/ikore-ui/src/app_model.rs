@@ -369,6 +369,10 @@ pub struct AppModel {
     pub(crate) shell_focus: gpui::FocusHandle,
     /// The first frame took the keyboard; a deliberate blur later still leaves none.
     pub(crate) shell_focus_claimed: bool,
+    /// Takes the keyboard back when what had it leaves the screen.
+    pub(crate) shell_focus_lost: Option<gpui::Subscription>,
+    /// What had the keyboard in the last frame, kept through the paint that may remove it.
+    pub(crate) focus_owner: Option<gpui::FocusHandle>,
     /// Notes of flagged brief items, by item index, for the checkpoint in
     /// `brief_notes_scope` (ADR-024 M2). Never persisted.
     pub(crate) brief_notes: HashMap<usize, Entity<NativeTextInput>>,
@@ -763,47 +767,59 @@ impl AppModel {
             .max_rows(4)
         });
         let preparation_threshold_input =
-            cx.new(|cx| NativeTextInput::new("Threshold from 0 to 100", cx));
-        let composition_override_model_input =
-            cx.new(|cx| NativeTextInput::new("Model id (empty = inherit from the stage)", cx));
-        let cargo_toolchain_input = cx
-            .new(|cx| NativeTextInput::new("Installed toolchain (empty = project selection)", cx));
-        let cargo_additional_inputs_input = cx
-            .new(|cx| NativeTextInput::new("Extra input paths/globs, separated by semicolons", cx));
+            cx.new(|cx| NativeTextInput::new("Threshold from 0 to 100", cx).compact());
+        let composition_override_model_input = cx.new(|cx| {
+            NativeTextInput::new("Model id (empty = inherit from the stage)", cx).compact()
+        });
+        let cargo_toolchain_input = cx.new(|cx| {
+            NativeTextInput::new("Installed toolchain (empty = project selection)", cx).compact()
+        });
+        let cargo_additional_inputs_input = cx.new(|cx| {
+            NativeTextInput::new("Extra input paths/globs, separated by semicolons", cx).compact()
+        });
         let cargo_timeout_input =
-            cx.new(|cx| NativeTextInput::new("Timeout in seconds (1–900)", cx));
-        let sanitization_path_input =
-            cx.new(|cx| NativeTextInput::new("Repository path, e.g. tests/fixtures/client.rs", cx));
-        let sanitization_reason_input =
-            cx.new(|cx| NativeTextInput::new("Why is this occurrence a synthetic fixture?", cx));
+            cx.new(|cx| NativeTextInput::new("Timeout in seconds (1–900)", cx).compact());
+        let sanitization_path_input = cx.new(|cx| {
+            NativeTextInput::new("Repository path, e.g. tests/fixtures/client.rs", cx).compact()
+        });
+        let sanitization_reason_input = cx.new(|cx| {
+            NativeTextInput::new("Why is this occurrence a synthetic fixture?", cx).compact()
+        });
         let risk_globs_input = cx.new(|cx| {
             NativeTextInput::new(
                 "More sensitive paths, one glob per line (e.g. billing/**)",
                 cx,
             )
+            .compact()
         });
         let risk_medium_checks_input = cx.new(|cx| {
-            NativeTextInput::new("Checks required from medium risk, comma-separated", cx)
+            NativeTextInput::new("Checks required from medium risk, comma-separated", cx).compact()
         });
-        let risk_high_checks_input =
-            cx.new(|cx| NativeTextInput::new("Checks required at high risk, comma-separated", cx));
-        let context_limit_input =
-            cx.new(|cx| NativeTextInput::new("Context budget: 2,000 to 80,000 characters", cx));
+        let risk_high_checks_input = cx.new(|cx| {
+            NativeTextInput::new("Checks required at high risk, comma-separated", cx).compact()
+        });
+        let context_limit_input = cx.new(|cx| {
+            NativeTextInput::new("Context budget: 2,000 to 80,000 characters", cx).compact()
+        });
         let vault_search_input = cx.new(|cx| NativeTextInput::new("Text or regex", cx));
         let vault_rename_input = cx.new(|cx| NativeTextInput::new("New note name", cx));
         let settings_connection_name_input =
-            cx.new(|cx| NativeTextInput::new("Connection name", cx));
+            cx.new(|cx| NativeTextInput::new("Connection name", cx).compact());
         let settings_connection_model_input =
-            cx.new(|cx| NativeTextInput::new("Default model", cx));
+            cx.new(|cx| NativeTextInput::new("Default model", cx).compact());
         let settings_connection_endpoint_input =
-            cx.new(|cx| NativeTextInput::new("Custom endpoint", cx));
-        let settings_connection_secret_input = cx
-            .new(|cx| NativeTextInput::new("API key (will not be displayed again)", cx).obscured());
-        let settings_route_name_input = cx.new(|cx| NativeTextInput::new("Route name", cx));
+            cx.new(|cx| NativeTextInput::new("Custom endpoint", cx).compact());
+        let settings_connection_secret_input = cx.new(|cx| {
+            NativeTextInput::new("API key (will not be displayed again)", cx)
+                .compact()
+                .obscured()
+        });
+        let settings_route_name_input =
+            cx.new(|cx| NativeTextInput::new("Route name", cx).compact());
         let settings_project_delete_input =
-            cx.new(|cx| NativeTextInput::new("Type the exact project name", cx));
+            cx.new(|cx| NativeTextInput::new("Type the exact project name", cx).compact());
         let chat_draft_input =
-            cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
+            cx.new(|cx| NativeTextInput::new("Message to Companion", cx).composer());
         let resolution_draft_input =
             cx.new(|cx| NativeTextInput::new("Reply to the Companion", cx).multiline());
         let resolution_synthesis_input = cx.new(|cx| {
@@ -1014,6 +1030,8 @@ impl AppModel {
             failure_override_justification_input,
             review_focus: cx.focus_handle(),
             shell_focus: cx.focus_handle(),
+            shell_focus_lost: None,
+            focus_owner: None,
             shell_focus_claimed: false,
             brief_notes: HashMap::new(),
             brief_notes_scope: None,
@@ -4559,7 +4577,7 @@ impl AppModel {
                 self.chat_initial_input.clone()
             } else {
                 let input =
-                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
+                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).composer());
                 let subscriptions = vec![
                     cx.observe(&input, |model, input, cx| {
                         model.chat_composer_changed(input, cx)
@@ -4683,7 +4701,7 @@ impl AppModel {
             self.chat_question_layout.borrow_mut().reset();
             if initial_kept {
                 self.chat_draft_input =
-                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).multiline());
+                    cx.new(|cx| NativeTextInput::new("Message to Companion", cx).composer());
             } else {
                 self.chat_draft_input = self.chat_initial_input.clone();
                 self.chat_draft_input
@@ -8801,7 +8819,14 @@ impl AppModel {
                         provider_id: None,
                     })
                     .await?;
-                Ok(format!("{count} resilience state(s) removed."))
+                Ok(format!(
+                    "{} removed.",
+                    crate::companion_reading::plural(
+                        count,
+                        "resilience state",
+                        "resilience states"
+                    )
+                ))
             }),
             cx,
         );

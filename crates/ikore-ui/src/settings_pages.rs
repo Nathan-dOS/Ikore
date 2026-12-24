@@ -6,7 +6,7 @@ use gpui::{AnyElement, ClipboardItem, Context, SharedString, div, prelude::*, px
 use crate::app_model::AppModel;
 use crate::settings::SettingsPage;
 use crate::settings_ui::{
-    PageContent, keycaps, note, readout, row, row_with, section, stacked_row, switch,
+    PageContent, key_line, keycaps, note, readout, row, row_with, section, stacked_row, switch,
 };
 use crate::settings_view::action_with;
 use crate::theme;
@@ -86,7 +86,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                     hl,
                     crate::widgets::segment_track(div())
                         .child(
-                            crate::widgets::segment(
+                            crate::widgets::ringed(
                                 div()
                                     .id("settings-theme-dark")
                                     .debug_selector(|| "settings-theme-dark".into()),
@@ -105,7 +105,7 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                             .child("Dark"),
                         )
                         .child(
-                            crate::widgets::segment(
+                            crate::widgets::ringed(
                                 div()
                                     .id("settings-theme-light")
                                     .debug_selector(|| "settings-theme-light".into()),
@@ -225,7 +225,10 @@ fn general_page(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(readout(if reduced_motion { "On" } else { "Off" }))
+                        // The switch says what the app does; Windows may ask for it by itself.
+                        .when(reduced_motion && !model.app_reduced_motion, |control| {
+                            control.child(readout("on in Windows"))
+                        })
                         .child(switch(
                             "settings-reduced-motion",
                             model.app_reduced_motion,
@@ -257,7 +260,7 @@ fn sounds_section(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>
             SoundVolume::Medium => "settings-sounds-medium",
             SoundVolume::High => "settings-sounds-high",
         };
-        crate::widgets::segment(
+        crate::widgets::ringed(
             div().id(id).debug_selector(move || id.into()),
             sounds.volume == level,
         )
@@ -463,23 +466,40 @@ pub(crate) fn shortcut_catalog() -> Vec<Shortcut> {
             "Next question of the open Companion conversation",
             true,
         ),
-        shortcut(NAV, "/", "Find a run in Pulsations", false),
+        shortcut(
+            NAV,
+            "/",
+            "Find a run in Pulsations, or search the Logs",
+            false,
+        ),
         shortcut(
             NAV,
             "space",
-            "Play or pause the replay of a pulsation",
+            "Play or pause the replay of a pulsation, or of a run in the Logs",
             false,
         ),
         shortcut(
             NAV,
             "left",
-            "Pulsation before, or earlier on the lanes of Pulsations",
+            "Pulsation before, earlier on the lanes, or the step before of a run in the Logs",
             false,
         ),
         shortcut(
             NAV,
             "right",
-            "Next pulsation, or later on the lanes of Pulsations",
+            "Next pulsation, later on the lanes, or the next step of a run in the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "alt-left",
+            "Run before of the same agent, in the Logs",
+            false,
+        ),
+        shortcut(
+            NAV,
+            "alt-right",
+            "Next run of the same agent, in the Logs",
             false,
         ),
         shortcut(NAV, "+", "Bring the time closer in Pulsations", false),
@@ -583,13 +603,10 @@ fn shortcuts_page() -> PageContent {
             .enumerate()
             .filter(|(_, shortcut)| shortcut.section == title)
             .map(|(index, shortcut)| {
-                row_with(
+                key_line(
                     &format!("shortcut-{index}"),
-                    shortcut.action.clone().into(),
-                    None,
-                    None,
-                    false,
-                    keycaps(&shortcut.keys),
+                    shortcut.action.clone(),
+                    &shortcut.keys,
                 )
             })
             .collect();

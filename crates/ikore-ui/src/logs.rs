@@ -364,7 +364,9 @@ fn llm_summary(event: &LlmStreamEvent) -> String {
             model,
             ..
         } => format!("attempt {ordinal}: {provider_id}/{model}"),
-        LlmStreamEvent::TokenDelta { text } => format!("{} character(s)", text.chars().count()),
+        LlmStreamEvent::TokenDelta { text } => {
+            crate::companion_reading::plural(text.chars().count(), "character", "characters")
+        }
         LlmStreamEvent::AttemptFailed {
             ordinal,
             error_code,

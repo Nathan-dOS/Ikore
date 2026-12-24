@@ -454,3 +454,48 @@ fn a_run_that_failed_without_a_step_saying_so_is_a_problem() {
         (Level::Info, "Cancelled: the developer stopped it")
     );
 }
+
+/// Two messages of the same run are one line of "Where the time went", with the time of both.
+#[test]
+fn where_the_time_went_names_each_thing_once() {
+    let events = vec![
+        event(
+            "r",
+            0,
+            START,
+            TimelineEventKind::AssistantMessage,
+            "I will run the suite.",
+        ),
+        event(
+            "r",
+            1,
+            START + 20 * SECOND,
+            TimelineEventKind::CommandRun,
+            "cargo test-ui",
+        ),
+        event(
+            "r",
+            2,
+            START + 3 * MINUTE,
+            TimelineEventKind::AssistantMessage,
+            "Three tests broke.",
+        ),
+    ];
+    let book = Book::new(&reading(vec![run("r", "Lince", None, START)], events));
+    let run = &book.runs[book.run("r").unwrap()];
+    let now = START + HOUR;
+    let steps = run.longest(now);
+    let messages: Vec<_> = steps
+        .iter()
+        .filter(|(words, _, _)| words == "thinking and writing")
+        .collect();
+    assert_eq!(messages.len(), 1, "{steps:?}");
+    let spent: Ms = run
+        .blocks
+        .iter()
+        .filter(|block| block.kind == Kind::Message)
+        .map(|block| run.span_of(block, now))
+        .sum();
+    assert_eq!(messages[0].1, spent);
+    assert!(steps.windows(2).all(|pair| pair[0].1 >= pair[1].1));
+}

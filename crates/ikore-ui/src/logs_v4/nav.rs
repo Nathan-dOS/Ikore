@@ -699,7 +699,7 @@ impl AppModel {
     /// The field of the top line says where it looks.
     fn hint_log_search(&mut self, cx: &mut Context<Self>) {
         let words = if self.logs_v4.open.is_some() {
-            "Search this run: text or command"
+            "Search this run"
         } else {
             "Search logs: text, agent, command or file"
         };
@@ -772,6 +772,7 @@ impl AppModel {
             item_ix: count,
             offset_in_item: px(0.0),
         });
+        self.logs_v4.scrolled = true;
     }
 
     /// Brings a block into view, a little below the top.
@@ -794,6 +795,7 @@ impl AppModel {
             item_ix: row.saturating_sub(1),
             offset_in_item: px(0.0),
         });
+        self.logs_v4.scrolled = true;
     }
 
     /// The developer scrolled: leaving the end stops following it (`R44`).
@@ -874,6 +876,8 @@ impl AppModel {
     pub(crate) fn set_log_only(&mut self, only: Only, cx: &mut Context<Self>) {
         self.logs_v4.only = only;
         self.rebuild_run_rows(true);
+        // The list went back to its top: the replay brings its block into view again.
+        self.logs_v4.followed = None;
         cx.notify();
     }
 
@@ -902,6 +906,7 @@ impl AppModel {
         self.logs_v4.cursor = Some(at);
         self.logs_v4.playing = None;
         self.logs_v4.follow = false;
+        self.logs_v4.followed = None;
         self.follow_log_cursor();
         cx.notify();
     }
@@ -918,7 +923,10 @@ impl AppModel {
                 .find(|block| block.at <= at && self.logs_v4.only.passes(block))
                 .map(|block| block.key)
         });
-        if let Some(key) = key {
+        if key != self.logs_v4.followed
+            && let Some(key) = key
+        {
+            self.logs_v4.followed = Some(key);
             self.scroll_to_log_block(key);
         }
     }
@@ -937,6 +945,7 @@ impl AppModel {
             }
             self.logs_v4.playing = Some(Instant::now());
             self.logs_v4.follow = false;
+            self.logs_v4.followed = None;
         }
         cx.notify();
     }
@@ -1064,6 +1073,9 @@ impl AppModel {
             .is_some_and(|at| now.saturating_duration_since(at) >= super::FADES)
         {
             self.logs_v4.surfaced = None;
+        }
+        if std::mem::take(&mut self.logs_v4.scrolled) {
+            window.request_animation_frame();
         }
     }
 
@@ -1199,7 +1211,12 @@ impl AppModel {
             return false;
         }
         match key {
-            "space" if !modifiers.modified() => self.play_log(cx),
+            "space" if !modifiers.modified() => {
+                if !self.take_space(window) {
+                    return false;
+                }
+                self.play_log(cx);
+            }
             "left" | "right" => {
                 let direction = if key == "left" { -1 } else { 1 };
                 if modifiers.alt {

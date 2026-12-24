@@ -22,9 +22,13 @@ use crate::settings_ui::PageContent;
 use crate::text_input::NativeTextInput;
 use crate::theme;
 
-const NAV_WIDTH: f32 = 232.0;
+const NAV_WIDTH: f32 = 224.0;
 /// Readable width of a page's sections; the pane itself may be wider.
 const CONTENT_MAX_WIDTH: f32 = 720.0;
+/// The scale of everything measured in rems inside Settings: text of 13 px, as in the panels.
+const REM: f32 = 15.0;
+/// The corners of the sheet, for the column that paints its own ground.
+const CORNER: f32 = 13.0;
 
 pub(crate) struct SettingsModalState {
     pub(crate) open: bool,
@@ -36,6 +40,10 @@ pub(crate) struct SettingsModalState {
     pub(crate) highlight: Option<&'static str>,
     pending_anchor: Option<&'static str>,
     scroll: ScrollHandle,
+    nav_scroll: ScrollHandle,
+    /// Frames in which the open page is still to be brought into view in the list: GPUI only
+    /// knows that a list scrolls after drawing it once.
+    nav_reveal: u8,
     focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     focus_pending: bool,
@@ -48,13 +56,18 @@ impl SettingsModalState {
     pub(crate) fn new(cx: &mut Context<AppModel>) -> Self {
         Self {
             open: false,
-            search: cx
-                .new(|cx| NativeTextInput::new("Search settings", cx).leading_inset(px(22.0))),
+            search: cx.new(|cx| {
+                NativeTextInput::new("Search settings", cx)
+                    .compact()
+                    .leading_inset(px(20.0))
+            }),
             query: String::new(),
             results: None,
             highlight: None,
             pending_anchor: None,
             scroll: ScrollHandle::new(),
+            nav_scroll: ScrollHandle::new(),
+            nav_reveal: 0,
             focus: cx.focus_handle(),
             return_focus: None,
             focus_pending: false,
@@ -79,8 +92,8 @@ pub(crate) fn modal_size(viewport: Size<Pixels>) -> Size<Pixels> {
     let width = f32::from(viewport.width);
     let height = f32::from(viewport.height);
     size(
-        px((width - 64.0).clamp(320.0, 1080.0)),
-        px((height - 48.0).clamp(320.0, 760.0)),
+        px((width - 64.0).clamp(320.0, 960.0)),
+        px((height - 48.0).clamp(320.0, 700.0)),
     )
 }
 
@@ -102,6 +115,9 @@ impl AppModel {
         if !self.settings_modal.open {
             let state = &mut self.settings_modal;
             state.open = true;
+            // From the top, with the names of the groups, and down only as far as the page is.
+            state.nav_scroll.set_offset(gpui::Point::default());
+            state.nav_reveal = 2;
             state.focus_pending = true;
             state.restore_pending = false;
             state.reduced_motion = crate::motion::reduced_motion();
@@ -169,6 +185,7 @@ impl AppModel {
         let state = &mut self.settings_modal;
         state.highlight = None;
         state.pending_anchor = None;
+        state.nav_reveal = 2;
         state.scroll.set_offset(point(px(0.0), px(0.0)));
         if page == SettingsPage::Usage && previous != page && self.settings_modal.open {
             self.refresh_usage(cx);
@@ -446,6 +463,15 @@ impl AppModel {
             // Child 0 of the scroll container is the title block.
             self.settings_modal.scroll.scroll_to_top_of_item(index + 1);
         }
+        // The list of every page is there: a search lists other rows.
+        if self.settings_modal.results.is_none() && self.settings_modal.nav_reveal > 0 {
+            self.settings_modal.nav_reveal -= 1;
+            self.settings_modal
+                .nav_scroll
+                .scroll_to_item(nav_place(page));
+            // A notice given while drawing is lost; this one comes after.
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         let nav = settings_nav(self, page, cx);
         let pane = content_pane(content, &self.settings_modal.scroll, status_line, cx);
         let focus = self.settings_modal.focus.clone();
@@ -459,7 +485,8 @@ impl AppModel {
             .overflow_hidden()
             // Clicks inside the panel never reach the backdrop behind it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+            .child(crate::sizing::with_rem(
+                px(REM),
                 div()
                     .id("settings-modal-body")
                     .track_focus(&focus)
@@ -470,7 +497,7 @@ impl AppModel {
                     }))
                     .child(nav)
                     .child(pane),
-            );
+            ));
         let panel = if self.settings_modal.reduced_motion {
             panel.into_any_element()
         } else {
@@ -493,7 +520,7 @@ impl AppModel {
                     .items_center()
                     .justify_center()
                     .occlude()
-                    .bg(gpui::rgba(0x000000aa))
+                    .bg(theme::scrim())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|model, _, _, cx| {
@@ -509,6 +536,23 @@ impl AppModel {
     }
 }
 
+/// Where a page stands among the rows of the list, the names of the groups included.
+fn nav_place(page: SettingsPage) -> usize {
+    let mut place = 0;
+    let mut group = None;
+    for each in SettingsPage::ALL {
+        if group != Some(each.group()) {
+            group = Some(each.group());
+            place += 1;
+        }
+        if each == page {
+            break;
+        }
+        place += 1;
+    }
+    place
+}
+
 fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppModel>) -> AnyElement {
     let query = model.settings_modal.query.clone();
     let results = model.settings_modal.results.clone();
@@ -518,11 +562,12 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .px_2()
-        .pb_2()
+        .track_scroll(&model.settings_modal.nav_scroll)
+        .px(px(8.0))
+        .pb(px(8.0))
         .flex()
         .flex_col()
-        .gap_0p5();
+        .gap(px(1.0));
     match results {
         None => {
             let mut group: Option<SettingsGroup> = None;
@@ -531,11 +576,15 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                     group = Some(page.group());
                     list = list.child(
                         div()
-                            .px_2()
-                            .pt_3()
-                            .pb_1()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .flex_shrink_0()
+                            .px(px(9.0))
+                            .pt(px(if group == Some(SettingsGroup::General) {
+                                2.0
+                            } else {
+                                12.0
+                            }))
+                            .pb(px(3.0))
+                            .text_size(px(11.5))
                             .text_color(theme::text_subtle())
                             .child(page.group().label()),
                     );
@@ -568,9 +617,9 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                 if more > 0 {
                     list = list.child(
                         div()
-                            .pl(px(34.0))
-                            .py_0p5()
-                            .text_xs()
+                            .pl(px(33.0))
+                            .py(px(2.0))
+                            .text_size(px(11.5))
                             .text_color(theme::text_subtle())
                             .child(format!("{more} more on this page")),
                     );
@@ -586,26 +635,34 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
         .h_full()
         .flex()
         .flex_col()
-        .bg(theme::canvas())
+        .bg(theme::surface_raised())
+        // Overflow clips to a rectangle: the column rounds the corners it paints.
+        .rounded_tl(px(CORNER))
+        .rounded_bl(px(CORNER))
         .border_r_1()
         .border_color(theme::border())
         .child(
-            div().p_3().child(
-                div()
-                    .debug_selector(|| "settings-search".into())
-                    .relative()
-                    .child(model.settings_modal.search.clone())
-                    .child(div().absolute().left(px(12.0)).top(px(12.0)).child(
-                        crate::widgets::icon(Icon::Search, px(16.0), theme::text_subtle()),
-                    )),
-            ),
+            div()
+                .flex_shrink_0()
+                .px(px(10.0))
+                .pt(px(12.0))
+                .pb(px(8.0))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-search".into())
+                        .relative()
+                        .child(model.settings_modal.search.clone())
+                        .child(div().absolute().left(px(9.0)).top(px(8.0)).child(
+                            crate::widgets::icon(Icon::Search, px(13.0), theme::text_subtle()),
+                        )),
+                ),
         )
         .child(list)
         .child(
             div()
                 .flex_shrink_0()
-                .px_3()
-                .py_2()
+                .px(px(8.0))
+                .py(px(6.0))
                 .border_t_1()
                 .border_color(theme::border())
                 .child(
@@ -614,12 +671,12 @@ fn settings_nav(model: &AppModel, current: SettingsPage, cx: &mut Context<AppMod
                         .debug_selector(|| "settings-version-chip".into())
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
+                        .gap(px(8.0))
+                        .px(px(9.0))
+                        .h(px(26.0))
+                        .rounded(px(7.0))
                         .cursor_pointer()
-                        .text_xs()
+                        .text_size(px(11.5))
                         .text_color(theme::text_subtle())
                         .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
                         .on_click(cx.listener(|model, _, _, cx| {
@@ -645,33 +702,31 @@ fn nav_item(page: SettingsPage, current: SettingsPage, cx: &mut Context<AppModel
     let id = format!("settings-nav:{}", page.id());
     let selector = id.clone();
     let ink = if selected {
-        theme::text()
+        theme::accent()
     } else {
         theme::text_muted()
     };
     div()
         .id(SharedString::from(id))
         .debug_selector(move || selector.clone())
+        .flex_shrink_0()
+        .h(px(28.0))
         .flex()
         .items_center()
-        .gap_2()
-        .px_2()
-        .py_1p5()
-        .rounded_md()
-        .text_sm()
+        .gap(px(9.0))
+        .px(px(9.0))
+        .rounded(px(7.0))
+        .text_size(px(13.0))
         .cursor_pointer()
         .text_color(ink)
         .tooltip(crate::widgets::text_tooltip(page.description()))
-        .when(selected, |item| {
-            item.bg(theme::surface_hover())
-                .font_weight(gpui::FontWeight::MEDIUM)
-        })
+        .when(selected, |item| item.bg(theme::accent_soft()))
         .when(!selected, |item| {
-            item.hover(|style| style.bg(theme::surface_raised()).text_color(theme::text()))
+            item.hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
         })
         .on_click(cx.listener(move |model, _, _, cx| model.select_settings_nav(page, cx)))
-        .child(crate::widgets::icon(page.icon(), px(16.0), ink))
-        .child(page.label())
+        .child(crate::widgets::icon(page.icon(), px(15.0), ink))
+        .child(div().flex_1().min_w_0().truncate().child(page.label()))
         .into_any_element()
 }
 
@@ -681,17 +736,18 @@ fn result_item(entry: &'static SettingsEntry, cx: &mut Context<AppModel>) -> Any
     div()
         .id(SharedString::from(id))
         .debug_selector(move || selector.clone())
-        .pl(px(34.0))
-        .pr_2()
-        .py_1()
-        .rounded_md()
-        .text_xs()
+        .flex_shrink_0()
+        .pl(px(33.0))
+        .pr(px(9.0))
+        .py(px(4.0))
+        .rounded(px(7.0))
+        .text_size(px(12.0))
         .text_color(theme::text_muted())
         .cursor_pointer()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .hover(|style| style.bg(theme::surface_raised()).text_color(theme::text()))
+        .hover(|style| style.bg(theme::surface_hover()).text_color(theme::text()))
         .on_click(cx.listener(move |model, _, _, cx| model.open_settings_entry(entry, cx)))
         .child(entry.title)
         .into_any_element()
@@ -714,9 +770,11 @@ fn content_pane(
     let title_block = div()
         .w_full()
         .max_w(px(CONTENT_MAX_WIDTH))
+        // The button that closes stands at the end of this line.
+        .pr(px(34.0))
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(8.0))
         .when_some(back, |block, back| block.child(back))
         .child(
             div()
@@ -730,7 +788,7 @@ fn content_pane(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap(px(3.0))
                         .child(
                             div()
                                 .flex()
@@ -739,7 +797,8 @@ fn content_pane(
                                 .child(
                                     div()
                                         .debug_selector(|| "settings-page-title".into())
-                                        .text_2xl()
+                                        .text_size(px(17.0))
+                                        .line_height(px(26.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .child(title),
                                 )
@@ -776,13 +835,12 @@ fn content_pane(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .pl_8()
-                .pr_12()
-                .pt_6()
-                .pb_10()
+                .px(px(28.0))
+                .pt(px(17.0))
+                .pb(px(30.0))
                 .flex()
                 .flex_col()
-                .gap_8()
+                .gap(px(22.0))
                 .child(title_block)
                 .children(
                     sections
@@ -823,8 +881,8 @@ fn content_pane(
                     .id("settings-status-line")
                     .debug_selector(|| "settings-status-line".into())
                     .flex_shrink_0()
-                    .px_8()
-                    .py_2()
+                    .px(px(28.0))
+                    .py(px(8.0))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -841,29 +899,41 @@ fn content_pane(
                     .child(div().min_w_0().overflow_hidden().child(text)),
             )
         })
-        .child(
-            div()
-                .absolute()
-                .top_3()
-                .right_3()
-                .child(crate::widgets::icon_button(
-                    "settings-close",
-                    Icon::X,
-                    crate::widgets::Tooltip::new("Close"),
-                    false,
-                    None,
-                    true,
-                    cx,
-                    |model, _, cx| model.close_settings(true, cx),
-                )),
-        )
+        .child(div().absolute().top(px(17.0)).right(px(22.0)).child(
+            crate::widgets::small_icon_button(
+                "settings-close",
+                Icon::X,
+                "Close",
+                true,
+                cx,
+                |model, _, cx| model.close_settings(true, cx),
+            ),
+        ))
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::modal_size;
+    use super::{modal_size, nav_place};
+    use crate::settings::SettingsPage;
     use gpui::{px, size};
+
+    #[test]
+    fn each_group_is_named_once_in_the_list() {
+        let mut named = Vec::new();
+        for page in SettingsPage::ALL {
+            if named.last() != Some(&page.group()) {
+                assert!(!named.contains(&page.group()), "{:?} twice", page.group());
+                named.push(page.group());
+            }
+        }
+        // The first page stands under the name of its group, the last under all four.
+        assert_eq!(nav_place(SettingsPage::General), 1);
+        assert_eq!(
+            nav_place(SettingsPage::About),
+            SettingsPage::ALL.len() + named.len() - 1
+        );
+    }
 
     #[test]
     fn the_modal_stays_inside_small_windows_and_stops_growing_on_large_ones() {
@@ -873,7 +943,7 @@ mod tests {
         );
         assert_eq!(
             modal_size(size(px(1920.0), px(1080.0))),
-            size(px(1080.0), px(760.0))
+            size(px(960.0), px(700.0))
         );
     }
 }

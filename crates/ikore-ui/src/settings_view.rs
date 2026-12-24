@@ -14,7 +14,7 @@ use crate::settings::SettingsPage;
 use crate::settings_search::entry_by_id;
 use crate::settings_ui::{
     PageContent, back_link, hint, nav_row, note, readout, row, row_with, section, select,
-    stacked_row, switch, warning_note,
+    stacked_row, switch, untitled_section, warning_note,
 };
 use crate::sizing::{INPUT_LONG, INPUT_MEDIUM, INPUT_SHORT, StyledExt, sized_input};
 use crate::theme;
@@ -87,7 +87,7 @@ pub(crate) fn projects_page(model: &AppModel, cx: &mut Context<AppModel>) -> Pag
     let mut rows = vec![stacked_row(
         "project-deletion",
         None,
-        note("Choose a project to review its files and delete it permanently."),
+        hint("Choose a project to review its files and delete it permanently."),
     )];
     let pending = settings
         .snapshot
@@ -95,7 +95,12 @@ pub(crate) fn projects_page(model: &AppModel, cx: &mut Context<AppModel>) -> Pag
         .map_or(0, |s| s.pending_project_deletions);
     if pending > 0 {
         rows.push(warning_note(format!(
-            "Cleanup is pending for {pending} deleted project(s). The app retries when it starts."
+            "Cleanup is pending for {}. The app retries when it starts.",
+            crate::companion_reading::plural(
+                pending as usize,
+                "deleted project",
+                "deleted projects"
+            )
         )));
     }
     rows.extend(if projects.is_empty() {
@@ -113,7 +118,7 @@ pub(crate) fn projects_page(model: &AppModel, cx: &mut Context<AppModel>) -> Pag
                         theme::success()
                     },
                     project.name,
-                    project.workspace_path,
+                    crate::widgets::display_path(&project.workspace_path),
                     cx,
                     move |model, cx| model.select_project_for_deletion(id.clone(), cx),
                 )
@@ -331,8 +336,8 @@ fn connection_detail(
             .as_ref()
             .map(|catalog| {
                 format!(
-                    "{} model(s) · {:?} · {}",
-                    catalog.models.len(),
+                    "{} · {:?} · {}",
+                    crate::companion_reading::plural(catalog.models.len(), "model", "models"),
                     catalog.state,
                     catalog.refreshed_at
                 )
@@ -579,10 +584,14 @@ pub(crate) fn routes_page(
                     },
                     route.name.clone(),
                     format!(
-                        "{} · {} target(s) · {} attempt(s){}",
+                        "{} · {} · {}{}",
                         route.strategy,
-                        route.targets.len(),
-                        route.max_attempts,
+                        crate::companion_reading::plural(route.targets.len(), "target", "targets"),
+                        crate::companion_reading::plural(
+                            route.max_attempts as usize,
+                            "attempt",
+                            "attempts"
+                        ),
                         if failing > 0 {
                             format!(" · {failing} will fail")
                         } else {
@@ -628,7 +637,15 @@ pub(crate) fn routes_page(
                     resilience.id,
                     resilience.title.into(),
                     Some(resilience.description.into()),
-                    Some(format!("{cooling} provider(s) cooling down now").into()),
+                    Some(if cooling == 0 {
+                        "No provider is cooling down now".into()
+                    } else {
+                        format!(
+                            "{} cooling down now",
+                            crate::companion_reading::plural(cooling, "provider", "providers")
+                        )
+                        .into()
+                    }),
                     hl == Some(resilience.id),
                     action(
                         "settings-reset-resilience",
@@ -845,7 +862,10 @@ fn route_detail(model: &AppModel, hl: Option<&str>, cx: &mut Context<AppModel>) 
                                         |model, cx| model.save_settings_binding(cx),
                                     )),
                             )
-                            .child(hint(format!("{bindings} binding(s) saved"))),
+                            .child(hint(format!(
+                                "{} saved",
+                                crate::companion_reading::plural(bindings, "binding", "bindings")
+                            ))),
                     )],
                 ),
             )
@@ -890,9 +910,8 @@ pub(crate) fn embeddings_page(
         .description(SettingsPage::Embeddings.description())
         .section(
             "Sky embeddings model",
-            section(
+            untitled_section(
                 "Sky embeddings model",
-                None,
                 vec![row_with(
                     model_entry.id,
                     model_entry.title.into(),
@@ -933,17 +952,21 @@ fn embedding_readiness_checklist(
     busy: bool,
     cx: &mut Context<AppModel>,
 ) -> gpui::Div {
-    let mut container = div().flex().flex_col().gap_1().child(div().child(action(
-        "settings-readiness-check",
-        if loading {
-            "Checking…"
-        } else {
-            "Check again"
-        },
-        !busy && !loading,
-        cx,
-        |model, cx| model.refresh_embedding_readiness(cx),
-    )));
+    let mut container = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().flex().child(action(
+            "settings-readiness-check",
+            if loading {
+                "Checking…"
+            } else {
+                "Check again"
+            },
+            !busy && !loading,
+            cx,
+            |model, cx| model.refresh_embedding_readiness(cx),
+        )));
     let Some(report) = report else {
         return container.child(
             div()
@@ -1183,82 +1206,57 @@ pub(crate) fn timeouts_page(hl: Option<&str>) -> PageContent {
         )
 }
 
+/// The widths of the four times, from the base on.
+const TIMES: [f32; 4] = [74.0, 74.0, 74.0, 82.0];
+
 fn timeout_row(
-    tag: impl Into<SharedString>,
-    tag_color: gpui::Rgba,
-    tag_soft: gpui::Rgba,
+    tag: &'static str,
+    ink: gpui::Rgba,
     label: &'static str,
     policy: AgentTimeoutPolicy,
 ) -> gpui::Div {
+    let times = [
+        format_ms_minutes(policy.base_timeout_ms),
+        format!("{} s", policy.inactivity_window_ms / 1000),
+        format_ms_minutes(policy.max_timeout_ms),
+        format!("+{} s", policy.extension_increment_ms / 1000),
+    ];
     div()
+        .h(px(33.0))
         .flex()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_1p5()
-        .rounded_md()
-        .bg(theme::surface_raised())
-        .text_xs()
+        .border_t_1()
+        .border_color(theme::border())
+        .text_sm()
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px_1()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(tag_soft)
-                        .text_color(tag_color)
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(tag.into()),
-                )
+                .gap(px(9.0))
+                // The square an agent has on every screen.
+                .child(div().flex_shrink_0().size(px(8.0)).rounded(px(2.0)).bg(ink))
+                .child(div().flex_shrink_0().child(label))
                 .child(
                     div()
                         .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(theme::text())
-                        .child(label),
+                        .truncate()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(theme::text_subtle())
+                        .child(tag),
                 ),
         )
-        .child(
+        .children(times.into_iter().zip(TIMES).map(|(time, width)| {
             div()
-                .w(px(88.0))
+                .w(px(width))
                 .flex_shrink_0()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(format_ms_minutes(policy.base_timeout_ms)),
-        )
-        .child(
-            div()
-                .w(px(96.0))
-                .flex_shrink_0()
-                .text_color(theme::warning())
-                .child(format!("{}s silence", policy.inactivity_window_ms / 1000)),
-        )
-        .child(
-            div()
-                .w(px(80.0))
-                .flex_shrink_0()
-                .text_color(theme::accent())
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(format_ms_minutes(policy.max_timeout_ms)),
-        )
-        .child(
-            div()
-                .w(px(96.0))
-                .flex_shrink_0()
-                .text_color(theme::success())
-                .child(format!(
-                    "+{}s / frame",
-                    policy.extension_increment_ms / 1000
-                )),
-        )
+                .flex()
+                .justify_end()
+                .child(time)
+        }))
 }
 
 fn agent_timeouts_table() -> gpui::Div {
@@ -1275,25 +1273,31 @@ fn agent_timeouts_table() -> gpui::Div {
         (AgentRole::NotesScribe, "Note structuring"),
     ];
     let header = div()
+        .pb(px(5.0))
         .flex()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_1()
         .text_xs()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme::text_subtle())
-        .child(div().flex_1().min_w_0().child("AGENT"))
-        .child(div().w(px(88.0)).flex_shrink_0().child("BASE"))
-        .child(div().w(px(96.0)).flex_shrink_0().child("INACTIVITY"))
-        .child(div().w(px(80.0)).flex_shrink_0().child("CEILING"))
-        .child(div().w(px(96.0)).flex_shrink_0().child("EXTENSION"));
-    let mut table = div().flex().flex_col().gap_1().child(header);
+        .child(div().flex_1().min_w_0().child("Agent"))
+        .children(
+            ["Base", "Silence", "Ceiling", "Each frame"]
+                .into_iter()
+                .zip(TIMES)
+                .map(|(name, width)| {
+                    div()
+                        .w(px(width))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child(name)
+                }),
+        );
+    let mut table = div().flex().flex_col().child(header);
     for (role, label) in roles {
         table = table.child(timeout_row(
             role.as_str(),
             theme::agent_color(role),
-            theme::agent_soft_color(role),
             label,
             AgentTimeoutPolicy::for_role(role),
         ));
@@ -1301,7 +1305,6 @@ fn agent_timeouts_table() -> gpui::Div {
     table.child(timeout_row(
         "companion",
         theme::accent(),
-        theme::accent_soft(),
         "Interactive chat",
         AgentTimeoutPolicy::companion(),
     ))
@@ -1312,9 +1315,9 @@ fn format_ms_minutes(ms: u64) -> String {
     if secs >= 60 && secs.is_multiple_of(60) {
         format!("{} min", secs / 60)
     } else if secs >= 60 {
-        format!("{}m {}s", secs / 60, secs % 60)
+        format!("{} min {} s", secs / 60, secs % 60)
     } else {
-        format!("{secs}s")
+        format!("{secs} s")
     }
 }
 
@@ -1341,23 +1344,26 @@ pub(crate) fn action_with(
     cx: &mut Context<AppModel>,
     handler: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
 ) -> impl IntoElement {
-    crate::widgets::button_frame(
-        div().id(id).debug_selector(move || id.into()).self_start(),
-        variant,
-        enabled,
-    )
-    .when(enabled, |button| {
-        button.on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
-    })
-    .gap_2()
-    .when_some(crate::widgets::action_icon(id), |button, glyph| {
-        button.child(crate::widgets::icon(
-            glyph,
-            px(14.0),
-            crate::widgets::button_ink(variant, enabled),
+    // Its own row: a block would stretch the button over the whole column.
+    div().flex().flex_shrink_0().child(
+        crate::widgets::settings_size(crate::widgets::button_frame(
+            div().id(id).debug_selector(move || id.into()).self_start(),
+            variant,
+            enabled,
         ))
-    })
-    .child(label)
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |model, _, _, cx| handler(model, cx)))
+        })
+        .gap_2()
+        .when_some(crate::widgets::action_icon(id), |button, glyph| {
+            button.child(crate::widgets::icon(
+                glyph,
+                px(14.0),
+                crate::widgets::button_ink(variant, enabled),
+            ))
+        })
+        .child(label),
+    )
 }
 
 /// One loud button per form: saving and sending are primary, creating is tinted, deleting and

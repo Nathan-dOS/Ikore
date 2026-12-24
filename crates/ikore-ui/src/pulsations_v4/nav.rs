@@ -1777,7 +1777,12 @@ impl AppModel {
                 let input = self.ensure_pulse_search(cx);
                 gpui::Focusable::focus_handle(input.read(cx), cx).focus(window);
             }
-            "space" if on_pulse => self.toggle_replay(cx),
+            "space" if on_pulse => {
+                if !self.take_space(window) {
+                    return false;
+                }
+                self.toggle_replay(cx);
+            }
             "left" | "right" if on_pulse => {
                 self.go_beside_in_pulsations(event.keystroke.key == "right", cx);
             }

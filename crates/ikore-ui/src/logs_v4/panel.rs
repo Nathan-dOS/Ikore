@@ -16,11 +16,12 @@ use super::run::{self, mark_of, role_words, status_chip};
 use super::tape::level_ink;
 use super::{DetailTab, PanelTab, Surface};
 use crate::app_model::AppModel;
+use crate::icons::Icon;
 use crate::pulsations_v4::history::{Ms, SECOND, duration, tokens};
 use crate::pulsations_v4::lanes::short_branch;
 use crate::pulsations_v4::timeline::{clock_seconds, when};
 use crate::theme;
-use crate::widgets::{ButtonVariant, info_tip, small_btn, state_mark};
+use crate::widgets::{ButtonVariant, icon, info_tip, small_btn, state_mark};
 use ikore_core::persistence_service::LogRunStatus;
 
 /// Lines of the whole output drawn at most: the list is virtual, this only bounds its height.
@@ -105,13 +106,13 @@ pub(crate) fn panel(model: &AppModel, hide: AnyElement, cx: &mut Context<AppMode
     div()
         .id("logs-panel")
         .debug_selector(|| "logs-panel".into())
-        .when_some(state.panel_focus.as_ref(), |panel, focus| {
-            panel.track_focus(focus)
-        })
+        .when_some(state.focus.panel(), |panel, focus| panel.track_focus(focus))
         .flex_1()
         .min_h_0()
         .flex()
         .flex_col()
+        // The lines of the prototype: a list of two-line rows is read at a glance.
+        .line_height(gpui::relative(1.4))
         .child(
             div()
                 .id("work-panel-tabs")
@@ -150,8 +151,8 @@ fn section(title: impl Into<SharedString>, aside: Option<AnyElement>) -> gpui::D
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::text_muted())
                 .child(title.into())
                 .children(aside),
@@ -278,7 +279,7 @@ fn entry(
         .mx(px(-6.0))
         .px(px(6.0))
         .py(px(5.0))
-        .rounded(px(6.0))
+        .rounded(px(7.0))
         .border_1()
         .border_color(gpui::transparent_black())
         .focus_visible(|style| style.border_color(theme::accent()))
@@ -325,11 +326,15 @@ fn quiet(text: &'static str) -> AnyElement {
 
 fn action(
     id: &'static str,
+    glyph: Icon,
     label: &'static str,
     cx: &mut Context<AppModel>,
     act: impl Fn(&mut AppModel, &mut gpui::Window, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
-    small_btn(id, label, ButtonVariant::Secondary, true, cx, act).into_any_element()
+    small_btn(id, label, ButtonVariant::Secondary, true, cx, act)
+        .child(icon(glyph, px(12.0), theme::text_muted()))
+        .flex_row_reverse()
+        .into_any_element()
 }
 
 // ------------------------------------------------------------------ Logs
@@ -448,7 +453,7 @@ fn logs_tab(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
                     )),
                     title: format!("{} · {}", run.data.agent, run.execution()),
                     about: Some(run.doing()),
-                    end: Some(data::elapsed(run.lasted(now))),
+                    end: Some(duration(run.lasted(now))),
                     chosen: state.open.as_deref() == Some(run.data.id.as_str()),
                 },
                 cx,
@@ -524,6 +529,9 @@ fn filters(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
             .map_or_else(theme::border_strong, level_ink)
     };
     let mut out = section("Filters", None);
+    if state.explorer.facets.iter().all(|counts| counts.is_empty()) {
+        return out.child(quiet("Nothing to filter.")).into_any_element();
+    }
     for (which, facet) in Facet::ALL.into_iter().enumerate() {
         let counts = state
             .explorer
@@ -745,27 +753,6 @@ fn runtime(model: &AppModel, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
 
 // ------------------------------------------------------------------ Run
 
-/// Where the time of a run went: the longest steps.
-fn longest(run: &Run, now: Ms) -> Vec<(String, Ms, Level)> {
-    let mut steps: Vec<(String, Ms, Level)> = run
-        .blocks
-        .iter()
-        .filter(|block| block.kind != Kind::Request)
-        .map(|block| {
-            let words = match block.kind {
-                Kind::Command => block.title.clone(),
-                Kind::Message => "thinking and writing".into(),
-                _ => block.title.clone(),
-            };
-            let span = block.span.min((now - block.at).max(0));
-            (words, span, block.level)
-        })
-        .collect();
-    steps.sort_by_key(|step| std::cmp::Reverse(step.1));
-    steps.truncate(4);
-    steps
-}
-
 fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyElement> {
     let now = now_ms();
     let count = |kind: Kind| run.blocks.iter().filter(|block| block.kind == kind).count();
@@ -799,7 +786,7 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
     meta.push(words(format!(
         "{} · {}",
         when(run.data.start_ms, now),
-        data::elapsed(lasted)
+        duration(lasted)
     )));
     meta.push(words(tokens(run.tokens())));
     meta.push(words(data::counted(
@@ -813,17 +800,25 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
     let actions = vec![
         action(
             "logs-see-pulsations",
+            Icon::Activity,
             "See in Pulsations",
             cx,
             |model, window, cx| {
                 model.see_log_in_pulsations(window, cx);
             },
         ),
-        action("logs-see-canvas", "See on canvas", cx, |model, _, cx| {
-            model.see_log_on_canvas(cx);
-        }),
+        action(
+            "logs-see-canvas",
+            Icon::Workflow,
+            "See on canvas",
+            cx,
+            |model, _, cx| {
+                model.see_log_on_canvas(cx);
+            },
+        ),
         action(
             "logs-open-terminal",
+            Icon::Terminal,
             "Open the terminal",
             cx,
             |model, _, cx| {
@@ -935,7 +930,7 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
             .into_any_element(),
     );
     let total = lasted.max(1) as f32;
-    let bars = longest(run, now).into_iter().map(|(title, span, level)| {
+    let bars = run.longest(now).into_iter().map(|(title, span, level)| {
         let ink = match level {
             Level::Error => theme::danger(),
             Level::Wait => theme::needs(),
@@ -947,7 +942,7 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
             .gap(px(8.0))
             .py(px(2.0))
             .text_size(px(12.5))
-            .child(div().w(px(104.0)).flex_shrink_0().truncate().child(title))
+            .child(div().w(px(118.0)).flex_shrink_0().truncate().child(title))
             .child(
                 div()
                     .flex_1()
@@ -975,7 +970,7 @@ fn run_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<AnyEl
                     .child(if span < SECOND {
                         "<1 s".to_owned()
                     } else {
-                        data::elapsed(span)
+                        duration(span)
                     }),
             )
     });
@@ -1037,12 +1032,13 @@ fn block_tab(
 ) -> Vec<AnyElement> {
     let state = &model.logs_v4;
     let now = now_ms();
-    let span = block.span.min((now - block.at).max(0));
-    let running = block.meta == "running" && run.live();
+    let span = run.span_of(block, now);
+    // Still running, or still waiting for someone.
+    let going = run.going(block);
     let mut meta = vec![
         words(clock_seconds(block.at)),
-        words(if running {
-            format!("running for {}", data::elapsed(now - block.at))
+        words(if going {
+            format!("{} for {}", block.meta, data::elapsed(span))
         } else {
             data::elapsed(span)
         }),
@@ -1170,7 +1166,7 @@ fn block_tab(
                     format!(
                         "{} in {}",
                         tokens(turn.tokens),
-                        data::elapsed((turn.end.min(now) - turn.start).max(0))
+                        data::elapsed((run.turn_end(turn, now) - turn.start).max(0))
                     )
                 })
                 .unwrap_or_else(|| "—".into());
@@ -1181,8 +1177,8 @@ fn block_tab(
                 .child(kv("Started", mono(clock_seconds(block.at))))
                 .child(kv(
                     "Ended",
-                    mono(if running {
-                        "running".into()
+                    mono(if going {
+                        format!("still {}", block.meta)
                     } else {
                         clock_seconds(block.at + span)
                     }),
@@ -1204,15 +1200,22 @@ fn block_tab(
         .flex()
         .flex_wrap()
         .gap(px(6.0))
-        .child(action("logs-copy", "Copy", cx, move |model, _, cx| {
-            // Worked out at the click: a long output is not joined at each frame.
-            if let Some(block) = model.logs_v4.block(key) {
-                let text = copied(block, shown);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-        }))
+        .child(action(
+            "logs-copy",
+            Icon::Copy,
+            "Copy",
+            cx,
+            move |model, _, cx| {
+                // Worked out at the click: a long output is not joined at each frame.
+                if let Some(block) = model.logs_v4.block(key) {
+                    let text = copied(block, shown);
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            },
+        ))
         .child(action(
             "logs-locate",
+            Icon::ScrollText,
             "Show in the log",
             cx,
             move |model, _, cx| {
@@ -1224,6 +1227,7 @@ fn block_tab(
         ))
         .child(action(
             "logs-replay-here",
+            Icon::Play,
             "Replay from here",
             cx,
             move |model, _, cx| {
@@ -1287,11 +1291,18 @@ fn agent_tab(model: &AppModel, run: &Run, cx: &mut Context<AppModel>) -> Vec<Any
     let spent: Vec<u64> = runs.iter().filter_map(|run| run.tokens()).collect();
     let spent = (!spent.is_empty()).then(|| spent.iter().sum());
     let actions = vec![
-        action("logs-agent-canvas", "See on canvas", cx, |model, _, cx| {
-            model.see_log_on_canvas(cx);
-        }),
+        action(
+            "logs-agent-canvas",
+            Icon::Workflow,
+            "See on canvas",
+            cx,
+            |model, _, cx| {
+                model.see_log_on_canvas(cx);
+            },
+        ),
         action(
             "logs-agent-improve",
+            Icon::Pencil,
             "Improve its request",
             cx,
             |model, _, cx| {
@@ -1416,10 +1427,7 @@ pub(crate) fn full_output(
             div()
                 .text_size(px(11.5))
                 .text_color(theme::text_subtle())
-                .child(format!(
-                    "{} lines; only the ones on screen are drawn",
-                    grouped(count as u64)
-                )),
+                .child(format!("{} lines", grouped(count as u64))),
         )
         .child(
             div()

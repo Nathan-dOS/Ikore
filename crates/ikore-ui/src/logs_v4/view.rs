@@ -14,6 +14,8 @@ use crate::widgets::{icon, small_icon_button};
 
 const TIP_WIDTH: f32 = 300.0;
 const SEARCH_WIDTH: f32 = 304.0;
+/// In a run the path says which one it is, and takes the room the search does not need.
+const RUN_SEARCH_WIDTH: f32 = 208.0;
 
 pub(crate) fn logs_screen(
     model: &mut AppModel,
@@ -24,15 +26,7 @@ pub(crate) fn logs_screen(
     if model.logs_v4.explorer_stale && model.logs_v4.open.is_none() {
         model.refresh_explorer();
     }
-    let focus = model
-        .logs_v4
-        .screen_focus
-        .get_or_insert_with(|| cx.focus_handle())
-        .clone();
-    model
-        .logs_v4
-        .panel_focus
-        .get_or_insert_with(|| cx.focus_handle());
+    let focus = model.logs_v4.focus.screen(cx);
     let state = &model.logs_v4;
     let now = Instant::now();
     // While a row grows the explorer is still underneath; once it covers the screen, the run is.
@@ -126,8 +120,11 @@ fn tip(model: &AppModel) -> Option<AnyElement> {
                 block.kind.track().words(),
                 crate::pulsations_v4::timeline::clock_seconds(block.at)
             );
-            if block.span > 0 {
-                body.push_str(&format!(" · {}", super::data::elapsed(block.span)));
+            let span = state
+                .run()
+                .map_or(block.span, |run| run.span_of(block, super::nav::now_ms()));
+            if span > 0 {
+                body.push_str(&format!(" · {}", super::data::elapsed(span)));
             }
             if !block.meta.is_empty() {
                 body.push_str(&format!(" · {}", block.meta));
@@ -263,7 +260,11 @@ pub(crate) fn search(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement
         .id("logs-search")
         .debug_selector(|| "logs-search".into())
         .relative()
-        .w(px(SEARCH_WIDTH))
+        .w(px(if state.open.is_some() {
+            RUN_SEARCH_WIDTH
+        } else {
+            SEARCH_WIDTH
+        }))
         .flex_shrink()
         .min_w(px(180.0))
         .capture_key_down(cx.listener(|model, event: &KeyDownEvent, window, cx| {

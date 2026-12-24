@@ -861,3 +861,33 @@ fn a_project_without_runs_offers_the_tasks(cx: &mut TestAppContext) {
         AppView::Forge
     );
 }
+
+/// The keys answer after a click on a button of the screen, which keeps the keyboard, and the
+/// button does not answer to Space too.
+#[gpui::test]
+fn the_keys_still_answer_after_a_click_on_a_button(cx: &mut TestAppContext) {
+    let _motion = MotionTestGuard::new();
+    let (model, visual) = open(cx, 1440.0, 900.0);
+    let first = model.read_with(visual, |model, _| {
+        let pulses = &model.pulsations_v4.pulses;
+        pulses.runs[pulses.pulses[3].root].data.id.clone()
+    });
+    go(&model, visual, Level::Pulse(first.clone()));
+    let playing = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        model.read_with(visual, |model, _| model.pulsations_v4.replay.playing)
+    };
+    click(visual, "replay-play");
+    assert!(playing(&model, visual));
+    let space = gpui::Keystroke::parse("space").unwrap();
+    visual.simulate_keystrokes("space");
+    visual.simulate_event(gpui::KeyUpEvent { keystroke: space });
+    visual.run_until_parked();
+    assert!(
+        !playing(&model, visual),
+        "Space stops what the click started"
+    );
+    click(visual, "replay-play");
+    visual.simulate_keystrokes("right");
+    rest(&model, visual);
+    assert_ne!(level(&model, visual), Level::Pulse(first));
+}

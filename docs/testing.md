@@ -1507,3 +1507,13 @@ Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(logs_readi
 - **`ADR-039` 4D3 benchmark (`logs-scale`)**: Run `scripts/benchmark-ui-latency.ps1 -Scenario logs-scale -EnforceThresholds -Samples 400` on a release build: 793 runs, 5,660 events and an output past 5,000 lines, in acts of 40 frames (every event under the wheel, the histogram, a pattern, a row that grows into its run, the blocks and the tape, the replay, the terminal and the whole output, and the runs of one agent).
 - **Visual QA (`4D3`)**: `scripts/capture-ui-visual.ps1 -Sublayer 4D3` takes `4d3-explorer`, `4d3-pattern`, `4d3-events`, `4d3-filtered`, `4d3-search`, `4d3-run`, `4d3-live`, `4d3-terminal`, `4d3-full`, `4d3-raw`, `4d3-agent`, `4d3-waiting`, `4d3-large` and `4d3-empty`. `scripts/open-visual-demo.ps1 -Scenario demo-4d3` opens the demonstration to use by hand.
 - Evidence record: [Feature 28 Sublayer 4D3 validation](../quality/f28-4d3-validation-2026-12-24.md).
+
+## Feature 28 Layer 4 finishing pass 1 (`Companion`, `Settings`, `Logs`)
+
+Run `cargo nextest run --locked --workspace -E 'test(logs_v4) or test(companion) or test(settings) or test(selectable_message) or test(the_keys_still_answer)' --retries 0` for focused regressions of the first finishing pass.
+
+- **What the eye measures (`logs_v4_tests`, `companion_hub_tests`, `layout_tests`)**: Blocks clear of the edges and of the minimap, rows of the conversations inside their margin, the bar of a run on two lines at both sizes with its gaps, a ring around the chosen block, a command that still runs up to the present on the tape, and the open page in view in the list of Settings.
+- **The keyboard after a click (`logs_v4_tests`, `pulsations_v4_tests`)**: The keys of the screen answer after a click on a button, Space acts once, a control reached with Tab keeps Space, and the shell takes the keyboard back when what had it leaves the screen (`screen_focus.rs`).
+- **Words with a shape (`selectable_message`, `ikore-editor`)**: Code and strong words of a reply have letters of their own, and what is selected and copied stays the plain text.
+- **Visual QA**: `4e-settings-<page>` takes any page of Settings on the demonstration, with the ids of `SettingsPage::id`; `4e-settings-search` takes the search. `4e-project-settings-<page>` with `-Workspace <folder>` opens the page on a real folder with the real core.
+- Evidence record: [Feature 28 Layer 4 finishing pass 1 validation](../quality/f28-acabamento-1-validation-2026-12-24.md).

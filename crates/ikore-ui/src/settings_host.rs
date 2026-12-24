@@ -18,10 +18,12 @@ use ikore_core::terminals::CliBackend;
 use crate::app_model::AppModel;
 use crate::select_menu::Choice;
 use crate::settings::SettingsPage;
-use crate::settings_ui::{PageContent, note, row, section, select, stacked_row, switch};
+use crate::settings_ui::{
+    PageContent, line, line_about, note, row, row_with, section, select, stacked_row, switch,
+};
 use crate::text_input::NativeTextInput;
 use crate::theme;
-use crate::widgets::{ButtonVariant, small_btn};
+use crate::widgets::ButtonVariant;
 
 /// CLIs that take extra accounts and process limits.
 const METERED: [CliBackend; 3] = [CliBackend::Claude, CliBackend::Codex, CliBackend::Gemini];
@@ -805,8 +807,6 @@ fn outcome(model: &AppModel) -> Option<AnyElement> {
     Some(
         div()
             .debug_selector(|| "settings-host-outcome".into())
-            .px_3()
-            .py_1()
             .text_sm()
             .text_color(color)
             .child(text)
@@ -841,30 +841,18 @@ fn button(
     cx: &mut Context<AppModel>,
     click: impl Fn(&mut AppModel, &mut Context<AppModel>) + 'static,
 ) -> AnyElement {
-    small_btn(id, label, variant, enabled, cx, move |model, _, cx| {
-        click(model, cx)
-    })
-    .into_any_element()
+    crate::widgets::settings_btn(id, label, variant, enabled, cx, click)
 }
 
-fn line(text: impl Into<SharedString>, control: AnyElement) -> AnyElement {
+/// Two limits of which the first one reached counts.
+fn either(first: AnyElement, second: AnyElement) -> impl IntoElement {
     div()
-        .px_3()
-        .py_2()
         .flex()
         .items_center()
-        .justify_between()
-        .gap_4()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_sm()
-                .truncate()
-                .child(text.into()),
-        )
-        .child(div().flex_shrink_0().child(control))
-        .into_any_element()
+        .gap_2()
+        .child(first)
+        .child(div().text_xs().text_color(theme::text_subtle()).child("or"))
+        .child(second)
 }
 
 fn pair(first: AnyElement, second: AnyElement) -> impl IntoElement {
@@ -976,11 +964,11 @@ pub(crate) fn machine_page(
         cx,
         |model, cx| model.set_limits(|l| l.prevent_idle_sleep = !l.prevent_idle_sleep, cx),
     );
-    let yellow = pair(
+    let yellow = either(
         choice(model, "host-yellow-percent", cx),
         choice(model, "host-yellow-bytes", cx),
     );
-    let red = pair(
+    let red = either(
         choice(model, "host-red-percent", cx),
         choice(model, "host-red-bytes", cx),
     );
@@ -1111,8 +1099,7 @@ pub(crate) fn machine_page(
         );
         cleanup_rows.push(
             div()
-                .px_3()
-                .py_2()
+                .py(gpui::px(9.0))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1188,8 +1175,12 @@ pub(crate) fn runtime_page(
     for backend in METERED {
         let id = format!("host-processes-{}", backend.as_str());
         let value = current(model, &id, cx);
-        processes.push(line(
-            format!("{} processes at once", backend.label()),
+        processes.push(row_with(
+            &id.clone(),
+            format!("{} processes at once", backend.label()).into(),
+            None,
+            None,
+            false,
             select(id, value, !busy, cx),
         ));
     }
@@ -1252,8 +1243,12 @@ pub(crate) fn runtime_page(
         for backend in METERED {
             let id = format!("host-project-account-{}", backend.as_str());
             let value = current(model, &id, cx);
-            accounts.push(line(
-                format!("This project's {} account", backend.label()),
+            accounts.push(row_with(
+                &id.clone(),
+                format!("This project's {} account", backend.label()).into(),
+                None,
+                None,
+                false,
                 select(id, value, !busy, cx),
             ));
         }
@@ -1315,19 +1310,24 @@ pub(crate) fn permissions_page(
             cx,
             move |model, cx| model.delete_server(id.clone(), cx),
         );
-        servers.push(line(
-            format!(
-                "{} \u{b7} {} {}{}",
-                server.name,
-                server.command,
-                server.args.join(" "),
-                if server.active_by_default {
-                    " \u{b7} on by default"
+        let by_default =
+            div()
+                .text_xs()
+                .text_color(theme::text_muted())
+                .child(if server.active_by_default {
+                    "on by default"
                 } else {
-                    ""
-                }
-            ),
-            pair(toggle, delete).into_any_element(),
+                    "off by default"
+                });
+        servers.push(line_about(
+            server.name.clone(),
+            Some(format!("{} {}", server.command, server.args.join(" "))),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(by_default)
+                .child(pair(toggle, delete)),
         ));
     }
     if servers.is_empty() {

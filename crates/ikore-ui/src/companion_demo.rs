@@ -269,7 +269,7 @@ fn summaries(scale: usize) -> Vec<ConversationSummary> {
     out
 }
 
-fn record(id: &str, project: &str, title: &str) -> ChatConversation {
+fn record(id: &str, project: &str, title: &str, updated: &str) -> ChatConversation {
     ChatConversation {
         id: id.into(),
         project_id: project.into(),
@@ -283,7 +283,7 @@ fn record(id: &str, project: &str, title: &str) -> ChatConversation {
         title: title.into(),
         connection_available: true,
         created_at: at(0, 10, 5),
-        updated_at: at(0, 10, 12),
+        updated_at: updated.into(),
     }
 }
 
@@ -441,12 +441,12 @@ pub(crate) fn seed(model: &mut AppModel, scale: usize, cx: &mut Context<AppModel
         chat.conversations = rows()
             .iter()
             .filter(|row| row.project == IKORE)
-            .map(|row| record(row.id, row.project, row.title))
+            .map(|row| record(row.id, row.project, row.title, &row.updated))
             .collect();
         chat.elsewhere = rows()
             .iter()
             .filter(|row| row.project != IKORE)
-            .map(|row| (row.id.to_owned(), record(row.id, row.project, row.title)))
+            .map(|row| (row.id.to_owned(), record(row.id, row.project, row.title, &row.updated)))
             .collect();
         chat.kept = chat.elsewhere.keys().cloned().collect();
         chat.messages_by_conversation

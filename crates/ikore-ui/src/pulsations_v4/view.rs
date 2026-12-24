@@ -95,6 +95,7 @@ pub(crate) fn pulsations_screen(
     let branch = model.active_branch_name(cx);
     let story = model.pulsations_v4.story();
     let frame = model.pulsations_v4.frame(at, branch);
+    let focus = model.pulsations_v4.focus.screen(cx);
     let state = &model.pulsations_v4;
     let bounds = state.bounds.clone();
     let app = cx.entity().downgrade();
@@ -113,6 +114,7 @@ pub(crate) fn pulsations_screen(
     div()
         .id("pulsations-panel")
         .debug_selector(|| "pulsations-panel".into())
+        .track_focus(&focus)
         .relative()
         .size_full()
         .min_w_0()

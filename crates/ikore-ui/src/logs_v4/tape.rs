@@ -87,18 +87,11 @@ impl Tape {
             return None;
         }
         let run = self.run()?;
-        let span = |block: &super::data::Block| {
-            if run.live() {
-                block.span.min((self.now - block.at).max(0))
-            } else {
-                block.span
-            }
-        };
         run.blocks.iter().rev().find_map(|block| {
             let rect = step_rect(
                 block.kind.track(),
                 block.at,
-                span(block),
+                run.span_of(block, self.now),
                 width,
                 self.window,
             );
@@ -166,11 +159,7 @@ impl Tape {
                     let Some(tokens) = turn.tokens else {
                         continue;
                     };
-                    let end = if live {
-                        turn.end.min(self.now)
-                    } else {
-                        turn.end
-                    };
+                    let end = run.turn_end(turn, self.now);
                     let a = x_of(turn.start, width, from, to).max(LABELS);
                     let b = x_of(end, width, from, to);
                     if b <= a {
@@ -266,13 +255,8 @@ impl Tape {
             if block.at > self.now + 50 {
                 continue;
             }
-            let running =
-                live && block.at + block.span >= self.now - 1_000 && block.meta == "running";
-            let span = if running {
-                (self.now - block.at).max(0)
-            } else {
-                block.span
-            };
+            let running = live && block.meta == "running";
+            let span = run.span_of(block, self.now);
             let rect = step_rect(block.kind.track(), block.at, span, width, self.window);
             if rect.x > width || rect.x + rect.w < LABELS {
                 continue;

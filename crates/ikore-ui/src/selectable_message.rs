@@ -1,13 +1,16 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Element, ElementId, FocusHandle, GlobalElementId, HighlightStyle,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels, RenderOnce, SharedString,
-    StyledText, TextLayout, TextStyle, Window, div, prelude::*, px,
+    App, Bounds, ClipboardItem, Element, ElementId, FocusHandle, FontWeight, GlobalElementId,
+    HighlightStyle, InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels, RenderOnce,
+    SharedString, StyledText, TextLayout, TextRun, TextStyle, Window, div, prelude::*, px,
 };
-use ikore_editor::{ChatContentPart, parse_chat_content, parse_markdown};
+use ikore_editor::{
+    ChatContentPart, InlineKind, InlineMark, parse_chat_content, parse_markdown_marked,
+};
 
 use crate::{
     text_input::{Copy, SelectAll},
@@ -56,18 +59,34 @@ struct Selection {
 #[derive(Clone)]
 struct CachedTextPiece {
     text: SharedString,
+    marks: Marks,
     state: Rc<RefCell<CachedTextState>>,
 }
 
+/// Where the code and the strong words of a text are.
+type Marks = Rc<[InlineMark]>;
+
 impl CachedTextPiece {
+    #[cfg(test)]
     fn for_text(previous: Option<&Self>, text: &str) -> Self {
-        if let Some(previous) = previous.filter(|piece| piece.text.as_ref() == text) {
+        Self::marked(previous, text, Rc::from([]))
+    }
+
+    fn marked(previous: Option<&Self>, text: &str, marks: Marks) -> Self {
+        if let Some(previous) =
+            previous.filter(|piece| piece.text.as_ref() == text && piece.marks == marks)
+        {
             return previous.clone();
         }
         let text = SharedString::from(text.to_owned());
         Self {
-            state: Rc::new(RefCell::new(CachedTextState::new(text.clone(), 0..0))),
+            state: Rc::new(RefCell::new(CachedTextState::new(
+                text.clone(),
+                marks.clone(),
+                0..0,
+            ))),
             text,
+            marks,
         }
     }
 
@@ -80,6 +99,7 @@ impl CachedTextPiece {
             } else {
                 Rc::new(RefCell::new(CachedTextState::new(
                     self.text.clone(),
+                    self.marks.clone(),
                     selected,
                 )))
             },
@@ -89,19 +109,66 @@ impl CachedTextPiece {
 
 struct CachedTextState {
     text: SharedString,
+    marks: Marks,
     selected: Range<usize>,
     styled: StyledText,
     style: Option<(TextStyle, Pixels)>,
+    /// How many times the letters of the marks were given to the text.
+    #[cfg(test)]
+    dressed: usize,
 }
 
 impl CachedTextState {
-    fn new(text: SharedString, selected: Range<usize>) -> Self {
+    fn new(text: SharedString, marks: Marks, selected: Range<usize>) -> Self {
         Self {
             styled: Self::styled(&text, selected.clone()),
             text,
+            marks,
             selected,
             style: None,
+            #[cfg(test)]
+            dressed: 0,
         }
+    }
+
+    /// The letters of each stretch: code in those of a terminal over a ground of its own, strong
+    /// words heavier, and the selection over both. Only `style` knows what they inherit.
+    fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
+        let mut cuts = vec![0, self.text.len(), self.selected.start, self.selected.end];
+        cuts.extend(
+            self.marks
+                .iter()
+                .flat_map(|mark| [mark.range.start, mark.range.end]),
+        );
+        cuts.sort_unstable();
+        cuts.dedup();
+        cuts.windows(2)
+            .map(|cut| {
+                let (from, to) = (cut[0], cut[1]);
+                let covers = |range: &Range<usize>| range.start <= from && to <= range.end;
+                let mut run = style.to_run(to - from);
+                for mark in self.marks.iter().filter(|mark| covers(&mark.range)) {
+                    match mark.kind {
+                        // Never lighter than what is around it, as in a heading.
+                        InlineKind::Strong if run.font.weight < FontWeight::SEMIBOLD => {
+                            run.font.weight = FontWeight::SEMIBOLD;
+                        }
+                        InlineKind::Strong => {}
+                        InlineKind::Code => {
+                            run.font.family = theme::FONT_MONO.into();
+                            // Seen through, so it reads on a screen and on a sheet alike.
+                            run.background_color =
+                                Some(gpui::Hsla::from(theme::text()).opacity(0.075));
+                        }
+                    }
+                }
+                if covers(&self.selected) {
+                    run.background_color = Some(theme::accent().into());
+                    run.color = theme::canvas().into();
+                }
+                run
+            })
+            .collect()
     }
 
     fn styled(text: &SharedString, selected: Range<usize>) -> StyledText {
@@ -129,7 +196,21 @@ impl CachedTextState {
                 .as_ref()
                 .is_some_and(|(old_style, old_rem)| old_style != style || *old_rem != rem_size);
         if reset {
-            self.styled = Self::styled(&self.text, self.selected.clone());
+            self.styled = if self.marks.is_empty() {
+                Self::styled(&self.text, self.selected.clone())
+            } else {
+                StyledText::new(self.text.clone())
+            };
+        }
+        // The text takes its runs once and then only has the sizes it measured: at a width it has
+        // not seen, it would be shaped again without the marks. The layout stays with the text.
+        if !self.marks.is_empty() {
+            let runs = self.runs(style);
+            self.styled = std::mem::replace(&mut self.styled, StyledText::new("")).with_runs(runs);
+            #[cfg(test)]
+            {
+                self.dressed += 1;
+            }
         }
         if self
             .style
@@ -228,18 +309,46 @@ enum MessagePart {
 struct MessageProjection {
     source: SharedString,
     parts: Rc<Vec<MessagePart>>,
+    marks: Rc<HashMap<String, Marks>>,
+}
+
+/// What the renderer of a list item writes before its text.
+const BULLET: &str = "\u{2022} ";
+
+/// The marks of a text as it is drawn.
+fn marks_of(marks: &HashMap<String, Marks>, text: &str) -> Marks {
+    if let Some(found) = marks.get(text) {
+        return found.clone();
+    }
+    text.strip_prefix(BULLET)
+        .and_then(|item| marks.get(item))
+        .map_or_else(
+            || Rc::from([]),
+            |found| {
+                found
+                    .iter()
+                    .map(|mark| InlineMark {
+                        range: mark.range.start + BULLET.len()..mark.range.end + BULLET.len(),
+                        kind: mark.kind,
+                    })
+                    .collect()
+            },
+        )
 }
 
 impl MessageProjection {
     fn new(source: SharedString) -> Self {
         let mut parts = Vec::new();
+        let mut marks = HashMap::new();
         for part in parse_chat_content(&source) {
             match part {
                 ChatContentPart::Markdown(markdown) => {
-                    parts.extend(
-                        parse_markdown(&markdown)
+                    let (blocks, marked) = parse_markdown_marked(&markdown);
+                    parts.extend(blocks.into_iter().map(MessagePart::Markdown));
+                    marks.extend(
+                        marked
                             .into_iter()
-                            .map(MessagePart::Markdown),
+                            .map(|(text, marks)| (text, Marks::from(marks))),
                     );
                 }
                 ChatContentPart::UnifiedDiff { content, file_path } => {
@@ -250,6 +359,7 @@ impl MessageProjection {
         Self {
             source,
             parts: Rc::new(parts),
+            marks: Rc::new(marks),
         }
     }
 
@@ -341,6 +451,7 @@ impl RenderOnce for SelectableMessage {
         });
         let focus = selection.read(cx).focus.clone();
         let parsed = selection.read(cx).projection.parts.clone();
+        let marks = selection.read(cx).projection.marks.clone();
         let selected = if focus.is_focused(window) {
             selection.read(cx).range()
         } else {
@@ -361,7 +472,8 @@ impl RenderOnce for SelectableMessage {
             let from = boundary(text, selected.start.saturating_sub(start));
             let to = boundary(text, selected.end.saturating_sub(start));
             let index = pieces.len();
-            let cached = CachedTextPiece::for_text(previous_text.get(index), text);
+            let cached =
+                CachedTextPiece::marked(previous_text.get(index), text, marks_of(&marks, text));
             let element = cached.element(from..to);
             pieces.push(TextPiece {
                 range: start..end,
@@ -700,6 +812,62 @@ mod tests {
         assert!(Rc::ptr_eq(&first.state, &first_again.state));
         assert!(!Rc::ptr_eq(&second.state, &second_changed.state));
         assert_eq!(second_changed.text.as_ref(), "Second updated");
+    }
+
+    #[test]
+    fn code_and_strong_words_get_letters_of_their_own_and_the_selection_covers_them() {
+        let projection = MessageProjection::new(
+            "Run `cargo check` **now**.\n\n- see `theme.rs`"
+                .to_owned()
+                .into(),
+        );
+        let text = "Run cargo check now.";
+        let marks = marks_of(&projection.marks, text);
+        let style = gpui::TextStyle::default();
+        let mut state = CachedTextState::new(text.into(), marks.clone(), 0..0);
+        // Every frame: the text forgets its runs, and may be measured at another width.
+        for frame in 1..=2 {
+            assert!(!state.prepare(&style, px(16.0)), "the sizes are kept");
+            assert_eq!(state.dressed, frame);
+        }
+        let runs = state.runs(&style);
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+        let of = |runs: &[TextRun], word: &str| {
+            let at = text.find(word).unwrap();
+            let mut passed = 0;
+            runs.iter()
+                .find(|run| {
+                    passed += run.len;
+                    passed > at
+                })
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(of(&runs, "cargo").font.family.as_ref(), theme::FONT_MONO);
+        assert_eq!(of(&runs, "now").font.weight, FontWeight::SEMIBOLD);
+        assert_eq!(of(&runs, "Run").font.weight, style.font_weight);
+        let heading = gpui::TextStyle {
+            font_weight: FontWeight::BOLD,
+            ..gpui::TextStyle::default()
+        };
+        assert_eq!(
+            of(&state.runs(&heading), "now").font.weight,
+            FontWeight::BOLD,
+            "a strong word of a heading is not lighter than the heading"
+        );
+        let selected = CachedTextState::new(text.into(), marks, 6..14).runs(&style);
+        assert_eq!(
+            selected.iter().map(|run| run.len).sum::<usize>(),
+            text.len()
+        );
+        assert_eq!(
+            of(&selected, "go check").background_color,
+            Some(theme::accent().into())
+        );
+        // The bullet the renderer writes moves the marks of a list item.
+        let item = marks_of(&projection.marks, "\u{2022} see theme.rs");
+        assert_eq!(&"\u{2022} see theme.rs"[item[0].range.clone()], "theme.rs");
+        assert!(marks_of(&projection.marks, "see").is_empty());
     }
 
     #[test]

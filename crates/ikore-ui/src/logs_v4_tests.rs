@@ -595,3 +595,257 @@ fn a_run_that_ends_while_it_is_away_is_read_again_whole(cx: &mut TestAppContext)
     settle(&model, visual);
     assert_eq!(logs(&model, visual, blocks), 2);
 }
+
+/// The cards of the blocks keep the margins of the screen, and the minimap has its own room.
+#[gpui::test]
+fn the_blocks_stand_clear_of_the_edges_and_of_the_minimap(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Live, 1440.0, 900.0);
+    let stage = visual.debug_bounds("logs-screen").unwrap();
+    let tape = visual.debug_bounds("logs-tape").unwrap();
+    let mini = visual.debug_bounds("logs-minimap").unwrap();
+    let keys = logs(&model, visual, |state| {
+        let run = state.run().unwrap();
+        run.blocks.iter().map(|block| block.key).collect::<Vec<_>>()
+    });
+    let mut seen = 0;
+    for key in keys {
+        let Some(card) = visual.debug_bounds(leak(format!("logs-block:{key}"))) else {
+            continue;
+        };
+        seen += 1;
+        assert!(
+            card.left() >= stage.left() + px(12.0),
+            "{card:?} in {stage:?}"
+        );
+        assert!((card.left() - tape.left()).abs() <= px(2.0), "{card:?}");
+        assert!(card.right() < mini.left(), "{card:?} under {mini:?}");
+    }
+    assert!(seen > 2, "only {seen} blocks were drawn");
+}
+
+/// What still runs reaches the present on the tape, and counts in where the time went.
+#[gpui::test]
+fn a_command_that_still_runs_reaches_the_present(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Live, 1440.0, 900.0);
+    let (key, at) = logs(&model, visual, |state| {
+        let run = state.run().unwrap();
+        let block = run
+            .blocks
+            .iter()
+            .find(|block| block.meta == "running")
+            .expect("the demonstration has a command on the way");
+        (block.key, block.at)
+    });
+    let now = crate::logs_v4::nav::now_ms();
+    let window = logs(&model, visual, |state| state.tape_window(now));
+    let tape = visual.debug_bounds("logs-tape").unwrap();
+    let rect = crate::logs_v4::tape::step_rect(
+        crate::logs_v4::data::Track::Commands,
+        at,
+        (now - at) / 2,
+        f32::from(tape.size.width),
+        window,
+    );
+    visual.simulate_mouse_move(
+        tape.origin + point(px(rect.x + rect.w), px(rect.y + rect.h * 0.5)),
+        None,
+        Modifiers::default(),
+    );
+    settle(&model, visual);
+    assert_eq!(
+        logs(&model, visual, |state| state.hover),
+        Some(crate::logs_v4::Hover::Step(key)),
+        "halfway between its start and now"
+    );
+}
+
+/// The bar of a run is two lines at both sizes: the replay with the runs of the agent beside it
+/// when there is room, and what to show with how to show it.
+#[gpui::test]
+fn the_bar_of_a_run_keeps_what_belongs_together_on_one_line(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    for (width, height) in [(1440.0, 900.0), (1280.0, 800.0)] {
+        for shot in [Shot::Run, Shot::Live] {
+            let mut own = cx.clone();
+            let (model, visual) = open(&mut own, shot, width, height);
+            // As the app opens at the smaller size: the projects beside, the panel away.
+            if width < 1440.0 {
+                model.update(visual, |model, cx| {
+                    model.projects_sidebar.open = true;
+                    model.set_context_rail_collapsed(true, cx);
+                });
+                settle(&model, visual);
+            }
+            let middle = |visual: &mut VisualTestContext, selector: &'static str| {
+                visual.debug_bounds(selector).unwrap().center().y
+            };
+            let only = middle(visual, "logs-only-all");
+            let surface = middle(visual, "logs-surface-blocks");
+            assert!(
+                (only - surface).abs() <= px(2.0),
+                "{shot:?} at {width}: {only:?} and {surface:?}"
+            );
+            let bar = visual.debug_bounds("logs-run-bar").unwrap();
+            let strip = visual.debug_bounds("logs-strip").unwrap();
+            assert!(
+                (bar.right() - px(12.0) - strip.right()).abs() <= px(1.0),
+                "{shot:?} at {width}: {strip:?} in {bar:?}"
+            );
+            // The controls of the replay keep their air.
+            let play = visual.debug_bounds("logs-play").unwrap();
+            let back = visual.debug_bounds("logs-step-back").unwrap();
+            assert!(back.left() - play.right() >= px(5.0), "{shot:?} at {width}");
+            if width < 1440.0 {
+                let play = middle(visual, "logs-play");
+                assert!(
+                    (play - strip.center().y).abs() <= px(3.0),
+                    "{shot:?} at {width}: {play:?} and {strip:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A key pressed and let go, as a keyboard sends it: a button with the focus answers to the second.
+fn stroke(model: &Entity<AppModel>, visual: &mut VisualTestContext, key: &str) {
+    press(model, visual, key);
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(model, visual);
+}
+
+/// A click leaves the keyboard with the button: Space is still the replay, once, and the button
+/// that was clicked does not answer to it too.
+#[gpui::test]
+fn space_plays_the_run_once_after_a_click_on_a_button(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Run, 1440.0, 900.0);
+    let playing = |model: &Entity<AppModel>, visual: &mut VisualTestContext| {
+        logs(model, visual, |state| state.playing.is_some())
+    };
+    click(&model, visual, "logs-play");
+    assert!(playing(&model, visual));
+    stroke(&model, visual, "space");
+    assert!(
+        !playing(&model, visual),
+        "Space stops what the click started"
+    );
+    click(&model, visual, "logs-surface-terminal");
+    stroke(&model, visual, "space");
+    assert!(playing(&model, visual));
+}
+
+/// Who walks with Tab presses the button that has the ring.
+#[gpui::test]
+fn space_belongs_to_the_control_the_keyboard_walked_to(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Run, 1440.0, 900.0);
+    click(&model, visual, "logs-surface-terminal");
+    // Back to the control beside it, the one of the blocks.
+    press(&model, visual, "shift-tab");
+    stroke(&model, visual, "space");
+    logs(&model, visual, |state| {
+        assert_eq!(state.surface, Surface::Blocks);
+        assert!(state.playing.is_none(), "the button had the key");
+    });
+}
+
+/// What was clicked may leave the screen, as the row of a run and the way back do: the keys of
+/// the screen still answer.
+#[gpui::test]
+fn the_keys_answer_when_what_was_clicked_left_the_screen(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Events, 1440.0, 900.0);
+    click(&model, visual, "logs-event:0");
+    assert!(opened(&model, visual).is_some());
+    press(&model, visual, "space");
+    assert!(logs(&model, visual, |state| state.playing.is_some()));
+    click(&model, visual, "logs-back");
+    assert!(opened(&model, visual).is_none());
+    press(&model, visual, "/");
+    let searching = model.update_in(visual, |model, window, cx| {
+        let input = model.logs_v4.search.clone().unwrap();
+        gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window)
+    });
+    assert!(searching, "/ goes to the search");
+}
+
+/// The chosen block has its ring in the list, as it has on the tape.
+#[gpui::test]
+fn the_chosen_block_has_a_ring_around_it(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Run, 1440.0, 900.0);
+    let key = logs(&model, visual, |state| state.selected.unwrap());
+    let ring = visual
+        .debug_bounds(leak(format!("logs-block-ring:{key}")))
+        .expect("the chosen block is marked");
+    let head = visual
+        .debug_bounds(leak(format!("logs-block:{key}")))
+        .unwrap();
+    assert!(ring.left() < head.left() && ring.right() > head.right());
+    assert!(ring.top() < head.top() && ring.bottom() > head.bottom());
+}
+
+/// While the replay goes on inside a block, the header of what is on top stays there: the list is
+/// taken to the block once, and the screen knows where it stopped.
+#[gpui::test]
+fn the_replay_near_the_end_knows_what_is_on_top(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Run, 1440.0, 900.0);
+    let long = logs(&model, visual, |state| state.selected.unwrap());
+    model.update(visual, |model, cx| {
+        let end = model.logs_v4.run().unwrap().end(0);
+        model.seek_log(end - 20_000, cx);
+        model.logs_v4.speed = crate::logs_v4::Speed::Slow;
+        model.logs_v4.playing = Some(std::time::Instant::now());
+        cx.notify();
+    });
+    settle(&model, visual);
+    assert!(logs(&model, visual, |state| state.playing.is_some()));
+    assert!(
+        there(visual, format!("logs-stuck:{long}")),
+        "the header of the long output is on top of it"
+    );
+}
+
+/// Another filter takes the list back to its top: the replay brings its block into view again.
+#[gpui::test]
+fn the_replay_follows_its_block_again_after_the_filter_changes(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Run, 1440.0, 900.0);
+    let followed = |model: &Entity<AppModel>, visual: &VisualTestContext| {
+        logs(model, visual, |state| state.followed)
+    };
+    model.update(visual, |model, cx| {
+        let end = model.logs_v4.run().unwrap().end(0);
+        model.seek_log(end - 60_000, cx);
+    });
+    let long = followed(&model, visual);
+    assert!(long.is_some());
+    click(&model, visual, "logs-only-commands");
+    assert_eq!(followed(&model, visual), None);
+    model.update(visual, |model, cx| {
+        model.logs_v4.playing = Some(std::time::Instant::now());
+        cx.notify();
+    });
+    settle(&model, visual);
+    assert_eq!(followed(&model, visual), long);
+}
+
+/// A wait that is still open is not said to have ended, in the panel as on the tape.
+#[gpui::test]
+fn an_open_wait_still_goes_on(cx: &mut TestAppContext) {
+    let _motion = reduced();
+    let (model, visual) = open(cx, Shot::Waiting, 1440.0, 900.0);
+    let now = crate::logs_v4::nav::now_ms();
+    logs(&model, visual, |state| {
+        let run = state.run().unwrap();
+        let wait = run.blocks.iter().find(|b| b.meta == "waiting").unwrap();
+        assert!(run.going(wait));
+        assert_eq!(run.span_of(wait, now), now - wait.at);
+        let done = run.blocks.iter().find(|b| b.exit == Some(0)).unwrap();
+        assert!(!run.going(done));
+    });
+}

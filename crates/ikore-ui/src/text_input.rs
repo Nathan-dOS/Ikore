@@ -86,6 +86,7 @@ pub(crate) struct NativeTextInput {
     /// The size of a panel: smaller text and lines than a form.
     compact: bool,
     bare: bool,
+    composer: bool,
 }
 
 impl gpui::EventEmitter<Submit> for NativeTextInput {}
@@ -123,6 +124,7 @@ impl NativeTextInput {
             leading_inset: px(0.0),
             compact: false,
             bare: false,
+            composer: false,
         }
     }
 
@@ -130,6 +132,15 @@ impl NativeTextInput {
     pub(crate) fn bare(mut self) -> Self {
         self.compact = true;
         self.bare = true;
+        self
+    }
+
+    /// The field a conversation is written in: raised out of the bar it stands on, 38 px tall
+    /// with one line, and growing with the text.
+    pub(crate) fn composer(mut self) -> Self {
+        self.multiline = true;
+        self.compact = true;
+        self.composer = true;
         self
     }
 
@@ -604,7 +615,8 @@ impl Render for NativeTextInput {
                 d.h(if self.compact { px(30.0) } else { px(40.0) })
             })
             .when(self.multiline && !self.enter_inserts_newline, |d| {
-                d.key_context("NativeTextInput ChatComposer").py(px(8.0))
+                d.key_context("NativeTextInput ChatComposer")
+                    .py(px(if self.composer { 8.5 } else { 8.0 }))
             })
             .when(self.multiline && self.enter_inserts_newline, |d| {
                 d.key_context("NativeTextInput MultilineEditor").py(px(8.0))
@@ -627,14 +639,18 @@ impl Render for NativeTextInput {
             .pl(if self.compact { px(9.0) } else { px(12.0) } + self.leading_inset)
             .pr(if self.compact { px(9.0) } else { px(12.0) })
             .when(!self.bare, |d| {
-                d.rounded_md()
+                d.rounded(px(if self.composer { 9.0 } else { 6.0 }))
                     .border_1()
                     .border_color(if self.focus_handle.is_focused(window) {
                         theme::accent()
                     } else {
                         theme::border_strong()
                     })
-                    .bg(theme::surface())
+                    .bg(if self.composer {
+                        theme::surface_raised()
+                    } else {
+                        theme::surface()
+                    })
             })
             .text_color(theme::text())
             .on_action(cx.listener(Self::backspace))
