@@ -9,6 +9,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::timeline_redaction::redact_or_omit;
 use crate::persistence_service::{PersistenceService, PersistenceServiceError as Error};
 
 /// Maximum character count for [`AgentSummaryV1::action`].
@@ -113,6 +114,34 @@ impl AgentSummaryV1 {
     }
 }
 
+/// What stands for the reason of a refused output when the reason quotes it.
+const QUOTED_REASON: &str = "invalid summary JSON: the reason quoted the output and was left out";
+
+/// What a summary row keeps: each field redacted as the text it is, and the line built from them.
+pub(super) fn kept_summary(
+    summary: &AgentSummaryV1,
+    agent_label: &str,
+) -> (AgentSummaryV1, String) {
+    let kept = AgentSummaryV1 {
+        action: redact_or_omit(summary.action.trim()),
+        where_target: redact_or_omit(summary.where_target.trim()),
+        next_step: redact_or_omit(summary.next_step.trim()),
+    };
+    let line = kept.format_line(&redact_or_omit(agent_label));
+    (kept, line)
+}
+
+/// The reason an output was refused, as its row keeps it. A value the parser quotes from the
+/// output is written escaped (`"API_KEY=\"…\""`), where the redaction cannot find it, so a
+/// reason with a quoted value is left out.
+pub(super) fn kept_reason(reason: &str) -> String {
+    if reason.contains('"') {
+        QUOTED_REASON.to_owned()
+    } else {
+        redact_or_omit(reason)
+    }
+}
+
 /// Persisted summary (or invalid-output) event on an execution (`V93`, `I34`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionSummaryRecord {
@@ -157,6 +186,7 @@ impl PersistenceService {
     ///   [`SummaryRecordError::InvalidOutput`].
     /// - Recording a summary NEVER alters execution or pulsation status (`I34`: "status comes only
     ///   from the app").
+    /// - The output is judged as the agent wrote it, and kept and returned redacted.
     pub fn record_agent_summary(
         &self,
         execution_id: &str,
@@ -169,7 +199,7 @@ impl PersistenceService {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match AgentSummaryV1::parse_json(raw_json) {
             Ok(summary) => {
-                let display_line = summary.format_line(agent_label);
+                let (summary, display_line) = kept_summary(&summary, agent_label);
                 tx.execute(
                     "INSERT INTO execution_agent_summaries(
                         execution_id, agent_id, agent_label, action, where_target, next_step,
@@ -179,9 +209,9 @@ impl PersistenceService {
                         execution_id,
                         agent_id,
                         agent_label,
-                        summary.action.trim(),
-                        summary.where_target.trim(),
-                        summary.next_step.trim(),
+                        summary.action,
+                        summary.where_target,
+                        summary.next_step,
                         display_line,
                         now
                     ],
@@ -201,7 +231,7 @@ impl PersistenceService {
                 })
             }
             Err(validation_err) => {
-                let reason = validation_err.to_string();
+                let reason = kept_reason(&validation_err.to_string());
                 tx.execute(
                     "INSERT INTO execution_agent_summaries(
                         execution_id, agent_id, agent_label, action, where_target, next_step,
