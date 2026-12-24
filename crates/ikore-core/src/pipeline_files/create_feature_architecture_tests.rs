@@ -328,7 +328,7 @@ fn imports(target: &str) -> String {
     value["tasks"][0]["newDependencies"] = json!([{"scope":"parts","from":"api","to":target}]);
     value.to_string()
 }
-fn review(p: &Project, conversation: bool, m6: bool) -> CreationView {
+pub(super) fn review(p: &Project, conversation: bool, m6: bool) -> CreationView {
     let service = &p.service;
     let seed = "Allow api to import db to send receipts.";
     let c = service
@@ -379,6 +379,7 @@ fn fast() -> Request {
         assessment_version: 1,
         rule_id: "R-07".into(),
         reason: "Meet the delivery deadline.".into(),
+        decision_text: None,
         break_now: true,
         link_larger_migration: false,
         decision: Decision::TemporaryException {
@@ -389,7 +390,7 @@ fn fast() -> Request {
         migration: vec![],
     }
 }
-fn to_ready(p: &Project, c: &CreationView) {
+pub(super) fn to_ready(p: &Project, c: &CreationView) {
     let s = &p.service;
     s.approve_feature_creation(&c.id, 1, 1).unwrap();
     let (wave, _) = s.suggest_creation_wave(&c.id).unwrap();
@@ -508,7 +509,7 @@ fn finding(p: &Project, c: &CreationView) -> String {
         .id
 }
 
-fn compare(p: &Project, c: &CreationView) {
+pub(super) fn compare(p: &Project, c: &CreationView) {
     let s = &p.service;
     let checkpoint = p.pending().remove(0).id;
     assert!(
@@ -746,7 +747,7 @@ fn a_conversation_break_and_the_app_finding_share_one_rule_and_cannot_be_dismiss
     assert!(a.ruptures.is_empty(), "an older assessment is history only");
 }
 
-fn comparison_request() -> Request {
+pub(super) fn comparison_request() -> Request {
     Request {
         break_now: false,
         decision: Decision::Exception {

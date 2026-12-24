@@ -4121,3 +4121,6 @@ mod sources_tests;
 
 #[path = "create_feature_hints_tests.rs"]
 mod hints_tests;
+
+#[path = "create_feature_reading_tests.rs"]
+mod reading_tests;

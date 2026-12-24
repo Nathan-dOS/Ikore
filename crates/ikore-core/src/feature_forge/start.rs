@@ -526,7 +526,11 @@ fn wave_blocker(db: &Connection, f: &Feature) -> Result<Option<FeatureStartBlock
         )));
     }
     if f.wave == Some(Wave::Current) {
-        return Ok(None);
+        return Ok(
+            super::board::held_by_the_limit(db, f)?.map(|(in_now, limit)| {
+                blocker("wave_capacity", super::board::limit_message(in_now, limit))
+            }),
+        );
     }
     let (used, limit): (u32,u32) = db.query_row("SELECT (SELECT count(*) FROM forge_features WHERE project_id=?1 AND id<>?2 AND wave='current' AND state NOT IN ('done','archived')), COALESCE((SELECT current_wave_limit FROM forge_project_settings WHERE project_id=?1),3)", params![f.project_id,f.id], |r|Ok((r.get(0)?,r.get(1)?)))?;
     Ok((used >= limit).then(|| {

@@ -277,6 +277,13 @@ impl PersistenceService {
                     ));
                 }
                 if !features.iter().any(|entry: &Feature| entry.id == f.id) {
+                    if let Some((in_now, limit)) =
+                        crate::feature_forge::board::held_by_the_limit(&tx, &f)?
+                    {
+                        return Err(invalid(crate::feature_forge::board::limit_message(
+                            in_now, limit,
+                        )));
+                    }
                     features.push(f);
                 }
             }

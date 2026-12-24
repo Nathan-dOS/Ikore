@@ -1727,7 +1727,7 @@ fn repeat_agent_in(
 }
 
 /// The developer's result replaces the agent's: what the agents after it receive, attributed.
-fn replace_output_in(
+pub(crate) fn replace_output_in(
     db: &Connection,
     execution_id: &str,
     agent_id: &str,
