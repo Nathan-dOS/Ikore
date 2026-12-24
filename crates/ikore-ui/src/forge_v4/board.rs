@@ -27,7 +27,7 @@ use crate::widgets::{icon, info_tip};
 const GAP: f32 = 8.0;
 const NARROWEST: f32 = 152.0;
 /// Cards this far out of sight are only their place.
-const NEAR: f32 = 220.0;
+const NEAR: f32 = 40.0;
 
 #[derive(Clone)]
 pub(crate) struct CardDrag {
@@ -403,7 +403,8 @@ fn card_view(
     let selector = key.clone();
     let id = card.id.clone();
     let now = state.now();
-    let tip = tip_of(card, now);
+    // What the pointer asks for is only worked out when it asks.
+    let (tip_desk, tip_id) = (state.desk.clone(), card.id.clone());
     let width = state
         .places
         .borrow()
@@ -458,7 +459,9 @@ fn card_view(
         .on_click(cx.listener(move |model, _, _, cx| model.open_forge_feature(&id, cx)))
         .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
         .tooltip(move |_, cx| {
-            let tip = tip.clone();
+            let tip = tip_desk
+                .card(&tip_id)
+                .map_or_else(CardTip::default, |card| tip_of(card, now));
             cx.new(|_| tip).into()
         })
         .child(
@@ -601,7 +604,7 @@ pub(crate) fn live_dot(beat: f32) -> Div {
 }
 
 /// What the pointer finds on a card: the health, the evidence and the run.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct CardTip {
     title: String,
     health: Option<Health>,

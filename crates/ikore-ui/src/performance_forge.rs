@@ -29,14 +29,15 @@ pub(crate) fn apply(model: &mut AppModel, frame: u64, cx: &mut Context<AppModel>
     let start = frame.is_multiple_of(ACT);
     let part = (frame % ACT) as f32 / ACT as f32;
     match (frame / ACT) % 8 {
-        // Every column goes down under the wheel.
+        // One column after the other goes down under the wheel, 56 px at each frame.
         0 => {
             if start {
                 model.forge_v4.place = Place::Deliveries;
                 model.look_in_forge(Look::Board, cx);
             }
-            for column in &model.forge_v4.columns {
-                column.set_offset(point(px(0.0), px(-1400.0 * part)));
+            let (column, step) = ((frame % ACT) / 8, (frame % 8) as f32);
+            if let Some(column) = model.forge_v4.columns.get(column as usize) {
+                column.set_offset(point(px(0.0), px(-56.0 * step)));
             }
         }
         // A card goes over the columns, and its place opens under it.

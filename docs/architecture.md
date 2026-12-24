@@ -439,6 +439,36 @@ was clicked grows into the screen, and `Esc` folds the screen into it again. If
 the thing is of another project, that project opens on the way; if it does not
 open, the trip is given up and the Home stays.
 
+## The deliveries and the journey of a feature
+
+The Forge opens on the board of the waves. The core reads the project in
+[create_feature_reading](../crates/ikore-core/src/pipeline_files/create_feature_reading.rs):
+the features and tasks, the runs that worked on them, what was delivered and
+every open creation with its conversation, its cards, what each agent did and
+what may be chosen for each break. The interface works out the cards
+([desk](../crates/ikore-ui/src/forge_v4/desk.rs)) and where a creation stands
+([steps](../crates/ikore-ui/src/forge_v4/steps.rs)); it never decides that
+something may happen. Each act is a command of the core, which judges it again
+([acts](../crates/ikore-ui/src/forge_v4/acts.rs)), and one runs at a time. The
+screen goes on from an act only if the developer is still where it began.
+
+[board](../crates/ikore-core/src/feature_forge/board.rs) holds what the
+developer does by hand. A full Now lets a feature in and only holds the start of
+its work (ADR-016): what already runs has its place, then the order of the board
+counts. The proof of a criterion is worked out there too: it is proven once
+every task that delivers it is done with evidence, or once a task asked only for
+its evidence is. A delivery is closed when every criterion is proven, or with a
+reason and the criteria that were missing, counted by the core.
+
+A creation goes through six steps with four agents. The answers to the cards of
+a plan are notes: with something to change, Compass writes another version and
+the old one can still be read, or used again. Breaking an architecture rule on
+purpose has a page of its own: the reach the app counts, a plan that does not
+break it, the comparison and the decision. "Break now" skips the two agents and
+is always a temporary exception with a date. Nothing reaches Sky before Ready.
+
+Features begun before this journey still open on the pages of the first Forge.
+
 ## The Companion across projects
 
 The Companion tab lists the conversations of every project and reads them all,
